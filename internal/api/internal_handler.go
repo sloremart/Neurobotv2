@@ -389,22 +389,34 @@ func aggregateAgentCalls(calls []bird.CallRecord, from, to time.Time) (map[strin
 }
 
 // InboundCallTotals cuenta las llamadas ENTRANTES del paciente por llamada padre (no por pierna).
+// Invariantes: Inbound = Answered + Unanswered; Answered = AnsweredByAgent + AnsweredAutomated.
 type InboundCallTotals struct {
-	Inbound    int  `json:"inbound"`    // llamadas entrantes (piernas padre del paciente) en la ventana
-	Answered   int  `json:"answered"`   // con al menos una pierna hija completada
-	Unanswered int  `json:"unanswered"` // sin ninguna pierna hija completada
-	Partial    bool `json:"partial"`    // el listado se corto por el tope de paginas
+	Inbound           int  `json:"inbound"`            // llamadas entrantes (piernas padre del paciente) en la ventana
+	Answered          int  `json:"answered"`           // contestadas (por un agente o por el flujo automatico)
+	AnsweredByAgent   int  `json:"answered_by_agent"`  // alguna hija hacia un agente quedo completada
+	AnsweredAutomated int  `json:"answered_automated"` // contestadas sin agente (flujo de voz de Bird)
+	Unanswered        int  `json:"unanswered"`         // sin contestar (no-answer, cancelled, busy, failed...)
+	Partial           bool `json:"partial"`            // el listado se corto por el tope de paginas
 }
 
 // aggregateInboundCalls cuenta las llamadas entrantes por llamada padre (pura, testeable). Recibe
-// TODAS las piernas leidas. Padre = pierna sin parentId que no inicio un agente (from "client:").
-// Se cuenta si el padre cae en [from, to]; contestada = alguna hija completada, aunque la hija sea
-// de otro dia (las hijas se enlazan por parentId, sin mirar su fecha).
+// TODAS las piernas leidas. Forma observada en Bird: la entrante del paciente es una pierna padre
+// (direction "incoming", sin parentId, from = telefono); las ofertas a agentes son hijas
+// ("outgoing", parentId, to "client:<uuid>"). La mayoria de las entrantes no tiene hijas: las
+// atiende el flujo automatico y su propio estado es "completed". Padre = pierna sin parentId que no
+// inicio un agente (from "client:"). Se cuenta si el padre cae en [from, to]. Contestada = el
+// estado del padre es "completed" O alguna hija (por parentId, de cualquier fecha) esta completada;
+// por agente = hija completada con to "client:".
 func aggregateInboundCalls(calls []bird.CallRecord, from, to time.Time) InboundCallTotals {
-	answered := map[string]bool{}
+	childDone := map[string]bool{}
+	agentDone := map[string]bool{}
 	for _, c := range calls {
-		if c.ParentID != "" && c.Status == "completed" {
-			answered[c.ParentID] = true
+		if c.ParentID == "" || c.Status != "completed" {
+			continue
+		}
+		childDone[c.ParentID] = true
+		if strings.HasPrefix(c.To, "client:") {
+			agentDone[c.ParentID] = true
 		}
 	}
 	var out InboundCallTotals
@@ -417,9 +429,14 @@ func aggregateInboundCalls(calls []bird.CallRecord, from, to time.Time) InboundC
 			continue
 		}
 		out.Inbound++
-		if answered[c.ID] {
+		switch {
+		case agentDone[c.ID]:
 			out.Answered++
-		} else {
+			out.AnsweredByAgent++
+		case c.Status == "completed" || childDone[c.ID]:
+			out.Answered++
+			out.AnsweredAutomated++
+		default:
 			out.Unanswered++
 		}
 	}

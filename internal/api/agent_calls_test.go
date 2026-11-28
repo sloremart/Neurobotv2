@@ -72,7 +72,7 @@ func TestAggregateInboundCalls_TwoLegsOneAnswered(t *testing.T) {
 		leg("c1", "P", "2026-07-21T10:00:01Z", "client:a", "no-answer"),
 		leg("c2", "P", "2026-07-21T10:00:01Z", "client:b", "completed"),
 	}, from, to)
-	if got != (InboundCallTotals{Inbound: 1, Answered: 1, Unanswered: 0}) {
+	if got != (InboundCallTotals{Inbound: 1, Answered: 1, AnsweredByAgent: 1}) {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -80,8 +80,8 @@ func TestAggregateInboundCalls_TwoLegsOneAnswered(t *testing.T) {
 func TestAggregateInboundCalls_NoChild(t *testing.T) {
 	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
 	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
-	got := aggregateInboundCalls([]bird.CallRecord{inbound("P", "2026-07-21T10:00:00Z", "completed")}, from, to)
-	if got != (InboundCallTotals{Inbound: 1, Answered: 0, Unanswered: 1}) {
+	got := aggregateInboundCalls([]bird.CallRecord{inbound("P", "2026-07-21T10:00:00Z", "no-answer")}, from, to)
+	if got != (InboundCallTotals{Inbound: 1, Unanswered: 1}) {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -93,7 +93,7 @@ func TestAggregateInboundCalls_ChildNextDay(t *testing.T) {
 		inbound("P", "2026-07-21T23:59:00Z", "completed"),
 		leg("c1", "P", "2026-07-22T00:01:00Z", "client:a", "completed"),
 	}, from, to)
-	if got != (InboundCallTotals{Inbound: 1, Answered: 1, Unanswered: 0}) {
+	if got != (InboundCallTotals{Inbound: 1, Answered: 1, AnsweredByAgent: 1}) {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -118,6 +118,24 @@ func TestAggregateInboundCalls_ParentOutsideWindow(t *testing.T) {
 		leg("c1", "P", "2026-07-21T00:01:00Z", "client:a", "completed"),
 	}, from, to)
 	if got != (InboundCallTotals{}) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestAggregateInboundCalls_CompletedNoChild(t *testing.T) {
+	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
+	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
+	got := aggregateInboundCalls([]bird.CallRecord{inbound("P", "2026-07-21T10:00:00Z", "completed")}, from, to)
+	if got != (InboundCallTotals{Inbound: 1, Answered: 1, AnsweredAutomated: 1}) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestAggregateInboundCalls_ParentCancelledNoChild(t *testing.T) {
+	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
+	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
+	got := aggregateInboundCalls([]bird.CallRecord{inbound("P", "2026-07-21T10:00:00Z", "cancelled")}, from, to)
+	if got != (InboundCallTotals{Inbound: 1, Unanswered: 1}) {
 		t.Fatalf("got %+v", got)
 	}
 }
