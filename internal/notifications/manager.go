@@ -405,7 +405,7 @@ func (m *NotificationManager) SetTracker(t EventLogger) {
 
 // EscalationRecorder registra una escalación en la tabla `escalations` (una fila por escalación).
 type EscalationRecorder interface {
-	Create(ctx context.Context, sessionID, phone, fromState, teamID, agentID, agentName string) error
+	Create(ctx context.Context, sessionID, phone, fromState, reason, teamID, agentID, agentName string) error
 }
 
 // SetEscalationRecorder injects the per-escalation recorder (tabla escalations) for SLA tracking.
@@ -1801,7 +1801,7 @@ func (m *NotificationManager) escalateNotifToAgent(p *PendingNotification, incom
 			})
 		}
 		if m.escalations != nil {
-			if err := m.escalations.Create(ctx, sessID, p.Phone, sm.StateNotifPending, m.cfg.BirdTeamFallback, "", "Call Center"); err != nil {
+			if err := m.escalations.Create(ctx, sessID, p.Phone, sm.StateNotifPending, sm.EscalationReasonNotifFreeText, m.cfg.BirdTeamFallback, "", "Call Center"); err != nil {
 				slog.Warn("escalateNotifToAgent: record escalation", "error", err, "phone", utils.MaskPhone(p.Phone))
 			}
 		}

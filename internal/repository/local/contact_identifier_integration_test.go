@@ -49,7 +49,7 @@ func contactFixture(t *testing.T, db *sql.DB) (id, key, contact string) {
 	if err := events.InsertBatch(ctx, []ChatEvent{{SessionID: id, PhoneNumber: key, EventType: "itest_contact_batch", CreatedAt: time.Now()}}); err != nil {
 		t.Fatalf("insert batch: %v", err)
 	}
-	if err := escalations.Create(ctx, id, key, "X", "", "", ""); err != nil {
+	if err := escalations.Create(ctx, id, key, "X", "", "", "", ""); err != nil {
 		t.Fatalf("create escalation: %v", err)
 	}
 	return id, key, contact
@@ -125,6 +125,45 @@ func TestEventsFindByPhone_MatchesContact(t *testing.T) {
 		typed, err := events.FindByPhone(ctx, phone, time.Time{}, time.Time{}, "itest_contact_batch", 50)
 		if err != nil || len(typed) != 1 {
 			t.Fatalf("FindByPhone(%q) con tipo: %d eventos, err=%v", phone, len(typed), err)
+		}
+	}
+}
+
+// El motivo de la escalación (migración 051) se graba tal cual; vacío queda NULL.
+func TestEscalationCreate_StoresReason_SQL(t *testing.T) {
+	db := openLocalTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+	sessions := NewSessionRepo(db)
+	escalations := NewEscalationRepo(db)
+
+	for _, tc := range []struct {
+		name, reason string
+		want         sql.NullString
+	}{
+		{"con_motivo", "ocr_sin_codigo", sql.NullString{String: "ocr_sin_codigo", Valid: true}},
+		{"sin_motivo", "", sql.NullString{}},
+	} {
+		id := fmt.Sprintf("itr-%s-%d", tc.name[:3], time.Now().UnixNano()%1000000000)
+		t.Cleanup(func() {
+			_, _ = db.ExecContext(ctx, "DELETE FROM escalations WHERE session_id = ?", id)
+			_, _ = db.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", id)
+		})
+		if err := sessions.Create(ctx, &session.Session{
+			ID: id, PhoneNumber: "+57300" + id[len(id)-7:], CurrentState: "X",
+			Status: session.StatusActive, ExpiresAt: time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+		if err := escalations.Create(ctx, id, "+573000000000", "VALIDATE_OCR", tc.reason, "", "", ""); err != nil {
+			t.Fatalf("create escalation: %v", err)
+		}
+		var got sql.NullString
+		if err := db.QueryRowContext(ctx, "SELECT escalation_reason FROM escalations WHERE session_id = ?", id).Scan(&got); err != nil {
+			t.Fatalf("select: %v", err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: escalation_reason = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

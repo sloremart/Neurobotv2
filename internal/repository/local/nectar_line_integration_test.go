@@ -138,7 +138,7 @@ func TestChatEvent_CopiesSessionLine(t *testing.T) {
 func TestEscalation_CopiesSessionLine(t *testing.T) {
 	db := openLocalTestDB(t)
 	id := lineSession(t, db, fmt.Sprintf("nectar:%d", lineSessConvID), true)
-	if err := NewEscalationRepo(db).Create(context.Background(), id, "x", "X", "", "", ""); err != nil {
+	if err := NewEscalationRepo(db).Create(context.Background(), id, "x", "X", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if v := nullLine(t, db, "SELECT nectar_line FROM escalations WHERE session_id = ?", id); !v.Valid || v.String != "legacy" {

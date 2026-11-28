@@ -23,13 +23,13 @@ func NewEscalationRepo(db *sql.DB) *EscalationRepo {
 // Create inserta una nueva escalación (al momento de escalar). El contacto de Néctar se copia de
 // la sesión (sessions.contact_identifier, migración 045) y la línea (nectar_line, migración 049); en
 // Bird quedan NULL.
-func (r *EscalationRepo) Create(ctx context.Context, sessionID, phone, fromState, teamID, agentID, agentName string) error {
+func (r *EscalationRepo) Create(ctx context.Context, sessionID, phone, fromState, reason, teamID, agentID, agentName string) error {
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO escalations (session_id, phone_number, from_state, team_id, agent_id, agent_name, escalated_at,
+		`INSERT INTO escalations (session_id, phone_number, from_state, escalation_reason, team_id, agent_id, agent_name, escalated_at,
 		 contact_identifier, nectar_line)
-		 VALUES (?, ?, ?, ?, ?, ?, NOW(), (SELECT s.contact_identifier FROM sessions s WHERE s.id = ?),
+		 VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), (SELECT s.contact_identifier FROM sessions s WHERE s.id = ?),
 		 (SELECT s.nectar_line FROM sessions s WHERE s.id = ?))`,
-		sessionID, phone, nullString(fromState), nullString(teamID), nullString(agentID), nullString(agentName),
+		sessionID, phone, nullString(fromState), nullString(reason), nullString(teamID), nullString(agentID), nullString(agentName),
 		sessionID, sessionID)
 	if err != nil {
 		return fmt.Errorf("create escalation: %w", err)

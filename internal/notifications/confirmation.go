@@ -465,7 +465,7 @@ func (m *NotificationManager) escalateToAgent(pending *PendingNotification, reas
 			// (sin ella el worker lo descarta). Se persiste SOLO tras escalar con éxito: una sesión
 			// ESCALATED sin agente dejaría al paciente sin bot hasta el barrido de vencidas. En Bird
 			// no se crea, como siempre.
-			m.registerNectarNotifEscalation(ctx, pending.Phone, pending.ConversationID, pending.sessionContact(), sessCtx)
+			m.registerNectarNotifEscalation(ctx, pending.Phone, pending.ConversationID, pending.sessionContact(), detail, sessCtx)
 		}
 	}
 
@@ -500,7 +500,7 @@ func (m *NotificationManager) escalateToAgent(pending *PendingNotification, reas
 // registerNectarNotifEscalation persiste la sesión escalada de una escalación de confirmación ya
 // hecha en Néctar y la registra como escalateNotifToAgent (KPI de escaladas y SLA por escalación,
 // from_state = NOTIF_PENDING).
-func (m *NotificationManager) registerNectarNotifEscalation(ctx context.Context, phone, convID, contact string, sessCtx map[string]string) {
+func (m *NotificationManager) registerNectarNotifEscalation(ctx context.Context, phone, convID, contact, reason string, sessCtx map[string]string) {
 	sessID := m.escalatedNotifSession(ctx, phone, convID, contact, sessCtx)
 	if sessID == "" {
 		return
@@ -512,7 +512,7 @@ func (m *NotificationManager) registerNectarNotifEscalation(ctx context.Context,
 		})
 	}
 	if m.escalations != nil {
-		if err := m.escalations.Create(ctx, sessID, phone, sm.StateNotifPending, m.cfg.BirdTeamFallback, "", "Call Center"); err != nil {
+		if err := m.escalations.Create(ctx, sessID, phone, sm.StateNotifPending, reason, m.cfg.BirdTeamFallback, "", "Call Center"); err != nil {
 			slog.Warn("notif escalation: record escalation", "error", err, "phone", utils.MaskPhone(phone))
 		}
 	}

@@ -52,7 +52,7 @@ const resumeSuppressedNectarText = "Sigamos por aquí 👍 Elige una opción del
 
 // EscalationCreator registra una fila por escalación (tabla escalations). Opcional (nil = no registra).
 type EscalationCreator interface {
-	Create(ctx context.Context, sessionID, phone, fromState, teamID, agentID, agentName string) error
+	Create(ctx context.Context, sessionID, phone, fromState, reason, teamID, agentID, agentName string) error
 }
 
 // RegisterEscalationHandlers registra los handlers de escalación a agente (Fase 11).
@@ -522,7 +522,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		sess.AgentName = assignedAgentName
 		// Registrar la escalación (una fila por escalación, con el paso del chat donde se escaló).
 		if escRepo != nil {
-			if err := escRepo.Create(ctx, sess.ID, msg.Phone, preState, teamID, assignedAgentID, assignedAgentName); err != nil {
+			if err := escRepo.Create(ctx, sess.ID, msg.Phone, preState, sess.GetContext(sm.CtxEscalationReason), teamID, assignedAgentID, assignedAgentName); err != nil {
 				slog.Warn("create escalation record failed", "session_id", sess.ID, "error", err)
 			}
 		}

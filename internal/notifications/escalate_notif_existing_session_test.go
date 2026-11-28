@@ -230,13 +230,16 @@ func TestConfirmationEscalate_NectarCreatesEscalatedSession(t *testing.T) {
 		t.Errorf("contexto incompleto: %v", kv)
 	}
 	rec.mu.Lock()
-	rows := rec.created
+	rows, reason := rec.created, rec.reason
 	rec.mu.Unlock()
 	tracker.mu.Lock()
 	evs := append([]string{}, tracker.events...)
 	tracker.mu.Unlock()
 	if rows != 1 || !slices.Contains(evs, "escalated_to_agent") {
 		t.Errorf("la escalación queda registrada: filas=%d eventos=%v", rows, evs)
+	}
+	if reason != sm.EscalationReasonNotifNoResponse {
+		t.Errorf("el motivo grabado = %q, quiero %q", reason, sm.EscalationReasonNotifNoResponse)
 	}
 }
 

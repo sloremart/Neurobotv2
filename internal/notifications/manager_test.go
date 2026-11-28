@@ -15,6 +15,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
 // --- minimal mock repos for notification tests ---
@@ -2491,13 +2492,15 @@ type mockEscRecorderNotif struct {
 	mu        sync.Mutex
 	created   int
 	fromState string
+	reason    string
 }
 
-func (m *mockEscRecorderNotif) Create(_ context.Context, _, _, fromState, _, _, _ string) error {
+func (m *mockEscRecorderNotif) Create(_ context.Context, _, _, fromState, reason, _, _, _ string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.created++
 	m.fromState = fromState
+	m.reason = reason
 	return nil
 }
 
@@ -2554,8 +2557,11 @@ func TestEscalateNotifToAgent_EmitsEventsAndRecordsEscalation(t *testing.T) {
 		t.Errorf("expected escalated_to_agent emitted; got %v", evs)
 	}
 	rec.mu.Lock()
-	created, fs := rec.created, rec.fromState
+	created, fs, reason := rec.created, rec.fromState, rec.reason
 	rec.mu.Unlock()
+	if reason != sm.EscalationReasonNotifFreeText {
+		t.Errorf("expected reason %q, got %q", sm.EscalationReasonNotifFreeText, reason)
+	}
 	if created != 1 {
 		t.Errorf("expected 1 escalations.Create call, got %d", created)
 	}

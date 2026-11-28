@@ -143,3 +143,29 @@ func TestEscalationCountsTowardCap_SIAU(t *testing.T) {
 		t.Error("SIAU lo pide el paciente: debe contar para el tope")
 	}
 }
+
+func TestEscalationExpectsAgentClose(t *testing.T) {
+	for _, r := range []string{"siau", "poliza", "entidad_soat", "medicamento_endovenoso", "particular_liga"} {
+		if !EscalationExpectsAgentClose(r) {
+			t.Errorf("%q debería esperar cierre del agente", r)
+		}
+	}
+	for _, r := range []string{"paciente_pidio_asesor", "ocr_sin_codigo", ""} {
+		if EscalationExpectsAgentClose(r) {
+			t.Errorf("%q no debería esperar cierre del agente", r)
+		}
+	}
+}
+
+func TestEscalationPatientRequested(t *testing.T) {
+	for _, r := range []string{"paciente_pidio_asesor", "siau"} {
+		if !EscalationPatientRequested(r) {
+			t.Errorf("%q debería contar como pedida por el paciente", r)
+		}
+	}
+	for _, r := range []string{"poliza", ""} {
+		if EscalationPatientRequested(r) {
+			t.Errorf("%q no debería contar como pedida por el paciente", r)
+		}
+	}
+}

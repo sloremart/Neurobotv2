@@ -152,5 +152,5 @@ func (m *NotificationManager) escalateNoProcedure(ctx context.Context, phone str
 			"appointment_id", pending.AppointmentID, "error", err)
 		return
 	}
-	m.registerNectarNotifEscalation(ctx, phone, pending.ConversationID, pending.sessionContact(), sessCtx)
+	m.registerNectarNotifEscalation(ctx, phone, pending.ConversationID, pending.sessionContact(), sm.EscalationReasonRescheduleNoProcedure, sessCtx)
 }

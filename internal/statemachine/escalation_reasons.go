@@ -1,5 +1,7 @@
 package statemachine
 
+import "slices"
+
 // MOTIVOS INTERNOS DE ESCALACIÓN (`escalation_reason`).
 //
 // Son literales de cable: viajan como `reason_detail` del protocolo v1, que Néctar le muestra al
@@ -189,3 +191,31 @@ const (
 	// NotifSiesaCaseChanged: cuando SIESA volvió, la cita ya había cambiado; no se aplicó nada.
 	NotifSiesaCaseChanged = "changed"
 )
+
+// ExpectsAgentCloseReasons son los motivos cuya atención la cierra el agente por diseño (casos que
+// el bot no resuelve): su desenlace esperado es «cerrada por el agente». El dashboard copia esta
+// lista para el indicador de escalaciones con desenlace esperado.
+var ExpectsAgentCloseReasons = []string{
+	EscalationReasonSIAU,
+	EscalationReasonPolicy,
+	EscalationReasonSoatEntity,
+	EscalationReasonMedicationIntravenous,
+	EscalationReasonParticularLiga,
+}
+
+// PatientRequestedReasons son los motivos que el paciente pidió de forma explícita (un asesor o
+// el SIAU). El dashboard copia esta lista.
+var PatientRequestedReasons = []string{
+	EscalationReasonPatientAsked,
+	EscalationReasonSIAU,
+}
+
+// EscalationExpectsAgentClose dice si el motivo es de los que el agente cierra por diseño.
+func EscalationExpectsAgentClose(reason string) bool {
+	return slices.Contains(ExpectsAgentCloseReasons, reason)
+}
+
+// EscalationPatientRequested dice si el paciente pidió esta escalación de forma explícita.
+func EscalationPatientRequested(reason string) bool {
+	return slices.Contains(PatientRequestedReasons, reason)
+}
