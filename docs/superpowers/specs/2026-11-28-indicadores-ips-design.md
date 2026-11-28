@@ -52,11 +52,18 @@ Cada fila del bloque se muestra en cantidad y en % de las recibidas. El indicado
 
 ### 3. Bloque «Llamadas» (Bird Voice), por período
 
-| Indicador | Definición |
+Bird NO une por `parentId` la timbrada al asesor con la llamada del paciente (verificado con datos reales, 2026-11-28): el tramo del asesor es una llamada de primer nivel (`direction = outgoing`, `to` empieza por `client:`). Cuando el asesor contesta, su tramo y la llamada del paciente terminan al mismo segundo (63 de 65 casan con una sola llamada a ±3 s). Por eso se unen por la hora de fin (`endedAt`).
+
+Cada llamada entrante (sin `parentId`, `direction` ≠ `outgoing`, `from` no empieza por `client:`, por su `createdAt`) cae en UNA clase, en este orden:
+
+| Clase | Definición |
 |---|---|
-| Llamadas entrantes | llamadas padre entrantes del período: sin `parentId`, hacia el número de Neuro, no desde `client:` |
-| Contestadas | entrantes con al menos un tramo hijo hacia un asesor (`to = client:…`) en `completed` |
-| No contestadas | entrantes sin tramo contestado (`no-answer`, `cancelled` o sin tramo de asesor) |
+| No contestadas por el flujo | `status` ≠ `completed` |
+| Contestadas por un asesor | existe un tramo de asesor `completed` con `endedAt` a ≤ 3 s del de la llamada y ese tramo casa con una sola llamada (entre todas las leídas) |
+| Sonaron a asesores y nadie contestó | existe un tramo de asesor (cualquier estado) creado dentro de la llamada (aproximada: puede ser de otra llamada simultánea) |
+| Terminaron sin llegar a un asesor | el resto, por `duration`: < 30 s, 30 s a < 2 min, ≥ 2 min |
+
+Invariante: entrantes = suma de las seis clases. Timbradas a asesores (tramos con `createdAt` en la ventana): ofrecidas, contestadas (`completed`), no contestadas y mediana de `answeredAt − ringingAt` de las contestadas. Una llamada que suena en dos asesores cuenta dos timbradas.
 
 El detalle por asesor que ya trae el reporte se mantiene.
 
@@ -93,7 +100,7 @@ El detalle por asesor que ya trae el reporte se mantiene.
 - **Migración 051:** `ALTER TABLE escalations ADD COLUMN escalation_reason VARCHAR(64) NULL;`. NULL = escalación anterior al despliegue, «sin motivo».
 - **`EscalationRepo.Create`** recibe y graba el motivo. Todos los llamadores pasan `sess.GetContext(sm.CtxEscalationReason)`: escalación de Bird, de Néctar y la de notificaciones (`notification_escalated_agent`). Motivo vacío = NULL.
 - **Una lista cerrada en un solo sitio, junto a la tabla de motivos** (`internal/statemachine/escalation_reasons.go`): `func EscalationExpectsAgentClose(reason string) bool`, verdadero para `siau`, `poliza`, `entidad_soat`, `medicamento_endovenoso` y `particular_liga`. El dashboard replica esta lista (abajo), con una prueba de que coinciden.
-- **Llamadas:** el endpoint `/api/internal/agents/bird-calls` agrega al JSON un bloque `totals` con `{inbound, answered, unanswered}`, contado por llamada padre según la definición de arriba, para la misma ventana. El bloque por asesor no cambia.
+- **Llamadas:** el endpoint `/api/internal/agents/bird-calls` agrega al JSON un bloque `totals` con `inbound, answered_by_agent, rang_no_answer, no_agent_short, no_agent_medium, no_agent_long, not_answered_by_flow, rings_offered, rings_answered, rings_unanswered, ring_answer_median_sec, partial`, contado según las definiciones de arriba, para la misma ventana. El bloque por asesor no cambia.
 
 ### Dashboard (neuro-dashboard)
 
@@ -127,18 +134,11 @@ El detalle por asesor que ya trae el reporte se mantiene.
 
 ## Decisiones mías tras la revisión (el dueño puede cambiarlas)
 
-1. **Estructura de las llamadas de Bird.**
-   - **Verificar antes de escribir la agregación.** Quien implemente mira una página real del listado de llamadas
-     con el endpoint que ya existe, en modo de solo lectura y en local. Busca una entrante que sonó en varios
-     asesores y confirma: el padre (`to` = número de Neuro, sin `client:`), sus hijos por `parentId` y si el padre
-     trae `direction` y `status` útiles. Anota el ejemplo, sin teléfonos, en el código de la prueba.
-   - **Sin hijos:** una entrante que nunca llegó a un asesor cuenta como no contestada.
-   - **Número de Neuro:** se reconoce por estar en `to` de un padre que no viene de `client:`, no por
-     `BirdVoiceNumber`.
+1. **Estructura de las llamadas de Bird.** Verificada con datos reales: no hay hijos por `parentId` hacia el asesor; la unión es por hora de fin (ver la tabla del bloque «Llamadas»). Una llamada ambigua (su tramo casa con varias) no se da por contestada por un asesor.
 2. **Ventana de las llamadas.**
    - Un padre cuenta en el período de su propio `createdAt`.
-   - Sus hijos se buscan por `parentId` en todo lo leído, aunque caigan fuera de la ventana: como el listado va del
-     más nuevo al más viejo, los hijos posteriores ya están leídos.
+   - Los tramos de asesor se buscan en todo lo leído, aunque caigan fuera de la ventana (el listado va del más
+     nuevo al más viejo, los posteriores ya están leídos).
    - Si se toca el tope de páginas, `totals` lleva `"partial": true` y el reporte muestra «parcial».
 3. **Chats entrantes.**
    - Cada sesión es un chat, aunque el mismo paciente escriba dos veces en el período.

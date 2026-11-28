@@ -388,56 +388,153 @@ func aggregateAgentCalls(calls []bird.CallRecord, from, to time.Time) (map[strin
 	return out, anyInWindow
 }
 
-// InboundCallTotals cuenta las llamadas ENTRANTES del paciente por llamada padre (no por pierna).
-// Invariantes: Inbound = Answered + Unanswered; Answered = AnsweredByAgent + AnsweredAutomated.
+// InboundCallTotals clasifica las llamadas ENTRANTES del paciente (por llamada padre) y cuenta las
+// timbradas a asesores. Invariante: Inbound = AnsweredByAgent + RangNoAnswer + NoAgentShort +
+// NoAgentMedium + NoAgentLong + NotAnsweredByFlow.
 type InboundCallTotals struct {
-	Inbound           int  `json:"inbound"`            // llamadas entrantes (piernas padre del paciente) en la ventana
-	Answered          int  `json:"answered"`           // contestadas (por un agente o por el flujo automatico)
-	AnsweredByAgent   int  `json:"answered_by_agent"`  // alguna hija hacia un agente quedo completada
-	AnsweredAutomated int  `json:"answered_automated"` // contestadas sin agente (flujo de voz de Bird)
-	Unanswered        int  `json:"unanswered"`         // sin contestar (no-answer, cancelled, busy, failed...)
-	Partial           bool `json:"partial"`            // el listado se corto por el tope de paginas
+	Inbound             int     `json:"inbound"`
+	AnsweredByAgent     int     `json:"answered_by_agent"`
+	RangNoAnswer        int     `json:"rang_no_answer"`
+	NoAgentShort        int     `json:"no_agent_short"`  // sin asesor, < 30 s
+	NoAgentMedium       int     `json:"no_agent_medium"` // sin asesor, 30 s a < 2 min
+	NoAgentLong         int     `json:"no_agent_long"`   // sin asesor, >= 2 min
+	NotAnsweredByFlow   int     `json:"not_answered_by_flow"`
+	RingsOffered        int     `json:"rings_offered"`
+	RingsAnswered       int     `json:"rings_answered"`
+	RingsUnanswered     int     `json:"rings_unanswered"`
+	RingAnswerMedianSec float64 `json:"ring_answer_median_sec"`
+	Partial             bool    `json:"partial"` // el listado se corto por el tope de paginas
 }
 
-// aggregateInboundCalls cuenta las llamadas entrantes por llamada padre (pura, testeable). Recibe
-// TODAS las piernas leidas. Forma observada en Bird: la entrante del paciente es una pierna padre
-// (direction "incoming", sin parentId, from = telefono); las ofertas a agentes son hijas
-// ("outgoing", parentId, to "client:<uuid>"). La mayoria de las entrantes no tiene hijas: las
-// atiende el flujo automatico y su propio estado es "completed". Padre = pierna sin parentId que no
-// inicio un agente (from "client:"). Se cuenta si el padre cae en [from, to]. Contestada = el
-// estado del padre es "completed" O alguna hija (por parentId, de cualquier fecha) esta completada;
-// por agente = hija completada con to "client:".
+// agentLegMatchTolerance es la diferencia maxima entre la hora de fin del tramo del asesor y la de
+// la llamada del paciente para darlas por la misma llamada.
+const agentLegMatchTolerance = 3 * time.Second
+
+func parseCallTime(v string) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339, v)
+	return t, err == nil
+}
+
+// aggregateInboundCalls clasifica las llamadas entrantes (pura, testeable). Recibe TODAS las
+// piernas leidas. Bird NO une por parentId la timbrada al asesor con la llamada del paciente: el
+// tramo del asesor es una llamada de primer nivel (outgoing, to "client:<uuid>"). Cuando el asesor
+// contesta, su tramo y la llamada del paciente terminan al mismo segundo, asi que se unen por la
+// hora de fin (a +-3 s y solo si el tramo casa con UNA llamada; si casa con varias es ambiguo).
 func aggregateInboundCalls(calls []bird.CallRecord, from, to time.Time) InboundCallTotals {
-	childDone := map[string]bool{}
-	agentDone := map[string]bool{}
+	type span struct {
+		call       bird.CallRecord
+		created    time.Time
+		ended      time.Time
+		hasEnd     bool
+		hasCreated bool
+	}
+	mk := func(c bird.CallRecord) span {
+		sp := span{call: c}
+		sp.created, sp.hasCreated = parseCallTime(c.CreatedAt)
+		sp.ended, sp.hasEnd = parseCallTime(c.EndedAt)
+		return sp
+	}
+	var parents, legs []span
 	for _, c := range calls {
-		if c.ParentID == "" || c.Status != "completed" {
+		if c.ParentID != "" {
 			continue
 		}
-		childDone[c.ParentID] = true
-		if strings.HasPrefix(c.To, "client:") {
-			agentDone[c.ParentID] = true
+		switch {
+		case c.Direction == "outgoing" && strings.HasPrefix(c.To, "client:"):
+			legs = append(legs, mk(c))
+		case c.Direction != "outgoing" && !strings.HasPrefix(c.From, "client:"):
+			parents = append(parents, mk(c))
 		}
 	}
-	var out InboundCallTotals
-	for _, c := range calls {
-		if c.ParentID != "" || c.Direction == "outgoing" || strings.HasPrefix(c.From, "client:") {
+	near := func(a, b time.Time) bool {
+		d := a.Sub(b)
+		if d < 0 {
+			d = -d
+		}
+		return d <= agentLegMatchTolerance
+	}
+	// Cada tramo contestado casa con N llamadas del paciente (todas las leidas); solo vale N == 1.
+	legMatches := make([]int, len(legs))
+	for i, l := range legs {
+		if l.call.Status != "completed" || !l.hasEnd {
 			continue
 		}
-		ts, err := time.Parse(time.RFC3339, c.CreatedAt)
-		if err != nil || ts.Before(from) || ts.After(to) {
+		for _, p := range parents {
+			if p.hasEnd && near(l.ended, p.ended) {
+				legMatches[i]++
+			}
+		}
+	}
+
+	var out InboundCallTotals
+	for _, p := range parents {
+		if !p.hasCreated || p.created.Before(from) || p.created.After(to) {
 			continue
 		}
 		out.Inbound++
-		switch {
-		case agentDone[c.ID]:
-			out.Answered++
+		if p.call.Status != "completed" {
+			out.NotAnsweredByFlow++
+			continue
+		}
+		answered := false
+		if p.hasEnd {
+			for i, l := range legs {
+				if legMatches[i] == 1 && near(l.ended, p.ended) {
+					answered = true
+					break
+				}
+			}
+		}
+		if answered {
 			out.AnsweredByAgent++
-		case c.Status == "completed" || childDone[c.ID]:
-			out.Answered++
-			out.AnsweredAutomated++
+			continue
+		}
+		end := p.created.Add(time.Duration(p.call.Duration) * time.Second)
+		if p.hasEnd {
+			end = p.ended
+		}
+		rang := false
+		for _, l := range legs {
+			if l.hasCreated && !l.created.Before(p.created) && !l.created.After(end) {
+				rang = true
+				break
+			}
+		}
+		switch {
+		case rang:
+			out.RangNoAnswer++
+		case p.call.Duration < 30:
+			out.NoAgentShort++
+		case p.call.Duration < 120:
+			out.NoAgentMedium++
 		default:
-			out.Unanswered++
+			out.NoAgentLong++
+		}
+	}
+
+	var answerSecs []float64
+	for _, l := range legs {
+		if !l.hasCreated || l.created.Before(from) || l.created.After(to) {
+			continue
+		}
+		out.RingsOffered++
+		if l.call.Status != "completed" {
+			out.RingsUnanswered++
+			continue
+		}
+		out.RingsAnswered++
+		ring, ok1 := parseCallTime(l.call.RingingAt)
+		ans, ok2 := parseCallTime(l.call.AnsweredAt)
+		if ok1 && ok2 && !ans.Before(ring) {
+			answerSecs = append(answerSecs, ans.Sub(ring).Seconds())
+		}
+	}
+	if n := len(answerSecs); n > 0 {
+		sort.Float64s(answerSecs)
+		if n%2 == 1 {
+			out.RingAnswerMedianSec = answerSecs[n/2]
+		} else {
+			out.RingAnswerMedianSec = (answerSecs[n/2-1] + answerSecs[n/2]) / 2
 		}
 	}
 	return out

@@ -51,103 +51,128 @@ func TestAggregateAgentCalls(t *testing.T) {
 	}
 }
 
-// Forma real de Bird observada (2026-11-28, canal de voz, una pagina, sin telefonos): la llamada
-// ENTRANTE del paciente es una pierna padre (direction "incoming", sin parentId, from = telefono);
-// cada oferta a un agente es una pierna hija (direction "outgoing", parentId = id del padre,
-// to "client:<uuid>"). Una llamada que el AGENTE inicia es otra cosa: su pierna padre es "incoming"
-// con from "client:<uuid>" y su hija sale al paciente; esa NO es una entrante del paciente.
-func inbound(id, created, status string) bird.CallRecord {
-	return bird.CallRecord{ID: id, CreatedAt: created, From: "+573001", To: "+576000", Direction: "incoming", Status: status}
+// Forma real de Bird (2026-11-28, canal de voz): la llamada ENTRANTE del paciente es de primer
+// nivel (direction "incoming", from = telefono). La timbrada al asesor NO lleva parentId: es otra
+// llamada de primer nivel ("outgoing", to "client:<uuid>"). Si el asesor contesta, su tramo y la
+// llamada del paciente terminan al mismo segundo.
+func patient(id, created, ended, status string, dur int) bird.CallRecord {
+	return bird.CallRecord{ID: id, CreatedAt: created, EndedAt: ended, From: "+573001", To: "+576000", Direction: "incoming", Status: status, Duration: dur}
 }
 
-func leg(id, parent, created, to, status string) bird.CallRecord {
-	return bird.CallRecord{ID: id, ParentID: parent, CreatedAt: created, From: "+573001", To: to, Direction: "outgoing", Status: status}
+func agentLeg(id, created, ended, status string) bird.CallRecord {
+	return bird.CallRecord{ID: id, CreatedAt: created, EndedAt: ended, From: "+576000", To: "client:A", Direction: "outgoing", Status: status}
 }
 
-func TestAggregateInboundCalls_TwoLegsOneAnswered(t *testing.T) {
+func inboundWindow() (time.Time, time.Time) {
 	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
 	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
+	return from, to
+}
+
+// checkInvariant verifica inbound = suma de las seis clases.
+func checkInvariant(t *testing.T, got InboundCallTotals) {
+	t.Helper()
+	sum := got.AnsweredByAgent + got.RangNoAnswer + got.NoAgentShort + got.NoAgentMedium + got.NoAgentLong + got.NotAnsweredByFlow
+	if got.Inbound != sum {
+		t.Fatalf("invariante rota: inbound %d != suma %d (%+v)", got.Inbound, sum, got)
+	}
+}
+
+func TestAggregateInboundCalls_AnsweredByAgentByEndTime(t *testing.T) {
+	from, to := inboundWindow()
 	got := aggregateInboundCalls([]bird.CallRecord{
-		inbound("P", "2026-07-21T10:00:00Z", "no-answer"),
-		leg("c1", "P", "2026-07-21T10:00:01Z", "client:a", "no-answer"),
-		leg("c2", "P", "2026-07-21T10:00:01Z", "client:b", "completed"),
+		patient("P", "2026-07-21T10:00:00Z", "2026-07-21T10:05:00Z", "completed", 300),
+		agentLeg("L", "2026-07-21T10:00:20Z", "2026-07-21T10:05:02Z", "completed"),
 	}, from, to)
-	if got != (InboundCallTotals{Inbound: 1, Answered: 1, AnsweredByAgent: 1}) {
+	checkInvariant(t, got)
+	if got.Inbound != 1 || got.AnsweredByAgent != 1 || got.RingsOffered != 1 || got.RingsAnswered != 1 {
 		t.Fatalf("got %+v", got)
 	}
 }
 
-func TestAggregateInboundCalls_NoChild(t *testing.T) {
-	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
-	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
-	got := aggregateInboundCalls([]bird.CallRecord{inbound("P", "2026-07-21T10:00:00Z", "no-answer")}, from, to)
-	if got != (InboundCallTotals{Inbound: 1, Unanswered: 1}) {
+func TestAggregateInboundCalls_AmbiguousEndTimeNotAgent(t *testing.T) {
+	from, to := inboundWindow()
+	got := aggregateInboundCalls([]bird.CallRecord{
+		patient("P1", "2026-07-21T10:00:00Z", "2026-07-21T10:05:00Z", "completed", 300),
+		patient("P2", "2026-07-21T10:01:00Z", "2026-07-21T10:05:01Z", "completed", 241),
+		agentLeg("L", "2026-07-21T10:02:00Z", "2026-07-21T10:05:00Z", "completed"),
+	}, from, to)
+	checkInvariant(t, got)
+	if got.Inbound != 2 || got.AnsweredByAgent != 0 || got.RangNoAnswer != 2 {
 		t.Fatalf("got %+v", got)
 	}
 }
 
-func TestAggregateInboundCalls_ChildNextDay(t *testing.T) {
-	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
-	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
+func TestAggregateInboundCalls_RangNoAnswer(t *testing.T) {
+	from, to := inboundWindow()
 	got := aggregateInboundCalls([]bird.CallRecord{
-		inbound("P", "2026-07-21T23:59:00Z", "no-answer"),
-		leg("c1", "P", "2026-07-22T00:01:00Z", "client:a", "completed"),
+		patient("P", "2026-07-21T10:00:00Z", "2026-07-21T10:01:00Z", "completed", 60),
+		agentLeg("L", "2026-07-21T10:00:10Z", "2026-07-21T10:00:40Z", "no-answer"),
 	}, from, to)
-	if got != (InboundCallTotals{Inbound: 1, Answered: 1, AnsweredByAgent: 1}) {
+	checkInvariant(t, got)
+	if got.RangNoAnswer != 1 || got.RingsUnanswered != 1 || got.RingsOffered != 1 {
 		t.Fatalf("got %+v", got)
 	}
 }
 
-func TestAggregateInboundCalls_AgentOutboundIgnored(t *testing.T) {
-	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
-	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
+func TestAggregateInboundCalls_NoAgentByDuration(t *testing.T) {
+	from, to := inboundWindow()
 	got := aggregateInboundCalls([]bird.CallRecord{
-		{ID: "X", CreatedAt: "2026-07-21T10:00:00Z", From: "client:x", To: "+573001", Direction: "incoming", Status: "completed"},
-		{ID: "Y", ParentID: "X", CreatedAt: "2026-07-21T10:00:00Z", From: "+576000", To: "+573001", Direction: "outgoing", Status: "completed"},
+		patient("A", "2026-07-21T10:00:00Z", "2026-07-21T10:00:10Z", "completed", 10),
+		patient("B", "2026-07-21T11:00:00Z", "2026-07-21T11:01:00Z", "completed", 60),
+		patient("C", "2026-07-21T12:00:00Z", "2026-07-21T12:05:00Z", "completed", 300),
 	}, from, to)
+	checkInvariant(t, got)
+	if got.NoAgentShort != 1 || got.NoAgentMedium != 1 || got.NoAgentLong != 1 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestAggregateInboundCalls_NotAnsweredByFlow(t *testing.T) {
+	from, to := inboundWindow()
+	got := aggregateInboundCalls([]bird.CallRecord{patient("P", "2026-07-21T10:00:00Z", "", "no-answer", 0)}, from, to)
+	checkInvariant(t, got)
+	if got.Inbound != 1 || got.NotAnsweredByFlow != 1 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestAggregateInboundCalls_AgentInitiatedIgnored(t *testing.T) {
+	from, to := inboundWindow()
+	p := patient("P", "2026-07-21T10:00:00Z", "2026-07-21T10:01:00Z", "completed", 60)
+	p.From = "client:A"
+	child := bird.CallRecord{ID: "C", ParentID: "P", CreatedAt: "2026-07-21T10:00:05Z", From: "+576000", To: "+573001", Direction: "outgoing", Status: "completed"}
+	got := aggregateInboundCalls([]bird.CallRecord{p, child}, from, to)
+	checkInvariant(t, got)
 	if got != (InboundCallTotals{}) {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestAggregateInboundCalls_ParentOutsideWindow(t *testing.T) {
-	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
-	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
+	from, to := inboundWindow()
 	got := aggregateInboundCalls([]bird.CallRecord{
-		inbound("P", "2026-07-20T23:59:00Z", "completed"),
-		leg("c1", "P", "2026-07-21T00:01:00Z", "client:a", "completed"),
+		patient("P", "2026-07-20T10:00:00Z", "2026-07-20T10:05:00Z", "completed", 300),
+		agentLeg("L", "2026-07-20T10:00:20Z", "2026-07-20T10:05:02Z", "completed"),
 	}, from, to)
+	checkInvariant(t, got)
 	if got != (InboundCallTotals{}) {
 		t.Fatalf("got %+v", got)
 	}
 }
 
-func TestAggregateInboundCalls_CompletedNoChild(t *testing.T) {
-	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
-	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
-	got := aggregateInboundCalls([]bird.CallRecord{inbound("P", "2026-07-21T10:00:00Z", "completed")}, from, to)
-	if got != (InboundCallTotals{Inbound: 1, Answered: 1, AnsweredAutomated: 1}) {
-		t.Fatalf("got %+v", got)
+func TestAggregateInboundCalls_RingMedian(t *testing.T) {
+	from, to := inboundWindow()
+	mk := func(id, h string, secs int) bird.CallRecord {
+		ring, _ := time.Parse(time.RFC3339, "2026-07-21T"+h+"Z")
+		l := agentLeg(id, ring.Format(time.RFC3339), "", "completed")
+		l.RingingAt = ring.Format(time.RFC3339)
+		l.AnsweredAt = ring.Add(time.Duration(secs) * time.Second).Format(time.RFC3339)
+		return l
 	}
-}
-
-func TestAggregateInboundCalls_ParentCancelledNoChild(t *testing.T) {
-	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
-	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
-	got := aggregateInboundCalls([]bird.CallRecord{inbound("P", "2026-07-21T10:00:00Z", "cancelled")}, from, to)
-	if got != (InboundCallTotals{Inbound: 1, Unanswered: 1}) {
-		t.Fatalf("got %+v", got)
-	}
-}
-
-func TestAggregateInboundCalls_ChildCompletedNonClient(t *testing.T) {
-	from, _ := time.Parse(time.RFC3339, "2026-07-21T00:00:00Z")
-	to, _ := time.Parse(time.RFC3339, "2026-07-21T23:59:59Z")
-	got := aggregateInboundCalls([]bird.CallRecord{
-		inbound("P", "2026-07-21T10:00:00Z", "no-answer"),
-		leg("c1", "P", "2026-07-21T10:00:01Z", "+573009", "completed"),
-	}, from, to)
-	if got != (InboundCallTotals{Inbound: 1, Answered: 1, AnsweredAutomated: 1}) {
+	got := aggregateInboundCalls([]bird.CallRecord{mk("a", "10:00:00", 5), mk("b", "11:00:00", 9), mk("c", "12:00:00", 20)}, from, to)
+	checkInvariant(t, got)
+	if got.RingAnswerMedianSec != 9 || got.RingsAnswered != 3 {
 		t.Fatalf("got %+v", got)
 	}
 }
