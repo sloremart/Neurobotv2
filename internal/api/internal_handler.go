@@ -388,6 +388,44 @@ func aggregateAgentCalls(calls []bird.CallRecord, from, to time.Time) (map[strin
 	return out, anyInWindow
 }
 
+// InboundCallTotals cuenta las llamadas ENTRANTES del paciente por llamada padre (no por pierna).
+type InboundCallTotals struct {
+	Inbound    int  `json:"inbound"`    // llamadas entrantes (piernas padre del paciente) en la ventana
+	Answered   int  `json:"answered"`   // con al menos una pierna hija completada
+	Unanswered int  `json:"unanswered"` // sin ninguna pierna hija completada
+	Partial    bool `json:"partial"`    // el listado se corto por el tope de paginas
+}
+
+// aggregateInboundCalls cuenta las llamadas entrantes por llamada padre (pura, testeable). Recibe
+// TODAS las piernas leidas. Padre = pierna sin parentId que no inicio un agente (from "client:").
+// Se cuenta si el padre cae en [from, to]; contestada = alguna hija completada, aunque la hija sea
+// de otro dia (las hijas se enlazan por parentId, sin mirar su fecha).
+func aggregateInboundCalls(calls []bird.CallRecord, from, to time.Time) InboundCallTotals {
+	answered := map[string]bool{}
+	for _, c := range calls {
+		if c.ParentID != "" && c.Status == "completed" {
+			answered[c.ParentID] = true
+		}
+	}
+	var out InboundCallTotals
+	for _, c := range calls {
+		if c.ParentID != "" || c.Direction == "outgoing" || strings.HasPrefix(c.From, "client:") {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339, c.CreatedAt)
+		if err != nil || ts.Before(from) || ts.After(to) {
+			continue
+		}
+		out.Inbound++
+		if answered[c.ID] {
+			out.Answered++
+		} else {
+			out.Unanswered++
+		}
+	}
+	return out
+}
+
 // HandleBirdAgentCalls agrega las metricas de llamadas por agente en la ventana [from, to]
 // (fechas YYYY-MM-DD en hora local). Pagina el listado de Bird (mas reciente primero) hasta salir
 // de la ventana o tocar el tope de seguridad. Best-effort: 503/502 si Bird no esta disponible.
@@ -417,6 +455,7 @@ func (h *InternalHandler) HandleBirdAgentCalls(w http.ResponseWriter, r *http.Re
 
 	const maxPages = 80 // tope de seguridad (~8.000 piernas)
 	totals := map[string]*AgentCallStats{}
+	var allLegs []bird.CallRecord
 	truncated := false
 	pageToken := ""
 	for page := 0; page < maxPages; page++ {
@@ -431,6 +470,7 @@ func (h *InternalHandler) HandleBirdAgentCalls(w http.ResponseWriter, r *http.Re
 			http.Error(w, "failed to list bird calls", http.StatusBadGateway)
 			return
 		}
+		allLegs = append(allLegs, pg.Results...)
 		agg, anyIn := aggregateAgentCalls(pg.Results, from, to)
 		for id, a := range agg {
 			t := totals[id]
@@ -460,7 +500,9 @@ func (h *InternalHandler) HandleBirdAgentCalls(w http.ResponseWriter, r *http.Re
 			truncated = true
 		}
 	}
-	payload, _ := json.Marshal(map[string]interface{}{"agents": totals, "truncated": truncated})
+	inbound := aggregateInboundCalls(allLegs, from, to)
+	inbound.Partial = truncated
+	payload, _ := json.Marshal(map[string]interface{}{"agents": totals, "truncated": truncated, "totals": inbound})
 	agentCallsCache.set(cacheKey, payload)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(payload)
