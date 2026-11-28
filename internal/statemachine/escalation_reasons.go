@@ -203,11 +203,14 @@ var ExpectsAgentCloseReasons = []string{
 	EscalationReasonParticularLiga,
 }
 
-// PatientRequestedReasons son los motivos que el paciente pidió de forma explícita (un asesor o
-// el SIAU). El dashboard copia esta lista.
+// PatientRequestedReasons son los motivos que el paciente pidió de forma explícita (un asesor, el
+// SIAU, o el agente desde la lectura de la orden, la EMG o un convenio sin cobertura). El dashboard copia esta lista.
 var PatientRequestedReasons = []string{
 	EscalationReasonPatientAsked,
 	EscalationReasonSIAU,
+	EscalationReasonOCRAskedForAgent,
+	EscalationReasonEmgAskedForAgent,
+	EscalationReasonNoCoverage,
 }
 
 // EscalationExpectsAgentClose dice si el motivo es de los que el agente cierra por diseño.

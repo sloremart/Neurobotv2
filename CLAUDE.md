@@ -444,6 +444,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   (`notificacion_siesa_pendiente`). Sesión ocupada: la fila espera sin sumar intento; vencido el tope, en Bird → agente y en Néctar sigue
   esperando y, si la hora de la cita pasa sin quedar libre, se cierra `unattended` sin escalar (ERROR a Telegram, evento `notification_siesa_unattended`).
 - Motivo de cada escalación: `escalations.escalation_reason` (migración 051, NULL si no se conoce) lo graba `EscalationRepo.Create` con el motivo de cable; las listas «esperado cerrar» y «el paciente pidió» viven en `escalation_reasons.go` (`ExpectsAgentCloseReasons`, `PatientRequestedReasons`) y el dashboard las copia.
+- Llamadas del reporte (`/api/internal/agents/bird-calls`): además del detalle por asesor trae `totals` (`inbound, answered_by_agent, rang_no_answer, no_agent_short, no_agent_medium, no_agent_long, not_answered_by_flow, rings_offered, rings_answered, rings_unanswered, ring_answer_median_sec, partial`); el tramo del asesor se une a la llamada del paciente por la hora de fin (±3 s, solo si casa con una única llamada) y las timbradas cuentan una por cada vez que suena un asesor.
 - Topes: cantidad por CUPS >100 → agente (`cantidad_fuera_de_rango`; EMG/NC sin cambios; `/bot cups` de Bird y el
   campo de CUPS de Néctar se le rechazan al asesor con `services.AgentCupsQuantityProblem`); 3 lecturas fallidas
   seguidas de la orden (también la de la EMG, UPLOAD_EMG_ORDER) → agente (`ocr_lecturas_fallidas`); al tope de 3

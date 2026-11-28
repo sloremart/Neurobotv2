@@ -23,7 +23,7 @@ El dueño reorientó la medición a cómo funciona el bot, para medir el desempe
 - **`escalations.outcome`:** `returned` (888), `expired` (6.677; en 6.395 el asesor escribió), `agent_no_show` (5.884; el bot retomó) y `completed` (1). Además `first_agent_msg_at`, `resumed_at` y `agent_id`.
 - **El motivo (`escalation_reason`)** vive en el contexto de la sesión y NO se guarda en la escalación ni en `chat_events`. Solo se guarda `from_state`.
 - **`sessions.status`:** `completed` o `abandoned` (cierre por inactividad).
-- **Llamadas:** las da `GET /api/internal/agents/bird-calls`, que lee el listado de Bird Voice (`CallRecord{id, from, to, direction, status, duration, createdAt, parentId}`). Hoy agrega solo por asesor y por tramo: una llamada que suena en dos asesores cuenta dos veces.
+- **Llamadas:** las da `GET /api/internal/agents/bird-calls`, que lee el listado de Bird Voice (`CallRecord{id, from, to, direction, status, duration, createdAt, endedAt, ringingAt, answeredAt, parentId}`). Hasta ahora agregaba solo por asesor y por tramo: una llamada que suena en dos asesores cuenta dos veces.
 
 ## Metas
 
@@ -33,7 +33,7 @@ El dueño reorientó la medición a cómo funciona el bot, para medir el desempe
 |---|---|
 | Chats entrantes | sesiones creadas en el período, en las dos líneas |
 | Resueltos por el bot | sesiones del período con estado `completed` y sin ninguna escalación |
-| Escalados | sesiones del período con al menos una escalación; separadas en «el paciente pidió asesor» (motivo `paciente_pidio_asesor`, `siau` y los que `EscalationCountsTowardCap` marca del paciente) y «el bot no pudo seguir» (los demás) |
+| Escalados | sesiones del período con al menos una escalación; separadas en «el paciente pidió asesor» (motivo `paciente_pidio_asesor`, `siau`, `ocr_pidio_agente`, `emg_pidio_agente` y `sin_convenio`) y «el bot no pudo seguir» (los demás) |
 | Abandonados por el usuario | sesiones del período con estado `abandoned` y sin ninguna escalación (el paciente dejó de responder al bot) |
 
 Las cuatro cifras parten las entrantes (más las que siguen abiertas, que se informan como «en curso»).
@@ -48,7 +48,7 @@ Las cuatro cifras parten las entrantes (más las que siguen abiertas, que se inf
 | Sin respuesta | `outcome = agent_no_show`, o `expired` sin `first_agent_msg_at` | ❌ ni al paciente ni al bot |
 | Abiertas | `outcome` nulo | en curso |
 
-Cada fila del bloque se muestra en cantidad y en % de las recibidas. El indicador de desempeño del asesor es **% esperado = (devueltas + cerradas de motivo «cerrar») / recibidas**.
+Cada fila del bloque se muestra en cantidad y en % de las recibidas. El indicador de desempeño del asesor es **% esperado = (devueltas + cerradas de motivo «cerrar») / (recibidas − abiertas − sin desenlace − cerradas sin motivo registrado)**. Las escalaciones sin motivo registrado nunca entran al ✅/⚠️.
 
 ### 3. Bloque «Llamadas» (Bird Voice), por período
 
@@ -69,7 +69,7 @@ El detalle por asesor que ya trae el reporte se mantiene.
 
 ### 4. Presentación
 
-- **Excel:** el reporte descargable (diario, semanal o mensual) gana la hoja **«Indicadores»**, con los tres bloques y la comparación con el período anterior, como el resto del reporte.
+- **Excel:** el reporte descargable (diario, semanal o mensual) gana la hoja **«Indicadores IPS»**, con los tres bloques y la comparación con el período anterior, como el resto del reporte.
 - **PDF:** la misma sección.
 - **Pantalla:** la página de reportes muestra los bloques.
 
@@ -111,7 +111,7 @@ El detalle por asesor que ya trae el reporte se mantiene.
 - **Escalaciones sin motivo** (anteriores a la 051): se cuentan en las cifras de desenlace (devueltas, respondidas y no devueltas, sin respuesta), pero NO entran al ✅/⚠️ por motivo. Se informan como «sin motivo (anteriores al despliegue)». **Decisión mía:** aproximar el motivo por `from_state` mezclaría casos (`ASK_CLIENT_TYPE` es tanto póliza como reintentos) y daría cifras falsas.
 - **La lista «esperado cerrar»** se replica como constante en el dashboard, con un test que falla si difiere de la del bot. Ese test lee el archivo del bot si está disponible o una copia fija en testdata; queda a criterio de quien implemente.
 - **Exportes:**
-  - hoja «Indicadores» en `internal/reports/excel.go`;
+  - hoja «Indicadores IPS» en `internal/reports/excel.go`;
   - sección en el PDF (`frontend/src/lib/reportPdf.tsx`);
   - bloque en `Reports.tsx`.
   - Cada cifra con su valor del período anterior y la variación, como los semáforos actuales.
@@ -123,13 +123,13 @@ El detalle por asesor que ya trae el reporte se mantiene.
   - `Create` graba el motivo (integración);
   - los llamadores pasan el motivo;
   - `EscalationExpectsAgentClose`;
-  - agregación de llamadas por llamada padre: una llamada con dos tramos (uno sin contestar y otro contestado) da 1 entrante y 1 contestada; sin tramo contestado da no contestada; los tramos salientes de asesores no cuentan.
+  - agregación de llamadas por hora de fin: el tramo del asesor que termina a ≤ 3 s de la llamada del paciente (y casa con una sola) da 1 entrante y 1 contestada; a 4 s no; ambiguo no cuenta; sin `endedAt` se usa `createdAt + duration`; una llamada en curso (`ongoing`, `ringing`) no se cuenta; la mediana de timbrada con cantidad par promedia las dos centrales; las llamadas iniciadas por un asesor no cuentan.
 - **Dashboard:**
   - cada definición de los bloques sobre filas de prueba;
   - escalaciones sin motivo fuera del ✅/⚠️;
   - % esperado;
   - base sin la columna 051;
-  - hoja «Indicadores» en el Excel;
+  - hoja «Indicadores IPS» en el Excel;
   - test de paridad de la lista «esperado cerrar».
 
 ## Decisiones mías tras la revisión (el dueño puede cambiarlas)
@@ -153,7 +153,7 @@ El detalle por asesor que ya trae el reporte se mantiene.
 5. **Quién la pidió.**
    - La partición «el paciente pidió asesor» o «el bot no pudo seguir» se toma del motivo de la PRIMERA escalación
      de la sesión.
-   - **El paciente pidió:** `paciente_pidio_asesor` y `siau`, una lista corta y explícita en los dos repos, con su
+   - **El paciente pidió:** `paciente_pidio_asesor`, `siau`, `ocr_pidio_agente`, `emg_pidio_agente` y `sin_convenio`, una lista corta y explícita en los dos repos, con su
      test de paridad.
    - **Sin motivo** (anteriores a la 051): se informan como «sin motivo».
 6. **Motivo en cada llamador de `Create`.**
@@ -164,7 +164,7 @@ El detalle por asesor que ya trae el reporte se mantiene.
 7. **Desenlaces.**
    - `completed` sin `first_agent_msg_at` (el asesor pulsó «Resolver») cuenta como «cerrada por el asesor».
    - `outcome` nulo con más de 48 h es «sin desenlace» y queda fuera del denominador del % esperado.
-   - Denominador del % esperado: escalaciones con desenlace.
+   - Denominador del % esperado: recibidas − abiertas − sin desenlace − cerradas sin motivo registrado.
    - Las categorías parten las recibidas: devueltas, cerradas, sin respuesta, abiertas (< 48 h) y sin desenlace.
 8. **Por asesor:** por el `agent_id` asignado, como el informe de asesores actual, con sus mismos nombres y roster.
    Filas sin `agent_id`: «sin asignar».

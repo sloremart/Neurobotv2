@@ -410,6 +410,15 @@ type InboundCallTotals struct {
 // la llamada del paciente para darlas por la misma llamada.
 const agentLegMatchTolerance = 3 * time.Second
 
+// terminalCallStatus dice si la llamada ya termino (cualquier otro estado esta en curso).
+func terminalCallStatus(status string) bool {
+	switch status {
+	case "completed", "no-answer", "cancelled", "failed", "busy":
+		return true
+	}
+	return false
+}
+
 func parseCallTime(v string) (time.Time, bool) {
 	t, err := time.Parse(time.RFC3339, v)
 	return t, err == nil
@@ -469,6 +478,10 @@ func aggregateInboundCalls(calls []bird.CallRecord, from, to time.Time) InboundC
 	var out InboundCallTotals
 	for _, p := range parents {
 		if !p.hasCreated || p.created.Before(from) || p.created.After(to) {
+			continue
+		}
+		// Una llamada que sigue en curso (ongoing, ringing...) aun no tiene desenlace: no se cuenta.
+		if !terminalCallStatus(p.call.Status) {
 			continue
 		}
 		out.Inbound++

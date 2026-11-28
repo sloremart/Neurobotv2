@@ -176,3 +176,66 @@ func TestAggregateInboundCalls_RingMedian(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestAggregateInboundCalls_OngoingSkipped(t *testing.T) {
+	from, to := inboundWindow()
+	got := aggregateInboundCalls([]bird.CallRecord{
+		patient("P1", "2026-07-21T10:00:00Z", "", "ongoing", 0),
+		patient("P2", "2026-07-21T11:00:00Z", "", "ringing", 0),
+		patient("P3", "2026-07-21T12:00:00Z", "", "no-answer", 0),
+	}, from, to)
+	checkInvariant(t, got)
+	if got.Inbound != 1 || got.NotAnsweredByFlow != 1 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// Sin endedAt en la llamada del paciente, la ventana de la timbrada se mide con created + duration.
+func TestAggregateInboundCalls_NoEndedAtUsesDuration(t *testing.T) {
+	from, to := inboundWindow()
+	got := aggregateInboundCalls([]bird.CallRecord{
+		patient("P", "2026-07-21T10:00:00Z", "", "completed", 300),
+		agentLeg("L", "2026-07-21T10:04:00Z", "", "no-answer"),
+	}, from, to)
+	checkInvariant(t, got)
+	if got.RangNoAnswer != 1 || got.AnsweredByAgent != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// El tramo del asesor se une a la llamada del paciente si terminan a +-3 s; a 4 s ya no.
+func TestAggregateInboundCalls_EndTimeBoundary(t *testing.T) {
+	from, to := inboundWindow()
+	at3 := aggregateInboundCalls([]bird.CallRecord{
+		patient("P", "2026-07-21T10:00:00Z", "2026-07-21T10:05:00Z", "completed", 300),
+		agentLeg("L", "2026-07-21T10:00:20Z", "2026-07-21T10:05:03Z", "completed"),
+	}, from, to)
+	checkInvariant(t, at3)
+	if at3.AnsweredByAgent != 1 {
+		t.Fatalf("a +3 s: got %+v", at3)
+	}
+	at4 := aggregateInboundCalls([]bird.CallRecord{
+		patient("P", "2026-07-21T10:00:00Z", "2026-07-21T10:05:00Z", "completed", 300),
+		agentLeg("L", "2026-07-21T10:00:20Z", "2026-07-21T10:05:04Z", "completed"),
+	}, from, to)
+	checkInvariant(t, at4)
+	if at4.AnsweredByAgent != 0 || at4.RangNoAnswer != 1 {
+		t.Fatalf("a +4 s: got %+v", at4)
+	}
+}
+
+func TestAggregateInboundCalls_RingMedianEven(t *testing.T) {
+	from, to := inboundWindow()
+	mk := func(id, h string, secs int) bird.CallRecord {
+		ring, _ := time.Parse(time.RFC3339, "2026-07-21T"+h+"Z")
+		l := agentLeg(id, ring.Format(time.RFC3339), "", "completed")
+		l.RingingAt = ring.Format(time.RFC3339)
+		l.AnsweredAt = ring.Add(time.Duration(secs) * time.Second).Format(time.RFC3339)
+		return l
+	}
+	got := aggregateInboundCalls([]bird.CallRecord{mk("a", "10:00:00", 4), mk("b", "11:00:00", 6)}, from, to)
+	checkInvariant(t, got)
+	if got.RingAnswerMedianSec != 5 {
+		t.Fatalf("got %+v", got)
+	}
+}

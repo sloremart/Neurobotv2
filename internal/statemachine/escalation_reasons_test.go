@@ -159,7 +159,7 @@ func TestEscalationExpectsAgentClose(t *testing.T) {
 }
 
 func TestEscalationPatientRequested(t *testing.T) {
-	for _, r := range []string{"paciente_pidio_asesor", "siau"} {
+	for _, r := range []string{"paciente_pidio_asesor", "siau", "ocr_pidio_agente", "emg_pidio_agente", "sin_convenio"} {
 		if !EscalationPatientRequested(r) {
 			t.Errorf("%q debería contar como pedida por el paciente", r)
 		}
