@@ -1513,3 +1513,22 @@ func TestHandleNectarNotice_AckCrossesMiddlewareChain(t *testing.T) {
 		t.Fatal("el acuse no salió hasta que terminó el despacho")
 	}
 }
+
+// TestHandleNectarNotice_DeliveryStatusAckedNotDispatched: el estado de entrega (lote 11c) se acusa
+// con 200, no se despacha al worker y su fila del WAL se cierra.
+func TestHandleNectarNotice_DeliveryStatusAckedNotDispatched(t *testing.T) {
+	sink := &sinkRecorder{}
+	inbox := newMemInbox()
+	h := newNectarHandler(inbox, sink)
+	body := `{"event_id":"e-deliv","kind":"estado_de_entrega","conversation_id":1,` +
+		`"occurred_at":"2026-11-28T15:00:00Z","delivery":{"message_id":5,"idempotency_key":"k","status":"delivered"}}`
+	if rec := postNotice(h, signedNotice(nectarTestSecret, body)); rec.Code != http.StatusOK {
+		t.Fatalf("el estado de entrega se acusa con 200, got %d", rec.Code)
+	}
+	if m, c := sink.counts(); m+c != 0 {
+		t.Fatal("no se despacha al worker")
+	}
+	if !inbox.isDone("e-deliv") {
+		t.Fatal("su fila del WAL se cierra")
+	}
+}

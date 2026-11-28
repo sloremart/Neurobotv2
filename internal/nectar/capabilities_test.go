@@ -142,7 +142,7 @@ func TestCapabilities_V1(t *testing.T) {
 		},
 		Notices: []string{
 			"mensaje_entrante", "conversacion_devuelta", "conversacion_resuelta",
-			"conversacion_abierta_por_agente",
+			"conversacion_abierta_por_agente", "estado_de_entrega",
 		},
 		// Neuro no tiene plantillas que un agente pueda abrir hacia el bot.
 		Plantillas: []string{},
@@ -247,7 +247,7 @@ func TestCapabilities_RegistryCannotLieAboutTheLock(t *testing.T) {
 }
 
 func TestCapabilities_NoticesMatchKnownKinds(t *testing.T) {
-	// `notices` no es una lista escrita a mano: son los CUATRO Kind que ParseNotice admite
+	// `notices` no es una lista escrita a mano: son los CINCO Kind que ParseNotice admite
 	// (KnownKinds, notice.go), en el orden del diseño. Un aviso declarado que el parser
 	// rechazara sería una invitación a que Néctar lo mandara.
 	got := Capabilities(config.ProtocolEscaladoV1, true).Capabilities.Notices
@@ -262,6 +262,7 @@ func TestCapabilities_NoticesMatchKnownKinds(t *testing.T) {
 	literal := []string{
 		string(KindInboundMessage), string(KindConversationReturned),
 		string(KindConversationResolved), string(KindConversationOpenedByAgent),
+		string(KindDeliveryStatus),
 	}
 	if !reflect.DeepEqual(got, literal) {
 		t.Fatalf("notices = %v, quiero %v", got, literal)

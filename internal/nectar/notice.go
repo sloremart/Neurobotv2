@@ -36,8 +36,17 @@ const (
 // (en Neuro siempre «agent»), no este paquete.
 const KindConversationOpenedByAgent Kind = "conversacion_abierta_por_agente"
 
-// KnownKinds son los CUATRO Kind de hoy, en el orden del diseño (entrante, devuelta, resuelta,
-// abierta_por_agente) — la ÚNICA lista: tanto `Known()` como el registro de capacidades
+// KindDeliveryStatus es el aviso de ESTADO DE ENTREGA (lote 11c de Néctar): uno por transición real
+// de un mensaje que mandó el bot (`delivery{message_id, idempotency_key, status, reason?,
+// meta_error_code?}`). Llega al menos una vez y sin orden garantizado: manda el estado más
+// avanzado (read > delivered > sent > failed/unknown_outcome; cualquier otro failed es terminal).
+// Néctar lo enciende por canal (`delivery_notices`) solo cuando el bot confirma que lo reconoce.
+// Hoy el bot lo acusa y lo registra sin actuar; usarlo (p. ej. el PDF de resultados rechazado por
+// Meta) es un paso posterior.
+const KindDeliveryStatus Kind = "estado_de_entrega"
+
+// KnownKinds son los CINCO Kind de hoy, en el orden del diseño (entrante, devuelta, resuelta,
+// abierta_por_agente) más el estado de entrega del lote 11c — la ÚNICA lista: tanto `Known()` como el registro de capacidades
 // (capabilities.go, `notices`) la leen de aquí, así que no hay dos copias que puedan
 // desincronizarse (un Kind nuevo que se olvide de este slice no queda aceptado por `Known` ni
 // publicado en el registro; uno que solo se añada al slice sin querer aceptarlo lo pondría rojo
@@ -48,6 +57,7 @@ func KnownKinds() []Kind {
 		KindConversationReturned,
 		KindConversationResolved,
 		KindConversationOpenedByAgent,
+		KindDeliveryStatus,
 	}
 }
 
@@ -155,6 +165,8 @@ type Notice struct {
 	ConversationID int64          `json:"conversation_id"`
 	OccurredAt     NoticeTime     `json:"occurred_at"`
 	Message        *NoticeMessage `json:"message,omitempty"`
+	// Delivery es el cuerpo del aviso de estado de entrega (solo kind=estado_de_entrega).
+	Delivery *NoticeDelivery `json:"delivery,omitempty"`
 	// ReturnValue es el valor del MENÚ DE RETORNOS que el agente eligió al devolver la
 	// conversación: NUESTRO token, de vuelta tal cual (§6.2 punto 2, enmienda 2026-08-24).
 	// Va SÓLO en conversacion_devuelta y con omitempty. Puntero porque AUSENTE ≠ VACÍO:
@@ -522,6 +534,18 @@ const ProtocolMax = 1
 // mensaje de imagen SIN imagen y se quedaría mirando una URL vacía; con un tipo que la máquina
 // no maneja, le pide otra foto al paciente, que es lo correcto.
 const UnusableAttachmentType = "adjunto_no_disponible"
+
+// NoticeDelivery es el bloque `delivery` del aviso de estado de entrega (lote 11c). Los ids llegan
+// como números JSON y se leen tolerantes (NoticeID). Status: sent | delivered | read | failed;
+// «no se sabe si salió» es failed + reason "unknown_outcome" (provisional: un sent/delivered/read
+// posterior del mismo mensaje manda).
+type NoticeDelivery struct {
+	MessageID      NoticeID `json:"message_id"`
+	IdempotencyKey string   `json:"idempotency_key"`
+	Status         string   `json:"status"`
+	Reason         string   `json:"reason,omitempty"`
+	MetaErrorCode  NoticeID `json:"meta_error_code,omitempty"`
+}
 
 // Los dos defectos que vuelven inutilizable un aviso (ver ParseNotice).
 var (

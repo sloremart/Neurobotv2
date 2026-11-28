@@ -714,3 +714,23 @@ func TestNoticeActor_ToleratesUnexpectedShapes(t *testing.T) {
 		})
 	}
 }
+
+// TestParseNotice_DeliveryStatus: el aviso de estado de entrega (lote 11c) se lee con su bloque
+// `delivery`, con los ids numéricos tolerados, y es un kind conocido.
+func TestParseNotice_DeliveryStatus(t *testing.T) {
+	body := []byte(`{"event_id":"e-d1","kind":"estado_de_entrega","conversation_id":7,` +
+		`"occurred_at":"2026-11-28T15:00:00Z","delivery":{"message_id":991,"idempotency_key":"k-1",` +
+		`"status":"failed","reason":"media_rejected","meta_error_code":131053}}`)
+	n, err := ParseNotice(body)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if n.Kind != KindDeliveryStatus || !n.Kind.Known() {
+		t.Fatalf("kind = %q, conocido = %v", n.Kind, n.Kind.Known())
+	}
+	d := n.Delivery
+	if d == nil || string(d.MessageID) != "991" || d.IdempotencyKey != "k-1" || d.Status != "failed" ||
+		d.Reason != "media_rejected" || string(d.MetaErrorCode) != "131053" {
+		t.Fatalf("delivery = %+v", d)
+	}
+}

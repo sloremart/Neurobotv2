@@ -660,6 +660,14 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 		slog.Warn("nectar: apertura por plantilla en replay — la respuesta síncrona ya se perdió; "+
 			"se acusa y se ignora", "event_id", n.EventID, "conversation_id", n.ConversationID)
 		observability.Emit(observability.TraceSession(key), "apertura", "replay_perdida", observability.EmitOpts{})
+	case nectar.KindDeliveryStatus:
+		// Estado de entrega (lote 11c): hoy solo se registra, sin actuar ni avisar (uno por
+		// transición de cada mensaje del bot: un Warn por aviso llenaría el log). Sin PII: solo
+		// ids, estado y motivo.
+		if d := n.Delivery; d != nil {
+			slog.Debug("nectar: estado de entrega", "event_id", n.EventID, "conversation_id", n.ConversationID,
+				"message_id", string(d.MessageID), "status", d.Status, "reason", d.Reason)
+		}
 	default:
 		slog.Warn("nectar: kind desconocido, acusado e ignorado", "kind", n.Kind, "event_id", n.EventID)
 	}
