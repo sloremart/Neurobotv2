@@ -55,7 +55,7 @@
 
 ---
 
-### Tarea 1 (bot): motivo de la escalación grabado
+### Task 1 (bot): motivo de la escalación grabado
 
 **Archivos:**
 - Crear: `migrations/051_escalation_reason.up.sql`, `migrations/051_escalation_reason.down.sql`
@@ -95,7 +95,7 @@
 - [ ] **Paso 4:** `go build ./... && go test ./...` en verde. Además el integration test del repositorio con su DSN, como indica el archivo; si no hay base, dejarlo dicho en el reporte.
 - [ ] **Paso 5: commit.** `feat(escalaciones): grabar el motivo de cada escalación (migración 051)`
 
-### Tarea 2 (bot): totales de llamadas por llamada padre
+### Task 2 (bot): totales de llamadas por llamada padre
 
 **Archivos:**
 - Modificar: `internal/api/internal_handler.go` (`HandleBirdAgentCalls` y una función pura nueva junto a `aggregateAgentCalls`).
@@ -124,7 +124,7 @@
 - [ ] **Paso 4:** `go test ./...` en verde.
 - [ ] **Paso 5: commit.** `feat(llamadas): totales de llamadas entrantes por llamada padre`
 
-### Tarea 3 (dashboard): cálculo de los bloques
+### Task 3 (dashboard): cálculo de los bloques
 
 **Archivos:**
 - Crear: `internal/kpi/ips.go` (consultas y tipos) y `internal/kpi/ips_integration_test.go`.
@@ -190,7 +190,7 @@ func (r *Repository) GetIPSAgents(ctx context.Context, from, to string) (IPSAgen
   - Dashboard: `feat(indicadores): cálculo de los bloques bot y asesores`.
   - Bot: `test(escalaciones): paridad de las listas de motivos con el dashboard`.
 
-### Tarea 4 (dashboard): reporte, Excel, PDF y pantalla
+### Task 4 (dashboard): reporte, Excel, PDF y pantalla
 
 **Archivos:**
 - Modificar:
@@ -252,7 +252,7 @@ Cada fila lleva valor actual, período anterior y Δ%, con `deltaPct` existente;
 - [ ] **Paso 5:** `go test ./...` en verde, `npm run build` en verde y lint del frontend si el repo lo tiene (`npm run lint`).
 - [ ] **Paso 6: commit.** `feat(indicadores): hoja y sección «Indicadores IPS» en el reporte`
 
-### Tarea 5: verificación de punta a punta en local
+### Task 5: verificación de punta a punta en local
 
 - [ ] **Bot local con la rama:**
   - `docker compose up -d --build bot`, que aplica la 051;
