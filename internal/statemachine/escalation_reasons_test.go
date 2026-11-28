@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -167,5 +168,25 @@ func TestEscalationPatientRequested(t *testing.T) {
 		if EscalationPatientRequested(r) {
 			t.Errorf("%q no debería contar como pedida por el paciente", r)
 		}
+	}
+}
+
+// Las listas viven copiadas en el dashboard (internal/kpi); este test las compara con la copia fija
+// de allá, en el mismo formato, para que no se desalineen en silencio. Sin el repo hermano, se omite.
+func TestReasonListsMatchDashboardCopy(t *testing.T) {
+	raw, err := os.ReadFile("../../../neuro-dashboard/internal/kpi/testdata/bot_escalation_reasons.txt")
+	if err != nil {
+		t.Skip("no está el repo del dashboard junto a este")
+	}
+	var want []string
+	for _, r := range ExpectsAgentCloseReasons {
+		want = append(want, "close:"+r)
+	}
+	for _, r := range PatientRequestedReasons {
+		want = append(want, "patient:"+r)
+	}
+	got := strings.TrimSpace(strings.ReplaceAll(string(raw), "\r\n", "\n"))
+	if exp := strings.Join(want, "\n"); got != exp {
+		t.Fatalf("las listas del bot y la copia del dashboard difieren\ndashboard:\n%s\nbot:\n%s", got, exp)
 	}
 }
