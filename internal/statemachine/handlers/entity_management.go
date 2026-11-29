@@ -351,7 +351,7 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 			}
 			// «No sé», «otra», «eps»…: no es culpa del paciente la primera vez. Se le explica y se
 			// re-muestra la lista SIN gastar reintento; la segunda vez en el paso es reintento normal.
-			if !matchedByName && !stalePayloadRe.MatchString(input) && isEntityHelpText(input) &&
+			if !matchedByName && isEntityHelpText(input) &&
 				sess.GetContext("entity_help_shown") == "" && !sm.IsAgentResumeTurn(sess) {
 				res := sm.NewResult(sess.CurrentState).
 					WithContext("entity_help_shown", "1").
