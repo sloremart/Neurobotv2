@@ -686,6 +686,14 @@ type mockSiesaAnalyticsReader struct {
 	citasEstadoFn     func(ctx context.Context, from, to string) ([]domain.AppointmentStateRow, error)
 	noShowFn          func(ctx context.Context, from, to string) ([]domain.NoShowRow, error)
 	slotRecoveryFn    func(ctx context.Context, from, to string) (domain.SlotRecoveryData, error)
+	opportunityFn     func(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
+}
+
+func (m *mockSiesaAnalyticsReader) OpportunityHistogram(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error) {
+	if m.opportunityFn != nil {
+		return m.opportunityFn(ctx, botCedula, from, to)
+	}
+	return domain.OpportunityData{}, nil
 }
 
 func (m *mockSiesaAnalyticsReader) SlotRecovery(ctx context.Context, from, to string) (domain.SlotRecoveryData, error) {

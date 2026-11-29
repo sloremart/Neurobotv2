@@ -79,3 +79,30 @@ type SlotRecoveryData struct {
 	PorDia        []SlotRecoveryDay `json:"por_dia"`
 	RefillCitaIDs []string          `json:"-"`
 }
+
+// OpportunityAsuntoRow es una celda del histograma de oportunidad de cita por asunto: cuántas citas
+// (no canceladas, solicitadas en el rango) tuvieron Days días de espera, separadas por si las creó el bot.
+type OpportunityAsuntoRow struct {
+	Asunto int  `json:"asunto"`
+	Bot    bool `json:"bot"`
+	Days   int  `json:"dias"`
+	Count  int  `json:"citas"`
+}
+
+// OpportunityContractRow es la misma celda por contrato (entidad); Consult dice si son consultas
+// (asuntos 1, 7, 8, 9, 10, 11), que el dashboard compara con otra meta.
+type OpportunityContractRow struct {
+	Contract string `json:"contrato"`
+	Name     string `json:"nombre"`
+	Consult  bool   `json:"consulta"`
+	Bot      bool   `json:"bot"`
+	Days     int    `json:"dias"`
+	Count    int    `json:"citas"`
+}
+
+// OpportunityData son los dos histogramas de oportunidad de cita (sin PII): el dashboard calcula de
+// ellos promedio, mediana y % dentro de la meta.
+type OpportunityData struct {
+	ByAsunto   []OpportunityAsuntoRow   `json:"by_asunto"`
+	ByContract []OpportunityContractRow `json:"by_contrato"`
+}

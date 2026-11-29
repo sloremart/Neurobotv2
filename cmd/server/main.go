@@ -669,6 +669,7 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/siesa/bot-share", internalHandler.HandleSiesaBotShare)
 		internalMux.HandleFunc("GET /api/internal/siesa/conciliacion", internalHandler.HandleSiesaConciliacion)
 		internalMux.HandleFunc("GET /api/internal/siesa/slot-recovery", internalHandler.HandleSiesaSlotRecovery)
+		internalMux.HandleFunc("GET /api/internal/siesa/oportunidad", internalHandler.HandleSiesaOportunidad)
 		internalRoutes = internalMux
 	}
 	mountProtected(mux, internalGuard(cfg),

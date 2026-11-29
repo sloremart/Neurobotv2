@@ -480,6 +480,91 @@ func (r *AnalyticsRepo) SlotRecovery(ctx context.Context, from, to string) (doma
 	return out, nil
 }
 
+// opportunityBase es el conjunto de citas que mide la oportunidad (spec KPIs parte 1, D): no canceladas,
+// solicitadas en [@p1, @p2); la espera se cuenta desde la fecha que el paciente pidió solo si cae entre
+// la solicitud y la cita, si no desde la solicitud; se descartan esperas negativas. @p3 = cédula del bot
+// (” = sin configurar: nada cuenta como bot).
+const opportunityBase = `
+	WITH base AS (
+	    SELECT c.asunto, c.contrato,
+	           bot = CASE WHEN @p3 <> '' AND c.cod_user_asigna_cita = @p3 THEN 1 ELSE 0 END,
+	           dias = DATEDIFF(DAY,
+	               CASE WHEN c.fecha_usuario_desea_cita > c.fecha_solicitud AND c.fecha_usuario_desea_cita <= c.fecha
+	                    THEN c.fecha_usuario_desea_cita ELSE c.fecha_solicitud END,
+	               c.fecha)
+	    FROM citas c WITH (NOLOCK)
+	    WHERE c.fecha_solicitud >= @p1 AND c.fecha_solicitud < @p2
+	      AND ISNULL(c.estado,'') <> 'C' AND c.fecha IS NOT NULL
+	), valid AS (SELECT * FROM base WHERE dias >= 0)`
+
+// OpportunityHistogram devuelve los histogramas de oportunidad de cita (días entre la solicitud y la
+// cita) de TODAS las citas de Neuro solicitadas en [from, to), por asunto y por contrato, separando las
+// del bot. Agregado en el servidor (asunto/contrato × bot × días: cientos de filas), NOLOCK, MAXDOP 1,
+// caché TTL como el resto del repo.
+func (r *AnalyticsRepo) OpportunityHistogram(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error) {
+	key := "opp:" + botCedula + ":" + from + "|" + to
+	if v, ok := r.cached(key); ok {
+		return v.(domain.OpportunityData), nil
+	}
+	var out domain.OpportunityData
+
+	rows, err := r.db.QueryContext(ctx, opportunityBase+`
+		SELECT ISNULL(asunto, 0), bot, dias, COUNT(*) FROM valid
+		GROUP BY asunto, bot, dias
+		OPTION (MAXDOP 1)`, from, to, botCedula)
+	if err != nil {
+		return out, fmt.Errorf("siesa oportunidad asunto: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var a domain.OpportunityAsuntoRow
+		var bot int
+		if err := rows.Scan(&a.Asunto, &bot, &a.Days, &a.Count); err != nil {
+			return out, fmt.Errorf("scan oportunidad asunto: %w", err)
+		}
+		a.Bot = bot == 1
+		out.ByAsunto = append(out.ByAsunto, a)
+	}
+	if err := rows.Err(); err != nil {
+		return out, fmt.Errorf("siesa oportunidad asunto rows: %w", err)
+	}
+
+	crows, err := r.db.QueryContext(ctx, opportunityBase+`
+		, named AS (
+		    SELECT contrato = RTRIM(ISNULL(CAST(v.contrato AS VARCHAR(20)), '')),
+		           nombre = RTRIM(ISNULL(COALESCE(NULLIF(RTRIM(ct.alias), ''), NULLIF(RTRIM(ct.nombre), '')), '')),
+		           consulta = CASE WHEN v.asunto IN (1, 7, 8, 9, 10, 11) THEN 1 ELSE 0 END,
+		           v.bot, v.dias
+		    FROM valid v
+		    LEFT JOIN contratos ct WITH (NOLOCK) ON ct.codigo = TRY_CAST(v.contrato AS INT)
+		)
+		SELECT contrato, nombre, consulta, bot, dias, COUNT(*) FROM named
+		GROUP BY contrato, nombre, consulta, bot, dias
+		OPTION (MAXDOP 1)`, from, to, botCedula)
+	if err != nil {
+		return out, fmt.Errorf("siesa oportunidad contrato: %w", err)
+	}
+	defer func() { _ = crows.Close() }()
+	for crows.Next() {
+		var c domain.OpportunityContractRow
+		var consult, bot int
+		if err := crows.Scan(&c.Contract, &c.Name, &consult, &bot, &c.Days, &c.Count); err != nil {
+			return out, fmt.Errorf("scan oportunidad contrato: %w", err)
+		}
+		c.Consult, c.Bot = consult == 1, bot == 1
+		if c.Name == "" {
+			c.Name = "Contrato " + c.Contract
+		}
+		out.ByContract = append(out.ByContract, c)
+	}
+	if err := crows.Err(); err != nil {
+		return out, fmt.Errorf("siesa oportunidad contrato rows: %w", err)
+	}
+
+	r.store(key, out)
+	return out, nil
+}
+
 // MRCGroupMonthlyConsumption devuelve el consumo del mes de un grupo MRC — la MISMA métrica que
 // usa el gate del bot (CountMonthlyByGroup: SUM de cantidad por sufijo o Cantidad, contratos 5/6,
 // estado<>'C') — y cuánto de ese consumo tiene al BOT como creador (cod_user_asigna_cita = su

@@ -123,6 +123,9 @@ type SiesaAnalyticsReader interface {
 	// SlotRecovery: KPI recuperación de cupos cancelados en [from, to) por fecha de la cita, solo días
 	// ya pasados (serie por día + IDs de citas que re-ocuparon).
 	SlotRecovery(ctx context.Context, from, to string) (domain.SlotRecoveryData, error)
+	// OpportunityHistogram: histogramas de oportunidad de cita (días de espera) por asunto y contrato,
+	// separando las citas del bot (botCedula vacía = ninguna cuenta como bot).
+	OpportunityHistogram(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
 	// MRCGroupMonthlyConsumption: consumo del mes de un grupo MRC (misma métrica del gate del bot)
 	// + cuánto de ese consumo creó el BOT (cod_user_asigna_cita = cédula del bot). Para validar
 	// reportes de sobrecupo de la entidad y para el monitoreo del auditor (H145).
@@ -936,6 +939,51 @@ func (h *InternalHandler) HandleSiesaConciliacion(w http.ResponseWriter, r *http
 		"dias":                rangeDays(from, to),
 		"from":                from,
 		"to":                  to,
+	})
+}
+
+// HandleSiesaOportunidad devuelve los histogramas de oportunidad de cita (sin PII) de todas las citas
+// solicitadas en el rango, para que el dashboard calcule promedio, mediana y % en meta.
+// GET /api/internal/siesa/oportunidad?from&to (por defecto los últimos 30 días)
+func (h *InternalHandler) HandleSiesaOportunidad(w http.ResponseWriter, r *http.Request) {
+	if h.siesaAnalytics == nil {
+		http.Error(w, "siesa analytics not available", http.StatusServiceUnavailable)
+		return
+	}
+	from, to, err := analyticsRangeFromRequest(r, 30, time.Now())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	botCedula := ""
+	if h.cfg != nil && h.cfg.SIESAAssignUserCedula != "000000" {
+		botCedula = strings.TrimSpace(h.cfg.SIESAAssignUserCedula)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), analyticsQueryTimeout)
+	defer cancel()
+	data, err := h.siesaAnalytics.OpportunityHistogram(ctx, botCedula, from, to)
+	if err != nil {
+		if isClientAbort(err) {
+			slog.Info("siesa oportunidad abortada por el cliente (dashboard cerró la request)")
+			return
+		}
+		slog.Error("siesa oportunidad failed", "error", err)
+		http.Error(w, "failed to read oportunidad", http.StatusInternalServerError)
+		return
+	}
+	byAsunto, byContract := data.ByAsunto, data.ByContract
+	if byAsunto == nil {
+		byAsunto = []domain.OpportunityAsuntoRow{}
+	}
+	if byContract == nil {
+		byContract = []domain.OpportunityContractRow{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"from": from, "to": to,
+		"bot_user_configured": botCedula != "",
+		"by_asunto":           byAsunto,
+		"by_contrato":         byContract,
 	})
 }
 
