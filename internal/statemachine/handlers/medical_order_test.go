@@ -1181,7 +1181,18 @@ func TestValidateOCR_NoValidCupsNoteListsSkippedAndUnreadNames(t *testing.T) {
 	if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, "Códigos omitidos: 890364") {
 		t.Errorf("nota con los códigos omitidos: %q", note)
 	}
-	if got := firstText(t, res); got != orderUnprocessableEscalationText {
+	if got := firstText(t, res); got != orderNoValidCupsEscalationText {
 		t.Errorf("texto: %q", got)
+	}
+}
+
+func TestValidateOCR_ConcatenatedModifierDuplicatingBaseIsDoubt(t *testing.T) {
+	res, _ := runValidateOCRCaptured(t, map[string]bool{"890364": true},
+		[]services.CUPSEntry{{Code: "890364", Name: "CONSULTA", Quantity: 1}, {Code: "8903640100", Name: "CONSULTA", Quantity: 2}})
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonCupsPossibleMisread {
+		t.Fatalf("la base repetida es duda: %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	if got := firstText(t, res); got != orderUnprocessableEscalationText {
+		t.Errorf("la duda conserva el texto neutral: %q", got)
 	}
 }

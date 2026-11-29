@@ -366,7 +366,7 @@ var allowedAttrKeys = map[string]bool{
 	// scheduler/task_failed: qué intento de la cadena fue, si el error era reintentable (nada salió) y
 	// si la cadena se rindió. Se emitían y se descartaban en silencio.
 	"attempt": true, "retryable": true, "retries_exhausted": true,
-	// agendar/cups_modificador_quitado: el código CUPS leído y su base de 6 dígitos (códigos, no PII).
+	// agendar/cups_modificador_quitado: el código CUPS leído y su base de 6 dígitos (códigos, no PII). Estas claves solo pueden llevar códigos CUPS, nunca texto libre.
 	"leido": true, "base": true,
 }
 

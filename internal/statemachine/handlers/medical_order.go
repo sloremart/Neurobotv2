@@ -641,7 +641,11 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 
 // orderUnprocessableEscalationText es el aviso al paciente cuando VALIDATE_OCR pasa la orden a un
 // agente porque lo leído no se puede agendar tal cual.
-const orderUnprocessableEscalationText = "Revisamos tu orden y los procedimientos que trae no se pueden agendar por este medio. Un asesor la revisará contigo en un momento."
+const orderUnprocessableEscalationText = "No pudimos procesar los procedimientos de tu orden médica. Te voy a comunicar con un agente para que pueda ayudarte."
+
+// orderNoValidCupsEscalationText es el aviso cuando la orden se quedó sin ningún procedimiento que
+// el bot pueda agendar (cups_none).
+const orderNoValidCupsEscalationText = "Revisamos tu orden y los procedimientos que trae no se pueden agendar por este medio. Un asesor la revisará contigo en un momento."
 
 // noValidCupsNote es la nota para el asesor cuando la orden se quedó sin ningún CUPS agendable:
 // los códigos omitidos y los nombres que no se pudieron leer o asignar.
@@ -771,6 +775,13 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							observability.Emit(trace, "agendar", "cups_modificador_quitado", observability.EmitOpts{
 								Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"leido": cup.Code, "base": base},
 							})
+							// Si la base ya está en la orden no se suma otra vez (ni se duplica la cantidad):
+							// es duda para un agente, como una corrección que repite un código.
+							if resolver.inOrder[bcode] {
+								doubts = append(doubts, cupsDoubtNote(cup, []domain.Procedure{*bp}))
+								continue
+							}
+							resolver.inOrder[bcode] = true
 							cup.Code = bcode
 							proc, code = bp, bcode
 						}
@@ -944,7 +955,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "cups_none",
 				observability.EmitOpts{Phone: sess.PhoneNumber})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText(orderUnprocessableEscalationText).
+				WithText(orderNoValidCupsEscalationText).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonNoValidCups).
 				WithContext("escalation_note", noValidCupsNote(skipped, unreadNames)).
 				WithEvent("ocr_no_valid_cups", map[string]interface{}{"skipped": skipped}), nil
