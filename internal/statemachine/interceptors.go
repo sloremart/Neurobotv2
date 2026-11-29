@@ -270,7 +270,7 @@ func imageOutOfContextInterceptor(m *Machine) Interceptor {
 // (R-CHAT-04). Compartidas con IsEscalationKeyword para que la capa de recuperación IA reconozca el
 // mismo escape que el interceptor y no intente "recuperar" un pedido explícito de agente.
 var escalationKeywords = map[string]bool{
-	"agente": true, "asesor": true, "humano": true, "ayuda": true,
+	"agente": true, "asesor": true, "humano": true,
 	"asesora": true, "asesores": true, "agentes": true,
 }
 
@@ -280,7 +280,8 @@ func IsEscalationKeyword(text string) bool {
 }
 
 // EscalationKeywordsInterceptor allows users to request a human agent from any state
-// by typing keywords like "agente", "asesor", "humano", "ayuda" (R-CHAT-04).
+// by typing keywords like "agente", "asesor", "humano" (R-CHAT-04). «ayuda» ya no escala:
+// la atiende HelpWordInterceptor.
 func EscalationKeywordsInterceptor() Interceptor {
 	keywords := escalationKeywords
 
@@ -329,6 +330,49 @@ func EscalationKeywordsInterceptor() Interceptor {
 	}
 }
 
+// repeatAsesorNote se añade al reenvío de la última pregunta cuando el paciente escribe «ayuda».
+const repeatAsesorNote = "\n\nSi prefieres hablar con un asesor, escribe *asesor*."
+
+// HelpWordInterceptor atiende la palabra «ayuda» SOLA (sin tildes de más: minúsculas, recortada y sin
+// los signos .,;:!?¡¿) sin escalar: en los menús abre la guía de uso (igual que la fila «Cómo usar el
+// bot»); en un paso con pregunta vuelve a mandar la última pregunta del bot con la pista de «asesor»,
+// en el mismo estado y sin gastar un reintento. Sin último mensaje conocido no interviene. «ayuda»
+// dentro de una frase tampoco: sigue su camino normal.
+func HelpWordInterceptor() Interceptor {
+	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, bool) {
+		if sess.CurrentState == StateTerminated || sess.CurrentState == StateEscalated ||
+			sess.CurrentState == StateEscalateToAgent {
+			return nil, false
+		}
+		if msg.IsPostback {
+			return nil, false
+		}
+		input := strings.ToLower(strings.TrimSpace(msg.Text))
+		input = strings.TrimSpace(strings.Trim(input, ".,;:!?¡¿ "))
+		if input != "ayuda" {
+			return nil, false
+		}
+
+		switch sess.CurrentState {
+		case StateMainMenu:
+			return NewResult(StateShowHelp).
+				WithEvent("menu_selected", map[string]interface{}{"option": "ayuda"}), true
+		case StateOutOfHoursMenu:
+			return NewResult(StateShowHelp).
+				WithContext("help_source", "ooh").
+				WithEvent("menu_selected", map[string]interface{}{"option": "ayuda"}), true
+		}
+
+		last := sess.GetContext(CtxLastBotMsg)
+		if last == "" {
+			return nil, false
+		}
+		return NewResult(sess.CurrentState).
+			WithText(last+repeatAsesorNote).
+			WithEvent("help_word_repeat", map[string]interface{}{"state": sess.CurrentState}), true
+	}
+}
+
 // AIRecoveryInterceptor entrega el mensaje del paciente al coordinador de recuperación (validador
 // puro → LLM) en vez del handler normal mientras la sesión esté en modo recuperación IA. Se registra
 // DESPUÉS del de keywords de escalación y el de menú, para que "agente"/"menú" sigan como escape.
@@ -363,6 +407,7 @@ func RegisterInterceptors(machine *Machine) {
 	machine.AddInterceptor(UnsupportedMessageInterceptor())
 	machine.AddInterceptor(imageOutOfContextInterceptor(machine))
 	machine.AddInterceptor(EscalationKeywordsInterceptor()) // Before menu reset
+	machine.AddInterceptor(HelpWordInterceptor())           // «ayuda» sola: guía o repite la pregunta
 	machine.AddInterceptor(MenuResetInterceptor())
 	machine.AddInterceptor(AIRecoveryInterceptor(machine)) // Last: keywords/menu escape first
 }

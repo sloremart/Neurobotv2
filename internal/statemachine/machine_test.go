@@ -714,7 +714,7 @@ func TestEscalationInterceptor_NonKeyword(t *testing.T) {
 }
 
 func TestEscalationInterceptor_AllKeywords(t *testing.T) {
-	keywords := []string{"agente", "asesor", "humano", "ayuda"}
+	keywords := []string{"agente", "asesor", "humano"}
 	interceptor := EscalationKeywordsInterceptor()
 
 	for _, kw := range keywords {

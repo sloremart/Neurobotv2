@@ -277,7 +277,88 @@ func TestImageOutOfContext_TextIgnored(t *testing.T) {
 func TestRegisterInterceptors_Count(t *testing.T) {
 	m := NewMachine()
 	RegisterInterceptors(m)
-	if len(m.interceptors) != 6 {
-		t.Errorf("expected 6 interceptors, got %d", len(m.interceptors))
+	if len(m.interceptors) != 7 {
+		t.Errorf("expected 7 interceptors, got %d", len(m.interceptors))
+	}
+}
+
+// === «ayuda» ya no escala ===
+
+func TestEscalationKeywords_AyudaNoLongerEscalates(t *testing.T) {
+	if IsEscalationKeyword("ayuda") {
+		t.Fatal(`IsEscalationKeyword("ayuda") debe ser false`)
+	}
+	sess := newSess(StateAskClientType)
+	for _, text := range []string{"necesito ayuda para agendar", "ayuda", "Ayuda!"} {
+		if _, handled := EscalationKeywordsInterceptor()(context.Background(), sess, bird.InboundMessage{Text: text}); handled {
+			t.Errorf("%q no debe escalar", text)
+		}
+	}
+	for _, text := range []string{"asesor", "quiero un agente", "humano", "asesora", "asesores", "agentes"} {
+		if _, handled := EscalationKeywordsInterceptor()(context.Background(), sess, bird.InboundMessage{Text: text}); !handled {
+			t.Errorf("%q debe seguir escalando", text)
+		}
+	}
+	if !IsEscalationKeyword("asesor") {
+		t.Error(`IsEscalationKeyword("asesor") debe ser true`)
+	}
+}
+
+func TestHelpWordInterceptor_MenusShowHelp(t *testing.T) {
+	for _, state := range []string{StateMainMenu, StateOutOfHoursMenu} {
+		for _, text := range []string{"ayuda", "Ayuda!", " ayuda. ", "¡AYUDA?"} {
+			res, handled := HelpWordInterceptor()(context.Background(), newSess(state), bird.InboundMessage{Text: text})
+			if !handled || res.NextState != StateShowHelp {
+				t.Fatalf("%s %q: handled=%v res=%+v", state, text, handled, res)
+			}
+			if len(res.Events) == 0 || res.Events[0].Type != "menu_selected" || res.Events[0].Data["option"] != "ayuda" {
+				t.Fatalf("%s %q: evento inesperado %+v", state, text, res.Events)
+			}
+		}
+	}
+	res, _ := HelpWordInterceptor()(context.Background(), newSess(StateOutOfHoursMenu), bird.InboundMessage{Text: "ayuda"})
+	if res.UpdateCtx["help_source"] != "ooh" {
+		t.Errorf("OUT_OF_HOURS_MENU debe marcar help_source=ooh: %v", res.UpdateCtx)
+	}
+}
+
+func TestHelpWordInterceptor_RepeatsLastBotMessage(t *testing.T) {
+	sess := newSess(StateAskDocument)
+	sess.RetryCount = 2
+	sess.Context[CtxLastBotMsg] = "¿Cuál es tu número de documento?"
+	res, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "Ayuda"})
+	if !handled || res.NextState != StateAskDocument {
+		t.Fatalf("handled=%v res=%+v", handled, res)
+	}
+	tm, ok := res.Messages[0].(*TextMessage)
+	if !ok || tm.Text != "¿Cuál es tu número de documento?\n\nSi prefieres hablar con un asesor, escribe *asesor*." {
+		t.Fatalf("texto inesperado: %+v", res.Messages)
+	}
+	if sess.RetryCount != 2 {
+		t.Errorf("no debe tocar RetryCount: %d", sess.RetryCount)
+	}
+}
+
+func TestHelpWordInterceptor_NotIntercepted(t *testing.T) {
+	// Sin último mensaje del bot.
+	if _, handled := HelpWordInterceptor()(context.Background(), newSess(StateAskDocument), bird.InboundMessage{Text: "ayuda"}); handled {
+		t.Error("sin CtxLastBotMsg no debe interceptar")
+	}
+	for _, state := range []string{StateEscalated, StateEscalateToAgent, StateTerminated, StateMainMenu} {
+		sess := newSess(state)
+		sess.Context[CtxLastBotMsg] = "hola"
+		msg := bird.InboundMessage{Text: "ayuda"}
+		if state == StateMainMenu {
+			msg = bird.InboundMessage{Text: "ayuda", IsPostback: true, PostbackPayload: "ayuda"}
+		}
+		if _, handled := HelpWordInterceptor()(context.Background(), sess, msg); handled {
+			t.Errorf("%s no debe interceptar", state)
+		}
+	}
+	// Frase con más palabras: no es la palabra sola.
+	sess := newSess(StateAskDocument)
+	sess.Context[CtxLastBotMsg] = "x"
+	if _, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "necesito ayuda"}); handled {
+		t.Error("una frase no debe interceptar")
 	}
 }
