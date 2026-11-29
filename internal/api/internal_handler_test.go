@@ -186,6 +186,14 @@ type mockEventKPIReader struct {
 	funnelFn       func(ctx context.Context, from, to time.Time) (*localrepo.FunnelData, error)
 	countCreatedFn func(ctx context.Context, from, to time.Time) (int, error)
 	findByPhoneFn  func(ctx context.Context, phone string, from, to time.Time, eventType string, maxRows int) ([]localrepo.ChatEvent, error)
+	reminderFn     func(ctx context.Context, apptIDs []string) (map[string]bool, error)
+}
+
+func (m *mockEventKPIReader) ReminderRescheduledAppointments(ctx context.Context, apptIDs []string) (map[string]bool, error) {
+	if m.reminderFn != nil {
+		return m.reminderFn(ctx, apptIDs)
+	}
+	return map[string]bool{}, nil
 }
 
 func (m *mockEventKPIReader) GetFunnel(ctx context.Context, from, to time.Time) (*localrepo.FunnelData, error) {
@@ -216,6 +224,14 @@ type mockWaitingListReader struct {
 	getWaitingByCupsFn func(ctx context.Context, cupsCode string, limit int) ([]domain.WaitingListEntry, error)
 	listFn             func(ctx context.Context, filters domain.WaitingListFilters, page, pageSize int) ([]domain.WaitingListEntry, int, error)
 	countWLBookingsFn  func(ctx context.Context, apptIDs []string) (int, error)
+	wlBookedFn         func(ctx context.Context, apptIDs []string) (map[string]bool, error)
+}
+
+func (m *mockWaitingListReader) WLBookedAppointments(ctx context.Context, apptIDs []string) (map[string]bool, error) {
+	if m.wlBookedFn != nil {
+		return m.wlBookedFn(ctx, apptIDs)
+	}
+	return map[string]bool{}, nil
 }
 
 func (m *mockWaitingListReader) CountWLBookings(ctx context.Context, apptIDs []string) (int, error) {

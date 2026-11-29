@@ -55,6 +55,9 @@ type EventKPIReader interface {
 	// no sesiones distintas — para comparar manzanas con manzanas contra las filas de citas en SIESA.
 	CountAppointmentsCreated(ctx context.Context, from, to time.Time) (int, error)
 	FindByPhone(ctx context.Context, phone string, from, to time.Time, eventType string, maxRows int) ([]localrepo.ChatEvent, error)
+	// ReminderRescheduledAppointments: cuáles de esas citas creó una reprogramación iniciada en un
+	// recordatorio (panel de dirección).
+	ReminderRescheduledAppointments(ctx context.Context, apptIDs []string) (map[string]bool, error)
 }
 
 // WaitingListReader provides waiting list queries (enables testing without DB).
@@ -64,6 +67,8 @@ type WaitingListReader interface {
 	List(ctx context.Context, filters domain.WaitingListFilters, page, pageSize int) ([]domain.WaitingListEntry, int, error)
 	// CountWLBookings: cuántos de esos IDs de cita nacieron de la lista de espera (KPI recuperación de cupos).
 	CountWLBookings(ctx context.Context, apptIDs []string) (int, error)
+	// WLBookedAppointments: cuáles de esos IDs nacieron de la lista de espera (panel de dirección).
+	WLBookedAppointments(ctx context.Context, apptIDs []string) (map[string]bool, error)
 }
 
 // SessionDebugReader provides read-only session queries for debug endpoints.

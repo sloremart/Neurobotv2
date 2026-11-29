@@ -483,3 +483,59 @@ func (r *EventRepo) MaskPIIBatch(ctx context.Context, afterID int64, cutoff time
 	}
 	return upTo, masked, nil
 }
+
+// reminderLookupBatch es el máximo de IDs por consulta en ReminderRescheduledAppointments.
+const reminderLookupBatch = 500
+
+// ReminderRescheduledAppointments devuelve cuáles de los IDs de cita dados los creó una reprogramación
+// que empezó en un recordatorio (panel de dirección, criterio «salvada por el recordatorio»): su
+// appointment_created lleva reschedule_from = el appointment_id de un notification_reschedule_self_service,
+// o está en una sesión con notification_reschedule_confirmed (que no lleva id). Lotes de
+// reminderLookupBatch IDs; lista vacía = mapa vacío sin consulta.
+func (r *EventRepo) ReminderRescheduledAppointments(ctx context.Context, apptIDs []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for start := 0; start < len(apptIDs); start += reminderLookupBatch {
+		if err := r.reminderRescheduledBatch(ctx, apptIDs[start:min(start+reminderLookupBatch, len(apptIDs))], out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// reminderRescheduledBatch marca en out los IDs del lote que salvó un recordatorio.
+func (r *EventRepo) reminderRescheduledBatch(ctx context.Context, batch []string, out map[string]bool) error {
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+	args := make([]interface{}, len(batch))
+	for i, id := range batch {
+		args[i] = id
+	}
+	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`
+		SELECT DISTINCT JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.appointment_id'))
+		FROM chat_events ac
+		WHERE ac.event_type = 'appointment_created'
+		  AND JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.appointment_id')) IN (%s)
+		  AND (
+		    EXISTS (SELECT 1 FROM chat_events rs
+		            WHERE rs.event_type = 'notification_reschedule_self_service'
+		              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.reschedule_from')), '') <> ''
+		              AND JSON_UNQUOTE(JSON_EXTRACT(rs.event_data, '$.appointment_id')) =
+		                  JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.reschedule_from')))
+		    OR EXISTS (SELECT 1 FROM chat_events rc
+		               WHERE rc.event_type = 'notification_reschedule_confirmed'
+		                 AND rc.session_id = ac.session_id))`, ph), args...)
+	if err != nil {
+		return fmt.Errorf("reminder rescheduled appointments: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("scan reminder rescheduled appointments: %w", err)
+		}
+		out[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reminder rescheduled appointments rows: %w", err)
+	}
+	return nil
+}
