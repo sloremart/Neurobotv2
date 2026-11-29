@@ -76,10 +76,20 @@ func RegisterEntityManagementHandlers(
 // ASK_CLIENT_TYPE (interactivo) — selecciona tipo de entidad (6 categorías).
 // Bird V2: list with PARTICULAR, EPS, PREPAGADA, REGIMEN ESPECIAL, ARL, POLIZA
 func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandler {
-	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (res *sm.StateResult, err error) {
 		validPayloads := make([]string, 6)
 		for i := 1; i <= 6; i++ {
 			validPayloads[i-1] = fmt.Sprintf("ct_%d", i)
+		}
+
+		// Texto simple («EPS», «póliza») = la fila de la lista; se comporta como si la hubiera tocado.
+		translated := ""
+		if !msg.IsPostback {
+			if ct := clientTypeFromText(msg.Text); ct != "" {
+				translated = ct
+				msg.IsPostback = true
+				msg.PostbackPayload = ct
+			}
 		}
 
 		result, selected := sm.ValidateButtonResponse(sess, msg, validPayloads...)
@@ -89,6 +99,13 @@ func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandle
 			}
 			result.Messages = []sm.OutboundMessage{buildEntityTypeList()}
 			return result, nil
+		}
+		if translated != "" {
+			defer func() {
+				if res != nil {
+					res.WithEvent("free_text_translated", map[string]interface{}{"state": sess.CurrentState, "option": translated})
+				}
+			}()
 		}
 
 		// Parse selected index
@@ -279,6 +296,7 @@ func showEntityListHandler(entityRepo repository.EntityRepository) sm.StateHandl
 			WithContext("entity_list_codes", strings.Join(codes, ",")).
 			// Nombres EXACTAMENTE como se mostraron, para poder matchear por nombre (§8.1 #4).
 			WithContext("entity_list_names", strings.Join(names, "|")).
+			WithClearCtx("entity_help_shown"). // cada visita nueva al paso recibe la ayuda una vez
 			WithText(fmt.Sprintf("Escribe el *número* de tu entidad de la siguiente lista:\n\n%s", sb.String())).
 			WithEvent("entity_list_shown", map[string]interface{}{"count": len(entities), "category": category}), nil
 	}
@@ -330,6 +348,18 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 					index = m
 					matchedByName = true
 				}
+			}
+			// «No sé», «otra», «eps»…: no es culpa del paciente la primera vez. Se le explica y se
+			// re-muestra la lista SIN gastar reintento; la segunda vez en el paso es reintento normal.
+			if !matchedByName && !stalePayloadRe.MatchString(input) && isEntityHelpText(input) &&
+				sess.GetContext("entity_help_shown") == "" && !sm.IsAgentResumeTurn(sess) {
+				res := sm.NewResult(sess.CurrentState).
+					WithContext("entity_help_shown", "1").
+					WithEvent("entity_help_shown", nil)
+				if namesCtx := sess.GetContext("entity_list_names"); namesCtx != "" {
+					return res.WithText(entityHelpText + "\n\n" + entityListText(strings.Split(namesCtx, "|"))), nil
+				}
+				return res.WithText(entityHelpText), nil
 			}
 			if !matchedByName {
 				retryResult := sm.ValidateWithRetry(sess, input, func(s string) bool {

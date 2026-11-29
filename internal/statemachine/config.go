@@ -31,6 +31,9 @@ type HandlerConfig struct {
 	ErrorMsg     string                               // Mensaje de error en retry
 	RetryPrompt  func(*session.Session, *StateResult) // Rebuild UI en retry (opcional)
 	Handler      StateHandler                         // Solo lógica de negocio (input ya validado)
+	// TextToOption (opcional, solo InputButton): traduce un texto libre a uno de los Options. Devuelve
+	// "" si no hay una única opción clara. Lo traducido se comporta EXACTAMENTE como el botón pulsado.
+	TextToOption func(text string) string
 
 	// --- Recuperación asistida por IA (opt-in por estado; ver docs/RECUPERACION-IA.md) ---
 	// AIRecovery activa la capa de recuperación IA para este estado (texto libre ambiguo).
@@ -75,6 +78,15 @@ func (m *Machine) RegisterWithConfig(state string, cfg HandlerConfig) {
 // wrapButtonHandler envuelve un handler de botones con validación automática.
 func wrapButtonHandler(cfg HandlerConfig) StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, error) {
+		translated := ""
+		if cfg.TextToOption != nil && !msg.IsPostback && !IsAgentResumeTurn(sess) {
+			if opt := cfg.TextToOption(msg.Text); opt != "" {
+				translated = opt
+				msg.IsPostback = true
+				msg.PostbackPayload = opt
+			}
+		}
+
 		result, selected := ValidateButtonResponse(sess, msg, cfg.Options...)
 		if result != nil {
 			// Only show retry prompt for normal retries (same state), not when escalating
@@ -88,7 +100,12 @@ func wrapButtonHandler(cfg HandlerConfig) StateHandler {
 
 		// Pasar payload validado por context.Value
 		ctx = context.WithValue(ctx, validatedPayloadKey, selected)
-		return cfg.Handler(ctx, sess, msg)
+		res, err := cfg.Handler(ctx, sess, msg)
+		if translated != "" && res != nil {
+			// Sin el texto del paciente: solo la fila a la que se tradujo.
+			res.WithEvent("free_text_translated", map[string]interface{}{"state": sess.CurrentState, "option": translated})
+		}
+		return res, err
 	}
 }
 

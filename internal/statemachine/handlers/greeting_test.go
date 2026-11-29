@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1140,5 +1141,75 @@ func TestMenus_RowsFitWhatsAppLimits(t *testing.T) {
 	for _, cfg := range []*config.Config{{}, {ImagingResultsURL: "https://i.example.com"}} {
 		check("main", buildMainMenuList(cfg).Sections[0].Rows)
 		check("ooh", buildOutOfHoursRows(cfg))
+	}
+}
+
+// ==================== Texto libre en el menú principal ====================
+
+func TestMainMenu_FreeTextTranslatesLikeTheRow(t *testing.T) {
+	cfg := sampleConfig()
+	cases := map[string]string{
+		"quiero agendar una cita": "agendar",
+		"Resultados":              "resultados",
+		"mis citas":               "consultar",
+		"¿Cancelar?":              "consultar",
+		"dónde quedan":            "ubicacion",
+		"tengo una queja":         "siau",
+		"medicamentos":            "medicamentos",
+	}
+	for text, row := range cases {
+		m := sm.NewMachine()
+		RegisterGreetingHandlers(m, cfg, nil)
+		viaText, err := m.Process(context.Background(), testSess(sm.StateMainMenu), textM(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m2 := sm.NewMachine()
+		RegisterGreetingHandlers(m2, cfg, nil)
+		viaRow, err := m2.Process(context.Background(), testSess(sm.StateMainMenu), postbackM(row))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if viaText.NextState != viaRow.NextState || !reflect.DeepEqual(viaText.UpdateCtx, viaRow.UpdateCtx) {
+			t.Errorf("%q: next=%s ctx=%v; la fila %s da next=%s ctx=%v", text, viaText.NextState, viaText.UpdateCtx, row, viaRow.NextState, viaRow.UpdateCtx)
+		}
+		if viaText.NextState == sm.StateMainMenu {
+			t.Errorf("%q no se tradujo", text)
+		}
+	}
+}
+
+func TestMainMenu_FreeTextImagingOnlyWithURL(t *testing.T) {
+	m := sm.NewMachine()
+	RegisterGreetingHandlers(m, sampleConfig(), nil)
+	sess := testSess(sm.StateMainMenu)
+	res, err := m.Process(context.Background(), sess, textM("imagenes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateMainMenu || sess.RetryCount != 1 {
+		t.Errorf("sin URL debía ser reintento: next=%s retry=%d", res.NextState, sess.RetryCount)
+	}
+	m2 := sm.NewMachine()
+	RegisterGreetingHandlers(m2, &config.Config{ImagingResultsURL: "https://imagenes.example.com"}, nil)
+	res, err = m2.Process(context.Background(), testSess(sm.StateMainMenu), textM("imagenes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateShowImaging {
+		t.Errorf("con URL esperaba SHOW_IMAGING, fue %s", res.NextState)
+	}
+}
+
+func TestMainMenu_FreeTextAmbiguousIsRetry(t *testing.T) {
+	m := sm.NewMachine()
+	RegisterGreetingHandlers(m, sampleConfig(), nil)
+	sess := testSess(sm.StateMainMenu)
+	res, err := m.Process(context.Background(), sess, textM("agendar resultados"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateMainMenu || sess.RetryCount != 1 {
+		t.Errorf("ambiguo debía ser reintento: next=%s retry=%d", res.NextState, sess.RetryCount)
 	}
 }

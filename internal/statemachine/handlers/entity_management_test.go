@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -423,5 +424,73 @@ func TestAskEntityNumber_SOATEntity_EscalatesToAgent(t *testing.T) {
 	}
 	if result.NextState != sm.StateEscalateToAgent {
 		t.Errorf("expected ESCALATE_TO_AGENT for SOAT entity, got %s", result.NextState)
+	}
+}
+
+// ==================== Texto libre: tipo de cliente y ayuda de entidad ====================
+
+func TestAskClientType_FreeTextTranslates(t *testing.T) {
+	cases := map[string]string{
+		"eps": "EPS", "Particular": "PARTICULAR", "medicina prepagada": "PREPAGADA",
+		"régimen especial": "REGIMEN ESPECIAL", "arl": "ARL", "póliza": "POLIZA",
+	}
+	for text, want := range cases {
+		h := askClientTypeHandler(nil)
+		res, err := h(context.Background(), testSess(sm.StateAskClientType), textM(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.UpdateCtx["client_type"]; got != want {
+			t.Errorf("%q: client_type=%q, esperaba %s", text, got, want)
+		}
+		if res.NextState == sm.StateAskClientType {
+			t.Errorf("%q no se tradujo", text)
+		}
+	}
+}
+
+func TestAskClientType_FreeTextEntityNameNotTranslated(t *testing.T) {
+	h := askClientTypeHandler(nil)
+	sess := testSess(sm.StateAskClientType)
+	res, err := h(context.Background(), sess, textM("sanitas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateAskClientType || sess.RetryCount != 1 {
+		t.Errorf("sanitas debía ser reintento: next=%s retry=%d", res.NextState, sess.RetryCount)
+	}
+}
+
+func TestAskEntityNumber_HelpOnceThenRetry(t *testing.T) {
+	for _, in := range []string{"no sé", "otra", "no aparece", "ninguna", "eps", "particular"} {
+		h := askEntityNumberHandler(nil)
+		sess := testSess(sm.StateAskEntityNumber)
+		sess.SetContext("entity_list_count", "2")
+		sess.SetContext("entity_list_codes", "EPS001,EPS002")
+		sess.SetContext("entity_list_names", "SANITAS|FOMAG")
+		sess.RetryCount = 1
+
+		res, err := h(context.Background(), sess, textM(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != sm.StateAskEntityNumber || sess.RetryCount != 1 {
+			t.Fatalf("%q: ayuda sin gastar reintento; next=%s retry=%d", in, res.NextState, sess.RetryCount)
+		}
+		if res.UpdateCtx["entity_help_shown"] != "1" {
+			t.Errorf("%q: faltó entity_help_shown", in)
+		}
+		if len(res.Messages) == 0 || !strings.Contains(fmt.Sprint(res.Messages[0]), "asesor") || !strings.Contains(fmt.Sprint(res.Messages[0]), "1 - SANITAS") {
+			t.Errorf("%q: la ayuda debe traer el texto y la lista: %v", in, res.Messages)
+		}
+
+		// Segunda vez en el mismo paso: reintento normal.
+		sess.SetContext("entity_help_shown", "1")
+		if _, err = h(context.Background(), sess, textM(in)); err != nil {
+			t.Fatal(err)
+		}
+		if sess.RetryCount != 2 {
+			t.Errorf("%q: la segunda vez debía gastar reintento; RetryCount=%d", in, sess.RetryCount)
+		}
 	}
 }

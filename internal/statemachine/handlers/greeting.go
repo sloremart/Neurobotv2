@@ -54,6 +54,8 @@ func RegisterGreetingHandlers(m *sm.Machine, cfg *config.Config, locationRepo Lo
 	m.RegisterWithConfig(sm.StateMainMenu, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   append(validIDs, "siau", "ubicacion", "ayuda"),
+		// Texto simple («quiero agendar», «mis citas») = la fila correspondiente, solo de las ofrecidas.
+		TextToOption: mainMenuTextToOption(append(append([]string{}, validIDs...), "siau", "ubicacion")),
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
 			list := buildMainMenuList(cfg)
 			list.Body = "Por favor selecciona una opción del menú.\n\n" + list.Body
