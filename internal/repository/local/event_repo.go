@@ -484,61 +484,76 @@ func (r *EventRepo) MaskPIIBatch(ctx context.Context, afterID int64, cutoff time
 	return upTo, masked, nil
 }
 
-// reminderLookupBatch es el máximo de IDs por consulta en ReminderRescheduledAppointments.
-const reminderLookupBatch = 500
-
 // ReminderRescheduledAppointments devuelve cuáles de los IDs de cita dados los creó una reprogramación
 // que empezó en un recordatorio (panel de dirección, criterio «salvada por el recordatorio»): su
 // appointment_created lleva reschedule_from = el appointment_id de un notification_reschedule_self_service,
-// o está en una sesión con notification_reschedule_confirmed (que no lleva id). Lotes de
-// reminderLookupBatch IDs; lista vacía = mapa vacío sin consulta. since acota los eventos por fecha
-// (sin ella la búsqueda recorría todos los appointment_created de la historia en cada lote).
+// o está en una sesión con notification_reschedule_confirmed (que no lleva id). since acota los eventos
+// por fecha. Tres lecturas simples por tipo de evento (índice event_type, created_at) y el cruce en Go:
+// la versión con EXISTS correlacionados por lote de IDs tardaba 1,6 s por cada 500 citas.
 func (r *EventRepo) ReminderRescheduledAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error) {
 	out := map[string]bool{}
-	for start := 0; start < len(apptIDs); start += reminderLookupBatch {
-		if err := r.reminderRescheduledBatch(ctx, apptIDs[start:min(start+reminderLookupBatch, len(apptIDs))], since, out); err != nil {
-			return nil, err
+	if len(apptIDs) == 0 {
+		return out, nil
+	}
+	wanted := make(map[string]bool, len(apptIDs))
+	for _, id := range apptIDs {
+		wanted[id] = true
+	}
+	selfService, err := r.stringSet(ctx, `
+		SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(event_data, '$.appointment_id')), '')
+		FROM chat_events WHERE event_type = 'notification_reschedule_self_service' AND created_at >= ?`, since)
+	if err != nil {
+		return nil, fmt.Errorf("reminder self-service: %w", err)
+	}
+	confirmedSessions, err := r.stringSet(ctx, `
+		SELECT DISTINCT COALESCE(session_id, '')
+		FROM chat_events WHERE event_type = 'notification_reschedule_confirmed' AND created_at >= ?`, since)
+	if err != nil {
+		return nil, fmt.Errorf("reminder confirmed sessions: %w", err)
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT COALESCE(session_id, ''),
+		       COALESCE(JSON_UNQUOTE(JSON_EXTRACT(event_data, '$.appointment_id')), ''),
+		       COALESCE(JSON_UNQUOTE(JSON_EXTRACT(event_data, '$.reschedule_from')), '')
+		FROM chat_events WHERE event_type = 'appointment_created' AND created_at >= ?`, since)
+	if err != nil {
+		return nil, fmt.Errorf("reminder appointments: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var session, appt, from string
+		if err := rows.Scan(&session, &appt, &from); err != nil {
+			return nil, fmt.Errorf("scan reminder appointments: %w", err)
 		}
+		if !wanted[appt] {
+			continue
+		}
+		if (from != "" && from != "null" && selfService[from]) || (session != "" && confirmedSessions[session]) {
+			out[appt] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reminder appointments rows: %w", err)
 	}
 	return out, nil
 }
 
-// reminderRescheduledBatch marca en out los IDs del lote que salvó un recordatorio.
-func (r *EventRepo) reminderRescheduledBatch(ctx context.Context, batch []string, since time.Time, out map[string]bool) error {
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
-	args := make([]interface{}, 0, len(batch)+3)
-	args = append(args, since)
-	for _, id := range batch {
-		args = append(args, id)
-	}
-	args = append(args, since, since)
-	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT DISTINCT JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.appointment_id'))
-		FROM chat_events ac
-		WHERE ac.event_type = 'appointment_created' AND ac.created_at >= ?
-		  AND JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.appointment_id')) IN (%s)
-		  AND (
-		    EXISTS (SELECT 1 FROM chat_events rs
-		            WHERE rs.event_type = 'notification_reschedule_self_service' AND rs.created_at >= ?
-		              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.reschedule_from')), '') <> ''
-		              AND JSON_UNQUOTE(JSON_EXTRACT(rs.event_data, '$.appointment_id')) =
-		                  JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.reschedule_from')))
-		    OR EXISTS (SELECT 1 FROM chat_events rc
-		               WHERE rc.event_type = 'notification_reschedule_confirmed' AND rc.created_at >= ?
-		                 AND rc.session_id = ac.session_id))`, ph), args...)
+// stringSet lee una columna de texto como conjunto (sin vacíos).
+func (r *EventRepo) stringSet(ctx context.Context, query string, args ...interface{}) (map[string]bool, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return fmt.Errorf("reminder rescheduled appointments: %w", err)
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
+	set := map[string]bool{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return fmt.Errorf("scan reminder rescheduled appointments: %w", err)
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
 		}
-		out[id] = true
+		if v != "" {
+			set[v] = true
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("reminder rescheduled appointments rows: %w", err)
-	}
-	return nil
+	return set, rows.Err()
 }
