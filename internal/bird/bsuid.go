@@ -78,6 +78,8 @@ func (c *Client) resolveBsuid(ctx context.Context, identifier string) (key, valu
 	}
 	for _, id := range contact.FeaturedIdentifiers {
 		if strings.HasPrefix(id.Key, "whatsapp_") && id.Value != "" {
+			// Alias identificador → BSUID: el webhook cachea su conversación bajo el BSUID.
+			c.recordBsuidAlias(identifier, id.Value)
 			return id.Key, id.Value, nil
 		}
 	}

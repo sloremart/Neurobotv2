@@ -276,11 +276,10 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// Diagnóstico por-capa de la resolución del conversation_id (ciclo 98). Sin esto, el fallo
 		// "empty conversation ID" era una caja negra (attrs:null) y se cerraba "por ausencia". Todo
 		// booleano/enum, sin PII; se adjunta al evento y al log ERROR si el handoff falla, para saber
-		// EXACTAMENTE qué capa cayó en la próxima ocurrencia (webhook/caché/send/fetch/lookup).
+		// EXACTAMENTE qué capa cayó en la próxima ocurrencia (webhook/caché/send/lookup).
 		diagMsgConvID := msg.ConversationID != "" // capa 1: ¿el inbound traía convId?
 		diagCacheHit := false                     // capa 3/4a: ¿la caché lo tenía en algún momento?
 		diagSentOK := false                       // capa 4: ¿el pre-envío devolvió messageID?
-		diagFetchOK := false                      // capa 4b: ¿el GET del mensaje resolvió?
 		diagLookup := "skipped"                   // capa 4c/4d: found | not_found | error | skipped | created
 
 		// 4. If conversationID is still empty, send patient message first.
@@ -314,21 +313,21 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			if conversationID != "" {
 				diagCacheHit = true
 			}
-			// Vía FIABLE: resolver el conversationId directamente del mensaje recién enviado (GET del
-			// mensaje trae conversationId). Es más fiable que el lookup por lista (createdAt paginado),
-			// que fallaba para pacientes recurrentes cuyo hilo queda fuera de las páginas → "empty
-			// conversation ID". Esta es la causa raíz del incidente abierto en auditoría.
-			if conversationID == "" && sentMsgID != "" {
-				if resolved := birdClient.FetchMessageConversationID(ctx, sentMsgID); resolved != "" {
-					conversationID = resolved
-					diagFetchOK = true
-					birdClient.CacheConversationID(msg.Phone, resolved)
-					slog.Info("escalation_conv_id_from_message",
-						"phone", utils.MaskPhone(msg.Phone), "conversation_id", resolved)
+			// Capas restantes: lookup por lista y creación explícita de la conversación (schema validado
+			// en vivo contra Bird; un contacto recurrente cuyo hilo no aparece en la lista sale por el 409
+			// ContactAlreadyInConversation con details.conversationId). El GET del mensaje enviado
+			// (FetchMessageConversationID) ya no está en este camino: no resolvió ninguna escalación en
+			// noviembre de 2026 y solo sumaba esperas.
+			//
+			// Contacto con nombre de usuario (número oculto): la creación por su BSUID va PRIMERO —
+			// validada en vivo el 2026-11-28 (409 con la conversación activa)— y el barrido de hasta 10
+			// páginas queda de respaldo. E.164 conserva su orden: lookup → creación.
+			usernameContact := !utils.IsE164(msg.Phone) && !nectarSession
+			//nolint:contextcheck // LookupConversationByPhone no toma ctx (patrón existente del lookup)
+			lookup := func() {
+				if conversationID != "" || sendErr != nil {
+					return
 				}
-			}
-			// Último recurso: lookup por lista.
-			if conversationID == "" && sendErr == nil {
 				if looked, lookErr := birdClient.LookupConversationByPhone(msg.Phone); lookErr != nil {
 					diagLookup = "error"
 				} else if looked != "" {
@@ -338,11 +337,10 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 					diagLookup = "not_found"
 				}
 			}
-			// Capa 4d — último recurso ABSOLUTO (auditoría 2026-07-23): crear la conversación
-			// explícitamente (schema validado en vivo contra Bird). Los casos residuales son contactos
-			// recurrentes cuyo hilo no aparece en el lookup (10 páginas) y sin webhooks; el mensaje SÍ
-			// le llegó al paciente (sent_ok) pero el handoff caía a PICKUP MANUAL por no tener canal.
-			if conversationID == "" && sendErr == nil {
+			create := func() {
+				if conversationID != "" || sendErr != nil {
+					return
+				}
 				if created, cerr := birdClient.CreateConversationForPhone(ctx, msg.Phone); cerr != nil {
 					slog.Warn(
 						"escalation_create_conversation_failed",
@@ -354,6 +352,13 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 					conversationID = created
 					diagLookup = "created"
 				}
+			}
+			if usernameContact {
+				create()
+				lookup()
+			} else {
+				lookup()
+				create()
 			}
 			if conversationID != "" {
 				sess.ConversationID = conversationID
@@ -419,7 +424,9 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			}
 			assignedAgentID, assignedAgentName, err = birdClient.EscalateToAgentWithSummary(ctx, conversationID, msg.Phone,
 				teamID, teamName, sess.PatientName, cfg.BirdTeamFallback, envelope)
-			if err == nil || errors.Is(err, nectar.ErrEscalationDisabled) {
+			// Sin conversación no hay nada que reintentar: la resolución ya agotó sus capas, y
+			// repetir solo suma las esperas del sondeo de caché y otro barrido de la lista.
+			if err == nil || errors.Is(err, nectar.ErrEscalationDisabled) || errors.Is(err, bird.ErrEmptyConversationID) {
 				break
 			}
 		}
@@ -455,7 +462,6 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				"msg_conv_id", diagMsgConvID,
 				"cache_hit", diagCacheHit,
 				"sent_ok", diagSentOK,
-				"fetch_ok", diagFetchOK,
 				"lookup", diagLookup,
 				"action_required", "PICKUP MANUAL: sin canal Bird; ubicar al paciente por session_id/trace en el dashboard y contactarlo",
 			)
@@ -471,7 +477,6 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 						"msg_conv_id": diagMsgConvID,
 						"cache_hit":   diagCacheHit,
 						"sent_ok":     diagSentOK,
-						"fetch_ok":    diagFetchOK,
 						"lookup":      diagLookup,
 					},
 				})

@@ -25,6 +25,11 @@ import (
 // request because the conversation is closed/inactive (HTTP 422).
 var ErrConversationNotActive = errors.New("conversation not active")
 
+// ErrEmptyConversationID indica que la escalación no tiene conversación de Bird a la que asignar. El
+// mensaje NO cambia (logs y chat_events lo buscan por ese texto); el centinela permite que el
+// handler corte los reintentos (repetir no resuelve una conversación que no existe).
+var ErrEmptyConversationID = errors.New("empty conversation ID")
+
 // ErrNonContactable señala que el identificador del contacto no es un teléfono E.164, así que la
 // Channels API lo rechazará SIEMPRE (422 invalid identifierValue). El gate corta antes de la
 // llamada HTTP: cada intento contra Bird se cobra, falle o no.
@@ -188,6 +193,10 @@ type Client struct {
 	// del fallo. Evita repetir el barrido de hasta 10 páginas (500 conversaciones) en cada envío al
 	// mismo número. Solo lo consultan las vías de ENVÍO; la escalación sigue consultando siempre.
 	convMiss map[string]time.Time
+	// bsuidAlias: identificador recibido de un contacto con nombre de usuario → valor de su BSUID
+	// (`CO.1…`). Lo llena resolveBsuid. El webhook cachea la conversación bajo el BSUID (el
+	// identificador del participante), así que el username la encuentra por este alias.
+	bsuidAlias map[string]string
 
 	// Tope de envíos salientes por teléfono sin inbound del paciente (send_rate_limit.go).
 	sendRate      map[string]*sendRateEntry
@@ -331,10 +340,47 @@ func (c *Client) evictStaleCache(ttl time.Duration) {
 }
 
 // GetCachedConversationID returns the cached conversationID for a phone, or "" if not found.
+// Contacto con nombre de usuario (no E.164, no Néctar): si no hay entrada propia, mira la de su
+// BSUID (el webhook cachea bajo el identificador del participante, que para ellos es el BSUID).
 func (c *Client) GetCachedConversationID(phone string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.convCache[phone]
+	if id := c.convCache[phone]; id != "" {
+		return id
+	}
+	if !isUsernameIdentifier(phone) {
+		return ""
+	}
+	if alias := c.bsuidAlias[phone]; alias != "" {
+		return c.convCache[alias]
+	}
+	return ""
+}
+
+// isUsernameIdentifier: identificador de Bird que no es un teléfono E.164 ni una clave de Néctar
+// (contacto con nombre de usuario o su BSUID).
+func isUsernameIdentifier(phone string) bool {
+	return phone != "" && !utils.IsE164(phone) && !strings.HasPrefix(phone, nectarPhonePrefix)
+}
+
+// recordBsuidAlias guarda el BSUID resuelto de un identificador de nombre de usuario.
+func (c *Client) recordBsuidAlias(identifier, bsuid string) {
+	if identifier == bsuid {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.bsuidAlias == nil {
+		c.bsuidAlias = make(map[string]string)
+	}
+	c.bsuidAlias[identifier] = bsuid
+}
+
+// cachedBsuid devuelve el BSUID ya resuelto de un identificador ("" si no se conoce).
+func (c *Client) cachedBsuid(identifier string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.bsuidAlias[identifier]
 }
 
 // InvalidateCachedConversationID removes the cached conversationID for a phone.
@@ -344,6 +390,16 @@ func (c *Client) InvalidateCachedConversationID(phone string) {
 	defer c.mu.Unlock()
 	delete(c.convCache, phone)
 	delete(c.convCacheTS, phone)
+	// El webhook de cierre llega con el BSUID: la entrada que la creación dejó bajo el nombre de
+	// usuario apunta a la misma conversación y también deja de valer.
+	if isUsernameIdentifier(phone) {
+		for username, bsuid := range c.bsuidAlias {
+			if bsuid == phone {
+				delete(c.convCache, username)
+				delete(c.convCacheTS, username)
+			}
+		}
+	}
 }
 
 // conversationsBase returns the base URL for the Conversations/Collaborations API.
@@ -700,15 +756,18 @@ func (c *Client) CreateConversationForPhone(ctx context.Context, phone string) (
 	// details.conversationId el ID de la conversación EXISTENTE. Se extrae y se usa como éxito (abajo):
 	// cierra el residual de "empty conversation ID" que caía a PICKUP MANUAL.
 	//
-	// Contactos whatsappusername (privacidad de número de WhatsApp, migración 040): su identificador
-	// NO es un teléfono — declararlo como "phonenumber" garantiza el fallo. Se usa la MISMA
-	// identifierKey con la que Bird los entrega en el webhook. Nota: a diferencia del schema con
-	// phonenumber (validado en vivo 2026-07-23), esta variante aún no se ha probado contra Bird real;
-	// es un último recurso — estos contactos llegan siempre con su conversación viva del webhook, y
-	// para ellos el 409 con details.conversationId resuelve igual que para los recurrentes.
-	identifierKey := "phonenumber"
-	if !utils.IsE164(phone) {
-		identifierKey = "whatsappusername"
+	// Contactos con nombre de usuario (número oculto): su identificador NO es un teléfono. Validado
+	// en vivo (2026-11-28, canal de producción): con identifierKey=whatsappusername Bird responde 422
+	// «not a valid platform-address» SIEMPRE; con el BSUID del contacto (`whatsapp_<portfolio>` =
+	// `CO.1…`, resuelto por resolveBsuid) responde 409 ContactAlreadyInConversation con
+	// details.conversationId. Sin BSUID no hay participante válido: error SIN POST.
+	identifierKey, identifierValue := "phonenumber", phone
+	if isUsernameIdentifier(phone) {
+		key, value, err := c.resolveBsuid(ctx, phone)
+		if err != nil {
+			return "", fmt.Errorf("create conversation: resolver BSUID: %w", err)
+		}
+		identifierKey, identifierValue = key, value
 	}
 	payload, _ := json.Marshal(map[string]interface{}{
 		"name":      "Neuro-Bot escalación",
@@ -717,7 +776,7 @@ func (c *Client) CreateConversationForPhone(ctx context.Context, phone string) (
 			{
 				"type":            "contact",
 				"identifierKey":   identifierKey,
-				"identifierValue": phone,
+				"identifierValue": identifierValue,
 			},
 		},
 	})
@@ -2160,6 +2219,24 @@ func (c *Client) LookupConversationByPhone(phone string) (string, error) {
 	baseURL := fmt.Sprintf("%s/workspaces/%s/conversations?channelId=%s&limit=50",
 		c.conversationsBase(), c.workspaceID, c.channelID)
 
+	// Contacto con nombre de usuario: el participante de su conversación lleva el BSUID
+	// (`whatsapp_<portfolio>` = `CO.1…`), no el username. La comparación es EXACTA: SamePhone es
+	// tolerante a formatos de teléfono y casaba identificadores ajenos que no son números.
+	matches := func(value string) bool { return utils.SamePhone(value, phone) }
+	if isUsernameIdentifier(phone) {
+		bsuid := c.cachedBsuid(phone)
+		if bsuid == "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_, value, err := c.resolveBsuid(ctx, phone)
+			cancel()
+			if err != nil {
+				slog.Warn("conversation_lookup_bsuid_failed", "phone", utils.MaskPhone(phone), "error", err)
+			}
+			bsuid = value
+		}
+		matches = func(value string) bool { return value != "" && (value == phone || value == bsuid) }
+	}
+
 	reqURL := baseURL
 	pages := 0
 	maxPages := 10 // safety limit: 500 conversations max
@@ -2212,7 +2289,7 @@ func (c *Client) LookupConversationByPhone(phone string) (string, error) {
 				// Comparación TOLERANTE al formato (utils.SamePhone): Bird puede devolver el
 				// identifierValue sin '+' o sin prefijo de país; la igualdad exacta fallaba y dejaba
 				// la escalación sin conversation_id ("empty conversation ID").
-				if utils.SamePhone(p.IdentifierValue, phone) || utils.SamePhone(p.Contact.IdentifierValue, phone) {
+				if matches(p.IdentifierValue) || matches(p.Contact.IdentifierValue) {
 					slog.Info(
 						"conversation_lookup_success",
 						"phone", utils.MaskPhone(phone),
@@ -2294,7 +2371,7 @@ func (c *Client) EscalateToAgent(ctx context.Context, conversationID, phone, tea
 	}
 
 	if conversationID == "" {
-		return "", "", fmt.Errorf("empty conversation ID")
+		return "", "", ErrEmptyConversationID
 	}
 
 	slog.Debug(
