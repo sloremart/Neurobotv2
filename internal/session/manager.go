@@ -566,9 +566,15 @@ func (m *SessionManager) checkInactiveSession(ctx context.Context, deps Inactivi
 		}
 		if deps.Tracker != nil {
 			markCtx, cancel := utils.MarkContext(ctx) // tras CloseFeedItems (Bird, sin ctx)
-			deps.Tracker.LogEvent(markCtx, s.ID, s.PhoneNumber, "session_closed_inactivity", map[string]interface{}{
-				"idle_minutes": elapsedMin,
-			})
+			// state y CUPS alimentan la vista Fricción del dashboard (abandono por paso y por especialidad).
+			data := map[string]interface{}{"idle_minutes": elapsedMin, "state": s.CurrentState}
+			if s.CupsCode != "" && inactivityCupsPattern.MatchString(s.CupsCode) {
+				data["cups_code"] = s.CupsCode
+			}
+			if codes := inactivityCupsCodes(s.CupsCode, s.OCRCupsJSON); len(codes) > 0 {
+				data["cups_codes"] = codes
+			}
+			deps.Tracker.LogEvent(markCtx, s.ID, s.PhoneNumber, "session_closed_inactivity", data)
 			cancel()
 		}
 		slog.Info("session closed by inactivity",

@@ -70,7 +70,9 @@ type InactiveSession struct {
 	ConversationID string
 	CurrentState   string // estado actual — decide si el recordatorio de inactividad vale el envío
 	LastActivity   time.Time
-	Reminders      int // number of inactivity reminders already sent
+	Reminders      int    // number of inactivity reminders already sent
+	CupsCode       string // session_context cups_code (CUPS en curso), para el evento de cierre
+	OCRCupsJSON    string // session_context ocr_cups_json (orden leída), para el evento de cierre
 }
 
 // ExpiredEscalatedSession holds minimal data for closing expired escalated sessions.
