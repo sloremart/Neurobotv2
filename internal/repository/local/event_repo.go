@@ -491,11 +491,12 @@ const reminderLookupBatch = 500
 // que empezó en un recordatorio (panel de dirección, criterio «salvada por el recordatorio»): su
 // appointment_created lleva reschedule_from = el appointment_id de un notification_reschedule_self_service,
 // o está en una sesión con notification_reschedule_confirmed (que no lleva id). Lotes de
-// reminderLookupBatch IDs; lista vacía = mapa vacío sin consulta.
-func (r *EventRepo) ReminderRescheduledAppointments(ctx context.Context, apptIDs []string) (map[string]bool, error) {
+// reminderLookupBatch IDs; lista vacía = mapa vacío sin consulta. since acota los eventos por fecha
+// (sin ella la búsqueda recorría todos los appointment_created de la historia en cada lote).
+func (r *EventRepo) ReminderRescheduledAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error) {
 	out := map[string]bool{}
 	for start := 0; start < len(apptIDs); start += reminderLookupBatch {
-		if err := r.reminderRescheduledBatch(ctx, apptIDs[start:min(start+reminderLookupBatch, len(apptIDs))], out); err != nil {
+		if err := r.reminderRescheduledBatch(ctx, apptIDs[start:min(start+reminderLookupBatch, len(apptIDs))], since, out); err != nil {
 			return nil, err
 		}
 	}
@@ -503,25 +504,27 @@ func (r *EventRepo) ReminderRescheduledAppointments(ctx context.Context, apptIDs
 }
 
 // reminderRescheduledBatch marca en out los IDs del lote que salvó un recordatorio.
-func (r *EventRepo) reminderRescheduledBatch(ctx context.Context, batch []string, out map[string]bool) error {
+func (r *EventRepo) reminderRescheduledBatch(ctx context.Context, batch []string, since time.Time, out map[string]bool) error {
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
-	args := make([]interface{}, len(batch))
-	for i, id := range batch {
-		args[i] = id
+	args := make([]interface{}, 0, len(batch)+3)
+	args = append(args, since)
+	for _, id := range batch {
+		args = append(args, id)
 	}
+	args = append(args, since, since)
 	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT DISTINCT JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.appointment_id'))
 		FROM chat_events ac
-		WHERE ac.event_type = 'appointment_created'
+		WHERE ac.event_type = 'appointment_created' AND ac.created_at >= ?
 		  AND JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.appointment_id')) IN (%s)
 		  AND (
 		    EXISTS (SELECT 1 FROM chat_events rs
-		            WHERE rs.event_type = 'notification_reschedule_self_service'
+		            WHERE rs.event_type = 'notification_reschedule_self_service' AND rs.created_at >= ?
 		              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.reschedule_from')), '') <> ''
 		              AND JSON_UNQUOTE(JSON_EXTRACT(rs.event_data, '$.appointment_id')) =
 		                  JSON_UNQUOTE(JSON_EXTRACT(ac.event_data, '$.reschedule_from')))
 		    OR EXISTS (SELECT 1 FROM chat_events rc
-		               WHERE rc.event_type = 'notification_reschedule_confirmed'
+		               WHERE rc.event_type = 'notification_reschedule_confirmed' AND rc.created_at >= ?
 		                 AND rc.session_id = ac.session_id))`, ph), args...)
 	if err != nil {
 		return fmt.Errorf("reminder rescheduled appointments: %w", err)

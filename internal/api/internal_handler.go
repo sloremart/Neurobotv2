@@ -57,7 +57,7 @@ type EventKPIReader interface {
 	FindByPhone(ctx context.Context, phone string, from, to time.Time, eventType string, maxRows int) ([]localrepo.ChatEvent, error)
 	// ReminderRescheduledAppointments: cuáles de esas citas creó una reprogramación iniciada en un
 	// recordatorio (panel de dirección).
-	ReminderRescheduledAppointments(ctx context.Context, apptIDs []string) (map[string]bool, error)
+	ReminderRescheduledAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error)
 }
 
 // WaitingListReader provides waiting list queries (enables testing without DB).
@@ -68,7 +68,7 @@ type WaitingListReader interface {
 	// CountWLBookings: cuántos de esos IDs de cita nacieron de la lista de espera (KPI recuperación de cupos).
 	CountWLBookings(ctx context.Context, apptIDs []string) (int, error)
 	// WLBookedAppointments: cuáles de esos IDs nacieron de la lista de espera (panel de dirección).
-	WLBookedAppointments(ctx context.Context, apptIDs []string) (map[string]bool, error)
+	WLBookedAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error)
 }
 
 // SessionDebugReader provides read-only session queries for debug endpoints.

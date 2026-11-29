@@ -15,6 +15,10 @@ import (
 // Panel de dirección (spec docs/superpowers/specs/2026-11-29-panel-direccion-design.md): el bot cruza
 // SIESA con su BD local y publica solo agregados por asunto; el dashboard agrupa por especialidad.
 
+// maxBookingLead es la antelación máxima con la que se agenda una cita (la agenda de SIESA abre unos
+// meses); acota los cruces del panel con la BD local.
+const maxBookingLead = 180 * 24 * time.Hour
+
 // DirectionCriterion es un conteo de citas con su valor a tarifa.
 type DirectionCriterion struct {
 	Citas int     `json:"citas"`
@@ -164,6 +168,12 @@ func (h *InternalHandler) buildDirection(ctx context.Context, botCedula, from, t
 		}
 	}
 	refill, wl, reminder := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	// Las citas del período se reservaron como mucho maxBookingLead antes de su fecha: los cruces con la
+	// BD local solo miran desde ahí (recorrían toda la historia en cada lote).
+	since := time.Time{}
+	if f, perr := time.ParseInLocation("2006-01-02", from, time.Local); perr == nil {
+		since = f.Add(-maxBookingLead)
+	}
 	if len(botIDs) > 0 {
 		sr, err := h.siesaAnalytics.SlotRecovery(ctx, from, to)
 		if err != nil {
@@ -173,12 +183,12 @@ func (h *InternalHandler) buildDirection(ctx context.Context, botCedula, from, t
 			refill[id] = true
 		}
 		if h.waitingListRepo != nil {
-			if wl, err = h.waitingListRepo.WLBookedAppointments(ctx, botIDs); err != nil {
+			if wl, err = h.waitingListRepo.WLBookedAppointments(ctx, botIDs, since); err != nil {
 				return resp, err
 			}
 		}
 		if h.eventRepo != nil {
-			if reminder, err = h.eventRepo.ReminderRescheduledAppointments(ctx, botIDs); err != nil {
+			if reminder, err = h.eventRepo.ReminderRescheduledAppointments(ctx, botIDs, since); err != nil {
 				return resp, err
 			}
 		}

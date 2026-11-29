@@ -130,7 +130,7 @@ func TestHandleSiesaDireccion_CrossesBotAttendedIDs(t *testing.T) {
 			return domain.SlotRecoveryData{RefillCitaIDs: []string{"B1"}}, nil
 		},
 	}
-	wlr := &mockWaitingListReader{wlBookedFn: func(_ context.Context, ids []string) (map[string]bool, error) {
+	wlr := &mockWaitingListReader{wlBookedFn: func(_ context.Context, ids []string, _ time.Time) (map[string]bool, error) {
 		wlIDs = ids
 		return map[string]bool{"B1": true}, nil
 	}}

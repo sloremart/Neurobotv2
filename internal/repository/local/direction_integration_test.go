@@ -35,7 +35,7 @@ func TestWLBookedAppointments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := repo.WLBookedAppointments(ctx, []string{a1, a2, a3})
+	got, err := repo.WLBookedAppointments(ctx, []string{a1, a2, a3}, time.Time{})
 	if err != nil {
 		t.Fatalf("WLBookedAppointments: %v", err)
 	}
@@ -46,7 +46,15 @@ func TestWLBookedAppointments(t *testing.T) {
 	if err != nil || count != 2 {
 		t.Fatalf("CountWLBookings debe seguir dando 2: %d, %v", count, err)
 	}
-	empty, err := repo.WLBookedAppointments(ctx, nil)
+	// Con fecha mínima, una reserva de lista de espera anterior no cuenta.
+	if _, err := db.ExecContext(ctx, "UPDATE flow_events SET created_at = NOW() - INTERVAL 400 DAY WHERE ref_id = ?", a2); err != nil {
+		t.Fatal(err)
+	}
+	bounded, err := repo.WLBookedAppointments(ctx, []string{a1, a2, a3}, time.Now().AddDate(0, 0, -180))
+	if err != nil || !bounded[a1] || bounded[a2] {
+		t.Fatalf("con fecha mínima solo A1: %v %v", bounded, err)
+	}
+	empty, err := repo.WLBookedAppointments(ctx, nil, time.Time{})
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("lista vacía: %v, %v", empty, err)
 	}
@@ -89,11 +97,20 @@ func TestReminderRescheduledAppointments(t *testing.T) {
 		}
 	}
 
-	got, err := events.ReminderRescheduledAppointments(ctx, []string{id("N1"), id("N2"), id("N3")})
+	since := time.Now().AddDate(0, 0, -180)
+	got, err := events.ReminderRescheduledAppointments(ctx, []string{id("N1"), id("N2"), id("N3")}, since)
 	if err != nil {
 		t.Fatalf("ReminderRescheduledAppointments: %v", err)
 	}
 	if len(got) != 2 || !got[id("N1")] || !got[id("N2")] {
 		t.Fatalf("esperaba N1 y N2, got %v", got)
+	}
+	// Una reserva anterior a la fecha mínima ya no se recorre (la búsqueda crecía con toda la historia).
+	if _, err := db.ExecContext(ctx, "UPDATE chat_events SET created_at = NOW() - INTERVAL 400 DAY WHERE session_id = ?", s2); err != nil {
+		t.Fatal(err)
+	}
+	got, err = events.ReminderRescheduledAppointments(ctx, []string{id("N1"), id("N2"), id("N3")}, since)
+	if err != nil || len(got) != 1 || !got[id("N1")] {
+		t.Fatalf("con la sesión S2 vieja solo N1: %v %v", got, err)
 	}
 }

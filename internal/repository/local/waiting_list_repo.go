@@ -506,7 +506,7 @@ func nullBool(b bool) sql.NullBool {
 // CountWLBookings cuenta cuántos de los IDs de cita dados nacieron de la lista de espera. Es el
 // numerador "re-llenados vía lista de espera" del KPI de recuperación de cupos.
 func (r *WaitingListRepo) CountWLBookings(ctx context.Context, apptIDs []string) (int, error) {
-	booked, err := r.WLBookedAppointments(ctx, apptIDs)
+	booked, err := r.WLBookedAppointments(ctx, apptIDs, time.Time{})
 	if err != nil {
 		return 0, err
 	}
@@ -519,11 +519,12 @@ const wlLookupBatch = 500
 // WLBookedAppointments devuelve cuáles de los IDs de cita dados nacieron de la lista de espera. Fuente
 // doble: waiting_list.appointment_id (vínculo permanente, migración 039) UNION flow_events
 // lista_espera/booked ref_id (puente para las citas anteriores a la columna; crudos con retención
-// de 45 días). Consulta en lotes de wlLookupBatch IDs; lista vacía = mapa vacío sin consulta.
-func (r *WaitingListRepo) WLBookedAppointments(ctx context.Context, apptIDs []string) (map[string]bool, error) {
+// de 45 días). since no cero acota las dos fuentes por fecha de creación (el panel de dirección pasa
+// el inicio del período menos la antelación máxima). Lotes de wlLookupBatch IDs; lista vacía = mapa vacío.
+func (r *WaitingListRepo) WLBookedAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error) {
 	out := map[string]bool{}
 	for start := 0; start < len(apptIDs); start += wlLookupBatch {
-		if err := r.wlBookedBatch(ctx, apptIDs[start:min(start+wlLookupBatch, len(apptIDs))], out); err != nil {
+		if err := r.wlBookedBatch(ctx, apptIDs[start:min(start+wlLookupBatch, len(apptIDs))], since, out); err != nil {
 			return nil, err
 		}
 	}
@@ -531,21 +532,23 @@ func (r *WaitingListRepo) WLBookedAppointments(ctx context.Context, apptIDs []st
 }
 
 // wlBookedBatch marca en out los IDs del lote que nacieron de la lista de espera.
-func (r *WaitingListRepo) wlBookedBatch(ctx context.Context, batch []string, out map[string]bool) error {
+func (r *WaitingListRepo) wlBookedBatch(ctx context.Context, batch []string, since time.Time, out map[string]bool) error {
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
-	args := make([]interface{}, 0, len(batch)*2)
+	args := make([]interface{}, 0, len(batch)*2+2)
 	for _, id := range batch {
 		args = append(args, id)
 	}
+	args = append(args, since)
 	for _, id := range batch {
 		args = append(args, id)
 	}
+	args = append(args, since)
 	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT appointment_id AS id FROM waiting_list
-		WHERE appointment_id IS NOT NULL AND appointment_id IN (%s)
+		WHERE appointment_id IS NOT NULL AND appointment_id IN (%s) AND created_at >= ?
 		UNION
 		SELECT ref_id FROM flow_events
-		WHERE flow = 'lista_espera' AND step = 'booked' AND ref_id IN (%s)`, ph, ph), args...)
+		WHERE flow = 'lista_espera' AND step = 'booked' AND ref_id IN (%s) AND created_at >= ?`, ph, ph), args...)
 	if err != nil {
 		return fmt.Errorf("wl booked appointments: %w", err)
 	}
