@@ -9,6 +9,10 @@ type OutboundMessage interface {
 // envió al paciente. Sirve de contexto conversacional para la capa de recuperación IA.
 const CtxLastBotMsg = "last_bot_msg"
 
+// LastBotMsgMaxRunes es el tope (en runas) con que el worker guarda CtxLastBotMsg. Un texto que
+// llega al tope está recortado: no se reenvía tal cual (HelpWordInterceptor).
+const LastBotMsgMaxRunes = 600
+
 // OutboundText devuelve el texto visible de un mensaje saliente (para historial/contexto). "" si el
 // tipo no tiene texto legible.
 func OutboundText(m OutboundMessage) string {

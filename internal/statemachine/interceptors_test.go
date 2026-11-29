@@ -371,6 +371,20 @@ func TestHelpWordInterceptor_NotIntercepted(t *testing.T) {
 	}
 }
 
+// El worker recorta CtxLastBotMsg a LastBotMsgMaxRunes: un texto en el tope es una pregunta a
+// medias y no se repite; el paso lo atiende como siempre. Uno más corto sí.
+func TestHelpWordInterceptor_TruncatedLastMessageNotRepeated(t *testing.T) {
+	sess := newSess(StateAskDocument)
+	sess.Context[CtxLastBotMsg] = strings.Repeat("á", LastBotMsgMaxRunes)
+	if _, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "ayuda"}); handled {
+		t.Error("texto recortado al tope: no debe interceptar")
+	}
+	sess.Context[CtxLastBotMsg] = strings.Repeat("á", LastBotMsgMaxRunes-1)
+	if _, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "ayuda"}); !handled {
+		t.Error("texto bajo el tope: debe repetirlo")
+	}
+}
+
 func TestHelpWordInterceptor_NoteDoesNotStack(t *testing.T) {
 	sess := newSess(StateAskDocument)
 	sess.Context[CtxLastBotMsg] = "¿Cuál es tu número de documento?"

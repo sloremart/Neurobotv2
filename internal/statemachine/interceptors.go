@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
@@ -353,7 +354,7 @@ func OutOfHoursHelpResult() *StateResult {
 // «ayuda» dentro de una frase no interviene y sigue su camino normal. En los menús da el mismo
 // resultado que su fila («Cómo usar el bot»); en un paso con pregunta vuelve a mandar la última
 // pregunta del bot con la pista de «asesor», en el mismo estado y sin gastar un reintento. Sin último
-// mensaje conocido no interviene. Limitación: el reenvío es solo TEXTO (CtxLastBotMsg guarda el texto,
+// mensaje conocido, o con él recortado al tope de LastBotMsgMaxRunes, no interviene. Limitación: el reenvío es solo TEXTO (CtxLastBotMsg guarda el texto,
 // no los botones ni la lista); en pasos de botones o lista el paciente puede responder escribiendo
 // (mismo precedente que la capa de recuperación IA).
 func HelpWordInterceptor() Interceptor {
@@ -379,7 +380,9 @@ func HelpWordInterceptor() Interceptor {
 		}
 
 		last := sess.GetContext(CtxLastBotMsg)
-		if last == "" {
+		// Sin último mensaje, o recortado al tope del worker (una pregunta a medias): no se repite;
+		// el paso lo atiende como siempre.
+		if last == "" || utf8.RuneCountInString(last) >= LastBotMsgMaxRunes {
 			return nil, false
 		}
 		// El worker guarda como CtxLastBotMsg lo último que salió (con la nota); sin quitarla, cada

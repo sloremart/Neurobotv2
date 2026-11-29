@@ -458,6 +458,16 @@ const maxFailedOrderReads = 3
 // ocrLastAttemptWarning se añade al mensaje de la penúltima lectura fallida: la siguiente escala a un asesor.
 const ocrLastAttemptWarning = "\n\n⚠️ Si en el próximo intento tampoco logramos leerla, te comunicaremos con un asesor."
 
+// withWarningBeforeQuestion pone el aviso (que empieza con un párrafo nuevo) antes del último
+// párrafo del texto cuando ese párrafo es una pregunta (termina en «?»); si no, al final.
+func withWarningBeforeQuestion(text, warning string) string {
+	i := strings.LastIndex(text, "\n\n")
+	if i < 0 || !strings.HasSuffix(strings.TrimSpace(text), "?") {
+		return text + warning
+	}
+	return text[:i] + warning + text[i:]
+}
+
 // ocrRejectedAttrs son los datos del evento ocr_rejected (el paciente dijo que lo leído está mal): solo
 // conteos y de dónde salió la lectura, sin nombres ni códigos.
 func ocrRejectedAttrs(sess *session.Session) map[string]interface{} {
@@ -511,10 +521,12 @@ func capFailedOrderReads(sess *session.Session, res *sm.StateResult) *sm.StateRe
 	n := failedOrderReads(sess) + 1
 	if n < maxFailedOrderReads {
 		if n == maxFailedOrderReads-1 {
-			// Aviso antes del último intento: va en el texto, los botones no cambian.
+			// Aviso antes del último intento: va en el texto del primer mensaje con botones, ANTES
+			// de la pregunta final («¿Qué deseas hacer?»), para que el mensaje termine en ella; los
+			// botones no cambian.
 			for _, m := range res.Messages {
 				if bm, ok := m.(*sm.ButtonMessage); ok {
-					bm.Text += ocrLastAttemptWarning
+					bm.Text = withWarningBeforeQuestion(bm.Text, ocrLastAttemptWarning)
 					break
 				}
 			}
@@ -816,15 +828,16 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				if proc == nil && !exists {
 					if base, ok := utils.StripConcatenatedModifier(strings.TrimSpace(cup.Code)); ok {
 						if bp, bcode, _ := findActiveProcedure(ctx, procedureRepo, base); bp != nil {
-							observability.Emit(trace, "agendar", "cups_modificador_quitado", observability.EmitOpts{
-								Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"leido": cup.Code, "base": base},
-							})
 							// Si la base ya está en la orden no se suma otra vez (ni se duplica la cantidad):
 							// es duda para un agente, como una corrección que repite un código.
 							if resolver.inOrder[bcode] {
 								doubts = append(doubts, cupsDoubtNote(cup, []domain.Procedure{*bp}))
 								continue
 							}
+							// El evento solo cuando la base se aplica (no cuando queda en duda).
+							observability.Emit(trace, "agendar", "cups_modificador_quitado", observability.EmitOpts{
+								Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"leido": cup.Code, "base": base},
+							})
 							resolver.inOrder[bcode] = true
 							cup.Code = bcode
 							proc, code = bp, bcode

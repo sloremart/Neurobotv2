@@ -1187,10 +1187,14 @@ func TestValidateOCR_NoValidCupsNoteListsSkippedAndUnreadNames(t *testing.T) {
 }
 
 func TestValidateOCR_ConcatenatedModifierDuplicatingBaseIsDoubt(t *testing.T) {
-	res, _ := runValidateOCRCaptured(t, map[string]bool{"890364": true},
+	res, sink := runValidateOCRCaptured(t, map[string]bool{"890364": true},
 		[]services.CUPSEntry{{Code: "890364", Name: "CONSULTA", Quantity: 1}, {Code: "8903640100", Name: "CONSULTA", Quantity: 2}})
 	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonCupsPossibleMisread {
 		t.Fatalf("la base repetida es duda: %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	// La base no se aplica (queda en duda): sin evento cups_modificador_quitado.
+	if ev := sink.FindStep("agendar", "cups_modificador_quitado"); ev != nil {
+		t.Errorf("no debe emitir cups_modificador_quitado si la base queda en duda: %+v", ev)
 	}
 	if got := firstText(t, res); got != orderUnprocessableEscalationText {
 		t.Errorf("la duda conserva el texto neutral: %q", got)

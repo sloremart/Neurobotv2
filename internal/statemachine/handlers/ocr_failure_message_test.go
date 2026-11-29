@@ -66,8 +66,10 @@ func TestCapFailedOrderReads_WarnsOnSecondFailureOnly(t *testing.T) {
 
 	sess.SetContext(sm.CtxOCRFailedReads, "1")
 	second := capFailedOrderReads(sess, failedReadResult(sess))
-	if !strings.HasSuffix(text(second), warning) {
-		t.Errorf("la 2.ª debe terminar con el aviso: %q", text(second))
+	// El aviso va antes de «¿Qué deseas hacer?»: el mensaje termina en la pregunta.
+	wantSecond := strings.TrimSuffix(ocrFailureMessage(""), "\n\n¿Qué deseas hacer?") + warning + "\n\n¿Qué deseas hacer?"
+	if text(second) != wantSecond {
+		t.Errorf("la 2.ª debe llevar el aviso antes de la pregunta:\n got %q\nwant %q", text(second), wantSecond)
 	}
 	if second.NextState != sm.StateUploadMedicalOrder || len(second.Messages[0].(*sm.ButtonMessage).Buttons) != 1 {
 		t.Error("el aviso no debe cambiar el estado ni los botones")
@@ -77,6 +79,19 @@ func TestCapFailedOrderReads_WarnsOnSecondFailureOnly(t *testing.T) {
 	third := capFailedOrderReads(sess, failedReadResult(sess))
 	if third.NextState != sm.StateEscalateToAgent {
 		t.Errorf("la 3.ª sigue escalando, got %s", third.NextState)
+	}
+}
+
+func TestWithWarningBeforeQuestion(t *testing.T) {
+	const w = "\n\nAVISO"
+	if got := withWarningBeforeQuestion("A.\n\n¿Qué deseas hacer?", w); got != "A.\n\nAVISO\n\n¿Qué deseas hacer?" {
+		t.Errorf("con pregunta: %q", got)
+	}
+	if got := withWarningBeforeQuestion("Sin pregunta.", w); got != "Sin pregunta.\n\nAVISO" {
+		t.Errorf("sin pregunta: %q", got)
+	}
+	if got := withWarningBeforeQuestion("¿Una sola línea?", w); got != "¿Una sola línea?\n\nAVISO" {
+		t.Errorf("pregunta sin párrafo previo: %q", got)
 	}
 }
 

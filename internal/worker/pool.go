@@ -1914,8 +1914,8 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	// capa de recuperación IA (le permite reaccionar a lo último que se le mostró al paciente).
 	for i := len(result.Messages) - 1; i >= 0; i-- {
 		if t := statemachine.OutboundText(result.Messages[i]); t != "" {
-			if r := []rune(t); len(r) > 600 { // cap rune-safe (columna de contexto)
-				t = string(r[:600])
+			if r := []rune(t); len(r) > statemachine.LastBotMsgMaxRunes { // cap rune-safe (columna de contexto)
+				t = string(r[:statemachine.LastBotMsgMaxRunes])
 			}
 			if result.UpdateCtx == nil {
 				result.UpdateCtx = map[string]string{}
