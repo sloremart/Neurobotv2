@@ -533,7 +533,7 @@ func (r *AnalyticsRepo) OpportunityHistogram(ctx context.Context, botCedula, fro
 		, named AS (
 		    SELECT contrato = RTRIM(ISNULL(CAST(v.contrato AS VARCHAR(20)), '')),
 		           nombre = RTRIM(ISNULL(COALESCE(NULLIF(RTRIM(ct.alias), ''), NULLIF(RTRIM(ct.nombre), '')), '')),
-		           consulta = CASE WHEN v.asunto IN (1, 7, 8, 9, 10, 11) THEN 1 ELSE 0 END,
+		           consulta = CASE WHEN v.asunto IN (`+consultAsuntos+`) THEN 1 ELSE 0 END,
 		           v.bot, v.dias
 		    FROM valid v
 		    LEFT JOIN contratos ct WITH (NOLOCK) ON ct.codigo = TRY_CAST(v.contrato AS INT)

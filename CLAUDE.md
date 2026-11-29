@@ -84,6 +84,10 @@ Lee órdenes médicas (imagen/PDF), identifica CUPS, busca agenda disponible y r
 | 16 | PROCEDIMIENTOS NEUROLOGIA | 2 | 10,14 | 18 |
 | 17 | SOPORTE SEDACION | 2 | 30 | 21 |
 
+> SIESA tiene además (sin flujo del bot): 18 VALORACIÓN PREANESTÉSICA, 19 DOPPLER, 20 APLICACIÓN DE MEDICAMENTOS,
+> 21/22 TELECONSULTAS DE NEUROLOGÍA (primera vez / control) y 23 BIOPSIAS. La analítica cuenta 21/22 como consulta
+> y los demás con imágenes y procedimientos (`consultAsuntos`, `internal/specialty` del dashboard).
+
 ---
 
 ## CUPS DE NEUROLOGÍA (AsuntoPctos)

@@ -12,8 +12,9 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 )
 
-// consultAsuntos son los asuntos de consulta médica (CLAUDE.md, «TRES TIPOS DE CITA»).
-const consultAsuntos = "1, 7, 8, 9, 10, 11"
+// consultAsuntos son los asuntos de consulta médica para la analítica (CLAUDE.md, «TRES TIPOS DE CITA»),
+// más las teleconsultas de neurología de SIESA (sis_asunto 21 y 22). El flujo de agendamiento no la usa.
+const consultAsuntos = "1, 7, 8, 9, 10, 11, 21, 22"
 
 // citaValuesQuery valora cada cita del período del panel de dirección (spec 2026-11-29 panel-direccion):
 // atendidas (estado 'A') con fecha en [@p1, @p2) más las pendientes del bot (no canceladas, fecha ≥ @p4).

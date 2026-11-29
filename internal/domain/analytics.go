@@ -92,7 +92,7 @@ type OpportunityAsuntoRow struct {
 }
 
 // OpportunityContractRow es la misma celda por contrato (entidad); Consult dice si son consultas
-// (asuntos 1, 7, 8, 9, 10, 11), que el dashboard compara con otra meta.
+// (asuntos 1, 7, 8, 9, 10, 11 y las teleconsultas 21 y 22), que el dashboard compara con otra meta.
 type OpportunityContractRow struct {
 	Contract string `json:"contrato"`
 	Name     string `json:"nombre"`
