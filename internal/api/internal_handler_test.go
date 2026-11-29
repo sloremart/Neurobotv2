@@ -682,15 +682,15 @@ func TestIsoWeekMonday(t *testing.T) {
 
 type mockSiesaAnalyticsReader struct {
 	botCreatedFn      func(ctx context.Context, botCedula, from, to string) ([]domain.BotCreatedRow, error)
-	botAppointmentsFn func(ctx context.Context, botCedula string, days int) ([]domain.BotAppointmentCup, error)
+	botAppointmentsFn func(ctx context.Context, botCedula, from, to string) ([]domain.BotAppointmentCup, error)
 	citasEstadoFn     func(ctx context.Context, from, to string) ([]domain.AppointmentStateRow, error)
 	noShowFn          func(ctx context.Context, from, to string) ([]domain.NoShowRow, error)
-	slotRecoveryFn    func(ctx context.Context, days int) (domain.SlotRecoveryData, error)
+	slotRecoveryFn    func(ctx context.Context, from, to string) (domain.SlotRecoveryData, error)
 }
 
-func (m *mockSiesaAnalyticsReader) SlotRecovery(ctx context.Context, days int) (domain.SlotRecoveryData, error) {
+func (m *mockSiesaAnalyticsReader) SlotRecovery(ctx context.Context, from, to string) (domain.SlotRecoveryData, error) {
 	if m.slotRecoveryFn != nil {
-		return m.slotRecoveryFn(ctx, days)
+		return m.slotRecoveryFn(ctx, from, to)
 	}
 	return domain.SlotRecoveryData{}, nil
 }
@@ -728,9 +728,9 @@ func (m *mockSiesaAnalyticsReader) CreatedByDay(_ context.Context, _, _ string) 
 	return nil, nil
 }
 
-func (m *mockSiesaAnalyticsReader) BotAppointmentsWithCups(ctx context.Context, botCedula string, days int) ([]domain.BotAppointmentCup, error) {
+func (m *mockSiesaAnalyticsReader) BotAppointmentsWithCups(ctx context.Context, botCedula, from, to string) ([]domain.BotAppointmentCup, error) {
 	if m.botAppointmentsFn != nil {
-		return m.botAppointmentsFn(ctx, botCedula, days)
+		return m.botAppointmentsFn(ctx, botCedula, from, to)
 	}
 	return nil, nil
 }
@@ -815,7 +815,7 @@ func TestHandleSiesaConciliacion_CountsDistinctCitas(t *testing.T) {
 		{CitaID: 200, CodMedi: 9, Cups: "X", Fecha: "2026-06-28"},
 	}
 	analytics := &mockSiesaAnalyticsReader{
-		botAppointmentsFn: func(_ context.Context, _ string, _ int) ([]domain.BotAppointmentCup, error) {
+		botAppointmentsFn: func(_ context.Context, _, _, _ string) ([]domain.BotAppointmentCup, error) {
 			return rows, nil
 		},
 	}

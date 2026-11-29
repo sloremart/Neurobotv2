@@ -14,10 +14,10 @@ import (
 // cancelada y cuántos se re-ocuparon) cruzado con la BD local (cuáles re-ocupaciones nacieron de
 // la lista de espera). El dashboard lo proxea tal cual.
 func TestHandleSiesaSlotRecovery(t *testing.T) {
-	var gotDays int
+	var gotFrom, gotTo string
 	analytics := &mockSiesaAnalyticsReader{
-		slotRecoveryFn: func(_ context.Context, days int) (domain.SlotRecoveryData, error) {
-			gotDays = days
+		slotRecoveryFn: func(_ context.Context, from, to string) (domain.SlotRecoveryData, error) {
+			gotFrom, gotTo = from, to
 			return domain.SlotRecoveryData{
 				PorDia: []domain.SlotRecoveryDay{
 					{Dia: "2026-08-01", Canceladas: 10, Rellenadas: 6},
@@ -43,8 +43,8 @@ func TestHandleSiesaSlotRecovery(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if gotDays != 30 {
-		t.Errorf("esperaba days=30 hacia el repo, got %d", gotDays)
+	if gotFrom == "" || gotTo == "" {
+		t.Errorf("esperaba un rango hacia el repo, got %q..%q", gotFrom, gotTo)
 	}
 	if len(gotIDs) != 3 {
 		t.Errorf("el cruce WL debe recibir los 3 ids de re-ocupación, got %v", gotIDs)
@@ -62,15 +62,15 @@ func TestHandleSiesaSlotRecovery(t *testing.T) {
 	if resp.Canceladas != 15 || resp.Rellenadas != 8 || resp.RellenadasWL != 2 {
 		t.Errorf("totales: canceladas=%d rellenadas=%d wl=%d, want 15/8/2", resp.Canceladas, resp.Rellenadas, resp.RellenadasWL)
 	}
-	if len(resp.PorDia) != 2 || resp.Dias != 30 {
-		t.Errorf("por_dia=%d dias=%d, want 2/30", len(resp.PorDia), resp.Dias)
+	if len(resp.PorDia) != 2 || resp.Dias != 31 { // dias=30 → [hoy-30, mañana): 31 días con hoy
+		t.Errorf("por_dia=%d dias=%d, want 2/31", len(resp.PorDia), resp.Dias)
 	}
 }
 
 // Sin re-ocupaciones no se debe consultar el cruce WL (evita el IN vacío).
 func TestHandleSiesaSlotRecovery_NoRefills(t *testing.T) {
 	analytics := &mockSiesaAnalyticsReader{
-		slotRecoveryFn: func(_ context.Context, _ int) (domain.SlotRecoveryData, error) {
+		slotRecoveryFn: func(_ context.Context, _, _ string) (domain.SlotRecoveryData, error) {
 			return domain.SlotRecoveryData{PorDia: []domain.SlotRecoveryDay{{Dia: "2026-08-01", Canceladas: 3, Rellenadas: 0}}}, nil
 		},
 	}

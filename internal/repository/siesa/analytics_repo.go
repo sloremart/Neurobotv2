@@ -353,14 +353,11 @@ func (r *AnalyticsRepo) CreatedByDay(ctx context.Context, from, to string) ([]do
 // = botCedula) en los últimos `days` días, con su CUPS y médico. El cruce con cups_medico (catálogo
 // local) lo hace el llamador para detectar médico mal asignado. Filtrado por usuario del bot +
 // ventana corta → pocas filas; no escanea la historia completa.
-func (r *AnalyticsRepo) BotAppointmentsWithCups(ctx context.Context, botCedula string, days int) ([]domain.BotAppointmentCup, error) {
-	if days <= 0 || days > 30 {
-		days = 4
-	}
+func (r *AnalyticsRepo) BotAppointmentsWithCups(ctx context.Context, botCedula, from, to string) ([]domain.BotAppointmentCup, error) {
 	if strings.TrimSpace(botCedula) == "" {
 		return nil, nil // sin usuario del bot configurado no hay nada que conciliar
 	}
-	key := fmt.Sprintf("bot:%s:%d", botCedula, days)
+	key := "bot:" + botCedula + ":" + from + "|" + to
 	if v, ok := r.cached(key); ok {
 		return v.([]domain.BotAppointmentCup), nil
 	}
@@ -373,15 +370,15 @@ func (r *AnalyticsRepo) BotAppointmentsWithCups(ctx context.Context, botCedula s
 		FROM citas c WITH (NOLOCK)
 		JOIN citas_procedimientos cp WITH (NOLOCK) ON cp.id_cita = c.id
 		WHERE c.cod_user_asigna_cita = @p1
-		  AND c.fecha_solicitud >= DATEADD(DAY, @p2, GETDATE())
+		  AND c.fecha_solicitud >= @p2 AND c.fecha_solicitud < @p3
 		UNION ALL
 		SELECT c.id, c.cod_medi, RTRIM(ISNULL(cpa.CodProcedimiento,'')) AS cups,
 		       CONVERT(VARCHAR(10), c.fecha, 23) AS dia
 		FROM citas c WITH (NOLOCK)
 		JOIN citas_procedimientos_asuntos cpa WITH (NOLOCK) ON cpa.IdCita = c.id
 		WHERE c.cod_user_asigna_cita = @p1
-		  AND c.fecha_solicitud >= DATEADD(DAY, @p2, GETDATE())
-		OPTION (MAXDOP 1)`, botCedula, -days)
+		  AND c.fecha_solicitud >= @p2 AND c.fecha_solicitud < @p3
+		OPTION (MAXDOP 1)`, botCedula, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("siesa bot-citas: %w", err)
 	}
@@ -403,7 +400,7 @@ func (r *AnalyticsRepo) BotAppointmentsWithCups(ctx context.Context, botCedula s
 	return out, nil
 }
 
-// SlotRecovery calcula el KPI "recuperación de cupos cancelados" sobre los últimos days días por
+// SlotRecovery calcula el KPI "recuperación de cupos cancelados" sobre [from, to) por
 // fecha de la CITA, acotado a slots cuya fecha YA PASÓ (desenlace final: un slot futuro liberado
 // aún puede llenarse y contarlo subestimaría la tasa): slots cuya cita quedó cancelada
 // (estado='C') y cuántos se RE-OCUPARON con una
@@ -411,8 +408,8 @@ func (r *AnalyticsRepo) BotAppointmentsWithCups(ctx context.Context, botCedula s
 // IDs de las citas que re-ocuparon, para que el caller los cruce con la lista de espera local.
 // Mismas reglas que el resto del repo: NOLOCK, agregación en servidor, rango sobre columna
 // indexada, MAXDOP 1, cache TTL.
-func (r *AnalyticsRepo) SlotRecovery(ctx context.Context, days int) (domain.SlotRecoveryData, error) {
-	key := fmt.Sprintf("slotrec|%d", days)
+func (r *AnalyticsRepo) SlotRecovery(ctx context.Context, from, to string) (domain.SlotRecoveryData, error) {
+	key := "slotrec|" + from + "|" + to
 	if v, ok := r.cached(key); ok {
 		return v.(domain.SlotRecoveryData), nil
 	}
@@ -429,13 +426,13 @@ func (r *AnalyticsRepo) SlotRecovery(ctx context.Context, days int) (domain.Slot
 		              AND c2.estado <> 'C' AND c2.id <> c1.id
 		              AND c2.fecha_solicitud >= c1.fecha_solicitud) THEN 1 ELSE 0 END
 		    FROM citas c1 WITH (NOLOCK)
-		    WHERE c1.estado = 'C' AND c1.fecha >= DATEADD(DAY, -@p1, CAST(GETDATE() AS DATE))
+		    WHERE c1.estado = 'C' AND c1.fecha >= @p1 AND c1.fecha < @p2
 		      AND c1.fecha < CAST(GETDATE() AS DATE)
 		)
 		SELECT CONVERT(VARCHAR(10), fecha, 23) AS dia, COUNT(*) AS canceladas, SUM(refill) AS rellenadas
 		FROM canc GROUP BY CONVERT(VARCHAR(10), fecha, 23)
 		ORDER BY dia
-		OPTION (MAXDOP 1)`, days)
+		OPTION (MAXDOP 1)`, from, to)
 	if err != nil {
 		return out, fmt.Errorf("siesa slot recovery serie: %w", err)
 	}
@@ -461,9 +458,9 @@ func (r *AnalyticsRepo) SlotRecovery(ctx context.Context, days int) (domain.Slot
 		 AND c2.hora = c1.hora AND c2.meridiano = c1.meridiano
 		 AND c2.estado <> 'C' AND c2.id <> c1.id
 		 AND c2.fecha_solicitud >= c1.fecha_solicitud
-		WHERE c1.estado = 'C' AND c1.fecha >= DATEADD(DAY, -@p1, CAST(GETDATE() AS DATE))
+		WHERE c1.estado = 'C' AND c1.fecha >= @p1 AND c1.fecha < @p2
 		      AND c1.fecha < CAST(GETDATE() AS DATE)
-		OPTION (MAXDOP 1)`, days)
+		OPTION (MAXDOP 1)`, from, to)
 	if err != nil {
 		return out, fmt.Errorf("siesa slot recovery ids: %w", err)
 	}

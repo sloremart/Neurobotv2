@@ -118,9 +118,11 @@ type SiesaAnalyticsReader interface {
 	NoShowByLeadTime(ctx context.Context, from, to string) ([]domain.NoShowLeadRow, error)
 	BotCreatedByDay(ctx context.Context, botCedula, from, to string) ([]domain.BotCreatedRow, error)
 	CreatedByDay(ctx context.Context, from, to string) ([]domain.BotCreatedRow, error)
-	BotAppointmentsWithCups(ctx context.Context, botCedula string, days int) ([]domain.BotAppointmentCup, error)
-	// SlotRecovery: KPI recuperación de cupos cancelados (serie por día + IDs de citas que re-ocuparon).
-	SlotRecovery(ctx context.Context, days int) (domain.SlotRecoveryData, error)
+	// BotAppointmentsWithCups: citas del bot con fecha_solicitud en [from, to), una fila por (cita, CUPS).
+	BotAppointmentsWithCups(ctx context.Context, botCedula, from, to string) ([]domain.BotAppointmentCup, error)
+	// SlotRecovery: KPI recuperación de cupos cancelados en [from, to) por fecha de la cita, solo días
+	// ya pasados (serie por día + IDs de citas que re-ocuparon).
+	SlotRecovery(ctx context.Context, from, to string) (domain.SlotRecoveryData, error)
 	// MRCGroupMonthlyConsumption: consumo del mes de un grupo MRC (misma métrica del gate del bot)
 	// + cuánto de ese consumo creó el BOT (cod_user_asigna_cita = cédula del bot). Para validar
 	// reportes de sobrecupo de la entidad y para el monitoreo del auditor (H145).
@@ -260,6 +262,41 @@ func clampAnalyticsRange(from, to string) string {
 		return t.AddDate(0, 0, -maxAnalyticsRangeDays).Format("2006-01-02")
 	}
 	return from
+}
+
+// maxRequestRangeDays es el tope de un rango pedido con from/to explícitos (spec KPIs parte 1: un mes
+// cabe sobrado; más es 400, no un recorte silencioso).
+const maxRequestRangeDays = 92
+
+// errInvalidRange se responde como 400 «invalid range».
+var errInvalidRange = errors.New("invalid range")
+
+// analyticsRangeFromRequest lee el rango [from, to) (YYYY-MM-DD, to exclusivo) de la request. Con
+// from y to presentes los valida (formato, to > from, ≤ maxRequestRangeDays). Si no, usa `dias`
+// (1..180; ausente o inválido = defaultDays) hasta hoy incluido: [hoy-dias, mañana).
+func analyticsRangeFromRequest(r *http.Request, defaultDays int, now time.Time) (from, to string, err error) {
+	q := r.URL.Query()
+	if fs, ts := q.Get("from"), q.Get("to"); fs != "" || ts != "" {
+		f, errF := time.Parse("2006-01-02", fs)
+		t, errT := time.Parse("2006-01-02", ts)
+		if errF != nil || errT != nil || !t.After(f) || t.Sub(f) > maxRequestRangeDays*24*time.Hour {
+			return "", "", errInvalidRange
+		}
+		return fs, ts, nil
+	}
+	dias := queryIntDefault(r, "dias", defaultDays)
+	if dias < 1 || dias > 180 {
+		dias = defaultDays
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	return today.AddDate(0, 0, -dias).Format("2006-01-02"), today.AddDate(0, 0, 1).Format("2006-01-02"), nil
+}
+
+// rangeDays devuelve los días de [from, to) (ambos ya validados).
+func rangeDays(from, to string) int {
+	f, _ := time.Parse("2006-01-02", from)
+	t, _ := time.Parse("2006-01-02", to)
+	return int(t.Sub(f).Hours() / 24)
 }
 
 func queryIntDefault(r *http.Request, name string, def int) int {
@@ -754,7 +791,7 @@ func (h *InternalHandler) HandleSiesaNoShow(w http.ResponseWriter, r *http.Reque
 
 // HandleSiesaConciliacion cruza las citas creadas por el bot (SIESA) con cups_medico (local) y
 // reporta las que tienen un médico que NO realiza el CUPS (mide si el bug de mal-asignación reaparece).
-// HandleSiesaSlotRecovery — GET /api/internal/siesa/slot-recovery?dias=30
+// HandleSiesaSlotRecovery — GET /api/internal/siesa/slot-recovery?from&to (o ?dias=30)
 // KPI "recuperación de cupos cancelados": slots con cita cancelada (SIESA, cualquier canal de
 // cancelación incluida la UI), cuántos se re-ocuparon con una cita nueva, y cuántos de esos
 // re-llenados nacieron de la lista de espera (cruce con la BD local). El dashboard lo proxea.
@@ -763,16 +800,15 @@ func (h *InternalHandler) HandleSiesaSlotRecovery(w http.ResponseWriter, r *http
 		http.Error(w, "siesa analytics not available", http.StatusServiceUnavailable)
 		return
 	}
-	dias := queryIntDefault(r, "dias", 30)
-	if dias < 1 {
-		dias = 1
-	} else if dias > 180 {
-		dias = 180
+	from, to, err := analyticsRangeFromRequest(r, 30, time.Now())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), analyticsQueryTimeout)
 	defer cancel()
 
-	data, err := h.siesaAnalytics.SlotRecovery(ctx, dias)
+	data, err := h.siesaAnalytics.SlotRecovery(ctx, from, to)
 	if err != nil {
 		slog.Error("siesa slot recovery failed", "error", err)
 		http.Error(w, "failed to read slot recovery", http.StatusInternalServerError)
@@ -797,7 +833,9 @@ func (h *InternalHandler) HandleSiesaSlotRecovery(w http.ResponseWriter, r *http
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"dias":          dias,
+		"dias":          rangeDays(from, to),
+		"from":          from,
+		"to":            to,
 		"canceladas":    canceladas,
 		"rellenadas":    rellenadas,
 		"rellenadas_wl": rellenadasWL,
@@ -805,20 +843,24 @@ func (h *InternalHandler) HandleSiesaSlotRecovery(w http.ResponseWriter, r *http
 	})
 }
 
-// GET /api/internal/siesa/conciliacion?dias=4
+// HandleSiesaConciliacion — GET /api/internal/siesa/conciliacion?from&to (o ?dias=4)
 func (h *InternalHandler) HandleSiesaConciliacion(w http.ResponseWriter, r *http.Request) {
 	if h.siesaAnalytics == nil || h.cupsMedico == nil {
 		http.Error(w, "siesa analytics not available", http.StatusServiceUnavailable)
 		return
 	}
-	dias := queryIntDefault(r, "dias", 4)
+	from, to, err := analyticsRangeFromRequest(r, 4, time.Now())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	botCedula := ""
 	if h.cfg != nil {
 		botCedula = h.cfg.SIESAAssignUserCedula
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), analyticsQueryTimeout)
 	defer cancel()
-	citas, err := h.siesaAnalytics.BotAppointmentsWithCups(ctx, botCedula, dias)
+	citas, err := h.siesaAnalytics.BotAppointmentsWithCups(ctx, botCedula, from, to)
 	if err != nil {
 		slog.Error("siesa conciliacion failed", "error", err)
 		http.Error(w, "failed to read conciliación", http.StatusInternalServerError)
@@ -891,7 +933,9 @@ func (h *InternalHandler) HandleSiesaConciliacion(w http.ResponseWriter, r *http
 		"bot_citas":           len(distinctCitas),
 		"bot_cita_cups":       len(seenPairs),
 		"bot_user_configured": botConfigured,
-		"dias":                dias,
+		"dias":                rangeDays(from, to),
+		"from":                from,
+		"to":                  to,
 	})
 }
 
