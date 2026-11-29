@@ -687,6 +687,22 @@ type mockSiesaAnalyticsReader struct {
 	noShowFn          func(ctx context.Context, from, to string) ([]domain.NoShowRow, error)
 	slotRecoveryFn    func(ctx context.Context, from, to string) (domain.SlotRecoveryData, error)
 	opportunityFn     func(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
+	citaValuesFn      func(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error)
+	occupancyFn       func(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error)
+}
+
+func (m *mockSiesaAnalyticsReader) CitaValues(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error) {
+	if m.citaValuesFn != nil {
+		return m.citaValuesFn(ctx, botCedula, from, to, today)
+	}
+	return nil, nil
+}
+
+func (m *mockSiesaAnalyticsReader) PeriodOccupancy(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error) {
+	if m.occupancyFn != nil {
+		return m.occupancyFn(ctx, botCedula, from, to)
+	}
+	return domain.PeriodOccupancy{}, nil
 }
 
 func (m *mockSiesaAnalyticsReader) OpportunityHistogram(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error) {

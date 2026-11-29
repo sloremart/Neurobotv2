@@ -126,6 +126,12 @@ type SiesaAnalyticsReader interface {
 	// OpportunityHistogram: histogramas de oportunidad de cita (días de espera) por asunto y contrato,
 	// separando las citas del bot (botCedula vacía = ninguna cuenta como bot).
 	OpportunityHistogram(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
+	// CitaValues: citas del período valoradas a tarifa (atendidas y pendientes desde today), una por
+	// cita; uso interno del panel de dirección, que solo publica agregados.
+	CitaValues(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error)
+	// PeriodOccupancy: cupos ocupados (por asunto de la cita, y del bot) y libres (por asuntos de la
+	// agenda) en [from, to).
+	PeriodOccupancy(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error)
 	// MRCGroupMonthlyConsumption: consumo del mes de un grupo MRC (misma métrica del gate del bot)
 	// + cuánto de ese consumo creó el BOT (cod_user_asigna_cita = cédula del bot). Para validar
 	// reportes de sobrecupo de la entidad y para el monitoreo del auditor (H145).

@@ -1,6 +1,8 @@
 // Package domain define los tipos de dominio (entidades del negocio) compartidos por el bot.
 package domain
 
+import "time"
+
 // Tipos de KPI de SIESA expuestos (solo lectura, agregados) al dashboard. Las consultas que los
 // producen usan WITH (NOLOCK), agregan en el servidor (GROUP BY) y se acotan por fecha, de modo
 // que devuelven decenas de filas (no miles) y no bloquean la UI de SIESA. Ver siesa.AnalyticsRepo.
@@ -105,4 +107,36 @@ type OpportunityContractRow struct {
 type OpportunityData struct {
 	ByAsunto   []OpportunityAsuntoRow   `json:"by_asunto"`
 	ByContract []OpportunityContractRow `json:"by_contrato"`
+}
+
+// CitaValue es una cita del período del panel de dirección (uso interno del bot: el endpoint solo
+// publica agregados). Attended = estado 'A'; las no atendidas son pendientes (fecha ≥ hoy, no canceladas).
+// Value es el valor a tarifa (0 y Priced=false si no se encontró tarifa > 0).
+type CitaValue struct {
+	CitaID      string
+	Asunto      int
+	Bot         bool
+	Attended    bool
+	Value       float64
+	Priced      bool
+	RequestedAt time.Time // fecha_solicitud, hora local
+}
+
+// OccupiedAsuntoRow son los cupos ocupados del período por asunto de la cita, y cuántos son del bot.
+type OccupiedAsuntoRow struct {
+	Asunto      int `json:"asunto"`
+	Occupied    int `json:"ocupados"`
+	OccupiedBot int `json:"ocupados_bot"`
+}
+
+// FreeAgendaRow son los cupos libres del período de las agendas con esa lista (ordenada) de asuntos.
+type FreeAgendaRow struct {
+	Asuntos []int `json:"asuntos"`
+	Free    int   `json:"libres"`
+}
+
+// PeriodOccupancy es la ocupación de la agenda en el período del panel de dirección.
+type PeriodOccupancy struct {
+	Occupied []OccupiedAsuntoRow
+	Free     []FreeAgendaRow
 }
