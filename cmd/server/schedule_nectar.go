@@ -196,3 +196,14 @@ func startNectarSchedule(ctx context.Context, cfg *config.Config, client *nectar
 	safeGo("nectar-schedule", func() { r.Run(ctx) })
 	return true
 }
+
+// escalationClockHours es el horario con que el checker de escalaciones cuenta el «sin atender»
+// de Bird y los recordatorios al agente: el MISMO proveedor de las demás decisiones (cfg.Hours(),
+// leído en cada pasada para seguir a Néctar en vivo). Con TESTING_ALWAYS_OPEN no hay horario
+// (nil): el reloj de siempre, como el resto del horario en pruebas.
+func escalationClockHours(cfg *config.Config) func() config.BusinessHours {
+	if cfg == nil || cfg.TestingAlwaysOpen {
+		return nil
+	}
+	return cfg.Hours
+}

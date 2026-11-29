@@ -555,3 +555,15 @@ func TestScheduleEnabled_ChecksAccountKeyOnce(t *testing.T) {
 		t.Errorf("roster leído %d veces (want 1); horario %d veces (want 3); versión %q", agents, f.calls(), cache.Version())
 	}
 }
+
+// El checker de escalaciones lee el horario vigente del proveedor, salvo con TESTING_ALWAYS_OPEN.
+func TestEscalationClockHours(t *testing.T) {
+	if escalationClockHours(&config.Config{TestingAlwaysOpen: true}) != nil {
+		t.Error("TESTING_ALWAYS_OPEN: sin horario (reloj)")
+	}
+	cfg := &config.Config{}
+	hours := escalationClockHours(cfg)
+	if hours == nil || hours().String() != config.DefaultBusinessHours().String() {
+		t.Fatal("sin Néctar: el horario de siempre")
+	}
+}

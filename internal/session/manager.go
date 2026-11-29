@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
@@ -83,6 +84,25 @@ type InactivityDeps struct {
 	// NextOpen devuelve la próxima apertura del horario después de t; acota la exención de las
 	// escalaciones encoladas para el próximo día (escalationExempt). nil = la exención no caduca.
 	NextOpen func(time.Time) time.Time
+	// Hours devuelve el horario de atención VIGENTE (cfg.Hours(): el de siempre o el de Néctar),
+	// leído en cada decisión para seguir sus cambios en vivo. Con él, el no-show y los
+	// recordatorios al agente de Bird cuentan solo minutos abiertos (openWait). nil = reloj
+	// (TESTING_ALWAYS_OPEN y pruebas viejas).
+	Hours func() config.BusinessHours
+}
+
+// birdNoShowWallCap es el tope de reloj del «sin atender» de Bird desde el último mensaje del
+// paciente: el aviso de devolución tiene que salir con la ventana de 24 h de WhatsApp abierta
+// (Bird cobra también el envío que falla). Es el mismo tope que la cola de Néctar.
+const birdNoShowWallCap = time.Duration(config.DefaultQueueMaxWaitMin) * time.Minute
+
+// openWait es cuánto lleva esperando desde `since` según el reloj del «sin atender» de Bird: los
+// minutos con el horario abierto (deps.Hours), o el reloj sin horario cableado.
+func openWait(deps InactivityDeps, since, now time.Time) time.Duration {
+	if deps.Hours == nil {
+		return now.Sub(since)
+	}
+	return deps.Hours().OpenDuration(since, now)
 }
 
 // EscalationRecorder registra el ciclo de vida de cada escalación en la tabla `escalations`
@@ -673,8 +693,18 @@ func (m *SessionManager) checkEscalatedSession(ctx context.Context, deps Inactiv
 	if escalationAnchor.IsZero() {
 		escalationAnchor = s.LastPatientMsg
 	}
-	if !agentEverReplied && deps.Resumer != nil && deps.AgentReminderMin > 0 &&
-		patientSilent >= noShowWindow && now.Sub(escalationAnchor) >= noShowWindow {
+	//
+	// HORARIO (2026-11-28): la ventana cuenta minutos con el horario abierto (openWait), no
+	// reloj: una escalación de las 17:00 la ve el asesor de la mañana siguiente, no un no-show a
+	// las 22:00. Tope: a las 20 h de reloj desde el último mensaje del paciente dispara igual
+	// (birdNoShowWallCap), pero también con la ventana de reloj cumplida desde escalated_at, para
+	// que una re-escalación con el mensaje del paciente viejo no vuelva al bucle de arriba.
+	noShowDue := openWait(deps, s.LastPatientMsg, now) >= noShowWindow &&
+		openWait(deps, escalationAnchor, now) >= noShowWindow
+	if !noShowDue && deps.Hours != nil {
+		noShowDue = patientSilent >= birdNoShowWallCap && now.Sub(escalationAnchor) >= noShowWindow
+	}
+	if !agentEverReplied && deps.Resumer != nil && deps.AgentReminderMin > 0 && noShowDue {
 		deps.Resumer.ResumeEscalationNoShow(s.PhoneNumber)
 		slog.Info("escalation no-show: agente nunca atendió, devolviendo al bot",
 			"session_id", s.ID, "phone", utils.MaskPhone(s.PhoneNumber),
@@ -699,9 +729,14 @@ func (m *SessionManager) checkEscalatedSession(ctx context.Context, deps Inactiv
 	if agentReplied || s.RemindersSent >= deps.AgentReminderMax {
 		return
 	}
-	// Próximo recordatorio en AgentReminderMin * (enviados + 1) tras el último mensaje del paciente.
+	// Próximo recordatorio en AgentReminderMin * (enviados + 1) minutos ABIERTOS tras el último
+	// mensaje del paciente (openWait); con el tope de reloj del no-show cumplido, sale el pendiente.
 	dueAfter := time.Duration(deps.AgentReminderMin*(s.RemindersSent+1)) * time.Minute
-	if patientSilent < dueAfter {
+	waited := openWait(deps, s.LastPatientMsg, now)
+	if deps.Hours != nil && patientSilent >= birdNoShowWallCap {
+		waited = patientSilent
+	}
+	if waited < dueAfter {
 		return
 	}
 	reminder := fmt.Sprintf(

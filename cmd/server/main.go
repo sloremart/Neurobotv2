@@ -423,6 +423,7 @@ func main() {
 			// Hasta cuándo espera una escalación encolada para el próximo día hábil: acota su
 			// exención del cierre por silencio y del no-show (sin esto no caducaría nunca).
 			NextOpen: func(t time.Time) time.Time { return handlers.QueuedWaitEnd(cfg, t) },
+			Hours:    escalationClockHours(cfg),
 		})
 	})
 

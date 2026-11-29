@@ -14,6 +14,7 @@ package config
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -224,6 +225,61 @@ func (b BusinessHours) MinutesToClose(t time.Time) int {
 		}
 	}
 	return end - minute
+}
+
+// OpenDuration es cuánto de [from, to) cae con el horario abierto, en la zona de from: los
+// festivos y el horario cerrado toda la semana no suman, y las ventanas que se tocan o se pisan
+// el mismo día cuentan una sola vez. to <= from → 0. Es el reloj del «sin atender» de Bird y de
+// los recordatorios al agente (session.InactivityDeps.Hours).
+func (b BusinessHours) OpenDuration(from, to time.Time) time.Duration {
+	if !to.After(from) || b.closed {
+		return 0
+	}
+	to = to.In(from.Location())
+	windows := b.effectiveWindows()
+	var total time.Duration
+	for day := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, from.Location()); day.Before(to); day = day.AddDate(0, 0, 1) {
+		if b.IsHoliday(day) {
+			continue
+		}
+		for _, seg := range dayOpenSegments(windows, day.Weekday()) {
+			start := time.Date(day.Year(), day.Month(), day.Day(), seg[0]/60, seg[0]%60, 0, 0, day.Location())
+			end := time.Date(day.Year(), day.Month(), day.Day(), seg[1]/60, seg[1]%60, 0, 0, day.Location())
+			if start.Before(from) {
+				start = from
+			}
+			if end.After(to) {
+				end = to
+			}
+			if end.After(start) {
+				total += end.Sub(start)
+			}
+		}
+	}
+	return total
+}
+
+// dayOpenSegments son los tramos abiertos de ese día de la semana [inicio, fin) en minutos,
+// ordenados y con las ventanas que se tocan o se pisan fusionadas.
+func dayOpenSegments(windows []businessWindow, d time.Weekday) [][2]int {
+	var segs [][2]int
+	for _, w := range windows {
+		if w.covers(d) && w.end > w.start {
+			segs = append(segs, [2]int{w.start, w.end})
+		}
+	}
+	sort.Slice(segs, func(i, j int) bool { return segs[i][0] < segs[j][0] })
+	merged := segs[:0]
+	for _, s := range segs {
+		if n := len(merged); n > 0 && s[0] <= merged[n-1][1] {
+			if s[1] > merged[n-1][1] {
+				merged[n-1][1] = s[1]
+			}
+			continue
+		}
+		merged = append(merged, s)
+	}
+	return merged
 }
 
 // covers dice si la ventana atiende ese día de la semana.
