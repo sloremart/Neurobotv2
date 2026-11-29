@@ -293,9 +293,7 @@ func outOfHoursMenuHandler(cfg *config.Config, locationRepo LocationReader) sm.S
 				WithEvent("ooh_locations_shown", nil), nil
 
 		case "ooh_ayuda":
-			return sm.NewResult(sm.StateShowHelp).
-				WithContext("help_source", "ooh").
-				WithEvent("ooh_help_selected", nil), nil
+			return sm.OutOfHoursHelpResult(), nil
 		}
 
 		return nil, fmt.Errorf("unreachable: selected=%s", selected)
@@ -450,8 +448,7 @@ func mainMenuHandler(cfg *config.Config) sm.StateHandler {
 			return sm.NewResult(sm.StateShowLocations).
 				WithEvent("menu_selected", map[string]interface{}{"option": "ubicacion"}), nil
 		case "ayuda":
-			return sm.NewResult(sm.StateShowHelp).
-				WithEvent("menu_selected", map[string]interface{}{"option": "ayuda"}), nil
+			return sm.MainMenuHelpResult(), nil
 		}
 
 		return nil, fmt.Errorf("unreachable: selected=%s", selected)

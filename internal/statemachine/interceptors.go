@@ -333,11 +333,29 @@ func EscalationKeywordsInterceptor() Interceptor {
 // repeatAsesorNote se añade al reenvío de la última pregunta cuando el paciente escribe «ayuda».
 const repeatAsesorNote = "\n\nSi prefieres hablar con un asesor, escribe *asesor*."
 
-// HelpWordInterceptor atiende la palabra «ayuda» SOLA (sin tildes de más: minúsculas, recortada y sin
-// los signos .,;:!?¡¿) sin escalar: en los menús abre la guía de uso (igual que la fila «Cómo usar el
-// bot»); en un paso con pregunta vuelve a mandar la última pregunta del bot con la pista de «asesor»,
-// en el mismo estado y sin gastar un reintento. Sin último mensaje conocido no interviene. «ayuda»
-// dentro de una frase tampoco: sigue su camino normal.
+// MainMenuHelpResult es el resultado de la fila «Cómo usar el bot» del menú principal; lo comparten
+// el handler del menú y HelpWordInterceptor para que no se separen.
+func MainMenuHelpResult() *StateResult {
+	return NewResult(StateShowHelp).
+		WithEvent("menu_selected", map[string]interface{}{"option": "ayuda"})
+}
+
+// OutOfHoursHelpResult es el resultado de la fila `ooh_ayuda` del menú fuera de horario (compartido
+// igual que MainMenuHelpResult).
+func OutOfHoursHelpResult() *StateResult {
+	return NewResult(StateShowHelp).
+		WithContext("help_source", "ooh").
+		WithEvent("ooh_help_selected", nil)
+}
+
+// HelpWordInterceptor atiende la palabra «ayuda» SOLA sin escalar. Solo vale la palabra exacta
+// «ayuda» tras pasar a minúsculas, recortar espacios y quitar los signos .,;:!?¡¿ de los extremos;
+// «ayuda» dentro de una frase no interviene y sigue su camino normal. En los menús da el mismo
+// resultado que su fila («Cómo usar el bot»); en un paso con pregunta vuelve a mandar la última
+// pregunta del bot con la pista de «asesor», en el mismo estado y sin gastar un reintento. Sin último
+// mensaje conocido no interviene. Limitación: el reenvío es solo TEXTO (CtxLastBotMsg guarda el texto,
+// no los botones ni la lista); en pasos de botones o lista el paciente puede responder escribiendo
+// (mismo precedente que la capa de recuperación IA).
 func HelpWordInterceptor() Interceptor {
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, bool) {
 		if sess.CurrentState == StateTerminated || sess.CurrentState == StateEscalated ||
@@ -355,18 +373,18 @@ func HelpWordInterceptor() Interceptor {
 
 		switch sess.CurrentState {
 		case StateMainMenu:
-			return NewResult(StateShowHelp).
-				WithEvent("menu_selected", map[string]interface{}{"option": "ayuda"}), true
+			return MainMenuHelpResult(), true
 		case StateOutOfHoursMenu:
-			return NewResult(StateShowHelp).
-				WithContext("help_source", "ooh").
-				WithEvent("menu_selected", map[string]interface{}{"option": "ayuda"}), true
+			return OutOfHoursHelpResult(), true
 		}
 
 		last := sess.GetContext(CtxLastBotMsg)
 		if last == "" {
 			return nil, false
 		}
+		// El worker guarda como CtxLastBotMsg lo último que salió (con la nota); sin quitarla, cada
+		// «ayuda» la apilaría otra vez.
+		last = strings.TrimSuffix(last, repeatAsesorNote)
 		return NewResult(sess.CurrentState).
 			WithText(last+repeatAsesorNote).
 			WithEvent("help_word_repeat", map[string]interface{}{"state": sess.CurrentState}), true

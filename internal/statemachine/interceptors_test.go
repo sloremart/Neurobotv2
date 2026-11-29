@@ -2,6 +2,7 @@ package statemachine
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -311,8 +312,15 @@ func TestHelpWordInterceptor_MenusShowHelp(t *testing.T) {
 			if !handled || res.NextState != StateShowHelp {
 				t.Fatalf("%s %q: handled=%v res=%+v", state, text, handled, res)
 			}
-			if len(res.Events) == 0 || res.Events[0].Type != "menu_selected" || res.Events[0].Data["option"] != "ayuda" {
+			wantEvent := "menu_selected"
+			if state == StateOutOfHoursMenu {
+				wantEvent = "ooh_help_selected"
+			}
+			if len(res.Events) == 0 || res.Events[0].Type != wantEvent {
 				t.Fatalf("%s %q: evento inesperado %+v", state, text, res.Events)
+			}
+			if state == StateMainMenu && res.Events[0].Data["option"] != "ayuda" {
+				t.Fatalf("%s %q: falta option=ayuda %+v", state, text, res.Events)
 			}
 		}
 	}
@@ -360,5 +368,22 @@ func TestHelpWordInterceptor_NotIntercepted(t *testing.T) {
 	sess.Context[CtxLastBotMsg] = "x"
 	if _, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "necesito ayuda"}); handled {
 		t.Error("una frase no debe interceptar")
+	}
+}
+
+func TestHelpWordInterceptor_NoteDoesNotStack(t *testing.T) {
+	sess := newSess(StateAskDocument)
+	sess.Context[CtxLastBotMsg] = "¿Cuál es tu número de documento?"
+	var text string
+	for i := 0; i < 3; i++ {
+		res, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "ayuda"})
+		if !handled {
+			t.Fatal("esperaba interceptar")
+		}
+		text = res.Messages[0].(*TextMessage).Text
+		sess.Context[CtxLastBotMsg] = text // el worker guarda lo último que salió
+	}
+	if n := strings.Count(text, repeatAsesorNote); n != 1 {
+		t.Fatalf("la nota debe aparecer una vez, salió %d: %q", n, text)
 	}
 }
