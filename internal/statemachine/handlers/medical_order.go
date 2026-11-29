@@ -161,8 +161,10 @@ func ocrFailureMessage(errReason string) string {
 		return "No encontré la *tabla de procedimientos* en la imagen. Fotografía la parte de la orden donde están los *códigos/CUPS*.\n\n¿Qué deseas hacer?"
 	case "formato_no_soportado":
 		return "Ese formato no puedo leerlo. Envía una *foto (JPG)* o un *PDF* de tu orden médica.\n\n¿Qué deseas hacer?"
-	default:
-		return "No pudimos leer los procedimientos de tu orden.\n\nConsejo: toma la foto con *buena luz*, *enfocada* y que se vea la *tabla de códigos* completa.\n\n¿Qué deseas hacer?"
+	case "ocr_timeout":
+		return "La lectura de tu orden tardó demasiado ⏳. Si la tienes en *PDF*, envíala así; si es foto, que se vea *toda la tabla de procedimientos* con buena luz.\n\n¿Qué deseas hacer?"
+	default: // incluye ocr_error
+		return "No pudimos leer los procedimientos de tu orden.\n\nConsejo: si la tienes en *PDF*, envíala así; si es foto, con *buena luz*, *enfocada* y con la *tabla de códigos* completa.\n\n¿Qué deseas hacer?"
 	}
 }
 
@@ -453,6 +455,39 @@ func uploadMedicalOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Cli
 // (o un número que manda en bucle archivos sin procedimientos) recibía «Enviar de nuevo» sin fin.
 const maxFailedOrderReads = 3
 
+// ocrLastAttemptWarning se añade al mensaje de la penúltima lectura fallida: la siguiente escala a un asesor.
+const ocrLastAttemptWarning = "\n\n⚠️ Si en el próximo intento tampoco logramos leerla, te comunicaremos con un asesor."
+
+// ocrRejectedAttrs son los datos del evento ocr_rejected (el paciente dijo que lo leído está mal): solo
+// conteos y de dónde salió la lectura, sin nombres ni códigos.
+func ocrRejectedAttrs(sess *session.Session) map[string]interface{} {
+	var cups []services.CUPSEntry
+	_ = json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups)
+	skipped, _ := strconv.Atoi(sess.GetContext("ocr_skipped_count"))
+	count := func(key string) int {
+		var list []cupsCorrection
+		_ = json.Unmarshal([]byte(sess.GetContext(key)), &list)
+		return len(list)
+	}
+	source := sess.GetContext(ctxOCRSource)
+	if source == "" {
+		source = services.OCRSourceVision
+	}
+	return map[string]interface{}{
+		"cups_count": len(cups), "skipped_count": skipped,
+		"corrected_count": count(ctxCupsCorrections), "name_assigned_count": count(ctxCupsNameAssignments),
+		"source": source,
+	}
+}
+
+// ocrSourceLabel dice si la lectura salió de la capa de texto del PDF o de la visión.
+func ocrSourceLabel(r *services.OCRResult) string {
+	if r.Source != "" {
+		return r.Source
+	}
+	return services.OCRSourceVision
+}
+
 // ocrUnreadEscalationText es el aviso al paciente cuando la orden no se pudo leer y pasa a un agente.
 const ocrUnreadEscalationText = "No pudimos leer el código (CUPS) de tu orden. Te comunico con un agente para ayudarte a agendar tu cita."
 
@@ -475,6 +510,15 @@ func capFailedOrderReads(sess *session.Session, res *sm.StateResult) *sm.StateRe
 	}
 	n := failedOrderReads(sess) + 1
 	if n < maxFailedOrderReads {
+		if n == maxFailedOrderReads-1 {
+			// Aviso antes del último intento: va en el texto, los botones no cambian.
+			for _, m := range res.Messages {
+				if bm, ok := m.(*sm.ButtonMessage); ok {
+					bm.Text += ocrLastAttemptWarning
+					break
+				}
+			}
+		}
 		return res.WithContext(sm.CtxOCRFailedReads, strconv.Itoa(n))
 	}
 	cause := res.UpdateCtx[sm.CtxOCRFailureCause]
@@ -540,12 +584,11 @@ func processStashedOrder(ctx context.Context, sess *session.Session, ocrSvc *ser
 func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *services.OCRService, birdClient *bird.Client, mediaURL string) (*sm.StateResult, error) {
 	ocrResult, err := ocrSvc.AnalyzeDocument(ctx, mediaURL)
 	if err != nil {
-		msg := "No pudimos procesar la imagen. ¿Qué deseas hacer?"
 		eventType := "ocr_error"
 		if errors.Is(err, context.DeadlineExceeded) {
-			msg = "El análisis de la imagen tardó demasiado. ¿Qué deseas hacer?"
 			eventType = "ocr_timeout"
 		}
+		msg := ocrFailureMessage(eventType)
 		observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_failed",
 			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: eventType})
 		return sm.NewResult(sess.CurrentState).
@@ -595,6 +638,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 	r := sm.NewResult(sm.StateValidateOCR).
 		WithContext("ocr_cups_json", string(cupsJSON)).
 		WithContext(ctxOCROrderURL, mediaURL). // para la segunda lectura del código en VALIDATE_OCR
+		WithContext(ctxOCRSource, ocrSourceLabel(ocrResult)).
 		// Orden nueva: las correcciones y asignaciones de la anterior no son suyas (las anota VALIDATE_OCR).
 		WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames, sm.CtxOCRFailedReads, ctxCupsCorrections, ctxCupsNameAssignments).
 		WithEvent("ocr_success", map[string]interface{}{"cups_count": len(ocrResult.Cups)})
@@ -1216,8 +1260,8 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 					"Entendido. ¿Qué deseas hacer?",
 					ocrRetryButtons(birdClient, sess)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				).
-				WithClearCtx("ocr_cups_json", "ocr_skipped_count").
-				WithEvent("ocr_rejected", nil), nil
+				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource).
+				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), nil
 		}
 
 		return nil, fmt.Errorf("unreachable: selected=%s", selected)

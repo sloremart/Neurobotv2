@@ -178,7 +178,15 @@ type OCRResult struct {
 	Notes    string
 	Error    string
 	Document string // Documento del paciente extraído (solo dígitos)
+	// Source dice de dónde salió la lectura: OCRSourcePDFText o OCRSourceVision (vacío = visión).
+	Source string
 }
+
+// Origen de la lectura de la orden (OCRResult.Source).
+const (
+	OCRSourcePDFText = "pdf_text"
+	OCRSourceVision  = "vision"
+)
 
 type CUPSEntry struct {
 	Code         string `json:"cups_code"`
@@ -722,6 +730,7 @@ func (s *OCRService) AnalyzeDocument(ctx context.Context, documentURL string) (*
 	if pages := s.pdfText(ctx, pdfPath); usableTextLayer(pages) {
 		res, err := s.analyzeText(ctx, pages)
 		if err == nil && hasValidCUP(res) {
+			res.Source = OCRSourcePDFText
 			return res, nil
 		}
 		slog.Info("ocr: la capa de texto del pdf no dio CUPS con código; se leen las imágenes",

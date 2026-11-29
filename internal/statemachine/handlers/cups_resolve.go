@@ -59,6 +59,9 @@ const (
 	// deja quien leyó la orden en el mismo paso encadenado y VALIDATE_OCR la borra al salir: vive solo
 	// en memoria y nunca se usa para CUPS de otra imagen (ni los que escribe un agente).
 	ctxOCROrderURL = "ocr_order_url"
+	// ctxOCRSource es de dónde salió la lectura de la orden (services.OCRSource*), para el evento
+	// ocr_rejected; se borra con la orden (withFreshOrderURL, rechazo).
+	ctxOCRSource = "ocr_source"
 	// ctxCupsCorrections guarda las correcciones de la orden validada (JSON []cupsCorrection), para
 	// el resumen del agente.
 	ctxCupsCorrections = "ocr_cups_corrections"
@@ -137,6 +140,9 @@ func withFreshOrderURL(h sm.StateHandler) sm.StateHandler {
 		delete(sess.Context, ctxOCROrderURL)
 		res, err := h(ctx, sess, msg)
 		if res != nil {
+			if _, set := res.UpdateCtx[ctxOCRSource]; !set {
+				res.WithClearCtx(ctxOCRSource)
+			}
 			if _, set := res.UpdateCtx[ctxOCROrderURL]; !set {
 				res.WithClearCtx(ctxOCROrderURL)
 			}
