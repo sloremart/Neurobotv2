@@ -139,3 +139,35 @@ func TestPeriodOccupancy_Replica(t *testing.T) {
 		}
 	}
 }
+
+// TestDirection_QuarterWithinBudget: lo que el endpoint del panel lee de SIESA para 92 días (sin caché)
+// cabe en el plazo de las consultas analíticas, y las pendientes que trae CitaValues son solo del bot.
+func TestDirection_QuarterWithinBudget(t *testing.T) {
+	db := openTestDB(t)
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	repo := NewAnalyticsRepo(db, time.Nanosecond) // sin caché
+	from, to, today := "2026-09-01", "2026-12-02", "2026-11-01"
+
+	start := time.Now()
+	vals, err := repo.CitaValues(ctx, dirBot, from, to, today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.PeriodOccupancy(ctx, dirBot, from, to); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.SlotRecovery(ctx, from, to); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	t.Logf("92 días: %d citas en %s", len(vals), elapsed)
+	if elapsed > 8*time.Second {
+		t.Errorf("92 días tardó %s; el endpoint tiene 10 s para todo", elapsed)
+	}
+	for _, v := range vals {
+		if !v.Attended && !v.Bot {
+			t.Fatalf("pendiente de un asesor no debía traerse: %+v", v)
+		}
+	}
+}

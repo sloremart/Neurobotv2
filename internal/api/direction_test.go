@@ -14,7 +14,7 @@ import (
 
 func at(hour int) time.Time { return time.Date(2026, 10, 6, hour, 0, 0, 0, time.Local) }
 
-func open7to19(t time.Time) bool { return t.Hour() >= 7 && t.Hour() < 19 }
+func late7to19(t time.Time) bool { return t.Hour() < 7 || t.Hour() >= 19 }
 
 func TestAggregateDirection(t *testing.T) {
 	values := []domain.CitaValue{
@@ -30,7 +30,7 @@ func TestAggregateDirection(t *testing.T) {
 	wl := map[string]bool{"C2": true}
 	reminder := map[string]bool{"C4": true}
 
-	rows, pending := aggregateDirection(values, refill, wl, reminder, open7to19)
+	rows, pending := aggregateDirection(values, refill, wl, reminder, late7to19)
 	if len(rows) != 2 {
 		t.Fatalf("filas=%d, want 2: %+v", len(rows), rows)
 	}
@@ -65,7 +65,7 @@ func TestAggregateDirection_RefillWithoutWaitingList(t *testing.T) {
 	values := []domain.CitaValue{
 		{CitaID: "C2", Asunto: 8, Bot: true, Attended: true, Value: 50, Priced: true, RequestedAt: at(10)},
 	}
-	rows, _ := aggregateDirection(values, map[string]bool{"C2": true}, map[string]bool{}, map[string]bool{}, open7to19)
+	rows, _ := aggregateDirection(values, map[string]bool{"C2": true}, map[string]bool{}, map[string]bool{}, late7to19)
 	if len(rows) != 1 || rows[0].WaitingList != (DirectionCriterion{}) || rows[0].WithoutBot != (DirectionCriterion{}) {
 		t.Errorf("relleno sin lista de espera no debía contar: %+v", rows)
 	}

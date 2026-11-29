@@ -459,3 +459,13 @@ func joinWithY(parts []string) string {
 		return strings.Join(parts[:len(parts)-1], ", ") + " y " + parts[len(parts)-1]
 	}
 }
+
+// OutOfHours dice si t cayó fuera del horario de atención, para el criterio «pedida fuera de horario» del
+// panel de dirección. Sin fecha (cero) o con el horario cerrado toda la semana no se puede afirmar: false,
+// para no contar como «sin el bot» citas que sí pudo dar un asesor.
+func (b BusinessHours) OutOfHours(t time.Time) bool {
+	if t.IsZero() || b.closed {
+		return false
+	}
+	return !b.Open(t)
+}

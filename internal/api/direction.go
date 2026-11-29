@@ -47,9 +47,9 @@ type DirectionResponse struct {
 }
 
 // aggregateDirection suma las citas por (asunto, bot). Las pendientes del bot van aparte. Una cita del
-// bot atendida es «sin el bot» si se pidió fuera de horario (open=false), si ocupó un cupo cancelado Y
+// bot atendida es «sin el bot» si se pidió fuera de horario (outOfHours), si ocupó un cupo cancelado Y
 // vino de la lista de espera (refill ∧ wl), o si la salvó un recordatorio.
-func aggregateDirection(values []domain.CitaValue, refill, wl, reminder map[string]bool, open func(time.Time) bool) (rows []DirectionValueRow, pending DirectionCriterion) {
+func aggregateDirection(values []domain.CitaValue, refill, wl, reminder map[string]bool, outOfHours func(time.Time) bool) (rows []DirectionValueRow, pending DirectionCriterion) {
 	type key struct {
 		asunto int
 		bot    bool
@@ -80,10 +80,10 @@ func aggregateDirection(values []domain.CitaValue, refill, wl, reminder map[stri
 		if !v.Bot {
 			continue
 		}
-		outOfHours := !open(v.RequestedAt)
+		late := outOfHours(v.RequestedAt)
 		fromWaitingList := refill[v.CitaID] && wl[v.CitaID]
 		savedByReminder := reminder[v.CitaID]
-		if outOfHours {
+		if late {
 			add(&row.OutOfHours, v.Value)
 		}
 		if fromWaitingList {
@@ -92,7 +92,7 @@ func aggregateDirection(values []domain.CitaValue, refill, wl, reminder map[stri
 		if savedByReminder {
 			add(&row.Reminder, v.Value)
 		}
-		if outOfHours || fromWaitingList || savedByReminder {
+		if late || fromWaitingList || savedByReminder {
 			add(&row.WithoutBot, v.Value)
 		}
 	}
@@ -183,8 +183,7 @@ func (h *InternalHandler) buildDirection(ctx context.Context, botCedula, from, t
 			}
 		}
 	}
-	hours := h.cfg.Hours()
-	resp.ValueByAsunto, resp.PendingBot = aggregateDirection(values, refill, wl, reminder, hours.Open)
+	resp.ValueByAsunto, resp.PendingBot = aggregateDirection(values, refill, wl, reminder, h.cfg.Hours().OutOfHours)
 	resp.OccupiedByAsunto, resp.FreeByAgenda = occ.Occupied, occ.Free
 	if resp.OccupiedByAsunto == nil {
 		resp.OccupiedByAsunto = []domain.OccupiedAsuntoRow{}

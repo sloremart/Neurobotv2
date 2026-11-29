@@ -2,6 +2,7 @@ package siesa
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 	"strconv"
@@ -15,7 +16,7 @@ import (
 const consultAsuntos = "1, 7, 8, 9, 10, 11"
 
 // citaValuesQuery valora cada cita del período del panel de dirección (spec 2026-11-29 panel-direccion):
-// atendidas (estado 'A') con fecha en [@p1, @p2) más las no canceladas con fecha ≥ @p4 (pendientes).
+// atendidas (estado 'A') con fecha en [@p1, @p2) más las pendientes del bot (no canceladas, fecha ≥ @p4).
 // Consulta: el Valor guardado al agendar; si falta o es 0, la tarifa del contrato por AsuntoPctos.
 // Procedimiento/imagen: Σ Cantidad × tarifa del código exacto o, si no, del código base (sin sufijo).
 // El manual del contrato se normaliza como en PriceRepo.FindPrice ("08" → "8") y se compara como texto
@@ -29,7 +30,8 @@ const citaValuesQuery = `
 	    FROM citas c WITH (NOLOCK)
 	    LEFT JOIN contratos ct WITH (NOLOCK) ON ct.codigo = TRY_CAST(c.contrato AS BIGINT)
 	    WHERE c.fecha >= @p1 AND c.fecha < @p2
-	      AND (c.estado = 'A' OR (ISNULL(c.estado, '') <> 'C' AND c.fecha >= @p4))
+	      AND (c.estado = 'A' OR (ISNULL(c.estado, '') <> 'C' AND c.fecha >= @p4
+	                              AND @p3 <> '' AND c.cod_user_asigna_cita = @p3))
 	), saved AS (
 	    SELECT c.id, v = MAX(ISNULL(cpa.Valor, 0))
 	    FROM c JOIN citas_procedimientos_asuntos cpa WITH (NOLOCK) ON cpa.IdCita = c.id
@@ -83,7 +85,7 @@ func (r *AnalyticsRepo) CitaValues(ctx context.Context, botCedula, from, to, tod
 	for rows.Next() {
 		var v domain.CitaValue
 		var bot, attended int
-		var requested time.Time
+		var requested sql.NullTime
 		if err := rows.Scan(&v.CitaID, &v.Asunto, &bot, &attended, &requested, &v.Value); err != nil {
 			return nil, fmt.Errorf("scan cita values: %w", err)
 		}
@@ -91,9 +93,7 @@ func (r *AnalyticsRepo) CitaValues(ctx context.Context, botCedula, from, to, tod
 		if !v.Priced {
 			v.Value = 0
 		}
-		// DATETIME de SIESA es hora local sin zona: el driver la entrega en UTC con la hora de pared.
-		v.RequestedAt = time.Date(requested.Year(), requested.Month(), requested.Day(),
-			requested.Hour(), requested.Minute(), requested.Second(), 0, time.Local)
+		v.RequestedAt = wallClock(requested)
 		out = append(out, v)
 	}
 	if err := rows.Err(); err != nil {
@@ -101,6 +101,16 @@ func (r *AnalyticsRepo) CitaValues(ctx context.Context, botCedula, from, to, tod
 	}
 	r.store(key, out)
 	return out, nil
+}
+
+// wallClock pasa un DATETIME de SIESA (hora local sin zona, que el driver entrega en UTC con la hora de
+// pared) a time.Local. NULL = tiempo cero: la cita no cuenta como pedida fuera de horario.
+func wallClock(t sql.NullTime) time.Time {
+	if !t.Valid {
+		return time.Time{}
+	}
+	r := t.Time
+	return time.Date(r.Year(), r.Month(), r.Day(), r.Hour(), r.Minute(), r.Second(), 0, time.Local)
 }
 
 // PeriodOccupancy devuelve la ocupación de la agenda en [from, to): cupos ocupados por asunto de su cita
