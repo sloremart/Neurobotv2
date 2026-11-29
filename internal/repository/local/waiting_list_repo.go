@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -16,7 +17,7 @@ const waitingListCols = `id, phone_number, patient_id, patient_doc, patient_name
 	cups_code, cups_name, is_contrasted, is_sedated, espacios, procedures_json, procedure_type,
 	gfr_creatinine, gfr_height_cm, gfr_weight_kg, gfr_disease_type, gfr_calculated,
 	is_pregnant, baby_weight_cat, preferred_doctor_doc,
-	status, created_at, expires_at`
+	status, created_at, expires_at, excluded_slots`
 
 // scanWaitingListRows escanea filas de waiting_list (en el orden de waitingListCols) al dominio.
 func scanWaitingListRows(rows *sql.Rows) ([]domain.WaitingListEntry, error) {
@@ -27,6 +28,7 @@ func scanWaitingListRows(rows *sql.Rows) ([]domain.WaitingListEntry, error) {
 		var gfrHeightCm sql.NullInt32
 		var gfrDiseaseType, babyWeightCat, preferredDoctorDoc sql.NullString
 		var isPregnant sql.NullBool
+		var excludedSlots sql.NullString
 
 		if err := rows.Scan(
 			&e.ID, &e.PhoneNumber, &e.PatientID, &e.PatientDoc,
@@ -35,10 +37,11 @@ func scanWaitingListRows(rows *sql.Rows) ([]domain.WaitingListEntry, error) {
 			&e.Espacios, &e.ProceduresJSON, &e.ProcedureType,
 			&gfrCreatinine, &gfrHeightCm, &gfrWeightKg, &gfrDiseaseType, &gfrCalculated,
 			&isPregnant, &babyWeightCat, &preferredDoctorDoc,
-			&e.Status, &e.CreatedAt, &e.ExpiresAt,
+			&e.Status, &e.CreatedAt, &e.ExpiresAt, &excludedSlots,
 		); err != nil {
 			return nil, fmt.Errorf("scan waiting list entry: %w", err)
 		}
+		e.ExcludedSlots = decodeExcludedSlots(excludedSlots)
 
 		if gfrCreatinine.Valid {
 			e.GfrCreatinine = gfrCreatinine.Float64
@@ -85,8 +88,8 @@ func (r *WaitingListRepo) Create(ctx context.Context, entry *domain.WaitingListE
 		cups_code, cups_name, is_contrasted, is_sedated, espacios, procedures_json, procedure_type,
 		gfr_creatinine, gfr_height_cm, gfr_weight_kg, gfr_disease_type, gfr_calculated,
 		is_pregnant, baby_weight_cat, preferred_doctor_doc,
-		status, expires_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		status, expires_at, excluded_slots
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	_, err := r.db.ExecContext(ctx, query,
 		entry.ID, entry.PhoneNumber, entry.PatientID, entry.PatientDoc,
@@ -98,12 +101,38 @@ func (r *WaitingListRepo) Create(ctx context.Context, entry *domain.WaitingListE
 		nullFloat(entry.GfrCalculated),
 		nullBool(entry.IsPregnant), nullString(entry.BabyWeightCat),
 		nullString(entry.PreferredDoctorDoc),
-		entry.Status, entry.ExpiresAt,
+		entry.Status, entry.ExpiresAt, encodeExcludedSlots(entry.ExcludedSlots),
 	)
 	if err != nil {
 		return fmt.Errorf("create waiting list entry: %w", err)
 	}
 	return nil
+}
+
+// encodeExcludedSlots guarda los horarios excluidos como arreglo JSON; sin ninguno, NULL (la
+// entrada se comporta como siempre).
+func encodeExcludedSlots(keys []string) sql.NullString {
+	if len(keys) == 0 {
+		return sql.NullString{}
+	}
+	b, err := json.Marshal(keys)
+	if err != nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: string(b), Valid: true}
+}
+
+// decodeExcludedSlots lee excluded_slots; NULL o ilegible = sin exclusiones (avisar como siempre
+// antes que callar una entrada por un dato dañado).
+func decodeExcludedSlots(v sql.NullString) []string {
+	if !v.Valid || v.String == "" {
+		return nil
+	}
+	var keys []string
+	if err := json.Unmarshal([]byte(v.String), &keys); err != nil {
+		return nil
+	}
+	return keys
 }
 
 // FindByID retrieves a waiting list entry by ID.

@@ -108,3 +108,54 @@ func containsWL(list []domain.WaitingListEntry, id string) bool {
 	}
 	return false
 }
+
+// TestWaitingListRepo_ExcludedSlotsRoundTrip (migración 052): los horarios excluidos de una
+// inscripción desde «Ninguno me sirve» vuelven en la lectura del notificador; sin ellos, NULL.
+func TestWaitingListRepo_ExcludedSlotsRoundTrip(t *testing.T) {
+	db := openLocalTestDB(t)
+	defer db.Close()
+	repo := NewWaitingListRepo(db)
+	ctx := context.Background()
+
+	base := time.Now().UnixNano()
+	withID := fmt.Sprintf("itest-wlx-%d", base)
+	plainID := fmt.Sprintf("itest-wlp-%d", base)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM waiting_list WHERE id IN (?, ?)", withID, plainID)
+	})
+
+	cups := fmt.Sprintf("X%05d", base%100000)
+	withEntry := sampleWLEntry(withID, "+573980000001")
+	withEntry.CupsCode = cups
+	withEntry.ExcludedSlots = []string{"712|20|202612010800", "712|20|202612010820"}
+	plainEntry := sampleWLEntry(plainID, "+573980000002")
+	plainEntry.CupsCode = cups
+	for _, e := range []*domain.WaitingListEntry{withEntry, plainEntry} {
+		if err := repo.Create(ctx, e); err != nil {
+			t.Fatalf("create %s: %v", e.ID, err)
+		}
+	}
+
+	var raw *string
+	if err := db.QueryRowContext(ctx, "SELECT excluded_slots FROM waiting_list WHERE id = ?", plainID).Scan(&raw); err != nil {
+		t.Fatalf("leer excluded_slots: %v", err)
+	}
+	if raw != nil {
+		t.Errorf("sin exclusiones debe quedar NULL, got %q", *raw)
+	}
+
+	entries, err := repo.GetWaitingByCups(ctx, cups, 10)
+	if err != nil {
+		t.Fatalf("get waiting by cups: %v", err)
+	}
+	got := map[string][]string{}
+	for _, e := range entries {
+		got[e.ID] = e.ExcludedSlots
+	}
+	if len(got[withID]) != 2 || got[withID][0] != "712|20|202612010800" || got[withID][1] != "712|20|202612010820" {
+		t.Errorf("excluded_slots = %v, want las 2 claves", got[withID])
+	}
+	if len(got[plainID]) != 0 {
+		t.Errorf("entrada sin exclusiones: %v, want vacío", got[plainID])
+	}
+}

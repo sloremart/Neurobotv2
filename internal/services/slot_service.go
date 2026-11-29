@@ -52,6 +52,14 @@ type AvailableSlot struct {
 	Duration        int    `json:"duration"` // Minutes per slot
 }
 
+// SlotKey identifica un slot de forma ÚNICA. La sola hora (TimeSlot) NO basta: dos médicos del
+// mismo asunto pueden tener libre la misma fecha+hora, y emparejar solo por hora agendaría con el
+// médico/agenda equivocado (H1). La agenda (id_programacion) + médico + hora sí son únicos. Es la
+// clave de selected_slot_id y la de los horarios excluidos de una entrada de lista de espera.
+func SlotKey(s *AvailableSlot) string {
+	return fmt.Sprintf("%d|%s|%s", s.AgendaID, s.DoctorSiesaCode, s.TimeSlot)
+}
+
 // GetAvailableSlots searches for available appointment slots with all filters applied.
 //
 // SIESA pre-generates slots, so this no longer reconstructs schedules in memory. It:

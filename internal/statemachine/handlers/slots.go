@@ -367,7 +367,7 @@ var procedureGroupContextKeys = []string{
 	// Ventana de embarazo de la ecografía obstétrica: sin borrarla, recortaba los cupos del
 	// siguiente procedimiento.
 	"gestational_min_date", "gestational_max_date",
-	"selected_slot_id", "available_slots_json", "slots_after_date",
+	"selected_slot_id", "available_slots_json", "slots_after_date", "slots_seen_keys",
 	"preferred_doctor_doc", "ocr_is_sedated", "ocr_is_contrasted",
 	"_prompted_contrast", "_prompted_sedation", "_prompted_pregnancy", "_prompted_weeks",
 	"cups_preparation", "cups_video_url", "cups_audio_url", "cups_maps_url",
@@ -947,6 +947,33 @@ func slotListText(cupsName string, slots []services.AvailableSlot) string {
 	return msgText.String()
 }
 
+// maxExcludedSlotKeys acota los horarios vistos que se guardan (contexto y excluded_slots de la
+// lista de espera): de sobra para las páginas que un paciente recorre con «Ver más».
+const maxExcludedSlotKeys = 200
+
+// shownSlotKeys son las claves (slotKey) de los horarios que el paciente vio en esta búsqueda: la
+// lista actual y, si llegó con «Ver más» (slots_after_date), las páginas anteriores guardadas en
+// slots_seen_keys. En una primera página slots_seen_keys no cuenta (podría quedar de otra búsqueda).
+func shownSlotKeys(sess *session.Session, current []services.AvailableSlot) []string {
+	var keys []string
+	if sess.GetContext("slots_after_date") != "" {
+		_ = json.Unmarshal([]byte(sess.GetContext("slots_seen_keys")), &keys)
+	}
+	for i := range current {
+		keys = append(keys, slotKey(&current[i]))
+	}
+	if len(keys) > maxExcludedSlotKeys {
+		keys = keys[len(keys)-maxExcludedSlotKeys:]
+	}
+	return keys
+}
+
+// encodeSlotKeys guarda una lista de claves de slot en el contexto (arreglo JSON).
+func encodeSlotKeys(keys []string) string {
+	b, _ := json.Marshal(keys)
+	return string(b)
+}
+
 // noneFitLabel es la última opción de la lista de horarios: ninguno le sirve al paciente.
 const noneFitLabel = "Ninguno me sirve"
 
@@ -1116,6 +1143,7 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 			lastSlot := slots[len(slots)-1]
 			return sm.NewResult(sm.StateSearchSlots).
 				WithContext("slots_after_date", lastSlot.Date).
+				WithContext("slots_seen_keys", encodeSlotKeys(shownSlotKeys(sess, slots))).
 				WithClearCtx("available_slots_json").
 				WithEvent("more_slots_requested", nil), nil
 		}
@@ -1123,6 +1151,12 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 		// Validate selection
 		maxOption := noneFitOptionNumber(len(slots))
 		if optionNum == maxOption {
+			// Reprogramación propia con la cita original vigente (Cambio 12b): como sin horarios,
+			// no hay lista de espera (una entrada nunca avisaría: la cita futura la marca
+			// duplicada); se ofrece Confirmar/Reprogramar/Cancelar.
+			if sess.GetContext("reschedule_appt_id") != "" && sess.GetContext("reschedule_skip_cancel") != "1" {
+				return rescheduleActiveFallback(sess, "slots_none_fit_reschedule_active"), nil
+			}
 			return sm.NewResult(sm.StateOfferWaitingList).
 				WithButtons(
 					waitingListNoneFitQuestion(sess.GetContext("cups_name")),
@@ -1189,15 +1223,7 @@ func noSlotsHandler(wlRepo WaitingListCreator) sm.StateHandler {
 		// Cambio 12b: Self-reschedule from active appointment (confirmation/reschedule template).
 		// The old appointment is still active → offer Confirmar/Cancelar (not WL).
 		if sess.GetContext("reschedule_appt_id") != "" {
-			return sm.NewResult(sm.StateNotifRescheduleFallback).
-				WithButtons(
-					rescheduleFallbackQuestion(cupsName),
-					rescheduleFallbackButtons()...,
-				).
-				WithEvent("no_slots_reschedule_active", map[string]interface{}{
-					"cups_code":          sess.GetContext("cups_code"),
-					"reschedule_appt_id": sess.GetContext("reschedule_appt_id"),
-				}), nil
+			return rescheduleActiveFallback(sess, "no_slots_reschedule_active"), nil
 		}
 
 		return sm.NewResult(sm.StateOfferWaitingList).
@@ -1209,6 +1235,22 @@ func noSlotsHandler(wlRepo WaitingListCreator) sm.StateHandler {
 			WithClearCtx("wl_offer_reason").
 			WithEvent("no_slots_available", map[string]interface{}{"cups_code": sess.GetContext("cups_code")}), nil
 	}
+}
+
+// rescheduleActiveFallback es la salida de una reprogramación propia (Cambio 12b) que no termina
+// en un horario: la cita original sigue vigente, así que no se ofrece lista de espera sino
+// Confirmar/Reprogramar/Cancelar (NOTIF_RESCHEDULE_FALLBACK). La usan noSlotsHandler y «Ninguno me
+// sirve».
+func rescheduleActiveFallback(sess *session.Session, event string) *sm.StateResult {
+	return sm.NewResult(sm.StateNotifRescheduleFallback).
+		WithButtons(
+			rescheduleFallbackQuestion(sess.GetContext("cups_name")),
+			rescheduleFallbackButtons()...,
+		).
+		WithEvent(event, map[string]interface{}{
+			"cups_code":          sess.GetContext("cups_code"),
+			"reschedule_appt_id": sess.GetContext("reschedule_appt_id"),
+		})
 }
 
 // waitingListPhone es el teléfono que guarda una entrada nueva de lista de espera. En Bird, el de la
@@ -1446,6 +1488,14 @@ func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 			entry.IsPregnant = sess.GetContext("is_pregnant") == "1"
 			entry.BabyWeightCat = sess.GetContext("baby_weight_cat")
 			entry.PreferredDoctorDoc = sess.GetContext("preferred_doctor_doc")
+			// «Ninguno me sirve» (migración 052): los horarios que vio y descartó no deben volver
+			// en el aviso; la entrada solo se avisa por OTRO horario. Las demás entradas, sin
+			// exclusiones.
+			if sess.GetContext("wl_offer_reason") == "none_fit" {
+				var shown []services.AvailableSlot
+				_ = json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &shown)
+				entry.ExcludedSlots = shownSlotKeys(sess, shown)
+			}
 
 			// Guardar en BD
 			if wlRepo != nil {
@@ -1535,7 +1585,7 @@ func confirmBookingHandler() sm.StateHandler {
 
 		case "booking_change":
 			return sm.NewResult(sm.StateSearchSlots).
-				WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date").
+				WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date", "slots_seen_keys").
 				WithEvent("booking_change_requested", nil), nil
 		}
 
@@ -1582,7 +1632,7 @@ func reconfirmBookingHandler(addrMapper *services.AddressMapper) sm.StateHandler
 						sm.Button{Text: "Reprogramar", Payload: "reschedule"},
 						sm.Button{Text: "Cancelar cita", Payload: "cancel"},
 					).
-					WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date").
+					WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date", "slots_seen_keys").
 					WithEvent("reschedule_declined_at_reconfirm", nil), nil
 			}
 			// Cita nueva: volver al resumen con Confirmar/Elegir otro
@@ -2162,11 +2212,9 @@ func bookingFailedHandler() sm.StateHandler {
 
 // --- Helpers ---
 
-// slotKey identifica un slot de forma ÚNICA. La sola hora (TimeSlot) NO basta: dos médicos del
-// mismo asunto pueden tener libre la misma fecha+hora, y emparejar solo por hora agendaría con el
-// médico/agenda equivocado (H1). La agenda (id_programacion) + médico + hora sí son únicos.
+// slotKey identifica un slot de forma ÚNICA (services.SlotKey): agenda + médico + hora.
 func slotKey(s *services.AvailableSlot) string {
-	return fmt.Sprintf("%d|%s|%s", s.AgendaID, s.DoctorSiesaCode, s.TimeSlot)
+	return services.SlotKey(s)
 }
 
 // findSelectedSlot retrieves the selected slot from session context.
