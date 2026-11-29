@@ -939,9 +939,29 @@ func slotListText(cupsName string, slots []services.AvailableSlot) string {
 
 	if moreSlotsOffered(len(slots)) {
 		fmt.Fprintf(&msgText, "\n%d. Ver más horarios\n", len(slots)+1)
+		fmt.Fprintf(&msgText, "%d. %s\n", noneFitOptionNumber(len(slots)), noneFitLabel)
+	} else {
+		fmt.Fprintf(&msgText, "\n%d. %s\n", noneFitOptionNumber(len(slots)), noneFitLabel)
 	}
 	msgText.WriteString("\n💬 Escribe el número de tu opción:")
 	return msgText.String()
+}
+
+// noneFitLabel es la última opción de la lista de horarios: ninguno le sirve al paciente.
+const noneFitLabel = "Ninguno me sirve"
+
+// noneFitOptionNumber es el número de «Ninguno me sirve»: siempre la última opción (después de
+// «Ver más horarios» cuando se ofrece).
+func noneFitOptionNumber(n int) int {
+	if moreSlotsOffered(n) {
+		return n + 2
+	}
+	return n + 1
+}
+
+// waitingListNoneFitQuestion es la pregunta de lista de espera cuando hay horarios pero ninguno le sirve.
+func waitingListNoneFitQuestion(cupsName string) string {
+	return fmt.Sprintf("¿Quieres que te avisemos si se libera otro horario para *%s*?", cupsName)
 }
 
 // moreSlotsOffered dice si la lista de horarios ofrece «Ver más horarios» como opción N+1.
@@ -1005,6 +1025,9 @@ func slotReturnOptions(sess *session.Session) []sm.ReturnOption {
 			Label: "Ver más horarios", Value: "slot_mas", Data: strconv.Itoa(len(slots) + 1),
 		})
 	}
+	options = append(options, sm.ReturnOption{
+		Label: noneFitLabel, Value: "slot_ninguno", Data: strconv.Itoa(noneFitOptionNumber(len(slots))),
+	})
 	return append(options, searchAgain)
 }
 
@@ -1052,6 +1075,12 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 		// Parse number from input
 		optionNum, err := strconv.Atoi(input)
 		if err != nil || optionNum < 1 {
+			// Texto libre: se vuelve a mostrar la lista completa (sin gastar reintento ni escalar).
+			var listed []services.AvailableSlot
+			if json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &listed) == nil && len(listed) > 0 {
+				return sm.NewResult(sess.CurrentState).
+					WithText(slotListText(sess.GetContext("cups_name"), listed)), nil
+			}
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor escribe solo el número de tu opción (ejemplo: 1, 2, 3...)"), nil
 		}
@@ -1092,9 +1121,16 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 		}
 
 		// Validate selection
-		maxOption := len(slots)
-		if moreOffered {
-			maxOption = len(slots) + 1
+		maxOption := noneFitOptionNumber(len(slots))
+		if optionNum == maxOption {
+			return sm.NewResult(sm.StateOfferWaitingList).
+				WithButtons(
+					waitingListNoneFitQuestion(sess.GetContext("cups_name")),
+					sm.Button{Text: "Sí, avisarme", Payload: "wl_yes"},
+					sm.Button{Text: "No, gracias", Payload: "wl_no"},
+				).
+				WithContext("wl_offer_reason", "none_fit").
+				WithEvent("slots_none_fit", map[string]interface{}{"cups_code": sess.GetContext("cups_code")}), nil
 		}
 		if optionNum > maxOption {
 			return sm.NewResult(sess.CurrentState).
@@ -1170,6 +1206,7 @@ func noSlotsHandler(wlRepo WaitingListCreator) sm.StateHandler {
 				sm.Button{Text: "Sí, avisarme", Payload: "wl_yes"},
 				sm.Button{Text: "No, gracias", Payload: "wl_no"},
 			).
+			WithClearCtx("wl_offer_reason").
 			WithEvent("no_slots_available", map[string]interface{}{"cups_code": sess.GetContext("cups_code")}), nil
 	}
 }
@@ -1299,6 +1336,19 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 
 // OFFER_WAITING_LIST (interactivo) — usuario decide unirse o no a la lista de espera.
 func offerWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
+	inner := offerWaitingListStep(wlRepo)
+	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		res, err := inner(ctx, sess, msg)
+		// «wl_offer_reason» (none_fit) solo vale mientras se está en esta oferta: al salir se borra, para
+		// que una oferta posterior sin horarios muestre su texto de siempre.
+		if res != nil && res.NextState != sm.StateOfferWaitingList {
+			res.WithClearCtx("wl_offer_reason")
+		}
+		return res, err
+	}
+}
+
+func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "wl_yes", "wl_no")
 		if result != nil {
@@ -1306,8 +1356,12 @@ func offerWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 				return result, nil
 			}
 			cupsName := sess.GetContext("cups_name")
+			question := fmt.Sprintf("No hay horarios disponibles para *%s*.\n\n¿Deseas que te avisemos cuando haya disponibilidad?", cupsName)
+			if sess.GetContext("wl_offer_reason") == "none_fit" {
+				question = waitingListNoneFitQuestion(cupsName)
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
-				Text: fmt.Sprintf("No hay horarios disponibles para *%s*.\n\n¿Deseas que te avisemos cuando haya disponibilidad?", cupsName),
+				Text: question,
 				Buttons: []sm.Button{
 					{Text: "Sí, avisarme", Payload: "wl_yes"},
 					{Text: "No, gracias", Payload: "wl_no"},
@@ -1406,10 +1460,13 @@ func offerWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 			}
 
 			if wlRepo != nil {
+				attrs := map[string]interface{}{"cups": cupsCode, "espacios": entry.Espacios, "trigger": "manual"}
+				if sess.GetContext("wl_offer_reason") == "none_fit" {
+					// Había horarios y ninguno le sirvió: no es una inscripción por falta de cupos.
+					attrs["offer_reason"] = "none_fit"
+				}
 				observability.Emit(observability.TraceWaitingList(entry.ID), "lista_espera", "enrolled",
-					observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{
-						"cups": cupsCode, "espacios": entry.Espacios, "trigger": "manual",
-					}})
+					observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: attrs})
 			}
 
 			wlMsg := "Te hemos inscrito en la *lista de espera*.\n\n" +

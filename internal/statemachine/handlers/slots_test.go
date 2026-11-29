@@ -167,7 +167,7 @@ func TestShowSlots_MoreNotOfferedBelow5(t *testing.T) {
 	sess := testSess(sm.StateShowSlots)
 	sess.Context["available_slots_json"] = slotsJSON(sampleSlots()) // 1 slot
 
-	result, err := m.Process(context.Background(), sess, textM("2")) // len+1 = 2, no ofrecido
+	result, err := m.Process(context.Background(), sess, textM("3")) // 1 horario: 2 = «Ninguno me sirve», 3 inválido
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1181,6 +1181,7 @@ func TestSlotReturnOptions_OnePerOfferedSlot(t *testing.T) {
 		{Value: slotReturnToken(&threeSlots[2]), Data: "3"},
 		{Label: "Buscar horarios de nuevo", Value: "buscar_horarios", Target: sm.StateSearchSlots},
 	}
+	want = append(want[:3], sm.ReturnOption{Value: "slot_ninguno", Data: "4"}, want[3])
 	if len(got) != len(want) {
 		t.Fatalf("opciones = %+v, quiero %+v", got, want)
 	}
@@ -1199,8 +1200,9 @@ func TestSlotReturnOptions_OnePerOfferedSlot(t *testing.T) {
 
 	sess.Context["available_slots_json"] = slotsJSON(nSlots(5))
 	got = slotReturnOptions(sess)
-	if len(got) != 7 || got[5].Value != "slot_mas" || got[5].Data != "6" || got[5].Label != "Ver más horarios" ||
-		got[6].Value != "buscar_horarios" {
+	if len(got) != 8 || got[5].Value != "slot_mas" || got[5].Data != "6" || got[5].Label != "Ver más horarios" ||
+		got[6].Value != "slot_ninguno" || got[6].Data != "7" || got[6].Label != "Ninguno me sirve" ||
+		got[7].Value != "buscar_horarios" {
 		t.Fatalf("con 5 horarios: %+v", got)
 	}
 
@@ -1256,9 +1258,8 @@ func TestShowSlots_BirdResumeUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if txt, ok := res.Messages[0].(*sm.TextMessage); !ok ||
-		txt.Text != "Por favor escribe solo el número de tu opción (ejemplo: 1, 2, 3...)" {
-		t.Fatalf("Bird no cambia: %+v", res.Messages)
+	if txt, ok := res.Messages[0].(*sm.TextMessage); !ok || !strings.HasPrefix(txt.Text, "Horarios disponibles para") {
+		t.Fatalf("Bird: texto repite la lista: %+v", res.Messages)
 	}
 }
 
@@ -1269,7 +1270,7 @@ func TestShowSlots_OutOfRangeNumberStillInvalid(t *testing.T) {
 	sess := testSess(sm.StateShowSlots)
 	sess.Context["available_slots_json"] = slotsJSON(nSlots(2))
 
-	res, err := m.Process(context.Background(), sess, virtualAgentMessage("3"))
+	res, err := m.Process(context.Background(), sess, virtualAgentMessage("4"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1485,5 +1486,90 @@ func TestNextProcedureOption_OnlyWhenGroupsRemain(t *testing.T) {
 	}
 	if got := nextProcedureOption(nil); len(got) != 0 {
 		t.Errorf("sin sesión no hay opción, fue %+v", got)
+	}
+}
+
+func TestShowSlots_TextRepeatsList(t *testing.T) {
+	m := sm.NewMachine()
+	m.Register(sm.StateShowSlots, showSlotsHandler(nil))
+	sess := testSess(sm.StateShowSlots)
+	sess.Context["available_slots_json"] = slotsJSON(nSlots(3))
+	sess.Context["cups_name"] = "RESONANCIA"
+
+	res, err := m.Process(context.Background(), sess, textM("me sirve el lunes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt, ok := res.Messages[0].(*sm.TextMessage)
+	if res.NextState != sm.StateShowSlots || !ok || !strings.HasPrefix(txt.Text, "Horarios disponibles para") {
+		t.Fatalf("quería la lista completa: next=%s %+v", res.NextState, res.Messages)
+	}
+}
+
+func TestSlotListText_NoneFitIsLastOption(t *testing.T) {
+	if txt := slotListText("X", nSlots(5)); !strings.Contains(txt, "6. Ver más horarios") || !strings.Contains(txt, "7. Ninguno me sirve") {
+		t.Errorf("con 5: %q", txt)
+	}
+	if txt := slotListText("X", nSlots(3)); !strings.Contains(txt, "4. Ninguno me sirve") || strings.Contains(txt, "Ver más") {
+		t.Errorf("con 3: %q", txt)
+	}
+}
+
+func TestShowSlots_NoneFitOffersWaitingList(t *testing.T) {
+	for _, tc := range []struct {
+		n   int
+		opt string
+	}{{3, "4"}, {5, "7"}} {
+		m := sm.NewMachine()
+		m.Register(sm.StateShowSlots, showSlotsHandler(nil))
+		sess := testSess(sm.StateShowSlots)
+		sess.Context["available_slots_json"] = slotsJSON(nSlots(tc.n))
+		sess.Context["cups_name"] = "RESONANCIA"
+
+		res, err := m.Process(context.Background(), sess, textM(tc.opt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bm, ok := res.Messages[0].(*sm.ButtonMessage)
+		if res.NextState != sm.StateOfferWaitingList || !ok ||
+			bm.Text != "¿Quieres que te avisemos si se libera otro horario para *RESONANCIA*?" ||
+			len(bm.Buttons) != 2 || bm.Buttons[0].Payload != "wl_yes" || bm.Buttons[1].Payload != "wl_no" ||
+			bm.Buttons[0].Text != "Sí, avisarme" || bm.Buttons[1].Text != "No, gracias" {
+			t.Fatalf("n=%d: next=%s %+v", tc.n, res.NextState, res.Messages)
+		}
+		if res.UpdateCtx["wl_offer_reason"] != "none_fit" {
+			t.Errorf("n=%d: wl_offer_reason = %q", tc.n, res.UpdateCtx["wl_offer_reason"])
+		}
+	}
+}
+
+func TestOfferWaitingList_NoneFitReprompt_AndClearOnExit(t *testing.T) {
+	m := sm.NewMachine()
+	m.Register(sm.StateOfferWaitingList, offerWaitingListHandler(&testutil.MockWaitingListCreator{}))
+	sess := testSess(sm.StateOfferWaitingList)
+	sess.Context["cups_name"] = "RESONANCIA"
+	sess.Context["cups_code"] = "890271"
+	sess.Context["wl_offer_reason"] = "none_fit"
+
+	res, err := m.Process(context.Background(), sess, textM("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bm, ok := res.Messages[0].(*sm.ButtonMessage)
+	if !ok || bm.Text != "¿Quieres que te avisemos si se libera otro horario para *RESONANCIA*?" {
+		t.Fatalf("re-prompt: %+v", res.Messages)
+	}
+	if slices.Contains(res.ClearCtx, "wl_offer_reason") {
+		t.Error("el re-prompt no debe borrar la razón")
+	}
+
+	for _, answer := range []string{"wl_no", "wl_yes"} {
+		res, err := offerWaitingListHandler(&testutil.MockWaitingListCreator{})(context.Background(), sess, postbackM(answer))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(res.ClearCtx, "wl_offer_reason") {
+			t.Errorf("%s: no borra wl_offer_reason (ClearCtx=%v)", answer, res.ClearCtx)
+		}
 	}
 }
