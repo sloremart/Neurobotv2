@@ -2106,37 +2106,26 @@ func (c *Client) CloseFeedItems(phone, conversationID string) error {
 }
 
 // pickLeastLoadedAgent filters agents by teamID and returns the least loaded one.
-// Prefers agents with activity "available"; falls back to any active agent in the team.
+// Solo considera asesores con actividad "available": uno conectado pero ausente (busy/away)
+// dejaría el chat en su cola personal, donde nadie más lo ve. Sin disponibles devuelve nil
+// y el llamador prueba el equipo de respaldo o asigna solo al equipo.
 func pickLeastLoadedAgent(agents []AgentInfo, teamID string) *AgentInfo {
 	var best *AgentInfo
-	var bestFallback *AgentInfo
 	for i := range agents {
 		a := &agents[i]
-		inTeam := false
+		if a.Availability.Activity != "available" {
+			continue
+		}
 		for _, t := range a.Teams {
 			if t.ID == teamID {
-				inTeam = true
+				if best == nil || a.RootItemAssignedCount < best.RootItemAssignedCount {
+					best = a
+				}
 				break
 			}
 		}
-		if !inTeam {
-			continue
-		}
-		if a.Availability.Activity == "available" {
-			if best == nil || a.RootItemAssignedCount < best.RootItemAssignedCount {
-				best = a
-			}
-		} else {
-			// Non-available but active (logged in) — use as fallback
-			if bestFallback == nil || a.RootItemAssignedCount < bestFallback.RootItemAssignedCount {
-				bestFallback = a
-			}
-		}
 	}
-	if best != nil {
-		return best
-	}
-	return bestFallback
+	return best
 }
 
 // convMissTTL: cuánto se recuerda que un teléfono NO tiene conversación. No hace falta que sea

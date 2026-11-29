@@ -654,12 +654,12 @@ func TestEscalateToAgent_AllBusy_AssignsToTeamOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error (assign to team), got %v", err)
 	}
-	// Busy agents are used as fallback — agent should be assigned
+	// Un asesor ocupado/ausente no recibe el chat: se asigna solo al equipo
 	if assignPayload["teamId"] != "team-a" {
 		t.Errorf("expected team-a, got %v", assignPayload["teamId"])
 	}
-	if assignPayload["agentId"] != "agent-1" {
-		t.Errorf("expected agentId=agent-1 (busy fallback), got %v", assignPayload["agentId"])
+	if id, _ := assignPayload["agentId"].(string); id != "" {
+		t.Errorf("expected no agentId (team only), got %v", assignPayload["agentId"])
 	}
 }
 
@@ -1148,6 +1148,21 @@ func TestPickLeastLoadedAgent(t *testing.T) {
 	best = pickLeastLoadedAgent(agents, "team-c")
 	if best != nil {
 		t.Errorf("expected nil for unknown team, got %v", best)
+	}
+}
+
+func TestPickLeastLoadedAgent_NoAvailableReturnsNil(t *testing.T) {
+	// Un asesor conectado pero ausente (busy/away) no recibe la escalación: su cola personal no la ve nadie.
+	agents := []AgentInfo{
+		{ID: "a1", Teams: []AgentTeam{{ID: "team-a"}}, Availability: AgentAvailability{Activity: "busy"}, RootItemAssignedCount: 0},
+		{ID: "a2", Teams: []AgentTeam{{ID: "team-a"}}, Availability: AgentAvailability{Activity: "away"}, RootItemAssignedCount: 1},
+		{ID: "a3", Teams: []AgentTeam{{ID: "team-b"}}, Availability: AgentAvailability{Activity: "available"}, RootItemAssignedCount: 0},
+	}
+	if best := pickLeastLoadedAgent(agents, "team-a"); best != nil {
+		t.Errorf("expected nil when nobody in team is available, got %v", best.ID)
+	}
+	if best := pickLeastLoadedAgent(agents, "team-b"); best == nil || best.ID != "a3" {
+		t.Errorf("expected a3, got %v", best)
 	}
 }
 
