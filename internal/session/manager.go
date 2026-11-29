@@ -96,6 +96,29 @@ type InactivityDeps struct {
 // (Bird cobra también el envío que falla). Es el mismo tope que la cola de Néctar.
 const birdNoShowWallCap = time.Duration(config.DefaultQueueMaxWaitMin) * time.Minute
 
+// noShowWallCapAt es el instante del tope de reloj del «sin atender» de Bird: 20 h desde el último
+// mensaje del paciente (birdNoShowWallCap). Si ese instante cae fuera de la ventana de avisos al
+// paciente (config.PatientNoticeWindow, 07–20 h), el «No pudimos conectarte…» saldría de
+// madrugada: se adelanta a las 20:00 del día anterior (o del mismo día si el tope cae después de
+// las 20:00), siempre dentro de las 24 h de WhatsApp. Nunca antes de la ventana de reloj desde
+// escalated_at (anchorWindow), el ancla contra el bucle no-show↔re-escalación. loc es la zona del
+// reloj del checker.
+func noShowWallCapAt(lastPatientMsg, escalationAnchor time.Time, anchorWindow time.Duration, loc *time.Location) time.Time {
+	capAt := lastPatientMsg.Add(birdNoShowWallCap).In(loc)
+	w := config.PatientNoticeWindow
+	if !w.Open(capAt) {
+		day := capAt
+		if capAt.Hour() < w.StartHour {
+			day = capAt.AddDate(0, 0, -1)
+		}
+		capAt = time.Date(day.Year(), day.Month(), day.Day(), w.EndHour, 0, 0, 0, loc)
+	}
+	if floor := escalationAnchor.Add(anchorWindow); capAt.Before(floor) {
+		capAt = floor
+	}
+	return capAt
+}
+
 // openWait es cuánto lleva esperando desde `since` según el reloj del «sin atender» de Bird: los
 // minutos con el horario abierto (deps.Hours), o el reloj sin horario cableado.
 func openWait(deps InactivityDeps, since, now time.Time) time.Duration {
@@ -697,18 +720,22 @@ func (m *SessionManager) checkEscalatedSession(ctx context.Context, deps Inactiv
 	// HORARIO (2026-11-28): la ventana cuenta minutos con el horario abierto (openWait), no
 	// reloj: una escalación de las 17:00 la ve el asesor de la mañana siguiente, no un no-show a
 	// las 22:00. Tope: a las 20 h de reloj desde el último mensaje del paciente dispara igual
-	// (birdNoShowWallCap), pero también con la ventana de reloj cumplida desde escalated_at, para
+	// (birdNoShowWallCap; si cae fuera de la ventana de avisos, a las 20:00 anteriores:
+	// noShowWallCapAt), pero también con la ventana de reloj cumplida desde escalated_at, para
 	// que una re-escalación con el mensaje del paciente viejo no vuelva al bucle de arriba.
 	noShowDue := openWait(deps, s.LastPatientMsg, now) >= noShowWindow &&
 		openWait(deps, escalationAnchor, now) >= noShowWindow
+	byWallCap := false
 	if !noShowDue && deps.Hours != nil {
-		noShowDue = patientSilent >= birdNoShowWallCap && now.Sub(escalationAnchor) >= noShowWindow
+		byWallCap = !now.Before(noShowWallCapAt(s.LastPatientMsg, escalationAnchor, noShowWindow, now.Location()))
+		noShowDue = byWallCap
 	}
 	if !agentEverReplied && deps.Resumer != nil && deps.AgentReminderMin > 0 && noShowDue {
 		deps.Resumer.ResumeEscalationNoShow(s.PhoneNumber)
 		slog.Info("escalation no-show: agente nunca atendió, devolviendo al bot",
 			"session_id", s.ID, "phone", utils.MaskPhone(s.PhoneNumber),
-			"patient_silent_min", int(patientSilent.Minutes()), "reminders_sent", s.RemindersSent)
+			"patient_silent_min", int(patientSilent.Minutes()), "reminders_sent", s.RemindersSent,
+			"by_wall_cap", byWallCap)
 		return
 	}
 
