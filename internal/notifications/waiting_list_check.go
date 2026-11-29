@@ -180,7 +180,15 @@ func entryQueryKey(e domain.WaitingListEntry) string {
 	return e.CupsCode + "|" + strconv.Itoa(e.PatientAge) + "|" +
 		strconv.FormatBool(e.IsContrasted) + "|" + strconv.FormatBool(e.IsSedated) + "|" +
 		strconv.Itoa(e.Espacios) + "|" + e.PreferredDoctorDoc + "|" + e.ContractCode + "|" +
-		e.ProceduresJSON
+		e.ProceduresJSON + "|" + strconv.Itoa(entrySlotLimit(e))
+}
+
+// entrySlotLimit es cuántos slots pide la consulta de una entrada: basta uno para saber si hay
+// bloque, pero con horarios excluidos (migración 052) hay que pedir uno más que los excluidos:
+// la búsqueda devuelve los más próximos, que suelen ser justo los descartados, y con uno solo la
+// entrada quedaría callada aunque encajen otros.
+func entrySlotLimit(e domain.WaitingListEntry) int {
+	return len(e.ExcludedSlots) + 1
 }
 
 // notifyWaitingEntries recorre entradas en FIFO y notifica a las que caben en la capacidad y tienen un
@@ -387,7 +395,7 @@ func (m *NotificationManager) entrySlotQuery(ctx context.Context, entry domain.W
 		IsContrasted: entry.IsContrasted,
 		IsSedated:    entry.IsSedated,
 		Espacios:     entry.Espacios,
-		MaxSlots:     1,
+		MaxSlots:     entrySlotLimit(entry),
 	}
 	// PARIDAD CON EL AGENDAMIENTO: validar la franja de contraste (incluida la regla de abdomen TAC,
 	// que depende de TODOS los CUPS del grupo, no solo el representativo) y la intersección de médicos

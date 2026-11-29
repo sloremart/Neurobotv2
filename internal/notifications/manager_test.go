@@ -1868,7 +1868,12 @@ type mockSlotSearcher struct {
 
 func (m *mockSlotSearcher) GetAvailableSlots(ctx context.Context, query services.SlotQuery) ([]services.AvailableSlot, error) {
 	if m.getSlotsFn != nil {
-		return m.getSlotsFn(ctx, query)
+		slots, err := m.getSlotsFn(ctx, query)
+		// Como el servicio real: corta en MaxSlots (los más próximos primero).
+		if query.MaxSlots > 0 && len(slots) > query.MaxSlots {
+			slots = slots[:query.MaxSlots]
+		}
+		return slots, err
 	}
 	return nil, nil
 }

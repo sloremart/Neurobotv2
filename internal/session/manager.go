@@ -99,10 +99,10 @@ const birdNoShowWallCap = time.Duration(config.DefaultQueueMaxWaitMin) * time.Mi
 // noShowWallCapAt es el instante del tope de reloj del «sin atender» de Bird: 20 h desde el último
 // mensaje del paciente (birdNoShowWallCap). Si ese instante cae fuera de la ventana de avisos al
 // paciente (config.PatientNoticeWindow, 07–20 h), el «No pudimos conectarte…» saldría de
-// madrugada: se adelanta a las 20:00 del día anterior (o del mismo día si el tope cae después de
-// las 20:00), siempre dentro de las 24 h de WhatsApp. Nunca antes de la ventana de reloj desde
-// escalated_at (anchorWindow), el ancla contra el bucle no-show↔re-escalación. loc es la zona del
-// reloj del checker.
+// madrugada: se adelanta a las 19:59 del día anterior (o del mismo día si el tope cae a las
+// 20:00 o después; la ventana es [07, 20), así que las 20:00 ya quedan fuera), siempre dentro de
+// las 24 h de WhatsApp. Nunca antes de la ventana de reloj desde escalated_at (anchorWindow), el
+// ancla contra el bucle no-show↔re-escalación. loc es la zona del reloj del checker.
 func noShowWallCapAt(lastPatientMsg, escalationAnchor time.Time, anchorWindow time.Duration, loc *time.Location) time.Time {
 	capAt := lastPatientMsg.Add(birdNoShowWallCap).In(loc)
 	w := config.PatientNoticeWindow
@@ -111,7 +111,7 @@ func noShowWallCapAt(lastPatientMsg, escalationAnchor time.Time, anchorWindow ti
 		if capAt.Hour() < w.StartHour {
 			day = capAt.AddDate(0, 0, -1)
 		}
-		capAt = time.Date(day.Year(), day.Month(), day.Day(), w.EndHour, 0, 0, 0, loc)
+		capAt = time.Date(day.Year(), day.Month(), day.Day(), w.EndHour-1, 59, 0, 0, loc)
 	}
 	if floor := escalationAnchor.Add(anchorWindow); capAt.Before(floor) {
 		capAt = floor
@@ -720,7 +720,7 @@ func (m *SessionManager) checkEscalatedSession(ctx context.Context, deps Inactiv
 	// HORARIO (2026-11-28): la ventana cuenta minutos con el horario abierto (openWait), no
 	// reloj: una escalación de las 17:00 la ve el asesor de la mañana siguiente, no un no-show a
 	// las 22:00. Tope: a las 20 h de reloj desde el último mensaje del paciente dispara igual
-	// (birdNoShowWallCap; si cae fuera de la ventana de avisos, a las 20:00 anteriores:
+	// (birdNoShowWallCap; si cae fuera de la ventana de avisos, a las 19:59 anteriores:
 	// noShowWallCapAt), pero también con la ventana de reloj cumplida desde escalated_at, para
 	// que una re-escalación con el mensaje del paciente viejo no vuelva al bucle de arriba.
 	noShowDue := openWait(deps, s.LastPatientMsg, now) >= noShowWindow &&

@@ -118,7 +118,7 @@ func TestCheckEscalated_NectarIgnoresOpenHours(t *testing.T) {
 	}
 }
 
-// El tope de 20 h que cae fuera de la ventana de avisos (07–20 h) se adelanta a las 20:00 del
+// El tope de 20 h que cae fuera de la ventana de avisos (07–20 h) se adelanta a las 19:59 del
 // día anterior: el «No pudimos conectarte…» no sale de madrugada. Nunca antes de 300 min de reloj
 // desde escalated_at. El camino de minutos abiertos no cambia.
 func TestCheckEscalated_BirdWallCapOutsideNoticeWindow(t *testing.T) {
@@ -128,16 +128,16 @@ func TestCheckEscalated_BirdWallCapOutsideNoticeWindow(t *testing.T) {
 		now       time.Time
 		fires     bool
 	}{
-		// Sábado 08:00: tope el domingo 04:00 → sábado 20:00.
-		{"sábado 08:00, no el sábado 19:59", bogotaAt(12, 5, 8, 0), bogotaAt(12, 5, 19, 59), false},
-		{"sábado 08:00, dispara el sábado 20:00", bogotaAt(12, 5, 8, 0), bogotaAt(12, 5, 20, 0), true},
-		// Sábado 10:59: tope el domingo 06:59 → sábado 20:00.
-		{"sábado 10:59, no el sábado 19:59", bogotaAt(12, 5, 10, 59), bogotaAt(12, 5, 19, 59), false},
-		{"sábado 10:59, dispara el sábado 20:00", bogotaAt(12, 5, 10, 59), bogotaAt(12, 5, 20, 0), true},
+		// Sábado 08:00: tope el domingo 04:00 → sábado 19:59.
+		{"sábado 08:00, no el sábado 19:58", bogotaAt(12, 5, 8, 0), bogotaAt(12, 5, 19, 58), false},
+		{"sábado 08:00, dispara el sábado 19:59", bogotaAt(12, 5, 8, 0), bogotaAt(12, 5, 19, 59), true},
+		// Sábado 10:59: tope el domingo 06:59 → sábado 19:59.
+		{"sábado 10:59, no el sábado 19:58", bogotaAt(12, 5, 10, 59), bogotaAt(12, 5, 19, 58), false},
+		{"sábado 10:59, dispara el sábado 19:59", bogotaAt(12, 5, 10, 59), bogotaAt(12, 5, 19, 59), true},
 		// Sábado 11:00 y 11:59: el tope (domingo 07:00 / 07:59) ya está en la ventana: sin cambio.
-		{"sábado 11:00, no el sábado 20:00", bogotaAt(12, 5, 11, 0), bogotaAt(12, 5, 20, 0), false},
+		{"sábado 11:00, no el sábado 19:59", bogotaAt(12, 5, 11, 0), bogotaAt(12, 5, 19, 59), false},
 		{"sábado 11:00, domingo 07:00", bogotaAt(12, 5, 11, 0), bogotaAt(12, 6, 7, 0), true},
-		{"sábado 11:59, no el sábado 20:00", bogotaAt(12, 5, 11, 59), bogotaAt(12, 5, 20, 0), false},
+		{"sábado 11:59, no el sábado 19:59", bogotaAt(12, 5, 11, 59), bogotaAt(12, 5, 19, 59), false},
 		{"sábado 11:59, no el domingo 07:58", bogotaAt(12, 5, 11, 59), bogotaAt(12, 6, 7, 58), false},
 		{"sábado 11:59, domingo 07:59", bogotaAt(12, 5, 11, 59), bogotaAt(12, 6, 7, 59), true},
 		// Viernes 17:30: los minutos abiertos llegan antes (sábado 11:30); el tope no interviene.
@@ -163,8 +163,8 @@ func TestNoShowWallCapAt(t *testing.T) {
 		want            time.Time
 	}{
 		{"tope en la ventana: igual", bogotaAt(12, 1, 14, 0), bogotaAt(12, 1, 14, 0), bogotaAt(12, 2, 10, 0)},
-		{"tope de madrugada: 20:00 del día anterior", bogotaAt(12, 5, 8, 0), bogotaAt(12, 5, 8, 0), bogotaAt(12, 5, 20, 0)},
-		{"tope después de las 20:00: 20:00 del mismo día", bogotaAt(12, 1, 1, 30), bogotaAt(12, 1, 1, 30), bogotaAt(12, 1, 20, 0)},
+		{"tope de madrugada: 19:59 del día anterior", bogotaAt(12, 5, 8, 0), bogotaAt(12, 5, 8, 0), bogotaAt(12, 5, 19, 59)},
+		{"tope después de las 20:00: 19:59 del mismo día", bogotaAt(12, 1, 1, 30), bogotaAt(12, 1, 1, 30), bogotaAt(12, 1, 19, 59)},
 		{"nunca antes de 300 min desde escalated_at", bogotaAt(12, 4, 8, 0), bogotaAt(12, 5, 17, 0), bogotaAt(12, 5, 22, 0)},
 	} {
 		got := noShowWallCapAt(tc.lastMsg, tc.anchor, window, bogotaForTest)
