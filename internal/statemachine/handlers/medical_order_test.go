@@ -12,6 +12,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 	"github.com/neuro-bot/neuro-bot/internal/testutil"
@@ -1113,5 +1114,74 @@ func TestAskManualCups_NotFoundEventMasksLongDigitRuns(t *testing.T) {
 		if got != c.want {
 			t.Errorf("query de %q = %v, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// runValidateOCRCaptured corre VALIDATE_OCR con un catálogo {código: activo} y captura los eventos.
+func runValidateOCRCaptured(t *testing.T, catalog map[string]bool, cups []services.CUPSEntry) (*sm.StateResult, *observability.CaptureSink) {
+	t.Helper()
+	repo := &mockProcedureRepo{findByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+		active, ok := catalog[code]
+		if !ok {
+			return nil, nil
+		}
+		return &domain.Procedure{ID: 1, Code: code, Name: "Proc " + code, IsActive: active}, nil
+	}}
+	raw, _ := json.Marshal(cups)
+	sess := testSess(sm.StateValidateOCR)
+	sess.Context["ocr_cups_json"] = string(raw)
+	sink := &observability.CaptureSink{}
+	stop := observability.StartCapture(sink)
+	res, err := validateOCRHandler(repo, nil, nil)(context.Background(), sess, textM(""))
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res, sink
+}
+
+func TestValidateOCR_ConcatenatedModifierActiveBaseIsStripped(t *testing.T) {
+	res, sink := runValidateOCRCaptured(t, map[string]bool{"890364": true},
+		[]services.CUPSEntry{{Code: "8903640100", Name: "CONSULTA", Quantity: 3}})
+	if res.NextState != sm.StateConfirmOCRResult {
+		t.Fatalf("esperaba CONFIRM_OCR_RESULT, got %s %v", res.NextState, res.UpdateCtx)
+	}
+	var out []services.CUPSEntry
+	if err := json.Unmarshal([]byte(res.UpdateCtx["ocr_cups_json"]), &out); err != nil || len(out) != 1 {
+		t.Fatalf("cups: %v %v", out, err)
+	}
+	if out[0].Code != "890364" || out[0].Quantity != 3 {
+		t.Errorf("código base y misma cantidad: %+v", out[0])
+	}
+	ev := sink.FindStep("agendar", "cups_modificador_quitado")
+	if ev == nil || ev.Attrs["leido"] != "8903640100" || ev.Attrs["base"] != "890364" {
+		t.Errorf("evento cups_modificador_quitado: %+v", ev)
+	}
+}
+
+func TestValidateOCR_ConcatenatedModifierInactiveOrMissingBaseStaysDiscarded(t *testing.T) {
+	for name, catalog := range map[string]map[string]bool{"inactivo": {"890364": false}, "inexistente": {}} {
+		res, sink := runValidateOCRCaptured(t, catalog,
+			[]services.CUPSEntry{{Code: "8903640100", Name: "CONSULTA", Quantity: 1}})
+		if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonNoValidCups {
+			t.Errorf("%s: se descarta como antes: %s / %q", name, res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+		}
+		if sink.FindStep("agendar", "cups_modificador_quitado") != nil {
+			t.Errorf("%s: no debe emitir el evento", name)
+		}
+	}
+}
+
+func TestValidateOCR_NoValidCupsNoteListsSkippedAndUnreadNames(t *testing.T) {
+	res, _ := runValidateOCRCaptured(t, map[string]bool{"890364": false},
+		[]services.CUPSEntry{{Code: "890364", Name: "CONSULTA", Quantity: 1}})
+	if res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonNoValidCups {
+		t.Fatalf("motivo: %q", res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, "Códigos omitidos: 890364") {
+		t.Errorf("nota con los códigos omitidos: %q", note)
+	}
+	if got := firstText(t, res); got != orderUnprocessableEscalationText {
+		t.Errorf("texto: %q", got)
 	}
 }

@@ -641,7 +641,20 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 
 // orderUnprocessableEscalationText es el aviso al paciente cuando VALIDATE_OCR pasa la orden a un
 // agente porque lo leído no se puede agendar tal cual.
-const orderUnprocessableEscalationText = "No pudimos procesar los procedimientos de tu orden médica. Te voy a comunicar con un agente para que pueda ayudarte."
+const orderUnprocessableEscalationText = "Revisamos tu orden y los procedimientos que trae no se pueden agendar por este medio. Un asesor la revisará contigo en un momento."
+
+// noValidCupsNote es la nota para el asesor cuando la orden se quedó sin ningún CUPS agendable:
+// los códigos omitidos y los nombres que no se pudieron leer o asignar.
+func noValidCupsNote(skipped, unreadNames []string) string {
+	parts := []string{"La orden no trae ningún procedimiento que el bot pueda agendar."}
+	if len(skipped) > 0 {
+		parts = append(parts, "Códigos omitidos: "+strings.Join(skipped, ", ")+".")
+	}
+	if len(unreadNames) > 0 {
+		parts = append(parts, "Nombres no leídos: "+strings.Join(unreadNames, "; ")+".")
+	}
+	return strings.Join(parts, " ")
+}
 
 // isMedicationApplicationProcedure devuelve true cuando el nombre del procedimiento corresponde
 // a un tipo de aplicación de medicamento (inyección, infusión, infiltración). Estas órdenes deben
@@ -748,6 +761,21 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		for _, cup := range cups {
 			if cup.Code != "" {
 				proc, code, exists := findActiveProcedure(ctx, procedureRepo, cup.Code)
+
+				// Modificador pegado al código (el OCR lee «8903640100» por «890364»): si el código no
+				// existe en el catálogo y su base de 6 dígitos es un CUPS ACTIVO, se valida como la base.
+				// La cantidad no cambia. Si la base no está activa, sigue como antes.
+				if proc == nil && !exists {
+					if base, ok := utils.StripConcatenatedModifier(strings.TrimSpace(cup.Code)); ok {
+						if bp, bcode, _ := findActiveProcedure(ctx, procedureRepo, base); bp != nil {
+							observability.Emit(trace, "agendar", "cups_modificador_quitado", observability.EmitOpts{
+								Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"leido": cup.Code, "base": base},
+							})
+							cup.Code = bcode
+							proc, code = bp, bcode
+						}
+					}
+				}
 
 				// Un código real del catálogo que no está activo: Neuro no lo agenda. Se descarta como
 				// siempre, sin resolución (sus hermanos a un dígito son otros estudios reales).
@@ -918,6 +946,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithText(orderUnprocessableEscalationText).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonNoValidCups).
+				WithContext("escalation_note", noValidCupsNote(skipped, unreadNames)).
 				WithEvent("ocr_no_valid_cups", map[string]interface{}{"skipped": skipped}), nil
 		}
 

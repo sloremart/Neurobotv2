@@ -113,8 +113,9 @@ var catalog = map[string]stepSpec{
 	"agendar/ocr_failed_reads_cap":       {LvOutcome, "escalated", ""}, // 3.ª lectura fallida seguida → agente
 
 	// Resolución del código CUPS en VALIDATE_OCR (mejora H5 del OCR, 2026-11-03).
-	"agendar/cups_corregido": {LvMilestone, "ok", ""},      // código corregido (Reason = vía); el paciente aún confirma
-	"agendar/cups_duda":      {LvOutcome, "escalated", ""}, // posible mala lectura con candidatos → agente
+	"agendar/cups_corregido":           {LvMilestone, "ok", ""},      // código corregido (Reason = vía); el paciente aún confirma
+	"agendar/cups_modificador_quitado": {LvMilestone, "ok", ""},      // código con modificador pegado validado como su base
+	"agendar/cups_duda":                {LvOutcome, "escalated", ""}, // posible mala lectura con candidatos → agente
 	// Asignación del código por nombre cuando la orden no lo trae (Reason = vía); el paciente aún confirma.
 	"agendar/cups_asignado_nombre": {LvMilestone, "ok", ""},
 	// Sesión cortada por el tope de escalaciones: cada entrada ignorada en silencio (detalle).
@@ -365,6 +366,8 @@ var allowedAttrKeys = map[string]bool{
 	// scheduler/task_failed: qué intento de la cadena fue, si el error era reintentable (nada salió) y
 	// si la cadena se rindió. Se emitían y se descartaban en silencio.
 	"attempt": true, "retryable": true, "retries_exhausted": true,
+	// agendar/cups_modificador_quitado: el código CUPS leído y su base de 6 dígitos (códigos, no PII).
+	"leido": true, "base": true,
 }
 
 func sanitizeAttrs(in map[string]interface{}) map[string]interface{} {
