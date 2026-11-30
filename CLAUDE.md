@@ -357,6 +357,9 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Los botones de las plantillas en Meta deben titularse EXACTAMENTE (sin importar mayúsculas ni tildes; fuente
   `internal/notifications/template_buttons.go`): confirmación/reprogramación «Confirmar», «Reprogramar», «Cancelar»; cancelación admin
   «Entendido», «Reprogramar»; lista de espera «Agendar», «No, gracias». Néctar entrega el título como `interactive_reply_id` y el bot lo traduce a payload.
+- Título de botón ESCRITO = pulsarlo (2026-11-30, `statemachine/typed_button.go`): la máquina guarda los botones del último mensaje con botones
+  y su paso (`_shown_buttons`); en ese paso, un texto igual a un título (sin mayúsculas, tildes ni puntuación final) llega como postback. Sirve
+  para números que no reciben interactivos (Meta 131026, p. ej. el canal de pruebas de Néctar) y para quien escribe lo que ve.
 - Contacto (D2): el bot lee `contact` de `GET state` una vez por conversación (caché 24 h) y lo guarda en `contact_identifier`
   (migración 045); `TESTING_WHITELIST_PHONES` rige para los entrantes de Néctar con ese contacto (contacto vacío pasa).
 - Horario: `NECTAR_SCHEDULE_ENABLED` (por defecto false) hace que el horario y festivos de Néctar manden en atención y escalación; encenderlo

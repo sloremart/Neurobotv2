@@ -156,6 +156,9 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 	// (tampoco si un handler falla).
 	defer delete(sess.Context, CtxAgentResumeTurn)
 
+	// 0. El título de un botón escrito vale como pulsarlo (typed_button.go).
+	msg = typedButtonAsPostback(sess, msg)
+
 	// 1. Ejecutar interceptores globales
 	intercepted := false
 	for _, interceptor := range m.interceptors {
@@ -312,5 +315,6 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 		result = autoResult
 	}
 
+	rememberShownButtons(sess, result)
 	return result, nil
 }
