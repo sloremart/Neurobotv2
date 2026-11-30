@@ -382,7 +382,12 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 			parts := strings.Split(stored, ",")
 			if index >= 1 && index <= len(parts) {
 				entityCode = parts[index-1]
-				if entityRepo != nil {
+				// El nombre es el que vio el paciente en la lista (N8): FindByCode devuelve un
+				// contrato cualquiera de la empresa y su nombre trae el régimen de ese contrato.
+				names := strings.Split(sess.GetContext("entity_list_names"), "|")
+				if len(names) == len(parts) && names[index-1] != "" {
+					entityName = names[index-1]
+				} else if entityRepo != nil {
 					entity, _ := entityRepo.FindByCode(ctx, entityCode)
 					if entity != nil {
 						entityName = entity.DisplayName()

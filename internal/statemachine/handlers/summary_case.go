@@ -55,7 +55,18 @@ func writeEntityGroup(doc *summaryDoc, sess *session.Session) {
 	g.optional("entidad", "Entidad", entity)
 	g.optional("codigo_entidad", "Código de entidad", sess.GetContext("selected_entity_code"))
 	g.optional("contrato", "Contrato", sess.GetContext("patient_contract"))
-	g.optional("regimen", "Régimen", sess.GetContext("eps_regimen"))
+	g.optional("regimen", "Régimen", regimenLabel(sess.GetContext("eps_regimen")))
+}
+
+// regimenLabel es el régimen que eligió el paciente (eps_regimen: 1 o 2) como lo vio en el botón.
+func regimenLabel(code string) string {
+	switch code {
+	case "1":
+		return "Contributivo"
+	case "2":
+		return "Subsidiado"
+	}
+	return code
 }
 
 // writeOrderGroup describe la lectura de la orden. `cups_leidos` va en la gramática del campo de

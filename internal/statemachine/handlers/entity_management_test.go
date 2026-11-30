@@ -494,3 +494,26 @@ func TestAskEntityNumber_HelpOnceThenRetry(t *testing.T) {
 		}
 	}
 }
+
+// TestAskEntityNumber_NameIsTheOneShown (N8): el nombre guardado es el que vio el paciente en la
+// lista, no el DisplayName de un contrato cualquiera de la empresa (salía «SALUD TOTAL
+// SUBSIDIADO» a quien eligió contributivo).
+func TestAskEntityNumber_NameIsTheOneShown(t *testing.T) {
+	entityRepo := &testutil.MockEntityRepo{
+		FindByCodeFn: func(_ context.Context, code string) (*domain.Entity, error) {
+			return &domain.Entity{Code: code, Name: "SALUD TOTAL SUBSIDIADO", IsActive: true}, nil
+		},
+	}
+	sess := testSess(sm.StateAskEntityNumber)
+	sess.Context["entity_list_count"] = "2"
+	sess.Context["entity_list_codes"] = "EPS002,EPS017"
+	sess.Context["entity_list_names"] = "SALUD TOTAL|FAMISANAR"
+	sess.Context["entity_category"] = "EPS"
+	res, err := askEntityNumberHandler(entityRepo)(context.Background(), sess, textM("1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.UpdateCtx["selected_entity_name"]; got != "SALUD TOTAL" {
+		t.Errorf("selected_entity_name = %q, quería el nombre de la lista", got)
+	}
+}
