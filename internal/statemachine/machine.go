@@ -257,16 +257,17 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 		prevClear := result.ClearCtx
 		prevExpiry := result.ExtendExpiryUntil
 
-		// Aplicar contexto pendiente a la sesión para que el auto handler pueda leerlo
-		for k, v := range prevCtx {
-			sess.SetContext(k, v)
-		}
-		// Aplicar borrado pendiente en memoria (evita que contexto del grupo anterior
-		// se filtre al siguiente grupo durante el auto-chain)
+		// Aplicar en memoria lo pendiente, en el MISMO orden que SaveState: primero el borrado (evita
+		// que contexto del grupo anterior se filtre al siguiente grupo) y después lo que se pone, para
+		// que una clave puesta y borrada a la vez quede puesta (revisión final I1: el grupo nuevo no
+		// veía ocr_is_contrasted y se saltaba la TFG).
 		for _, k := range prevClear {
 			if k != "__all__" {
 				delete(sess.Context, k)
 			}
+		}
+		for k, v := range prevCtx {
+			sess.SetContext(k, v)
 		}
 
 		autoResult, err := autoHandler(handlerCtx, sess, msg)

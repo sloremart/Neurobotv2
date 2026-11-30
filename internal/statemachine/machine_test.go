@@ -1156,3 +1156,28 @@ func TestMachine_ChainResetAllowsRevisitingForNextGroup(t *testing.T) {
 		t.Fatalf("la cadena debe llegar al siguiente grupo: estado %s, pasadas por CHECK_EXISTING %d", res.NextState, passes)
 	}
 }
+
+// Revisión final I1 (2026-11-30): un resultado que pone una clave y a la vez la borra (como
+// advanceToNextProcedure con ocr_is_contrasted) debe dejarla PUESTA para el paso siguiente de la
+// cadena, igual que SaveState (que borra primero y escribe después). Antes la cadena escribía y luego
+// borraba: el grupo nuevo no veía el contraste de la orden y se saltaba la TFG.
+func TestMachine_ChainAppliesClearBeforeSet(t *testing.T) {
+	m := NewMachine()
+	seen := ""
+	m.Register(StateCheckSpecialCups, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckExisting).WithContext("ocr_is_contrasted", "1").WithClearCtx("ocr_is_contrasted"), nil
+	})
+	m.Register(StateCheckExisting, func(_ context.Context, s *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+		seen = s.GetContext("ocr_is_contrasted")
+		return NewResult(StateMainMenu), nil
+	})
+	m.Register(StateMainMenu, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckSpecialCups), nil
+	})
+	if _, err := m.Process(context.Background(), newTestSession(StateMainMenu), newTestMessage("x")); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "1" {
+		t.Fatalf("el paso siguiente debe ver la clave puesta, vio %q", seen)
+	}
+}
