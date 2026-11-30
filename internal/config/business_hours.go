@@ -469,3 +469,23 @@ func (b BusinessHours) OutOfHours(t time.Time) bool {
 	}
 	return !b.Open(t)
 }
+
+// OpenHourGrid dice, por día (0 = domingo … 6) y hora (0–23), si alguna ventana de atención abre algún
+// minuto de esa hora; sin festivos. La semana cerrada no abre ninguna. Solo lectura: lo usa el mapa de
+// calor de demanda del dashboard para marcar las horas fuera de horario.
+func (b BusinessHours) OpenHourGrid() [7][24]bool {
+	var g [7][24]bool
+	if b.closed {
+		return g
+	}
+	for _, w := range b.effectiveWindows() {
+		for _, d := range w.days {
+			for h := 0; h < 24; h++ {
+				if w.start < (h+1)*60 && w.end > h*60 {
+					g[int(d)][h] = true
+				}
+			}
+		}
+	}
+	return g
+}

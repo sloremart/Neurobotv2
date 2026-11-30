@@ -162,3 +162,11 @@ type PatientDate struct {
 	PatientID string
 	Date      string
 }
+
+// ReminderRecord es un aviso de confirmación del historial: la cita guardada, su estado final y si el
+// aviso no alcanzó a salir (unsent). Uso interno de las vistas de detalle.
+type ReminderRecord struct {
+	CitaID string
+	Status string
+	Unsent bool
+}

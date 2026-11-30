@@ -175,12 +175,22 @@ type InternalHandler struct {
 	patientRepo     PatientReader        // optional: resolver teléfono/nombre del paciente al notificar
 	agentsInNectar  bool                 // puente de Néctar cableado y AGENTS_SOURCE=nectar: los agentes viven allá
 	urgent          UrgentReporter       // optional: aviso urgente de volver a Bird (nil = sin aviso)
+	reminders       ReminderReader       // optional: avisos de confirmación (vistas de detalle)
 }
 
 // SetAgentsInNectar marca que los agentes viven en Néctar: main lo enciende solo si el puente se
 // armó Y AGENTS_SOURCE=nectar. NECTAR_BASE_URL puesta sin puente completo NO cuenta (el bot sigue
 // en Bird), y el puente solo tampoco (en la transición la mayoría de agentes sigue en Bird).
 func (h *InternalHandler) SetAgentsInNectar(v bool) { h.agentsInNectar = v }
+
+// ReminderReader lee los avisos de confirmación del historial (vistas de detalle).
+type ReminderReader interface {
+	ConfirmationReminders(ctx context.Context, since time.Time) ([]domain.ReminderRecord, error)
+}
+
+// SetReminderReader inyecta el lector de avisos de confirmación (opcional: sin él, las citas pasadas
+// quedan en «no consta envío»).
+func (h *InternalHandler) SetReminderReader(r ReminderReader) { h.reminders = r }
 
 // UrgentReporter es el aviso urgente de volver a Bird (monitor.UrgentAlerter): los lotes de avisos
 // administrativos lo disparan cuando se detienen por configuración de Néctar.

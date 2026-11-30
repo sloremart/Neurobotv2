@@ -581,6 +581,7 @@ func main() {
 			internalHandler.SetUrgentReporter(urgent)
 		}
 		internalHandler.SetSessionReader(sessionRepo)
+		internalHandler.SetReminderReader(notifRepo)
 		internalHandler.SetFlowReader(flowRepo)
 		if repos.Patient != nil {
 			internalHandler.SetPatientReader(repos.Patient) // resolver teléfono/nombre al notificar (módulo Agenda)

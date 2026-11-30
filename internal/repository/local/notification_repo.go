@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 )
 
@@ -239,4 +241,25 @@ func (r *NotificationRepo) FinishSiesaPending(ctx context.Context, id int64, out
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// ConfirmationReminders devuelve los avisos de confirmación (type = confirmation) con cita creados desde
+// since: la cita guardada, su estado y si no alcanzaron a salir. Vistas de detalle (recordatorio por cita).
+func (r *NotificationRepo) ConfirmationReminders(ctx context.Context, since time.Time) ([]domain.ReminderRecord, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT appointment_id, status, unsent FROM notification_history
+		WHERE type = 'confirmation' AND appointment_id IS NOT NULL AND appointment_id <> '' AND created_at >= ?`, since)
+	if err != nil {
+		return nil, fmt.Errorf("confirmation reminders: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []domain.ReminderRecord
+	for rows.Next() {
+		var rec domain.ReminderRecord
+		if err := rows.Scan(&rec.CitaID, &rec.Status, &rec.Unsent); err != nil {
+			return nil, fmt.Errorf("scan confirmation reminders: %w", err)
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
 }
