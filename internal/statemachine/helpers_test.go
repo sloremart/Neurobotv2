@@ -477,3 +477,25 @@ func TestValidateWithRetry_AgentResumeTurnUsesTheStepPrompt(t *testing.T) {
 		t.Fatalf("Bird no cambia: %+v retry=%d", r.Messages, bird.RetryCount)
 	}
 }
+
+// R4.7 de las pruebas del flujo completo (2026-11-30): un paso con su propio texto de escalación
+// («…área de seguros. Te voy a comunicar con uno de nuestros agentes…») que el gate desvía dejaba la
+// promesa junto a «no hay asesores». El texto marca su promesa (WithEscalationText) y el desvío
+// quita SOLO esa frase: la explicación del paso sigue llegando.
+func TestWithoutConnectionNotice_StripsMarkedPromiseKeepsContext(t *testing.T) {
+	r := NewResult(StateEscalateToAgent).
+		WithEscalationText("Las citas con póliza requieren coordinación especial.", "Te voy a comunicar con uno de nuestros agentes.").
+		WithEscalationText("", "Te comunicaremos con un agente.")
+	out := WithoutConnectionNotice(r.Messages)
+	if len(out) != 1 {
+		t.Fatalf("la promesa sola desaparece y queda la explicación: %d mensajes", len(out))
+	}
+	tm, ok := out[0].(*TextMessage)
+	if !ok || tm.Text != "Las citas con póliza requieren coordinación especial." {
+		t.Fatalf("queda solo la explicación: %+v", out[0])
+	}
+	// Sin desvío, el paciente lee el texto completo.
+	if full := r.Messages[0].(*TextMessage).Text; full != "Las citas con póliza requieren coordinación especial. Te voy a comunicar con uno de nuestros agentes." {
+		t.Fatalf("texto completo: %q", full)
+	}
+}

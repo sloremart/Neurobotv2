@@ -49,7 +49,7 @@ func TestValidateOCR_QuantityAboveMaxIsEscalated(t *testing.T) {
 	if !strings.Contains(note, "883210") || !strings.Contains(note, "101") || strings.Contains(note, "883141") {
 		t.Errorf("la nota debe nombrar solo el CUPS fuera de rango y su cantidad: %q", note)
 	}
-	if len(res.Messages) != 1 || res.Messages[0].(*sm.TextMessage).Text != orderUnprocessableEscalationText {
+	if len(res.Messages) != 1 || res.Messages[0].(*sm.TextMessage).Text != orderUnprocessableEscalationText+" "+orderUnprocessablePromise {
 		t.Errorf("texto al paciente: %+v", res.Messages)
 	}
 	if _, ok := res.UpdateCtx["ocr_cups_json"]; ok {

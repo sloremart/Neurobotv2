@@ -31,6 +31,10 @@ func OutboundText(m OutboundMessage) string {
 // TextMessage es un mensaje de texto simple
 type TextMessage struct {
 	Text string
+	// AgentPromise es la frase final de Text que promete un agente («Te voy a comunicar con…»),
+	// puesta por WithEscalationText. Si la escalación se desvía, WithoutConnectionNotice la quita y
+	// deja el resto. Vacía = el texto no promete nada.
+	AgentPromise string
 }
 
 func (m *TextMessage) Type() string { return "text" }

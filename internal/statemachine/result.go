@@ -1,6 +1,9 @@
 package statemachine
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // StateResult es el resultado de ejecutar un state handler
 type StateResult struct {
@@ -32,6 +35,15 @@ func NewResult(nextState string) *StateResult {
 // WithText agrega un mensaje de texto
 func (r *StateResult) WithText(text string) *StateResult {
 	r.Messages = append(r.Messages, &TextMessage{Text: text})
+	return r
+}
+
+// WithEscalationText agrega el texto propio de una escalación: la explicación del paso (context,
+// puede ir vacía) seguida de la promesa de agente (promise). La promesa queda marcada para que un
+// desvío sin asesores la quite y no contradiga el aviso de «no hay asesores» (R4.7, 2026-11-30).
+func (r *StateResult) WithEscalationText(context, promise string) *StateResult {
+	text := strings.TrimSpace(strings.TrimSpace(context) + " " + promise)
+	r.Messages = append(r.Messages, &TextMessage{Text: text, AgentPromise: promise})
 	return r
 }
 

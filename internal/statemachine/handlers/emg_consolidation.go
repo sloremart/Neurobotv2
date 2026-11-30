@@ -200,7 +200,7 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client)
 		default:
 			if msg.IsPostback && msg.PostbackPayload == "escalate_agent" {
 				return sm.NewResult(sm.StateEscalateToAgent).
-					WithText("En un momento un asesor se comunicará contigo.").
+					WithEscalationText("", "En un momento un asesor se comunicará contigo.").
 					WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmgAskedForAgent).
 					WithContext(sm.CtxPatientAskedForAgent, "1"), nil
 			}

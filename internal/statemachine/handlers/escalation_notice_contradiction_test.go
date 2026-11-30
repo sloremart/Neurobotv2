@@ -4,6 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -313,6 +316,52 @@ func TestDivertedEscalation_ClearsPromptedFlags(t *testing.T) {
 	for _, want := range []string{"_prompted_weeks", "_prompted_contrast", "_prompted_pregnancy", "_prompted_sedation", "_prompted_has_order"} {
 		if !slices.Contains(promptedFlags, want) {
 			t.Errorf("falta %q en promptedFlags", want)
+		}
+	}
+}
+
+// R4.7 (pruebas del flujo completo, 2026-11-30): un paso con texto propio de escalación (póliza,
+// SOAT, estudio de sueño, orden sin procedimientos…) que el gate desvía por falta de asesores ya no
+// promete un agente: queda la explicación del paso y el aviso de «no hay asesores».
+func TestNoticeContradiction_StepOwnEscalationTextOnDivert(t *testing.T) {
+	srv := noAgentsServer(t)
+	m := sm.NewMachine()
+	RegisterEscalationHandlers(m, bird.NewClientForTest(srv.URL), testEscalationConfig(), nil)
+	m.Register(stuckState, func(context.Context, *session.Session, bird.InboundMessage) (*sm.StateResult, error) {
+		return sm.NewResult(sm.StateEscalateToAgent).
+			WithEscalationText("Las citas con *póliza de seguro o SOAT* requieren coordinación especial con nuestra área de seguros.",
+				"Te voy a comunicar con uno de nuestros agentes para ayudarte. 🙏").
+			WithContext(sm.CtxEscalationReason, sm.EscalationReasonPolicy), nil
+	})
+	sess := testSess(stuckState)
+	sess.ConversationID = "conv-test"
+	res, err := m.Process(context.Background(), sess, textM("POLIZA"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(patientReads(res.Messages), "\n")
+	if strings.Contains(joined, "Te voy a comunicar") || !strings.Contains(joined, "área de seguros") || !strings.Contains(joined, "no hay asesores disponibles") {
+		t.Fatalf("debe quedar la explicación y el desvío, sin la promesa: %s", joined)
+	}
+}
+
+// Ningún texto propio de escalación de los pasos promete un agente con WithText (sin marcar): si lo
+// hiciera, un desvío sin asesores lo dejaría contradiciendo el aviso. Va con WithEscalationText.
+func TestNoUnmarkedAgentPromiseInHandlers(t *testing.T) {
+	promise := regexp.MustCompile(`WithText\("[^"]*(Te voy a comunicar|Te comunicaremos|Te voy a conectar|Te conecto|Te comunico con|Te comunicamos con|En un momento un asesor|En un momento uno de nuestros asesores)`)
+	files, _ := filepath.Glob("*.go")
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if promise.MatchString(line) {
+				t.Errorf("%s:%d promete un agente con WithText sin marcar: usar WithEscalationText", f, i+1)
+			}
 		}
 	}
 }

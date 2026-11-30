@@ -373,12 +373,24 @@ func RejectedInputNote(attempt int, received, reason string) string {
 // y deja todo lo demás en su orden. Lo usa el pre-envío de Néctar cuando la escalación se encola
 // para el próximo día hábil: «un momento por favor» contradice al aviso del próximo día, pero la
 // confirmación de una cita ya agendada o el motivo propio del caller tienen que llegar.
-// Se identifica por la constante, nunca por heurística sobre el texto.
+// Se identifica por la constante o por la promesa marcada (WithEscalationText), nunca por heurística
+// sobre el texto.
 func WithoutConnectionNotice(msgs []OutboundMessage) []OutboundMessage {
 	out := make([]OutboundMessage, 0, len(msgs))
 	for _, m := range msgs {
-		if t, ok := m.(*TextMessage); ok && t.Text == EscalationNoticeText {
-			continue
+		if t, ok := m.(*TextMessage); ok {
+			if t.Text == EscalationNoticeText {
+				continue
+			}
+			// Texto propio de escalación (WithEscalationText): se quita SOLO su promesa marcada.
+			if t.AgentPromise != "" && strings.HasSuffix(t.Text, t.AgentPromise) {
+				rest := strings.TrimSpace(strings.TrimSuffix(t.Text, t.AgentPromise))
+				if rest == "" {
+					continue
+				}
+				out = append(out, &TextMessage{Text: rest})
+				continue
+			}
 		}
 		out = append(out, m)
 	}

@@ -145,7 +145,7 @@ func sanitasBloqueoEscalation(sess *session.Session, cup, source string) *sm.Sta
 			Attrs:  map[string]interface{}{"cups_code": cup, "source": source},
 		})
 	return sm.NewResult(sm.StateEscalateToAgent).
-		WithText("Tu orden incluye un *bloqueo*, que se agenda directamente con un asesor. Te comunico con un agente para gestionar tu cita.").
+		WithEscalationText("Tu orden incluye un *bloqueo*, que se agenda directamente con un asesor.", "Te comunico con un agente para gestionar tu cita.").
 		WithContext(sm.CtxEscalationReason, sm.EscalationReasonSanitasBlock).
 		WithEvent("bloqueo_sanitas_escalated", map[string]interface{}{"cups_code": cup, "source": source})
 }
@@ -668,7 +668,7 @@ func coverageNoConvenioHandler() sm.StateHandler {
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "coverage_escalated",
 				observability.EmitOpts{Phone: sess.PhoneNumber})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Te comunicamos con un agente para gestionar tu cita.").
+				WithEscalationText("", "Te comunicamos con un agente para gestionar tu cita.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonNoCoverage).
 				WithContext(sm.CtxPatientAskedForAgent, "1").
 				WithEvent("coverage_escalate_agent", nil), nil

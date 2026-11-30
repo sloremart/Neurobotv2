@@ -314,7 +314,7 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 
 				res := sm.NewResult(sm.StateEscalateToAgent).
 					WithClearCtx("_prompted_has_order").
-					WithText("Entendido. En un momento uno de nuestros asesores se comunicará contigo para brindarte la atención que necesitas.").
+					WithEscalationText("Entendido.", "En un momento uno de nuestros asesores se comunicará contigo para brindarte la atención que necesitas.").
 					WithContext(sm.CtxEscalationReason, sm.EscalationReasonParticularNoOrder).
 					WithEvent("particular_no_order_escalated", nil)
 				if waitingListID != "" {
@@ -802,7 +802,7 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 					WithEvent("agent_unavailable_at_escalation", nil), nil
 			}
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte con tu orden médica.").
+				WithEscalationText("", "Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte con tu orden médica.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRAskedForAgent).
 				WithContext(sm.CtxPatientAskedForAgent, "1").
 				WithEvent("ocr_escalate_to_agent", nil), nil
@@ -814,7 +814,11 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 
 // orderUnprocessableEscalationText es el aviso al paciente cuando VALIDATE_OCR pasa la orden a un
 // agente porque lo leído no se puede agendar tal cual.
-const orderUnprocessableEscalationText = "No pudimos procesar los procedimientos de tu orden médica. Te voy a comunicar con un agente para que pueda ayudarte."
+// orderUnprocessablePromise es su promesa de agente (WithEscalationText la marca para los desvíos).
+const (
+	orderUnprocessableEscalationText = "No pudimos procesar los procedimientos de tu orden médica."
+	orderUnprocessablePromise        = "Te voy a comunicar con un agente para que pueda ayudarte."
+)
 
 // orderNoValidCupsEscalationText es el aviso cuando la orden se quedó sin ningún procedimiento que
 // el bot pueda agendar (cups_none).
@@ -880,7 +884,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		var cups []services.CUPSEntry
 		if err := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups); err != nil {
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("No pudimos procesar los datos de tu orden. Te voy a comunicar con un agente para que pueda ayudarte.").
+				WithEscalationText("No pudimos procesar los datos de tu orden.", "Te voy a comunicar con un agente para que pueda ayudarte.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRInvalidJSON).
 				WithEvent("ocr_parse_error", map[string]interface{}{"error": err.Error()}), nil
 		}
@@ -1045,7 +1049,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "cups_quantity_out_of_range",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": overQuantity}})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText(orderUnprocessableEscalationText).
+				WithEscalationText(orderUnprocessableEscalationText, orderUnprocessablePromise).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonQuantityOutOfRange).
 				WithContext("escalation_note", fmt.Sprintf(
 					"La orden trae una cantidad mayor que %d, que el bot no agenda: %s. Verifica la orden y devuelve los CUPS con la cantidad correcta.",
@@ -1070,7 +1074,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// Duda de lectura (cups_resolve.go): un agente revisa la orden con lo leído y los candidatos.
 		if len(doubts) > 0 {
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText(orderUnprocessableEscalationText).
+				WithEscalationText(orderUnprocessableEscalationText, orderUnprocessablePromise).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonCupsPossibleMisread).
 				WithContext("escalation_note", strings.Join(doubts, " ")).
 				WithEvent("cups_possible_misread", map[string]interface{}{"doubts": len(doubts)}), nil
@@ -1118,7 +1122,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							Attrs:  map[string]interface{}{"cups_code": cup.Code},
 						})
 					return sm.NewResult(sm.StateEscalateToAgent).
-						WithText("Tu orden incluye un *bloqueo*, que se agenda directamente con un asesor. Te comunico con un agente para gestionar tu cita.").
+						WithEscalationText("Tu orden incluye un *bloqueo*, que se agenda directamente con un asesor.", "Te comunico con un agente para gestionar tu cita.").
 						WithContext(sm.CtxEscalationReason, sm.EscalationReasonSanitasBlock).
 						WithEvent("bloqueo_sanitas_escalated", map[string]interface{}{"cups_code": cup.Code}), nil
 				}
@@ -1249,7 +1253,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 			var cups []services.CUPSEntry
 			if err := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups); err != nil {
 				return sm.NewResult(sm.StateEscalateToAgent).
-					WithText("No pudimos procesar tu orden. Te voy a comunicar con un agente para que pueda ayudarte.").
+					WithEscalationText("No pudimos procesar tu orden.", "Te voy a comunicar con un agente para que pueda ayudarte.").
 					WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRInvalidJSON).
 					WithEvent("ocr_parse_error", map[string]interface{}{"error": err.Error()}), nil
 			}
@@ -1316,7 +1320,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 			// Guard: if all groups ended up empty after split, escalate
 			if len(groups) == 0 {
 				return sm.NewResult(sm.StateEscalateToAgent).
-					WithText("No pudimos identificar procedimientos válidos en tu orden. Te comunicaremos con un agente.").
+					WithEscalationText("No pudimos identificar procedimientos válidos en tu orden.", "Te comunicaremos con un agente.").
 					WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmptyGrouping).
 					WithEvent("ocr_no_valid_cups", nil), nil
 			}
@@ -1347,7 +1351,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 			firstGroup := groups[0]
 			if len(firstGroup.Cups) == 0 {
 				return sm.NewResult(sm.StateEscalateToAgent).
-					WithText("No pudimos identificar procedimientos válidos en tu orden. Te comunicaremos con un agente.").
+					WithEscalationText("No pudimos identificar procedimientos válidos en tu orden.", "Te comunicaremos con un agente.").
 					WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmptyGrouping).
 					WithEvent("ocr_empty_cups_group", nil), nil
 			}

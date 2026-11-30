@@ -158,7 +158,7 @@ func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandle
 				WithContext("client_type", label).
 				WithContext("entity_category", category).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonPolicy).
-				WithText("Las citas con *póliza de seguro o SOAT* requieren coordinación especial con nuestra área de seguros. Te voy a comunicar con uno de nuestros agentes para ayudarte. 🙏").
+				WithEscalationText("Las citas con *póliza de seguro o SOAT* requieren coordinación especial con nuestra área de seguros.", "Te voy a comunicar con uno de nuestros agentes para ayudarte. 🙏").
 				WithEvent("poliza_category_escalated", map[string]interface{}{"category": category}), nil
 		}
 
@@ -267,7 +267,7 @@ func showEntityListHandler(entityRepo repository.EntityRepository) sm.StateHandl
 
 		if len(entities) == 0 {
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Lo siento, en este momento no pude completar tu solicitud automaticamente. Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte.").
+				WithEscalationText("Lo siento, en este momento no pude completar tu solicitud automaticamente.", "Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonNoEntities).
 				WithEvent("no_entities_found", map[string]interface{}{"category": category}), nil
 		}
@@ -422,7 +422,7 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 			observability.Emit(observability.TraceSession(sess.ID), "entidad", "no_entities",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "unresolved"})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Lo siento, no pude identificar tu entidad. Te comunico con un agente para ayudarte.").
+				WithEscalationText("Lo siento, no pude identificar tu entidad.", "Te comunico con un agente para ayudarte.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonEntityUnresolved).
 				WithEvent("entity_resolution_failed", map[string]interface{}{"index": index, "category": category}), nil
 		}
@@ -450,7 +450,7 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 				WithContext("selected_entity_code", entityCode).
 				WithContext("selected_entity_name", entityName).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonSoatEntity).
-				WithText("Las citas con *SOAT* requieren gestión especial. Te voy a comunicar con uno de nuestros agentes para ayudarte. 🙏").
+				WithEscalationText("Las citas con *SOAT* requieren gestión especial.", "Te voy a comunicar con uno de nuestros agentes para ayudarte. 🙏").
 				WithEvent("soat_entity_escalated", map[string]interface{}{"entity_code": entityCode, "entity_name": entityName}), nil
 		}
 

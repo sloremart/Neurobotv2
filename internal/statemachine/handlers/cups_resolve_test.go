@@ -265,7 +265,7 @@ func TestValidateOCR_DoubtEscalatesWithCandidates(t *testing.T) {
 			t.Errorf("la nota debe traer %s: %q", want, note)
 		}
 	}
-	if got := firstText(t, res); got != orderUnprocessableEscalationText {
+	if got := firstText(t, res); got != orderUnprocessableEscalationText+" "+orderUnprocessablePromise {
 		t.Errorf("el paciente recibe el aviso de siempre: %q", got)
 	}
 	if sink.FindStep("agendar", "cups_duda") == nil {

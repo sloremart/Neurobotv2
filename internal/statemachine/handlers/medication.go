@@ -100,12 +100,11 @@ func medicationCheckExcelHandler(medRepo *local.MedicationPendingRepo) sm.StateH
 		if rec.IsEndovenoso() {
 			medDesc := buildMedDescription(rec)
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText(fmt.Sprintf(
+				WithEscalationText(fmt.Sprintf(
 					"Encontramos tu medicamento en nuestro listado:\n\n%s\n\n"+
-						"⚠️ Este medicamento requiere *administración endovenosa*, lo que necesita atención especializada y no puede gestionarse de forma automática.\n\n"+
-						"Te voy a comunicar con uno de nuestros agentes para coordinar tu cita. 🙏",
+						"⚠️ Este medicamento requiere *administración endovenosa*, lo que necesita atención especializada y no puede gestionarse de forma automática.",
 					medDesc,
-				)).
+				), "Te voy a comunicar con uno de nuestros agentes para coordinar tu cita. 🙏").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonMedicationIntravenous).
 				WithEvent("medication_endovenosa_escalated", map[string]interface{}{
 					"doc":                utils.MaskDocument(sess.GetContext("patient_doc")),
@@ -457,7 +456,7 @@ func medicationPrepareScheduleHandler() sm.StateHandler {
 		procJSON, err := json.Marshal([]services.CUPSGroup{group})
 		if err != nil {
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Ocurrió un error preparando tu solicitud. Te conecto con un agente. 😊").
+				WithEscalationText("Ocurrió un error preparando tu solicitud.", "Te conecto con un agente. 😊").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonMedicationError), nil
 		}
 

@@ -1197,7 +1197,7 @@ func TestValidateOCR_ConcatenatedModifierDuplicatingBaseIsDoubt(t *testing.T) {
 	if ev := sink.FindStep("agendar", "cups_modificador_quitado"); ev != nil {
 		t.Errorf("no debe emitir cups_modificador_quitado si la base queda en duda: %+v", ev)
 	}
-	if got := firstText(t, res); got != orderUnprocessableEscalationText {
+	if got := firstText(t, res); got != orderUnprocessableEscalationText+" "+orderUnprocessablePromise {
 		t.Errorf("la duda conserva el texto neutral: %q", got)
 	}
 }

@@ -841,7 +841,7 @@ func notifRescheduleFallbackHandler(apptSvc *services.AppointmentService, procRe
 		case "reschedule":
 			// Sin horarios para reprogramar: lo hace un agente a mano. La cita original no se toca.
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Te comunico con un agente para reprogramar tu cita. Mientras tanto, tu cita actual sigue vigente.").
+				WithEscalationText("", "Te comunico con un agente para reprogramar tu cita. Mientras tanto, tu cita actual sigue vigente.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonRescheduleNoSlots).
 				WithEvent("notif_reschedule_fallback_escalated", map[string]interface{}{"appointment_id": apptID}), nil
 
