@@ -222,6 +222,10 @@ func askContrastedHandler() sm.StateHandler {
 
 		result, selected := sm.ValidateButtonResponse(sess, msg, "contrast_yes", "contrast_no")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Tu examen requiere *medio de contraste*?\n\n(Esto debe indicarlo tu orden médica)",
 				Buttons: []sm.Button{
@@ -306,6 +310,10 @@ func askPregnancyHandler() sm.StateHandler {
 
 		result, selected := sm.ValidateButtonResponse(sess, msg, "pregnant_yes", "pregnant_no")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Estás embarazada?",
 				Buttons: []sm.Button{
@@ -351,6 +359,10 @@ func askBabyWeightHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "baby_low", "baby_normal")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Cuál fue el peso del bebé al nacer?",
 				Buttons: []sm.Button{
@@ -454,6 +466,10 @@ func gfrDiseaseHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "disease_none", "disease_renal", "disease_diabetica")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Padeces alguna de estas condiciones?",
 				Buttons: []sm.Button{
@@ -621,6 +637,10 @@ func askSedationHandler() sm.StateHandler {
 
 		result, selected := sm.ValidateButtonResponse(sess, msg, "sedated_yes", "sedated_no")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Tu examen requiere *sedación*?\n\n(Esto lo indica tu médico, generalmente para niños o pacientes con claustrofobia)",
 				Buttons: []sm.Button{

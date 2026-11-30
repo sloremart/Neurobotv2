@@ -1142,6 +1142,10 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "ocr_correct", "ocr_incorrect")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{Text: "¿Es correcto?", Buttons: ocrConfirmButtons()}}
 			// En el retorno sin dato del agente, «¿Es correcto?» solo no dice qué: se repite lo leído.
 			if sm.IsAgentResumeTurn(sess) {
