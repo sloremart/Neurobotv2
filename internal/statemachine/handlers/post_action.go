@@ -100,7 +100,8 @@ func postActionMenuHandler(birdClient *bird.Client) sm.StateHandler {
 				WithEvent("post_action_selected", map[string]interface{}{"action": "consult_appointments"}), nil
 
 		case "menu_principal":
-			return sm.NewResult(sm.StateGreeting).
+			// Por el horario, como «menú» (revisión final M3).
+			return sm.NewResult(sm.StateCheckBusinessHours).
 				WithEvent("post_action_selected", map[string]interface{}{"action": "main_menu"}), nil
 
 		case "terminar_chat":
@@ -124,7 +125,8 @@ func fallbackMenuHandler() sm.StateHandler {
 		switch payload {
 		case "action:restart", "1":
 			sess.RetryCount = 0
-			return sm.NewResult(sm.StateGreeting).
+			// Por el horario, como «menú» (revisión final M3).
+			return sm.NewResult(sm.StateCheckBusinessHours).
 				WithClearCtx("__all__").
 				WithEvent("fallback_restart", nil), nil
 		case "action:end", "2":

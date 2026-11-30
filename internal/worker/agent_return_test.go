@@ -711,7 +711,7 @@ func TestHandleAgentResume_NectarBotDisabledResumesAtGreeting(t *testing.T) {
 		ReturnV1: &nectar.V1Return{Option: "bot_iniciar"},
 	})
 
-	if *resumedTo != statemachine.StateGreeting {
+	if *resumedTo != statemachine.StateCheckBusinessHours {
 		t.Fatalf("se retoma en GREETING, got %q", *resumedTo)
 	}
 	if processed.Phone == "" {
@@ -729,7 +729,7 @@ func TestHandleAgentResume_UnregisteredTargetFallsBackToGreeting(t *testing.T) {
 	pool.machine.(*mockMessageProcessor).unregistered = true
 	pool.processAgentCommand(context.Background(), AgentCommand{Action: "resume", Phone: sess.PhoneNumber})
 
-	if *resumedTo != statemachine.StateGreeting {
+	if *resumedTo != statemachine.StateCheckBusinessHours {
 		t.Fatalf("un destino sin handler cae a GREETING, got %q", *resumedTo)
 	}
 	stop()
@@ -746,7 +746,7 @@ func TestHandleAgentResume_UnregisteredTargetDropsData(t *testing.T) {
 		Action: "resume", Phone: sess.PhoneNumber, State: "NO_EXISTE", Data: "1234",
 	})
 
-	if *resumedTo != statemachine.StateGreeting {
+	if *resumedTo != statemachine.StateCheckBusinessHours {
 		t.Fatalf("cae a GREETING, got %q", *resumedTo)
 	}
 	if strings.Contains(processed.Text, "1234") {
@@ -920,7 +920,7 @@ func TestApplyAgentReturn_ResetRestartsFromGreeting(t *testing.T) {
 		ReturnV1: &nectar.V1Return{Option: statemachine.ReturnReset, Values: json.RawMessage(`{"dato":"x"}`)},
 	})
 
-	if *resumedTo != statemachine.StateGreeting {
+	if *resumedTo != statemachine.StateCheckBusinessHours {
 		t.Fatalf("se retoma en el saludo, got %q", *resumedTo)
 	}
 	if !cleared {

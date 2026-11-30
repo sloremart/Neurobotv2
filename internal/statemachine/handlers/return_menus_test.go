@@ -317,7 +317,7 @@ func TestBotDisabledReturnMenu_OffersGreetingAndHidesResume(t *testing.T) {
 			t.Error("BOT_DISABLED no ofrece reanudar en el mismo paso")
 		}
 		if o.Value == "bot_iniciar" {
-			found = o.Target == sm.StateGreeting && o.NoInput
+			found = o.Target == sm.StateCheckBusinessHours && o.NoInput
 		}
 	}
 	if !found {

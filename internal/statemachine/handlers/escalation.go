@@ -65,7 +65,7 @@ func RegisterEscalationHandlers(m *sm.Machine, birdClient *bird.Client, cfg *con
 	sm.RegisterStaticReturnMenu(sm.BotDisabledStep,
 		sm.ReturnOption{
 			Label: "Iniciar la atención del bot desde el saludo", Value: "bot_iniciar",
-			Target: sm.StateGreeting, NoInput: true,
+			Target: sm.StateCheckBusinessHours, NoInput: true,
 		})
 	sm.HidePlainResume(sm.BotDisabledStep)
 }

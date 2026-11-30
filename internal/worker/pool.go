@@ -1184,7 +1184,7 @@ func (p *MessageWorkerPool) handleAgentNoShow(ctx context.Context, sess *session
 
 	targetState := sess.GetContext("pre_escalation_state")
 	if targetState == "" {
-		targetState = statemachine.StateGreeting
+		targetState = statemachine.StateCheckBusinessHours // por el horario, como «menú»
 	}
 
 	// Reanuda la sesión marcando la escalación como 'agent_no_show' (no 'returned').
@@ -1312,7 +1312,7 @@ func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session
 		targetState = sess.GetContext("pre_escalation_state")
 	}
 	if targetState == "" {
-		targetState = statemachine.StateGreeting
+		targetState = statemachine.StateCheckBusinessHours // por el horario, como «menú»
 	}
 	// Un destino sin handler rompería la sesión («ocurrió un error») en el siguiente turno, venga
 	// de un comando de Bird o de un paso que no es un estado (el del kill switch): al saludo.
@@ -1321,7 +1321,7 @@ func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session
 			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "target_state", targetState)
 		observability.Emit(observability.TraceSession(sess.ID), "escalacion", "retorno_estado_inexistente",
 			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: targetState})
-		targetState = statemachine.StateGreeting
+		targetState = statemachine.StateCheckBusinessHours // por el horario, como «menú»
 		// El dato (escrito o de la opción) era para el paso que no existe: inyectado como texto en
 		// el saludo sería una respuesta a una pregunta que no se hizo.
 		cmd.Data = ""
@@ -1430,7 +1430,7 @@ func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session
 
 // handleAgentReset restarts the session from GREETING (like /bot without arguments).
 func (p *MessageWorkerPool) handleAgentReset(ctx context.Context, sess *session.Session, cmd AgentCommand) {
-	if err := p.sessionManager.ResumeFromEscalation(ctx, sess, statemachine.StateGreeting); err != nil {
+	if err := p.sessionManager.ResumeFromEscalation(ctx, sess, statemachine.StateCheckBusinessHours); err != nil {
 		slog.Error("agent reset failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
 		return
 	}
@@ -1464,7 +1464,7 @@ func (p *MessageWorkerPool) handleAgentReset(ctx context.Context, sess *session.
 
 	if p.tracker != nil {
 		p.tracker.LogEvent(ctx, sess.ID, cmd.Phone, "escalation_ended", map[string]interface{}{
-			"resumed_at_state": statemachine.StateGreeting,
+			"resumed_at_state": statemachine.StateCheckBusinessHours,
 			"by":               "agent_reset",
 		})
 	}

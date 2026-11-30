@@ -176,7 +176,7 @@ func TestAgentCommand_Reset(t *testing.T) {
 
 	pool.processAgentCommand(context.Background(), AgentCommand{Action: "reset", Phone: "+573001234567"})
 
-	if resumeTarget != statemachine.StateGreeting {
+	if resumeTarget != statemachine.StateCheckBusinessHours {
 		t.Errorf("expected reset to resume at GREETING, got %q", resumeTarget)
 	}
 	if countSent(sender, "text") == 0 {
