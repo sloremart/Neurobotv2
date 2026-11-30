@@ -1182,7 +1182,7 @@ func TestValidateOCR_NoValidCupsNoteListsSkippedAndUnreadNames(t *testing.T) {
 	if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, "Códigos omitidos: 890364") {
 		t.Errorf("nota con los códigos omitidos: %q", note)
 	}
-	if got := firstText(t, res); got != orderNoValidCupsEscalationText {
+	if got := firstText(t, res); got != orderNoValidCupsEscalationText+" "+orderNoValidCupsPromise {
 		t.Errorf("texto: %q", got)
 	}
 }

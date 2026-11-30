@@ -350,7 +350,7 @@ func TestNoticeContradiction_StepOwnEscalationTextOnDivert(t *testing.T) {
 // contradiciendo el aviso. La promesa va sola, como segundo argumento de WithEscalationText (o en una
 // constante que empieza por ella), así que todo texto que la contenga debe EMPEZAR por ella.
 func TestNoUnmarkedAgentPromiseInHandlers(t *testing.T) {
-	phrases := `(Te voy a comunicar|Te comunicaremos|Te voy a conectar|Te conecto|Te comunico con|Te comunicamos con|En un momento un asesor|En un momento uno de nuestros asesores)`
+	phrases := `(Te voy a comunicar|Te comunicaremos|Te voy a conectar|Te conecto|Te comunico con|Te comunicamos con|En un momento un asesor|En un momento uno de nuestros asesores|Un asesor la revisará)`
 	literal := regexp.MustCompile(`"([^"\n]*` + phrases + `[^"\n]*)"`)
 	startsWithPromise := regexp.MustCompile(`^` + phrases)
 	pureWithText := regexp.MustCompile(`WithText\("` + phrases)

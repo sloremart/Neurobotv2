@@ -825,7 +825,11 @@ const (
 
 // orderNoValidCupsEscalationText es el aviso cuando la orden se quedó sin ningún procedimiento que
 // el bot pueda agendar (cups_none).
-const orderNoValidCupsEscalationText = "Revisamos tu orden y los procedimientos que trae no se pueden agendar por este medio. Un asesor la revisará contigo en un momento."
+// orderNoValidCupsPromise es su promesa (marcada: si no hay asesores, el desvío la quita; revisión final I2).
+const (
+	orderNoValidCupsEscalationText = "Revisamos tu orden y los procedimientos que trae no se pueden agendar por este medio."
+	orderNoValidCupsPromise        = "Un asesor la revisará contigo en un momento."
+)
 
 // noValidCupsNote es la nota para el asesor cuando la orden se quedó sin ningún CUPS agendable:
 // los códigos omitidos y los nombres que no se pudieron leer o asignar.
@@ -1136,7 +1140,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "cups_none",
 				observability.EmitOpts{Phone: sess.PhoneNumber})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText(orderNoValidCupsEscalationText).
+				WithEscalationText(orderNoValidCupsEscalationText, orderNoValidCupsPromise).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonNoValidCups).
 				WithContext("escalation_note", noValidCupsNote(skipped, unreadNames)).
 				WithEvent("ocr_no_valid_cups", map[string]interface{}{"skipped": skipped}), nil
