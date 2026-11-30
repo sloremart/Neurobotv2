@@ -143,3 +143,21 @@ func TestBridge_AvailableYIsNotMine(t *testing.T) {
 		t.Fatal("una ventana cerrada NO es «ya no es mía»")
 	}
 }
+
+// Néctar busca la plantilla por nombre e idioma EXACTOS, tal como los sincroniza desde Meta (`es_CO`).
+// BIRD_TEMPLATE_*_LOCALE trae el formato de Bird (`es-CO`), que sirve a los dos caminos: el puente lo
+// traduce al de Meta.
+func TestBridge_SendTemplateTraduceElIdiomaAlDeMeta(t *testing.T) {
+	f := newFakeNectar(t)
+	b := NewBridge(newTestClient(f), map[string]string{"p": "plantilla_x"})
+	if _, err := b.SendTemplate(context.Background(), 1234, bird.TemplateConfig{ProjectID: "p", Locale: "es-CO"}); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Template TemplateBody `json:"template"`
+	}
+	_ = json.Unmarshal(f.bodies[0], &got)
+	if got.Template.Language != "es_CO" {
+		t.Fatalf("es-CO debe viajar como es_CO: %s", f.bodies[0])
+	}
+}

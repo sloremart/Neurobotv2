@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -89,7 +90,9 @@ func (b *Bridge) templateBody(tmpl bird.TemplateConfig) (TemplateBody, error) {
 	for _, p := range tmpl.Params {
 		params[p.Key] = p.Value
 	}
-	lang := tmpl.Locale
+	// Néctar busca la plantilla por nombre e idioma EXACTOS, como los sincroniza desde Meta (`es_CO`);
+	// BIRD_TEMPLATE_*_LOCALE trae el formato de Bird (`es-CO`), que sirve a los dos caminos.
+	lang := strings.ReplaceAll(tmpl.Locale, "-", "_")
 	if lang == "" {
 		lang = "es"
 	}
