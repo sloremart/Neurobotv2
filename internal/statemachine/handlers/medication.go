@@ -468,6 +468,8 @@ func medicationPrepareScheduleHandler() sm.StateHandler {
 
 		return sm.NewResult(sm.StateCheckExisting).
 			WithContext("cups_code", cupsCode).
+			WithContext("cups_name", cupsName). // sin él, «No hay horarios disponibles para **» (R12.3)
+			WithContext("total_procedures", "1").
 			WithContext("procedures_json", string(procJSON)).
 			WithContext("current_procedure_idx", "0").
 			WithClearCtx("medication_flow").

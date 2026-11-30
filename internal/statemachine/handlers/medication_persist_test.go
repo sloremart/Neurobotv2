@@ -58,3 +58,17 @@ func TestMedicationMismatch_PersistsFoundNameAndAsksOnce(t *testing.T) {
 		t.Errorf("el aviso repite la pregunta de los botones: %q", medicationOrderMismatchText("A", "B"))
 	}
 }
+
+// R12.3 (retest con 31871c5): al preparar la búsqueda de la cita de aplicación faltaba cups_name, y
+// «No hay horarios disponibles para **» salía sin nombre.
+func TestMedicationPrepareSchedule_SetsProcedureName(t *testing.T) {
+	sess := testSess(sm.StateMedicationPrepareSchedule)
+	sess.Context["med_medicamento"] = "TOXINA BOTULINICA TIPO A"
+	res, err := medicationPrepareScheduleHandler()(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(res.UpdateCtx["cups_name"]) == "" || res.UpdateCtx["total_procedures"] != "1" {
+		t.Fatalf("cups_name=%q total_procedures=%q: deben ir en el contexto", res.UpdateCtx["cups_name"], res.UpdateCtx["total_procedures"])
+	}
+}
