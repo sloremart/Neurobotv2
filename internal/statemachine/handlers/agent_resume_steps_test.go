@@ -306,13 +306,14 @@ func TestSelectWaitingList_NectarResumeShowsTheListAgain(t *testing.T) {
 		t.Errorf("next=%s ctx=%v msgs=%+v", result.NextState, result.UpdateCtx, result.Messages)
 	}
 
-	// Bird: igual que siempre.
+	// Bird: el texto ya no se busca como id de entrada (E5); sin entradas activas sigue con la
+	// orden nueva sin aviso.
 	result, err = handler(context.Background(), resumeTurnSess(sm.StateSelectWaitingList, false), resumeMsg())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.NextState != sm.StateAskMedicalOrder || onlyText(t, result) != "No pude cargar esa cita en espera. Continuemos con tu orden médica." {
-		t.Errorf("Bird cambió: next=%s %+v", result.NextState, result.Messages)
+	if result.NextState != sm.StateAskMedicalOrder || len(result.Messages) != 0 || looked != 0 {
+		t.Errorf("Bird: next=%s msgs=%+v looked=%d", result.NextState, result.Messages, looked)
 	}
 }
 

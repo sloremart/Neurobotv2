@@ -376,6 +376,64 @@ func waitingListReturnOptions(sess *session.Session) []sm.ReturnOption {
 	return append(opts, payloadOption("Es una cita nueva (seguir con la orden médica)", "wl_new"))
 }
 
+// waitingListShownEntries lee las citas en espera que se le mostraron al paciente en la lista.
+func waitingListShownEntries(sess *session.Session) []waitingListShown {
+	var shown []waitingListShown
+	_ = json.Unmarshal([]byte(sess.GetContext(ctxWaitingListShown)), &shown)
+	return shown
+}
+
+// waitingListChoiceByRow traduce el número de fila escrito («2») al id de esa cita; la fila que
+// sigue a la última es «cita nueva». Cualquier otro texto se devuelve igual.
+func waitingListChoiceByRow(shown []waitingListShown, text string) string {
+	n, err := strconv.Atoi(text)
+	switch {
+	case err != nil || n < 1:
+		return text
+	case n <= len(shown):
+		return shown[n-1].ID
+	case n == len(shown)+1:
+		return "wl_new"
+	}
+	return text
+}
+
+// waitingListChoiceShown indica si la elección es una de las citas mostradas. Una sesión sin la
+// lista guardada (anterior a ctxWaitingListShown) solo confía en el postback, como antes.
+func waitingListChoiceShown(shown []waitingListShown, choice string, isPostback bool) bool {
+	if len(shown) == 0 {
+		return isPostback
+	}
+	for _, e := range shown {
+		if e.ID == choice {
+			return true
+		}
+	}
+	return false
+}
+
+// waitingListRetry cuenta el reintento y repite la lista vigente; si ya no hay citas en espera
+// activas, sigue con la orden nueva sin aviso.
+func waitingListRetry(ctx context.Context, sess *session.Session, wlRepo WaitingListCreator) *sm.StateResult {
+	var entries []domain.WaitingListEntry
+	if wlRepo != nil {
+		entries, _ = wlRepo.GetActiveByPatient(ctx, sess.GetContext("patient_id"))
+	}
+	if len(entries) == 0 {
+		return sm.NewResult(sm.StateAskMedicalOrder).WithContext("wl_offer_done", "1")
+	}
+	r := sm.RetryOrEscalate(sess, sm.SelectOptionText)
+	if r.NextState != sess.CurrentState {
+		return r // escalación: conserva su aviso
+	}
+	list := buildWaitingListSelection(entries)
+	r.Messages = list.Messages
+	for k, v := range list.UpdateCtx {
+		r.WithContext(k, v)
+	}
+	return r
+}
+
 // SELECT_WAITING_LIST (interactivo) — el paciente elige una cita ya en lista de espera (retoma la
 // búsqueda de slots con los datos guardados) o "cita nueva" (sigue al flujo de subir la orden).
 func selectWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
@@ -397,6 +455,17 @@ func selectWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 			}
 			return sm.NewResult(sm.StateAskMedicalOrder).
 				WithContext("wl_offer_done", "1"), nil
+		}
+
+		// Lo escrito a mano no es un id de entrada (E5): el número de fila elige esa cita (la fila
+		// siguiente a la última es «cita nueva»); cualquier otro texto, o un postback que no se le
+		// mostró, repite la lista y cuenta el reintento.
+		shown := waitingListShownEntries(sess)
+		if !msg.IsPostback && choice != "" && choice != "wl_new" {
+			choice = waitingListChoiceByRow(shown, choice)
+		}
+		if choice != "" && choice != "wl_new" && !waitingListChoiceShown(shown, choice, msg.IsPostback) {
+			return waitingListRetry(ctx, sess, wlRepo), nil
 		}
 
 		// "Cita nueva" (o sin selección clara) → seguir al flujo normal de subir la orden.

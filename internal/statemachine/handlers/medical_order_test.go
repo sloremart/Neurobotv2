@@ -14,6 +14,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 	"github.com/neuro-bot/neuro-bot/internal/testutil"
 )
@@ -1199,4 +1200,91 @@ func TestValidateOCR_ConcatenatedModifierDuplicatingBaseIsDoubt(t *testing.T) {
 	if got := firstText(t, res); got != orderUnprocessableEscalationText {
 		t.Errorf("la duda conserva el texto neutral: %q", got)
 	}
+}
+
+// TestSelectWaitingList_TypedTextIsValidated (E5): un texto que no es una opción mostrada ya no se
+// toma como id de una entrada; el número de fila elige esa entrada y lo demás repite la lista.
+func TestSelectWaitingList_TypedTextIsValidated(t *testing.T) {
+	entries := []domain.WaitingListEntry{
+		{ID: "41", CupsName: "RADIOGRAFIA DE ORBITAS", CreatedAt: time.Now()},
+		{ID: "42", CupsName: "RESONANCIA DE CEREBRO", CreatedAt: time.Now()},
+	}
+	var looked []string
+	repo := &testutil.MockWaitingListCreator{
+		GetActiveByPatientFn: func(context.Context, string) ([]domain.WaitingListEntry, error) { return entries, nil },
+		FindByIDFn: func(_ context.Context, id string) (*domain.WaitingListEntry, error) {
+			looked = append(looked, id)
+			for i := range entries {
+				if entries[i].ID == id {
+					return &entries[i], nil
+				}
+			}
+			return nil, nil
+		},
+	}
+	shown := buildWaitingListSelection(entries).UpdateCtx[ctxWaitingListShown]
+	newSess := func() *session.Session {
+		s := testSess(sm.StateSelectWaitingList)
+		s.Context["patient_id"] = "PAT001"
+		s.Context[ctxWaitingListShown] = shown
+		return s
+	}
+	h := selectWaitingListHandler(repo)
+
+	t.Run("número de fila elige esa entrada", func(t *testing.T) {
+		res, err := h(context.Background(), newSess(), textM("2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != sm.StateSearchSlots || res.UpdateCtx["waiting_list_entry_id"] != "42" {
+			t.Errorf("NextState=%q entry=%q", res.NextState, res.UpdateCtx["waiting_list_entry_id"])
+		}
+	})
+	t.Run("la fila siguiente es la cita nueva", func(t *testing.T) {
+		res, err := h(context.Background(), newSess(), textM("3"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != sm.StateAskMedicalOrder {
+			t.Errorf("NextState=%q", res.NextState)
+		}
+	})
+	t.Run("texto inválido repite la lista y cuenta el reintento", func(t *testing.T) {
+		looked = nil
+		sess := newSess()
+		res, err := h(context.Background(), sess, textM("99"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(looked) != 0 {
+			t.Errorf("el texto se buscó como id de entrada: %v", looked)
+		}
+		if res.NextState != sm.StateSelectWaitingList || sess.RetryCount != 1 {
+			t.Fatalf("NextState=%q RetryCount=%d", res.NextState, sess.RetryCount)
+		}
+		if len(res.Messages) != 1 {
+			t.Fatalf("se esperaba solo la lista, hay %d mensajes", len(res.Messages))
+		}
+		if _, ok := res.Messages[0].(*sm.ListMessage); !ok {
+			t.Errorf("se esperaba la lista, llegó %#v", res.Messages[0])
+		}
+		sess.RetryCount = 50
+		res, err = h(context.Background(), sess, textM("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != sm.StateEscalateToAgent || !hasEscalationNotice(res) {
+			t.Errorf("al agotar reintentos se esperaba escalar con aviso; NextState=%q", res.NextState)
+		}
+	})
+	t.Run("postback que no se mostró repite la lista", func(t *testing.T) {
+		looked = nil
+		res, err := h(context.Background(), newSess(), postbackM("99"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(looked) != 0 || res.NextState != sm.StateSelectWaitingList {
+			t.Errorf("NextState=%q looked=%v", res.NextState, looked)
+		}
+	})
 }
