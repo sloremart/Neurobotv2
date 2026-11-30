@@ -4,6 +4,7 @@ Paciente: MARÍA PÉREZ NÚÑEZ
 Documento: 1020304050
 Servicio: RESONANCIA MAGNÉTICA
 Procedimiento: RESONANCIA MAGNETICA DE CEREBRO (883101)
-Estado anterior: MAIN_MENU
-Menu: agendar
+Motivo: sin_agenda
+Paso donde estaba: Menú principal (MAIN_MENU)
+Opción del menú: agendar
 Equipo: Grupo A (Imagenes)

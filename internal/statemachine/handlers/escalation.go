@@ -639,8 +639,9 @@ func summaryForAgent(sess *session.Session, cupsCode, teamName string) (string, 
 	doc.untitled("encabezado").raw("Transferencia de chatbot\n\n")
 
 	patient := doc.untitled("paciente")
-	patient.line(nectar.FactPatientName.Key, nectar.FactPatientName.Label, patientName)
-	patient.line("documento", "Documento", patientDoc)
+	// Un dato que el bot aún no tiene no se muestra: una línea vacía hace pensar al asesor que falta.
+	patient.optional(nectar.FactPatientName.Key, nectar.FactPatientName.Label, patientName)
+	patient.optional("documento", "Documento", patientDoc)
 
 	if note != "" {
 		doc.untitled("nota").line("nota", "Nota", note)
@@ -662,8 +663,9 @@ func summaryForAgent(sess *session.Session, cupsCode, teamName string) (string, 
 	}
 
 	state := doc.untitled("estado")
-	state.line("estado_anterior", "Estado anterior", prevState)
-	state.line("menu", "Menu", menuOption)
+	state.optional("motivo", "Motivo", sm.EscalationReasonForAgent(sess.GetContext("escalation_reason")))
+	state.line("estado_anterior", "Paso donde estaba", sm.StepForAgent(prevState))
+	state.optional("menu", "Opción del menú", menuOption)
 	state.tail("equipo", "Equipo", teamName)
 
 	return doc.render()
