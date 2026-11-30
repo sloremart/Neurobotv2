@@ -133,9 +133,11 @@ func TestCoverageNoConvenio_NectarResumeShowsTheQuestionAndButtons(t *testing.T)
 		}
 	})
 
+	// En Bird el turno cuenta como reintento y, desde N17, también repite la pregunta con botones.
 	bird := resumeTurnSess(sm.StateCoverageNoConvenio, false)
-	if got := onlyText(t, birdTurn(t, m, bird)); got != birdSelectOption {
-		t.Errorf("Bird cambió: %q", got)
+	bird.Context["cups_name"] = "Resonancia"
+	if got := payloadsOf(onlyButtons(t, birdTurn(t, m, bird))); !slices.Equal(got, []string{"cov_particular", "cov_agente"}) {
+		t.Errorf("Bird: botones = %v", got)
 	}
 }
 

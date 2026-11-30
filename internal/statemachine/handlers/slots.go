@@ -669,9 +669,9 @@ func coverageNoConvenioHandler() sm.StateHandler {
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "cov_particular", "cov_agente")
 		if result != nil {
-			// En el retorno sin dato del agente se repite la pregunta con sus botones, no el
-			// «selecciona una opción» suelto.
-			if sm.IsAgentResumeTurn(sess) && result.NextState == sess.CurrentState {
+			// El reintento (del paciente o el retorno sin dato del agente) repite la pregunta con sus
+			// botones, no el «selecciona una opción» suelto (N17). La escalación conserva su aviso.
+			if result.NextState == sess.CurrentState {
 				result.Messages = []sm.OutboundMessage{coverageNoConvenioQuestion(sess)}
 			}
 			return result, nil // input inválido (retry) o escalamiento, ya resuelto
