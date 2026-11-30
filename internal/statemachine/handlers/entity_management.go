@@ -185,10 +185,19 @@ func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandle
 	}
 }
 
+// epsRegimenTextToOption traduce el rótulo escrito de los botones de ASK_EPS_REGIMEN.
+var epsRegimenTextToOption = labelTextToOption(map[string]string{"regimen_1": "Contributivo", "regimen_2": "Subsidiado"})
+
 // ASK_EPS_REGIMEN (interactivo) — para EPS, pregunta contributivo vs subsidiado.
 // El régimen determina el contrato (tarifa) al agendar.
 func askEpsRegimenHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		// N11: «Contributivo» o «Subsidiado» escritos valen como el botón.
+		if !msg.IsPostback && !sm.IsAgentResumeTurn(sess) {
+			if opt := epsRegimenTextToOption(msg.Text); opt != "" {
+				msg.IsPostback, msg.PostbackPayload = true, opt
+			}
+		}
 		result, selected := sm.ValidateButtonResponse(sess, msg, "regimen_1", "regimen_2")
 		if result != nil {
 			if result.NextState == sm.StateEscalateToAgent {

@@ -83,8 +83,9 @@ func RegisterRegistrationHandlers(
 	})
 	sm.RegisterStaticReturnMenu(sm.StateRegMaritalStatus, optionsFromRows(maritalStatusListRows())...)
 	m.RegisterWithConfig(sm.StateRegMaritalStatus, sm.HandlerConfig{
-		InputType: sm.InputButton,
-		Options:   []string{"1", "2", "3", "4", "5"},
+		InputType:    sm.InputButton,
+		Options:      []string{"1", "2", "3", "4", "5"},
+		TextToOption: rowsTextToOption(maritalStatusListRows()), // N11: el rótulo escrito vale como la fila
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
 			result.Messages = append(result.Messages, &sm.ListMessage{
 				Body: "Selecciona tu estado civil:", Title: "Seleccionar",
@@ -95,8 +96,9 @@ func RegisterRegistrationHandlers(
 	})
 	sm.RegisterStaticReturnMenu(sm.StateRegEducationLevel, optionsFromRows(educationLevelListRows())...)
 	m.RegisterWithConfig(sm.StateRegEducationLevel, sm.HandlerConfig{
-		InputType: sm.InputButton,
-		Options:   educationLevelValues(),
+		InputType:    sm.InputButton,
+		Options:      educationLevelValues(),
+		TextToOption: rowsTextToOption(educationLevelListRows()), // N11: el rótulo escrito vale como la fila
 		RetryPrompt: func(_ *session.Session, result *sm.StateResult) {
 			result.Messages = append(result.Messages, &sm.ListMessage{
 				Body: "Selecciona tu *nivel educativo*:", Title: "Nivel educativo",
@@ -135,8 +137,9 @@ func RegisterRegistrationHandlers(
 	})
 	sm.RegisterStaticReturnMenu(sm.StateRegUserType, optionsFromRows(userTypeListRows())...)
 	m.RegisterWithConfig(sm.StateRegUserType, sm.HandlerConfig{
-		InputType: sm.InputButton,
-		Options:   userTypePayloads(),
+		InputType:    sm.InputButton,
+		Options:      userTypePayloads(),
+		TextToOption: rowsTextToOption(userTypeListRows()), // N11: el rótulo escrito vale como la fila
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
 			result.Messages = append(result.Messages, &sm.ListMessage{
 				Body: "Selecciona tu tipo de usuario:", Title: "Tipo de usuario",
@@ -150,8 +153,9 @@ func RegisterRegistrationHandlers(
 	})
 	sm.RegisterStaticReturnMenu(sm.StateRegAffiliationType, optionsFromRows(affiliationTypeListRows())...)
 	m.RegisterWithConfig(sm.StateRegAffiliationType, sm.HandlerConfig{
-		InputType: sm.InputButton,
-		Options:   affiliationTypeValues(),
+		InputType:    sm.InputButton,
+		Options:      affiliationTypeValues(),
+		TextToOption: rowsTextToOption(affiliationTypeListRows()), // N11: el rótulo escrito vale como la fila
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
 			result.Messages = append(result.Messages, &sm.ListMessage{
 				Body: "Selecciona tu tipo de afiliación:", Title: "Tipo de afiliación",
