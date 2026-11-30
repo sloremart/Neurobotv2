@@ -390,6 +390,22 @@ func TestClearAllContext(t *testing.T) {
 	}
 }
 
+// Reiniciar la conversación (menú) olvida también al paciente identificado: si no, el siguiente
+// paciente de la misma conversación heredaba su nombre y documento en el resumen del asesor (N12).
+func TestClearAllContext_ForgetsThePatient(t *testing.T) {
+	mgr := NewSessionManager(&mockRepo{}, 120)
+	sess := newTestSession()
+	sess.PatientID, sess.PatientDoc, sess.PatientName = "77", "9990000101", "FICTICIA PRUEBAUNO"
+	sess.PatientAge, sess.PatientGender, sess.PatientEntity, sess.MenuOption = 31, "F", "EPS002", "agendar"
+	if err := mgr.ClearAllContext(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if sess.PatientID != "" || sess.PatientDoc != "" || sess.PatientName != "" || sess.PatientAge != 0 ||
+		sess.PatientGender != "" || sess.PatientEntity != "" || sess.MenuOption != "" {
+		t.Errorf("el paciente sobrevive al reinicio: %+v", sess)
+	}
+}
+
 func TestComplete(t *testing.T) {
 	statusSaved := ""
 	repo := &mockRepo{

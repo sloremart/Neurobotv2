@@ -375,6 +375,12 @@ func (m *SessionManager) ClearAllContext(ctx context.Context, s *Session) error 
 		return err
 	}
 	s.Context = make(map[string]string)
+	// El paciente identificado vive también en columnas de la sesión (no en el contexto). Un reinicio
+	// lo olvida igual: si no, el siguiente paciente de la misma conversación heredaba su nombre y
+	// documento en el resumen del asesor (N12). El SaveState que sigue al reinicio persiste los vacíos.
+	s.PatientID, s.PatientDoc, s.PatientName = "", "", ""
+	s.PatientAge, s.PatientGender, s.PatientEntity = 0, "", ""
+	s.MenuOption = ""
 	return nil
 }
 
