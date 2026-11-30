@@ -2290,6 +2290,7 @@ var botInterstitialPrefixes = []string{
 	"Te voy a conectar con un agente",
 	"Hemos retomado tu atención",
 	"Tu consulta ha sido resuelta",
+	"Damos por cerrada tu solicitud",
 	"Tu mensaje anterior está siendo procesado",
 	"Lo sentimos,",
 	"Tardó demasiado procesar",

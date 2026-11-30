@@ -182,6 +182,10 @@ type Notice struct {
 	// horario venció (8 horas hábiles en `waiting`) y Néctar avisó al paciente y resolvió
 	// (opción B, 2026-09-12). Vacío = resolución sin motivo.
 	Motivo string `json:"motivo,omitempty"`
+	// AgentReplied es `asesor_respondio` (solo conversacion_resuelta, reparto del cierre acordado el
+	// 2026-11-29): true = el asesor le escribió al paciente y el bot manda su despedida; false = no le
+	// escribió y el cierre lo manda Néctar. nil = Néctar aún no lo envía: el bot manda el texto neutro.
+	AgentReplied *bool `json:"asesor_respondio,omitempty"`
 	// Actor es quién cerró la conversación (solo conversacion_resuelta, Plan 43). nil = no consta.
 	Actor *NoticeActor `json:"actor,omitempty"`
 	// EscalatedBy es quién escaló ESTA atención (solo conversacion_resuelta, Plan 43). nil = no
