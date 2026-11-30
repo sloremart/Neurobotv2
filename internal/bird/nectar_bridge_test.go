@@ -463,12 +463,19 @@ func TestAvailabilityIsPerConversationInNectar(t *testing.T) {
 	if c.HasAvailableAgentsFor("nectar:5", "5") {
 		t.Fatal("«no se puede escalar» es respuesta normal y bloquea el gate")
 	}
-	fb.available, fb.availableErr = true, errors.New("timeout")
-	if c.HasAvailableAgentsFor("nectar:5", "5") {
-		t.Fatal("un fallo de transporte cuenta como «no hay»: nunca se crea una escalación destinada a no-show")
+	// N15: un fallo técnico de la pregunta (un 401 replay, un timeout) NO es «no hay asesores»: en
+	// Néctar se escala igual y, si nadie está, la conversación espera en la cola (la barre cola_vencida).
+	fb.available, fb.availableErr = false, errors.New("timeout")
+	if !c.HasAvailableAgentsFor("nectar:5", "5") {
+		t.Fatal("un fallo técnico escala igual: la conversación queda en la cola de Néctar")
 	}
-	if fb.availableAsks != 3 {
-		t.Fatalf("las tres preguntas fueron al puente: %d", fb.availableAsks)
+	// La conversación ya no es del bot (404): la escalación también fallaría, no se intenta.
+	fb.availableErr = errNotMine
+	if c.HasAvailableAgentsFor("nectar:5", "5") {
+		t.Fatal("404: la conversación ya no es del bot, no se escala")
+	}
+	if fb.availableAsks != 4 {
+		t.Fatalf("las cuatro preguntas fueron al puente: %d", fb.availableAsks)
 	}
 }
 

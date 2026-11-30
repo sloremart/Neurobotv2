@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -556,5 +557,32 @@ func TestDo_ErrorMessageTruncatesBody(t *testing.T) {
 func TestBodySnippet_ShortBodyUnchanged(t *testing.T) {
 	if got := bodySnippet([]byte("  corto \n")); got != "corto" {
 		t.Errorf("bodySnippet = %q", got)
+	}
+}
+
+// N15: el sello de la firma tiene resolución de un segundo, así que dos GET sin cuerpo a la misma URL
+// en el mismo segundo llevaban la MISMA firma y Néctar rechazaba la segunda como repetición (401
+// replay). Toda GET sin cuerpo lleva un `n` de un solo uso que cambia la URL firmada.
+func TestBodylessGetsCarryAOneTimeNonce(t *testing.T) {
+	var mu sync.Mutex
+	var queries, sigs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		queries = append(queries, r.URL.Query().Get("n"))
+		sigs = append(sigs, r.Header.Get(SignatureHeader))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"available":true}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL+"/", svcKey, reqSecret)
+	fixed := time.Date(2026, 11, 29, 23, 33, 55, 0, time.UTC)
+	c.now = func() time.Time { return fixed }
+	for i := 0; i < 2; i++ {
+		if _, err := c.GetAvailability(context.Background(), 111); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(queries) != 2 || queries[0] == "" || queries[0] == queries[1] || sigs[0] == sigs[1] {
+		t.Fatalf("n=%v firmas distintas=%v", queries, sigs[0] != sigs[1])
 	}
 }

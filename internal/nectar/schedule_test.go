@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sync"
 	"testing"
 )
@@ -68,8 +69,15 @@ func (f *fakeSchedule) lastCall() string {
 	if len(f.calls) == 0 {
 		return ""
 	}
-	return f.calls[len(f.calls)-1]
+	return withoutNonce(f.calls[len(f.calls)-1])
 }
+
+// withoutNonce quita el `n` de un solo uso (withNonce) de una ruta registrada, para comparar el resto.
+func withoutNonce(call string) string {
+	return nonceParam.ReplaceAllString(call, "")
+}
+
+var nonceParam = regexp.MustCompile(`[?&]n=[0-9a-f-]{36}$`)
 
 func (f *fakeSchedule) lastCond() string {
 	f.mu.Lock()

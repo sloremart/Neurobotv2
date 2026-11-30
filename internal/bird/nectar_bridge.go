@@ -209,9 +209,11 @@ func (c *Client) nectarKeyWithoutBridge(phone string) bool {
 }
 
 // HasAvailableAgentsFor es HasAvailableAgents con contexto de conversación: en Néctar la
-// disponibilidad es por conversación (GET …/availability), no global. Un fallo de
-// transporte o un 404 cuentan como «no hay» — la misma política que Bird (ListActiveAgents
-// con error → false): nunca se crea una escalación destinada a no-show.
+// disponibilidad es por conversación (GET …/availability), no global. Un 404 («ya no es mía») cuenta
+// como «no hay»: la escalación también fallaría. Cualquier otro fallo de la pregunta (transporte, 5xx,
+// 401) escala igual (N15): en Néctar una escalación sin asesor ESPERA en la cola y la barre la cola
+// vencida, así que no hay no-show en bucle; tratarlo como «no hay asesores» dejaba al paciente sin
+// asesor y sin rastro en Néctar por un error técnico.
 func (c *Client) HasAvailableAgentsFor(phone, conversationID string) bool {
 	if c.nectarKeyWithoutBridge(phone) {
 		return false
@@ -222,8 +224,13 @@ func (c *Client) HasAvailableAgentsFor(phone, conversationID string) bool {
 	}
 	available, reason, err := c.nectar.Available(context.Background(), id)
 	if err != nil {
-		slog.Warn("nectar: availability falló; se asume sin asesores", "conversation_id", id, "error", err)
-		return false
+		if c.nectar.IsNotMine(err) {
+			slog.Info("nectar: availability 404, la conversación ya no es del bot", "conversation_id", id)
+			return false
+		}
+		slog.Warn("nectar: availability falló; se escala igual (queda en la cola de Néctar)",
+			"conversation_id", id, "error", err)
+		return true
 	}
 	if !available {
 		slog.Info("nectar: no se puede escalar", "conversation_id", id, "reason", reason)
