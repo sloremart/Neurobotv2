@@ -218,16 +218,19 @@ type NotificationManager struct {
 	apptSvc         *services.AppointmentService
 	cfg             *config.Config
 	waitingListRepo WaitingListFinder
-	sessionRepo     SessionCreator
-	workerPool      VirtualEnqueuer
-	procRepo        PreparationFinder
-	addrMapper      *services.AddressMapper
-	persister       NotificationPersister
-	siesaPending    SiesaPendingStore // respuestas al recordatorio pendientes de SIESA (nil = sin diferir)
-	callTracker     CallTracker
-	tracker         EventLogger
-	escalations     EscalationRecorder
-	deliverability  DeliverabilityChecker // supresión de templates a números sin WhatsApp (nil = off)
+	// wlCoverage revisa el convenio de una entrada de lista de espera antes de avisarla (nil = no se
+	// revisa). Ver SetWaitingListCoverage.
+	wlCoverage     WaitingListCoverage
+	sessionRepo    SessionCreator
+	workerPool     VirtualEnqueuer
+	procRepo       PreparationFinder
+	addrMapper     *services.AddressMapper
+	persister      NotificationPersister
+	siesaPending   SiesaPendingStore // respuestas al recordatorio pendientes de SIESA (nil = sin diferir)
+	callTracker    CallTracker
+	tracker        EventLogger
+	escalations    EscalationRecorder
+	deliverability DeliverabilityChecker // supresión de templates a números sin WhatsApp (nil = off)
 
 	// Cambio 13: real-time WL notification on cancellation
 	slotSearcher   SlotSearcher

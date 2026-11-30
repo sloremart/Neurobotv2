@@ -229,6 +229,13 @@ func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries 
 				observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "bloqueo_sanitas"})
 			continue
 		}
+		// DOBLE VALIDACIÓN DE CONVENIO (pedido del dueño, 2026-11-30): el flujo no inscribe a quien no
+		// tiene convenio, pero una entrada pudo quedar así (el convenio cambió, o el chequeo del flujo
+		// falló y siguió). Sin convenio no se avisa NUNCA: la entrada se cierra. Si el chequeo falla,
+		// esta corrida no la avisa (no se paga un envío dudoso) y sigue en espera.
+		if !m.entryCovered(ctx, entry, trace) {
+			continue
+		}
 		// FIFO con skip: si no cabe en la capacidad restante, intentar el siguiente (más chico).
 		if entry.Espacios > remaining {
 			observability.Emit(trace, "lista_espera", "skipped", observability.EmitOpts{
@@ -577,4 +584,43 @@ func (m *NotificationManager) sendWaitingNotification(ctx context.Context, entry
 		"entry_id", entry.ID,
 		"cups_code", entry.CupsCode)
 	return nil
+}
+
+// WaitingListCoverage dice si el contrato cubre ALGUNO de los CUPS de la entrada (precio > 0 en su
+// manual). (false, nil) solo cuando todos se revisaron sin convenio; un fallo técnico es error.
+type WaitingListCoverage func(ctx context.Context, contractCode string, cups []string) (bool, error)
+
+// SetWaitingListCoverage inyecta la revisión de convenio de la lista de espera (opcional).
+func (m *NotificationManager) SetWaitingListCoverage(c WaitingListCoverage) { m.wlCoverage = c }
+
+// entryCovered aplica la doble validación de convenio a una entrada. true = se puede avisar.
+func (m *NotificationManager) entryCovered(ctx context.Context, entry domain.WaitingListEntry, trace string) bool {
+	if m.wlCoverage == nil {
+		return true
+	}
+	cups := groupCupsFromEntry(entry)
+	if len(cups) == 0 {
+		cups = []string{entry.CupsCode}
+	}
+	contract := entry.ContractCode
+	if contract == "" {
+		contract = entry.PatientEntity
+	}
+	covered, err := m.wlCoverage(ctx, contract, cups)
+	if err != nil {
+		slog.Warn("wl_check: chequeo de convenio falló, no se avisa en esta corrida", "entry_id", entry.ID, "error", err)
+		observability.Emit(trace, "lista_espera", "skipped",
+			observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "convenio_no_verificado"})
+		return false
+	}
+	if covered {
+		return true
+	}
+	if uerr := m.wlChecker.UpdateStatus(ctx, entry.ID, "expired"); uerr != nil {
+		slog.Warn("wl_check: cerrar entrada sin convenio", "entry_id", entry.ID, "error", uerr)
+	}
+	slog.Info("wl_check: entrada sin convenio cerrada", "entry_id", entry.ID, "cups_code", entry.CupsCode)
+	observability.Emit(trace, "lista_espera", "skipped",
+		observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "sin_convenio"})
+	return false
 }

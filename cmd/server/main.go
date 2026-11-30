@@ -507,6 +507,10 @@ func main() {
 	// Cambio 13: Inyectar dependencias para WL check en tiempo real
 	if notifyManager != nil && slotSvc != nil && repos != nil {
 		notifyManager.SetWaitingListCheckDeps(slotSvc, repos.Appointment, waitingListRepo, repos.Schedule, repos.Procedure)
+		// Doble validación de convenio: una entrada sin convenio no se avisa nunca (se cierra).
+		notifyManager.SetWaitingListCoverage(func(ctx context.Context, contract string, cups []string) (bool, error) {
+			return services.AnyCupCoveredByContract(ctx, repos.Price, repos.Entity, contract, cups)
+		})
 		// Teléfono en SIESA de las entradas de lista de espera nacidas en Néctar (guardan "nectar:<id>").
 		notifyManager.SetPatientReader(repos.Patient)
 	}

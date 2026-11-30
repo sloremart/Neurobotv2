@@ -576,30 +576,13 @@ func RegisterSlotHandlers(
 // paciente, fix GAP-3). Devuelve error cuando el chequeo no se pudo completar — el caller hace
 // fail-open (no bloquear el agendamiento por un fallo técnico).
 func isCupCovered(ctx context.Context, priceRepo repository.PriceRepository, entityRepo repository.EntityRepository, sess *session.Session, cup string) (bool, error) {
-	if priceRepo == nil || entityRepo == nil {
-		return false, fmt.Errorf("repos no disponibles")
-	}
 	// Contrato efectivo: para SANITAS MRC, la cobertura se evalúa con Evento cuando el CUP no es de un
 	// grupo MRC (así un CUP no-MRC no se marca "sin convenio" por buscarlo con el manual MRC).
 	lookupCode := effectiveContract(sess)
 	if lookupCode == "" {
 		lookupCode = sess.GetContext("patient_entity")
 	}
-	if lookupCode == "" {
-		return false, fmt.Errorf("sin contrato/entidad en sesión")
-	}
-	entityData, err := entityRepo.FindByCode(ctx, lookupCode)
-	if err != nil {
-		return false, fmt.Errorf("entidad: %w", err)
-	}
-	if entityData == nil || entityData.PriceType == "" {
-		return false, fmt.Errorf("entidad sin manual")
-	}
-	price, err := priceRepo.FindPrice(ctx, cup, entityData.PriceType)
-	if err != nil {
-		return false, fmt.Errorf("findprice: %w", err)
-	}
-	return price != nil && *price > 0, nil
+	return services.CupCoveredByContract(ctx, priceRepo, entityRepo, lookupCode, cup)
 }
 
 // anyCupCovered devuelve true si CUALQUIER código del grupo tiene convenio (L1). Solo concluye
