@@ -233,6 +233,7 @@ func main() {
 		patientSvc = services.NewPatientService(repos.Patient)
 		appointmentSvc = services.NewAppointmentService(repos.Appointment, cfg)
 		appointmentSvc.SetConfirmationLog(localrepo.NewConfirmationLogRepo(localDB))
+		appointmentSvc.SetPatientReader(repos.Patient) // edad real al reprogramar desde un aviso
 	}
 
 	// State machine (interceptores + handlers se registran por fase)

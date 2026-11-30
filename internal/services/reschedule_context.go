@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
@@ -59,7 +60,9 @@ func (s *AppointmentService) RescheduleContext(ctx context.Context, appt *domain
 		isSedated = "1"
 	}
 
-	return rescheduleContextMap(appt, cupsCode, cupsName, espacios, isContrasted, isSedated)
+	m := rescheduleContextMap(appt, cupsCode, cupsName, espacios, isContrasted, isSedated)
+	m["patient_age"] = s.patientAge(ctx, appt.PatientID)
+	return m
 }
 
 // RescheduleContextKeys son las claves que fija RescheduleContext, sacadas del mismo armado: quien
@@ -109,4 +112,18 @@ func rescheduleContextMap(appt *domain.Appointment, cupsCode, cupsName string, e
 		"reschedule_appt_time":      FormatTimeSlot(appt.TimeSlot),
 		"reschedule_appt_cups_name": GetFirstCupName(*appt),
 	}
+}
+
+// patientAge es la edad real del paciente leída de su ficha; "0" si no hay ficha o falla la lectura
+// (como antes). Con "0" la búsqueda de horarios descarta a los médicos con edad mínima: se le
+// ofrecían menos horarios al reprogramar desde un aviso (pruebas del flujo completo, 2026-11-30).
+func (s *AppointmentService) patientAge(ctx context.Context, patientID string) string {
+	if s.patients == nil || patientID == "" {
+		return "0"
+	}
+	p, err := s.patients.FindByID(ctx, patientID)
+	if err != nil || p == nil || p.BirthDate.IsZero() {
+		return "0"
+	}
+	return strconv.Itoa(CalculateAge(p.BirthDate))
 }

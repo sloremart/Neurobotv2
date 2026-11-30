@@ -25,7 +25,17 @@ type AppointmentService struct {
 	repo       repository.AppointmentRepository
 	cfg        *config.Config
 	confirmLog ConfirmationLogger
+	// patients lee la ficha del paciente (edad real al reprogramar). nil = sin ficha.
+	patients PatientAgeReader
 }
+
+// PatientAgeReader lee la ficha del paciente en SIESA (la fecha de nacimiento).
+type PatientAgeReader interface {
+	FindByID(ctx context.Context, id string) (*domain.Patient, error)
+}
+
+// SetPatientReader conecta la ficha del paciente: RescheduleContext pone su edad real.
+func (s *AppointmentService) SetPatientReader(p PatientAgeReader) { s.patients = p }
 
 func NewAppointmentService(repo repository.AppointmentRepository, cfg *config.Config) *AppointmentService {
 	return &AppointmentService{repo: repo, cfg: cfg}

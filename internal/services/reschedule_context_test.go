@@ -65,3 +65,23 @@ func TestRescheduleContext_Espacios(t *testing.T) {
 		}
 	}
 }
+
+type agePatientReader struct{ birth time.Time }
+
+func (r agePatientReader) FindByID(context.Context, string) (*domain.Patient, error) {
+	return &domain.Patient{ID: "P1", BirthDate: r.birth}, nil
+}
+
+// Pruebas del flujo completo (2026-11-30): reprogramar desde un aviso armaba patient_age="0" y la
+// búsqueda de horarios descartaba a los médicos con edad mínima (0 < mínima): se le ofrecían
+// menos horarios, o ninguno. Con la ficha del paciente, la edad es la real.
+func TestRescheduleContext_UsesThePatientRealAge(t *testing.T) {
+	repo := &mockAppointmentRepo{slotCountFn: func(context.Context, string) (int, error) { return 1, nil }}
+	svc := NewAppointmentService(repo, nil)
+	svc.SetPatientReader(agePatientReader{birth: time.Now().AddDate(-30, 0, -1)})
+	appt := &domain.Appointment{ID: "A1", PatientID: "P1", Procedures: []domain.AppointmentProcedure{{CupCode: "883101"}}}
+
+	if got := svc.RescheduleContext(context.Background(), appt, 1)["patient_age"]; got != "30" {
+		t.Fatalf("patient_age = %q, quiero la edad real 30", got)
+	}
+}
