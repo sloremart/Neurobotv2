@@ -1122,3 +1122,37 @@ func TestProcess_AgentResumeMarkerClearedWhenHandlerFails(t *testing.T) {
 		t.Error("la marca sobrevivió a un turno fallido")
 	}
 }
+
+// R8.4 de las pruebas del flujo completo (2026-11-30): al pasar al siguiente grupo de la orden, la
+// cadena automática vuelve a recorrer los mismos pasos (CHECK_SPECIAL_CUPS, CHECK_EXISTING…) para el
+// grupo nuevo. El freno de ciclos lo tomaba por un bucle y dejaba al paciente esperando sin
+// pregunta. Un resultado que empieza otra vuelta legítima (WithChainReset) reinicia el freno; el
+// tope de 20 pasos por turno sigue cortando cualquier bucle real.
+func TestMachine_ChainResetAllowsRevisitingForNextGroup(t *testing.T) {
+	m := NewMachine()
+	passes := 0
+	m.Register(StateCheckSpecialCups, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckExisting), nil
+	})
+	m.Register(StateCheckExisting, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		passes++
+		if passes == 1 {
+			return NewResult(StateAppointmentExists), nil
+		}
+		return NewResult(StateMainMenu).WithText("siguiente grupo listo"), nil
+	})
+	m.Register(StateAppointmentExists, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckSpecialCups).WithChainReset(), nil
+	})
+	m.Register(StateMainMenu, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckSpecialCups), nil
+	})
+	sess := newTestSession(StateMainMenu)
+	res, err := m.Process(context.Background(), sess, newTestMessage("No, sin contraste"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != StateMainMenu || passes != 2 {
+		t.Fatalf("la cadena debe llegar al siguiente grupo: estado %s, pasadas por CHECK_EXISTING %d", res.NextState, passes)
+	}
+}

@@ -449,6 +449,7 @@ func advanceToNextProcedure(sess *session.Session) *sm.StateResult {
 		return nil
 	}
 	r := sm.NewResult(sm.StateCheckSpecialCups).
+		WithChainReset(). // el grupo nuevo repasa los mismos pasos automáticos (R8.4)
 		WithText(fmt.Sprintf("Ahora procesaremos el siguiente procedimiento:\n*%s*", nextGroup.Cups[0].Name)).
 		WithContext("current_procedure_idx", fmt.Sprintf("%d", nextIdx)).
 		WithContext("cups_code", nextGroup.Cups[0].Code).

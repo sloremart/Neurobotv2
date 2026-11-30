@@ -312,6 +312,11 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 			autoResult.ExtendExpiryUntil = prevExpiry
 		}
 
+		// Otra vuelta legítima (siguiente grupo de la orden): los mismos pasos se pueden repetir.
+		if autoResult.ResetChainGuard {
+			visited = make(map[string]bool)
+			autoResult.ResetChainGuard = false
+		}
 		result = autoResult
 	}
 

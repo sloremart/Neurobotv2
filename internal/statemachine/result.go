@@ -19,6 +19,10 @@ type StateResult struct {
 	// (worker.sendAndSave). Es un instante ABSOLUTO porque quien lo calcula es el único que
 	// conoce el horario de atención; nunca acorta el vencimiento que la sesión ya tenga.
 	ExtendExpiryUntil time.Time
+	// ResetChainGuard: este resultado empieza otra vuelta legítima de la cadena automática (el siguiente
+	// grupo de la orden repasa los mismos pasos). La máquina reinicia su freno de ciclos; el tope de
+	// pasos por turno sigue cortando un bucle real. Lo pone WithChainReset.
+	ResetChainGuard bool
 }
 
 // Event representa un evento para tracking/KPI
@@ -35,6 +39,13 @@ func NewResult(nextState string) *StateResult {
 // WithText agrega un mensaje de texto
 func (r *StateResult) WithText(text string) *StateResult {
 	r.Messages = append(r.Messages, &TextMessage{Text: text})
+	return r
+}
+
+// WithChainReset marca que el resultado empieza otra vuelta legítima de la cadena automática
+// (ver ResetChainGuard).
+func (r *StateResult) WithChainReset() *StateResult {
+	r.ResetChainGuard = true
 	return r
 }
 
