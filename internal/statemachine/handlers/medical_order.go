@@ -125,6 +125,7 @@ func agentCupsReturnInput() sm.ReturnInput {
 	return sm.ReturnInput{
 		Kind:     sm.InputKindText,
 		Label:    "CUPS leídos de la orden (código[:cantidad], separados por espacio)",
+		Help:     fmt.Sprintf("Formato: 883141 o 883141:2, separados por espacio. Cantidad de 1 a %d por CUPS.", services.MaxCupsQuantity),
 		Required: true,
 		Pattern:  agentCupsPattern,
 		Command:  sm.ReturnCommandCups,

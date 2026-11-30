@@ -116,3 +116,12 @@ func TestAgentCupsPattern_FollowsMaxCupsQuantity(t *testing.T) {
 		t.Error("el patrón debe rechazar la cantidad del tope + 1")
 	}
 }
+
+// La consola de Néctar solo dice que el dato «no tiene la forma que el bot espera»: la ayuda del
+// campo explica el formato y el tope para que el asesor sepa qué corregir.
+func TestAgentCupsReturnInput_HelpStatesFormatAndMax(t *testing.T) {
+	in := agentCupsReturnInput()
+	if !strings.Contains(in.Help, "883141:2") || !strings.Contains(in.Help, strconv.Itoa(services.MaxCupsQuantity)) {
+		t.Fatalf("la ayuda debe dar el formato y la cantidad máxima: %q", in.Help)
+	}
+}
