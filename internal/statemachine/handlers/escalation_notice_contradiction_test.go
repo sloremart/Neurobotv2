@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -267,5 +268,26 @@ func TestDivertedEscalation_ClearsRecoveryState(t *testing.T) {
 	}
 	if !cleared["ai_recovery_active"] || !cleared["ai_recovery_attempts"] {
 		t.Fatalf("el desvío debe soltar la recuperación IA: ClearCtx=%v next=%s", res.ClearCtx, res.NextState)
+	}
+}
+
+// A1 (cruce de la 2.ª vuelta): un desvío devuelve al paciente al menú, así que las marcas «ya le
+// pregunté» de los pasos de botones (_prompted_*) se sueltan. Si no, al volver al paso la primera
+// entrada contaba como un intento gastado. En la salida ENTREGADA y en la de la IA se conservan: el
+// dato que devuelve el asesor o la IA se inyecta en ese paso y la marca le dice que ya preguntó.
+func TestDivertedEscalation_ClearsPromptedFlags(t *testing.T) {
+	r := escalationDiverted(sm.StateAskGestationalWeeks, sm.NewResult(sm.StateMainMenu))
+	for _, k := range promptedFlags {
+		if !hasClear(r, k) {
+			t.Errorf("el desvío debe soltar %q", k)
+		}
+	}
+	if hasClear(escalationExit(sm.NewResult(sm.StateEscalated)), "_prompted_weeks") {
+		t.Error("la salida entregada conserva las marcas")
+	}
+	for _, want := range []string{"_prompted_weeks", "_prompted_contrast", "_prompted_pregnancy", "_prompted_sedation", "_prompted_has_order"} {
+		if !slices.Contains(promptedFlags, want) {
+			t.Errorf("falta %q en promptedFlags", want)
+		}
 	}
 }

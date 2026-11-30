@@ -187,11 +187,21 @@ func escalationDiverted(preState string, r *sm.StateResult) *sm.StateResult {
 		// También la recuperación IA (N21): al volver al menú, el siguiente mensaje del paciente no es
 		// otro intento sobre el paso bloqueado; seguir «en recuperación» escalaba al primer mensaje.
 		r.WithClearCtx("escalation_note", recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts)
+		// Y las marcas «ya le pregunté» de los pasos de botones (A1): de vuelta al menú, si el paciente
+		// regresa al paso, empieza de cero; con la marca viva su primera entrada contaba como intento.
+		r.WithClearCtx(promptedFlags...)
 	}
 	if r != nil && preState == sm.StateNotifRescheduleFallback {
 		r.WithClearCtx(rescheduleTramiteKeys...)
 	}
 	return r
+}
+
+// promptedFlags son las marcas «ya se le hizo la pregunta» de los pasos de botones con primera visita
+// (el paso muestra la pregunta y solo después valida). Las suelta una escalación DESVIADA; la entregada
+// y la de la IA las conservan, porque el dato del asesor o de la IA se inyecta en ese mismo paso.
+var promptedFlags = []string{
+	"_prompted_contrast", "_prompted_sedation", "_prompted_pregnancy", "_prompted_weeks", "_prompted_has_order",
 }
 
 // rescheduleTramiteKeys son las claves del trámite de reprogramación que suelta una escalación
