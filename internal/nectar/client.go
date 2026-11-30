@@ -611,11 +611,11 @@ func (c *Client) exchangeRaw(ctx context.Context, method, path string, body []by
 	return c.exchangeVia(ctx, nil, method, path, body, contentType, headers)
 }
 
-// withNonce añade `n=<uuid>` a una GET sin cuerpo que aún no lo trae. El sello de la firma tiene
+// WithNonce añade `n=<uuid>` a una GET sin cuerpo que aún no lo trae. El sello de la firma tiene
 // resolución de un segundo y la firma cubre sello + URL + cuerpo: dos GET iguales en el mismo segundo
 // (p. ej. dos lecturas de availability seguidas al escalar) firmaban idéntico y Néctar rechazaba la
 // segunda como repetición (401 replay, N15). El parámetro de un solo uso es la receta del contrato.
-func withNonce(method, path string, body []byte) string {
+func WithNonce(method, path string, body []byte) string {
 	if method != http.MethodGet || len(body) > 0 {
 		return path
 	}
@@ -640,7 +640,7 @@ func (c *Client) exchangeVia(ctx context.Context, hc *http.Client, method, path 
 	if hc == nil {
 		hc = c.http
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+withNonce(method, path, body), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+WithNonce(method, path, body), bytes.NewReader(body))
 	if err != nil {
 		return reply{}, err
 	}

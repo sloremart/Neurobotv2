@@ -72,7 +72,7 @@ func (f *fakeSchedule) lastCall() string {
 	return withoutNonce(f.calls[len(f.calls)-1])
 }
 
-// withoutNonce quita el `n` de un solo uso (withNonce) de una ruta registrada, para comparar el resto.
+// withoutNonce quita el `n` de un solo uso (WithNonce) de una ruta registrada, para comparar el resto.
 func withoutNonce(call string) string {
 	return nonceParam.ReplaceAllString(call, "")
 }

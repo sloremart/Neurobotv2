@@ -639,3 +639,36 @@ func TestNectarMedia_LegacyNon404KeepsMain404Retries(t *testing.T) {
 		}
 	}
 }
+
+// TestDownloadMedia_NectarAddsOneTimeNonce (N18): dos descargas del mismo adjunto en el mismo
+// segundo firmaban idéntico y Néctar rechazaba la segunda (401 replay). Cada GET lleva su `n` de un
+// solo uso (conservando la query que traía); una URL que no es de Néctar no cambia.
+func TestDownloadMedia_NectarAddsOneTimeNonce(t *testing.T) {
+	rt := &capturingTransport{}
+	s := newDownloadSvc(rt)
+	s.SetNectarCredentials("https://nectar.colibrixa.com", "service-key", "req-secret")
+
+	const media = "https://nectar.colibrixa.com/api/bot/attachments/7?v=2"
+	var urls, sigs []string
+	for i := 0; i < 2; i++ {
+		if _, err := s.downloadMedia(context.Background(), media); err != nil {
+			t.Fatalf("downloadMedia: %v", err)
+		}
+		q := rt.last.URL.Query()
+		if q.Get("n") == "" || q.Get("v") != "2" {
+			t.Fatalf("la URL firmada debe llevar n y conservar v=2: %s", rt.last.URL)
+		}
+		urls = append(urls, rt.last.URL.String())
+		sigs = append(sigs, rt.last.Header.Get("X-Nectar-Signature"))
+	}
+	if urls[0] == urls[1] || sigs[0] == sigs[1] {
+		t.Errorf("dos descargas firmaron igual: %v %v", urls, sigs)
+	}
+
+	if _, err := s.downloadMedia(context.Background(), "https://media.bird.com/x/1?a=b"); err != nil {
+		t.Fatalf("downloadMedia bird: %v", err)
+	}
+	if got := rt.last.URL.String(); got != "https://media.bird.com/x/1?a=b" {
+		t.Errorf("una URL que no es de Néctar no cambia: %s", got)
+	}
+}

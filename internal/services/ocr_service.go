@@ -659,6 +659,12 @@ func (s *OCRService) downloadMediaOnce(ctx context.Context, documentURL string, 
 				key, secret = s.nectarFallbackKey, s.nectarFallbackSecret
 			}
 			req.Header.Set(nectar.ServiceKeyHeader, key)
+			// El mismo adjunto se baja varias veces en segundos (lectura, hojas, segunda lectura,
+			// clave vieja): sin un `n` de un solo uso dos GET en el mismo segundo firman igual y
+			// Néctar rechaza el segundo como repetición (401, N18; misma receta que el cliente).
+			if nonced, nerr := url.Parse(nectar.WithNonce(http.MethodGet, documentURL, nil)); nerr == nil {
+				req.URL = nonced
+			}
 			nectar.SignRequest(req, secret, time.Now(), nil)
 		case s.birdAccessKey != "" && (host == "bird.com" || strings.HasSuffix(host, ".bird.com")):
 			req.Header.Set("Authorization", "AccessKey "+s.birdAccessKey)
