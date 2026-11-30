@@ -358,7 +358,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   `internal/notifications/template_buttons.go`): confirmación/reprogramación «Confirmar», «Reprogramar», «Cancelar»; cancelación admin
   «Entendido», «Reprogramar»; lista de espera «Agendar», «No, gracias». Néctar entrega el título como `interactive_reply_id` y el bot lo traduce a payload.
 - Nombres de parámetro de plantilla hacia Néctar: Meta rechaza al enviar (código 100) los de más de 20 caracteres aunque apruebe la plantilla;
-  `nectar.metaParamNames` acorta `appointment_date_cancel`/`appointment_time_cancel` a `old_date`/`old_time` (las plantillas `_v2` de reprogramación).
+  `nectar.metaParamNames` traduce `appointment_{date,time}_{cancel,new}` a `old_date`/`old_time`/`new_date`/`new_time` (plantillas `_v2` de reprogramación).
 - Título de botón ESCRITO = pulsarlo (2026-11-30, `statemachine/typed_button.go`): la máquina guarda los botones del último mensaje con botones
   y su paso (`_shown_buttons`); en ese paso, un texto igual a un título (sin mayúsculas, tildes ni puntuación final) llega como postback. Sirve
   para números que no reciben interactivos (Meta 131026, p. ej. el canal de pruebas de Néctar) y para quien escribe lo que ve.

@@ -189,7 +189,7 @@ func TestBridge_SendTemplateAcortaLosNombresLargosDeParametro(t *testing.T) {
 	}
 	want := map[string]string{
 		"patient_name": "Ana", "old_date": "12 de diciembre", "old_time": "7:40 AM",
-		"appointment_date_new": "14 de diciembre", "appointment_time_new": "7:40 AM",
+		"new_date": "14 de diciembre", "new_time": "7:40 AM",
 	}
 	if !reflect.DeepEqual(got.Template.Parameters, want) {
 		t.Fatalf("parámetros = %v, quiero %v", got.Template.Parameters, want)

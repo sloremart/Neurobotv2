@@ -79,13 +79,16 @@ func (b *Bridge) SendTemplate(ctx context.Context, conversationID int64, tmpl bi
 	return id64(id), err
 }
 
-// metaParamNames acorta las claves de Bird que pasan de 20 caracteres: Meta aprueba la plantilla con
+// metaParamNames acorta las claves de Bird de la reprogramación (dos pasan de 20 caracteres): Meta aprueba la plantilla con
 // ellas pero rechaza cada envío (código 100, «parameter_name must be at most 20 characters long»;
 // T4 de las plantillas, 2026-11-30). Las plantillas de Néctar usan el nombre corto; Bird sigue con
 // la clave larga.
 var metaParamNames = map[string]string{
 	"appointment_date_cancel": "old_date",
 	"appointment_time_cancel": "old_time",
+	// Los de la fecha nueva caben (20), pero las plantillas _v2 usan la pareja corta por simetría.
+	"appointment_date_new": "new_date",
+	"appointment_time_new": "new_time",
 }
 
 // templateBody traduce la plantilla de Bird al cable de Néctar. La comparten el envío sobre una
