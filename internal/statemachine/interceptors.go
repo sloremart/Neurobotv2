@@ -35,7 +35,9 @@ func MenuResetInterceptor() Interceptor {
 
 		sess.RetryCount = 0
 
-		result := NewResult(StateGreeting).
+		// Pasa por el horario como el primer mensaje: fuera de horario, el menú corto (R1.9 de las
+		// pruebas del flujo completo, 2026-11-30; antes iba directo a GREETING con el menú completo).
+		result := NewResult(StateCheckBusinessHours).
 			WithEvent("menu_reset", map[string]interface{}{
 				"from_state": sess.CurrentState,
 				"keyword":    input,

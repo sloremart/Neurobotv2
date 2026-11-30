@@ -986,8 +986,8 @@ func TestMenuReset_RetryCountReset(t *testing.T) {
 	if sess.RetryCount != 0 {
 		t.Errorf("expected RetryCount=0 after menu reset, got %d", sess.RetryCount)
 	}
-	if result.NextState != StateGreeting {
-		t.Errorf("expected GREETING, got %s", result.NextState)
+	if result.NextState != StateCheckBusinessHours {
+		t.Errorf("expected CHECK_BUSINESS_HOURS, got %s", result.NextState)
 	}
 }
 

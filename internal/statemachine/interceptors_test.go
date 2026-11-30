@@ -58,8 +58,10 @@ func TestMenuReset_Keywords(t *testing.T) {
 			if !intercepted {
 				t.Fatal("expected interception")
 			}
-			if result.NextState != StateGreeting {
-				t.Errorf("expected GREETING, got %s", result.NextState)
+			// R1.9 de las pruebas del flujo completo (2026-11-30): «menú» pasa por el horario como el
+			// primer mensaje; antes iba directo a GREETING y fuera de horario daba el menú completo.
+			if result.NextState != StateCheckBusinessHours {
+				t.Errorf("expected CHECK_BUSINESS_HOURS, got %s", result.NextState)
 			}
 			if len(result.ClearCtx) == 0 || result.ClearCtx[0] != "__all__" {
 				t.Error("expected ClearCtx __all__")
@@ -77,8 +79,8 @@ func TestMenuReset_UpperCase(t *testing.T) {
 	if !intercepted {
 		t.Fatal("expected uppercase MENU to be intercepted (lowered to menu)")
 	}
-	if result.NextState != StateGreeting {
-		t.Errorf("expected GREETING, got %s", result.NextState)
+	if result.NextState != StateCheckBusinessHours {
+		t.Errorf("expected CHECK_BUSINESS_HOURS, got %s", result.NextState)
 	}
 }
 

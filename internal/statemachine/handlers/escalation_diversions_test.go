@@ -252,8 +252,8 @@ func TestEscalationCap_MenuKeywordStillRestarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.NextState != sm.StateGreeting || !slices.Contains(res.ClearCtx, "__all__") {
-		t.Errorf("«menú» reinicia como hoy, got %s %v", res.NextState, res.ClearCtx)
+	if res.NextState != sm.StateCheckBusinessHours || !slices.Contains(res.ClearCtx, "__all__") {
+		t.Errorf("«menú» reinicia (por el horario), got %s %v", res.NextState, res.ClearCtx)
 	}
 }
 
