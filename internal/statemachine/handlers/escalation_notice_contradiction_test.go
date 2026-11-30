@@ -189,8 +189,58 @@ func TestNoticeContradiction_AIRecoveryStarts(t *testing.T) {
 		t.Logf("--- mensaje %d ---\n%s", i+1, r)
 	}
 	joined := strings.Join(reads, "\n")
-	if !strings.Contains(joined, "Te voy a conectar con un agente") || !strings.Contains(joined, "confirmas tu número de documento") {
-		t.Fatalf("la contradicción de la recuperación IA ya no se reproduce — invertir el test si fue la decisión de producto: %s", joined)
+	// N19 (prueba e2e 2026-11-30): si la IA toma el caso no hay escalación, así que el aviso de agente
+	// no sale; solo la aclaración.
+	if strings.Contains(joined, "Te voy a conectar con un agente") || !strings.Contains(joined, "confirmas tu número de documento") {
+		t.Fatalf("con la IA al mando solo sale la aclaración, sin promesa de agente: %s", joined)
 	}
-	t.Log("CONTRADICCIÓN VIGENTE (recuperación IA): se promete agente y acto seguido el bot sigue preguntando.")
+}
+
+// N19 en Néctar: el aviso no se adelanta antes de que la IA decida. Si la IA toma el caso, el gancho
+// de pre-envío no se llama; si la IA no actúa y se escala, el aviso sale ANTES del escalate.
+func TestNoticeDeferred_UntilRecoveryDecides(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		recovery  sm.RecoveryCoordinator
+		wantFlush bool
+	}{
+		{"la IA toma el caso", &fakeRecovery{clarify: "¿Me confirmas tu número de documento?"}, false},
+		{"la IA no actúa", decliningRecovery{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := noAgentsServer(t)
+			m := sm.NewMachine()
+			RegisterEscalationHandlers(m, bird.NewClientForTest(srv.URL), testEscalationConfig(), nil)
+			m.SetRecoveryCoordinator(tc.recovery)
+			flushed := 0
+			m.SetPreEscalationFlush(func(context.Context, *session.Session, []sm.OutboundMessage) bool {
+				flushed++
+				return true
+			})
+			m.Register(stuckState, func(_ context.Context, s *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+				return sm.ValidateWithRetry(s, msg.Text, func(string) bool { return false }, "Dato inválido."), nil
+			})
+			sess := testSess(stuckState)
+			sess.ConversationID = "conv-test"
+			sess.RetryCount = 2
+			if _, err := m.Process(context.Background(), sess, textM("dato que no valida")); err != nil {
+				t.Fatal(err)
+			}
+			if got := flushed == 1; got != tc.wantFlush {
+				t.Fatalf("pre-envío del aviso: llamado %d veces, esperado=%v", flushed, tc.wantFlush)
+			}
+		})
+	}
+}
+
+// decliningRecovery es la capa de IA que no toma el caso (estado sin opt-in, error del modelo…).
+type decliningRecovery struct{}
+
+func (decliningRecovery) Active(*session.Session) bool { return false }
+func (decliningRecovery) Handle(context.Context, *session.Session, bird.InboundMessage) (*sm.StateResult, bool) {
+	return nil, false
+}
+
+func (decliningRecovery) TryStart(context.Context, *session.Session, bird.InboundMessage, string) (*sm.StateResult, bool) {
+	return nil, false
 }

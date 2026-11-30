@@ -229,10 +229,19 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 
 		// Preservar mensajes y eventos acumulados
 		prevMessages := result.Messages
-		if result.NextState == StateEscalateToAgent && m.preEscalationFlush != nil && len(prevMessages) > 0 {
-			if m.preEscalationFlush(ctx, sess, prevMessages) {
-				prevMessages = nil
-				sess.SetContext(CtxEscalationNoticeFlushed, "1")
+		handlerCtx := ctx
+		var pending *pendingPreEscalation
+		if result.NextState == StateEscalateToAgent && len(prevMessages) > 0 {
+			switch {
+			case m.recovery != nil:
+				// Con la capa de IA el aviso espera a que el handler decida (pre_escalation.go, N19).
+				pending = &pendingPreEscalation{msgs: prevMessages, flush: m.preEscalationFlush}
+				handlerCtx = withPendingPreEscalation(ctx, pending)
+			case m.preEscalationFlush != nil:
+				if m.preEscalationFlush(ctx, sess, prevMessages) {
+					prevMessages = nil
+					sess.SetContext(CtxEscalationNoticeFlushed, "1")
+				}
 			}
 		}
 		prevEvents := result.Events
@@ -252,9 +261,13 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 			}
 		}
 
-		autoResult, err := autoHandler(ctx, sess, msg)
+		autoResult, err := autoHandler(handlerCtx, sess, msg)
 		if err != nil {
 			return nil, fmt.Errorf("auto handler %s: %w", result.NextState, err)
+		}
+		// El aviso que la IA descartó o que ya salió por el pre-envío no se repite en el resultado.
+		if pending != nil && (pending.dropped || pending.flushed) {
+			prevMessages = nil
 		}
 
 		// Combinar resultados: mensajes previos + nuevos

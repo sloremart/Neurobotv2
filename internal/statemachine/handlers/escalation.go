@@ -190,9 +190,14 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		if rc := m.Recovery(); rc != nil && !rc.Active(sess) &&
 			sess.GetContext(sm.CtxAgentInputRejection) == "" {
 			if res, ok := rc.TryStart(ctx, sess, msg, preState); ok {
+				// La IA toma el caso: no hay escalación, así que el aviso de agente no sale (N19).
+				sm.DropPendingPreEscalation(ctx)
 				return escalationExit(res), nil
 			}
 		}
+		// La IA no actuó: el aviso en espera sale ahora, antes de cualquier escalate (en Néctar,
+		// después del escalate la conversación ya no es del bot).
+		sm.FlushPendingPreEscalation(ctx, sess)
 
 		// Gate de disponibilidad: si NO hay agentes disponibles O el centro está CERRADO, NO crear
 		// una escalación destinada a no-show/expiración. Se avisa el horario y se vuelve al menú (no
