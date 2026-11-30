@@ -551,10 +551,15 @@ func RegisterSlotHandlers(
 		Handler: confirmBookingHandler(),
 	})
 	m.Register(sm.StateReconfirmBooking, reconfirmBookingHandler(addrMapper))
-	sm.RegisterStaticReturnMenu(sm.StateReconfirmBooking,
-		payloadOption("Sí, confirmar definitivamente", "reconfirm_yes"),
-		payloadOption("No, volver a los horarios", "reconfirm_no"),
-	)
+	// «No, volver» no lleva a los horarios (N5): en una reprogramación deja la cita actual (aviso
+	// de la cita) y en una cita nueva vuelve al resumen con «Confirmar cita»/«Elegir otro horario».
+	sm.RegisterReturnMenu(sm.StateReconfirmBooking, func(sess *session.Session) []sm.ReturnOption {
+		back := payloadOption("No, volver al resumen de la cita", "reconfirm_no")
+		if sess != nil && sess.GetContext("reschedule_appt_id") != "" {
+			back = payloadOption("No, mantener la cita actual", "reconfirm_no")
+		}
+		return []sm.ReturnOption{payloadOption("Sí, confirmar definitivamente", "reconfirm_yes"), back}
+	})
 	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, priceRepo, entityRepo, procRepo, waitingListRepo))
 	// CREATE_APPOINTMENT no tiene campo: devolverlo tal cual repetiría la misma creación fallida y
 	// la misma escalación, así que esa salida se oculta (P1-5).
@@ -1624,14 +1629,25 @@ func reconfirmBookingHandler(addrMapper *services.AddressMapper) sm.StateHandler
 		case "reconfirm_no":
 			// Reschedule: volver al menú principal de notificación
 			if sess.GetContext("reschedule_appt_id") != "" {
-				return sm.NewResult(sm.StateNotifPending).
-					WithButtons(
-						fmt.Sprintf("Entendido, tu cita actual no será modificada.\n\n📅 *Fecha:* %s\n🕐 *Hora:* %s\n💊 *Procedimiento:* %s\n\n¿Qué deseas hacer?",
-							sess.GetContext("notif_appt_date"), sess.GetContext("notif_appt_time"), sess.GetContext("notif_cups_name")),
-						sm.Button{Text: "Confirmar cita", Payload: "confirm"},
-						sm.Button{Text: "Reprogramar", Payload: "reschedule"},
-						sm.Button{Text: "Cancelar cita", Payload: "cancel"},
-					).
+				r := sm.NewResult(sm.StateNotifPending)
+				date, hour, procedure := sess.GetContext("notif_appt_date"), sess.GetContext("notif_appt_time"), sess.GetContext("notif_cups_name")
+				// La reprogramación desde «Citas programadas» no trae los datos de una notificación
+				// (E2): salen de la cita que se reprogramaba y quedan para los pasos del aviso.
+				if date == "" {
+					if d, h, p, ok := rescheduledAppointmentFacts(sess); ok {
+						date, hour, procedure = d, h, p
+						r.WithContext("notif_appt_date", d).
+							WithContext("notif_appt_time", h).
+							WithContext("notif_cups_name", p)
+					}
+				}
+				return r.WithButtons(
+					fmt.Sprintf("Entendido, tu cita actual no será modificada.\n\n📅 *Fecha:* %s\n🕐 *Hora:* %s\n💊 *Procedimiento:* %s\n\n¿Qué deseas hacer?",
+						date, hour, procedure),
+					sm.Button{Text: "Confirmar cita", Payload: "confirm"},
+					sm.Button{Text: "Reprogramar", Payload: "reschedule"},
+					sm.Button{Text: "Cancelar cita", Payload: "cancel"},
+				).
 					WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date", "slots_seen_keys").
 					WithEvent("reschedule_declined_at_reconfirm", nil), nil
 			}

@@ -152,6 +152,25 @@ func slotLabel(s *services.AvailableSlot) string {
 	return oneLine(fmt.Sprintf("%s %s con Dr. %s", s.Date, hour, s.DoctorName))
 }
 
+// rescheduledAppointmentFacts son fecha, hora y procedimiento de la cita que se reprograma
+// (reschedule_appt_id): de la lista que vio el paciente («Mis citas», o varias citas de una
+// notificación) o, si no está, de las claves que dejó RescheduleContext. ok=false si no hay datos.
+func rescheduledAppointmentFacts(sess *session.Session) (date, hour, procedure string, ok bool) {
+	rid := sess.GetContext("reschedule_appt_id")
+	if rid == "" {
+		return "", "", "", false
+	}
+	var appts []domain.Appointment
+	_ = json.Unmarshal([]byte(sess.GetContext("appointments_json")), &appts)
+	if sel := selectedAppointments(appts, rid); len(sel) == 1 {
+		return utils.FormatFriendlyDate(sel[0].Date), services.FormatTimeSlot(sel[0].TimeSlot), services.GetFirstCupName(sel[0]), true
+	}
+	if d := sess.GetContext("reschedule_appt_date"); d != "" {
+		return d, sess.GetContext("reschedule_appt_time"), sess.GetContext("reschedule_appt_cups_name"), true
+	}
+	return "", "", "", false
+}
+
 // writeAppointmentGroup describe la cita a la que se refiere el caso (notificación, cancelación o
 // consolidación).
 func writeAppointmentGroup(doc *summaryDoc, sess *session.Session) {
@@ -171,12 +190,8 @@ func writeAppointmentGroup(doc *summaryDoc, sess *session.Session) {
 	if sess.GetContext(sm.CtxEscalationReason) == sm.EscalationReasonRescheduleNoSlots {
 		if rid := sess.GetContext("reschedule_appt_id"); rid != "" {
 			id = rid
-			var appts []domain.Appointment
-			_ = json.Unmarshal([]byte(sess.GetContext("appointments_json")), &appts)
-			if sel := selectedAppointments(appts, rid); len(sel) == 1 {
-				date, hour, procedure = utils.FormatFriendlyDate(sel[0].Date), services.FormatTimeSlot(sel[0].TimeSlot), services.GetFirstCupName(sel[0])
-			} else if d := sess.GetContext("reschedule_appt_date"); d != "" {
-				date, hour, procedure = d, sess.GetContext("reschedule_appt_time"), sess.GetContext("reschedule_appt_cups_name")
+			if d, h, p, ok := rescheduledAppointmentFacts(sess); ok {
+				date, hour, procedure = d, h, p
 			}
 		}
 	}

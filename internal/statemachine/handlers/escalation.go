@@ -1043,7 +1043,7 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 			cupsName, patientName)
 		actions = "- Preguntale si confirma definitivamente y responde por el:\n" +
 			"  /bot resume RECONFIRM_BOOKING reconfirm_yes — Si, confirmar definitivamente\n" +
-			"  /bot resume RECONFIRM_BOOKING reconfirm_no — No, volver a horarios\n" +
+			"  /bot resume RECONFIRM_BOOKING reconfirm_no — No, volver (al resumen, o a la cita actual si reprogramaba)\n" +
 			"  /bot resume RECONFIRM_BOOKING — Mostrar confirmacion de nuevo"
 
 	// --- Citas Existentes ---
