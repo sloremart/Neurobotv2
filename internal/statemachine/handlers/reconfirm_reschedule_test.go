@@ -74,3 +74,29 @@ func TestReconfirmBookingReturnMenu_LabelSaysWhereItGoes(t *testing.T) {
 		t.Errorf("cita nueva: rótulo = %q", got)
 	}
 }
+
+// N20: si SIESA solo guarda el código del procedimiento, el aviso usa el nombre que la reprogramación
+// ya resolvió del catálogo (cups_name), no el código.
+func TestReconfirmNo_UsesTheResolvedProcedureName(t *testing.T) {
+	appts := sampleAppointments()
+	for i := range appts {
+		if appts[i].ID == "90012" {
+			for j := range appts[i].Procedures {
+				appts[i].Procedures[j].CupName = ""
+				appts[i].Procedures[j].CupCode = "883101"
+			}
+		}
+	}
+	b, _ := json.Marshal(appts)
+	sess := testSess(sm.StateReconfirmBooking)
+	sess.Context["appointments_json"] = string(b)
+	sess.Context["reschedule_appt_id"] = "90012"
+	sess.Context["cups_name"] = "RESONANCIA MAGNETICA DE CEREBRO"
+	res, err := reconfirmBookingHandler(nil)(context.Background(), sess, postbackM("reconfirm_no"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := sm.OutboundText(res.Messages[0]); !strings.Contains(text, "RESONANCIA MAGNETICA DE CEREBRO") || strings.Contains(text, "883101") {
+		t.Errorf("debe mostrar el nombre, no el código: %q", text)
+	}
+}

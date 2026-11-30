@@ -174,7 +174,13 @@ func rescheduledAppointmentFacts(sess *session.Session) (date, hour, procedure s
 	var appts []domain.Appointment
 	_ = json.Unmarshal([]byte(sess.GetContext("appointments_json")), &appts)
 	if sel := selectedAppointments(appts, rid); len(sel) == 1 {
-		return utils.FormatFriendlyDate(sel[0].Date), services.FormatTimeSlot(sel[0].TimeSlot), services.GetFirstCupName(sel[0]), true
+		procedure = services.GetFirstCupName(sel[0])
+		// SIESA puede guardar solo el código (citas_procedimientos): la reprogramación ya resolvió el
+		// nombre en el catálogo y lo dejó en cups_name (N20).
+		if name := sess.GetContext("cups_name"); name != "" && procedure == services.GetFirstCupCode(sel[0]) {
+			procedure = name
+		}
+		return utils.FormatFriendlyDate(sel[0].Date), services.FormatTimeSlot(sel[0].TimeSlot), procedure, true
 	}
 	if d := sess.GetContext("reschedule_appt_date"); d != "" {
 		return d, sess.GetContext("reschedule_appt_time"), sess.GetContext("reschedule_appt_cups_name"), true

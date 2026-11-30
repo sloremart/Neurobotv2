@@ -10,6 +10,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
+	"github.com/neuro-bot/neuro-bot/internal/recovery"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
@@ -183,7 +184,9 @@ func escalationExit(r *sm.StateResult) *sm.StateResult {
 func escalationDiverted(preState string, r *sm.StateResult) *sm.StateResult {
 	r = escalationExit(r)
 	if r != nil {
-		r.WithClearCtx("escalation_note")
+		// También la recuperación IA (N21): al volver al menú, el siguiente mensaje del paciente no es
+		// otro intento sobre el paso bloqueado; seguir «en recuperación» escalaba al primer mensaje.
+		r.WithClearCtx("escalation_note", recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts)
 	}
 	if r != nil && preState == sm.StateNotifRescheduleFallback {
 		r.WithClearCtx(rescheduleTramiteKeys...)

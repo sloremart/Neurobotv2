@@ -244,3 +244,28 @@ func (decliningRecovery) Handle(context.Context, *session.Session, bird.InboundM
 func (decliningRecovery) TryStart(context.Context, *session.Session, bird.InboundMessage, string) (*sm.StateResult, bool) {
 	return nil, false
 }
+
+// N21: una escalación DESVIADA («no hay asesores») suelta también el estado de la recuperación IA. Si
+// no, al volver al menú el siguiente mensaje del paciente contaba como otro intento de la IA y
+// escalaba al primero con «El bot no logró entender sus respuestas».
+func TestDivertedEscalation_ClearsRecoveryState(t *testing.T) {
+	srv := noAgentsServer(t)
+	m := sm.NewMachine()
+	RegisterEscalationHandlers(m, bird.NewClientForTest(srv.URL), testEscalationConfig(), nil)
+	m.SetRecoveryCoordinator(decliningRecovery{})
+	sess := testSess(sm.StateEscalateToAgent)
+	sess.ConversationID = "conv-test"
+	sess.Context["ai_recovery_active"] = stuckState
+	sess.Context["ai_recovery_attempts"] = "2"
+	res, err := m.Process(context.Background(), sess, textM("xyz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared := map[string]bool{}
+	for _, k := range res.ClearCtx {
+		cleared[k] = true
+	}
+	if !cleared["ai_recovery_active"] || !cleared["ai_recovery_attempts"] {
+		t.Fatalf("el desvío debe soltar la recuperación IA: ClearCtx=%v next=%s", res.ClearCtx, res.NextState)
+	}
+}
