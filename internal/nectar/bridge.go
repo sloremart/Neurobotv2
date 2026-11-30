@@ -79,6 +79,15 @@ func (b *Bridge) SendTemplate(ctx context.Context, conversationID int64, tmpl bi
 	return id64(id), err
 }
 
+// metaParamNames acorta las claves de Bird que pasan de 20 caracteres: Meta aprueba la plantilla con
+// ellas pero rechaza cada envío (código 100, «parameter_name must be at most 20 characters long»;
+// T4 de las plantillas, 2026-11-30). Las plantillas de Néctar usan el nombre corto; Bird sigue con
+// la clave larga.
+var metaParamNames = map[string]string{
+	"appointment_date_cancel": "old_date",
+	"appointment_time_cancel": "old_time",
+}
+
 // templateBody traduce la plantilla de Bird al cable de Néctar. La comparten el envío sobre una
 // conversación viva y la apertura: un solo traductor, un solo idioma por defecto.
 func (b *Bridge) templateBody(tmpl bird.TemplateConfig) (TemplateBody, error) {
@@ -88,7 +97,11 @@ func (b *Bridge) templateBody(tmpl bird.TemplateConfig) (TemplateBody, error) {
 	}
 	params := make(map[string]string, len(tmpl.Params))
 	for _, p := range tmpl.Params {
-		params[p.Key] = p.Value
+		key := p.Key
+		if short, ok := metaParamNames[key]; ok {
+			key = short
+		}
+		params[key] = p.Value
 	}
 	// Néctar busca la plantilla por nombre e idioma EXACTOS, como los sincroniza desde Meta (`es_CO`);
 	// BIRD_TEMPLATE_*_LOCALE trae el formato de Bird (`es-CO`), que sirve a los dos caminos.

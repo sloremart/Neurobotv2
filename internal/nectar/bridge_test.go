@@ -161,3 +161,42 @@ func TestBridge_SendTemplateTraduceElIdiomaAlDeMeta(t *testing.T) {
 		t.Fatalf("es-CO debe viajar como es_CO: %s", f.bodies[0])
 	}
 }
+
+// T4 de las plantillas (2026-11-30): Meta rechaza al ENVIAR (código 100) un nombre de parámetro de
+// más de 20 caracteres, aunque haya aprobado la plantilla con él. Las claves largas de Bird viajan a
+// Néctar con su nombre corto; las demás, tal cual. Ningún nombre enviado pasa de 20.
+func TestBridge_SendTemplateAcortaLosNombresLargosDeParametro(t *testing.T) {
+	f := newFakeNectar(t)
+	b := NewBridge(newTestClient(f), map[string]string{"proj-resched": "neuro_cita_reprogramada_v2"})
+	if _, err := b.SendTemplate(context.Background(), 1234, bird.TemplateConfig{
+		ProjectID: "proj-resched",
+		Locale:    "es_CO",
+		Params: []bird.TemplateParam{
+			{Type: "string", Key: "patient_name", Value: "Ana"},
+			{Type: "string", Key: "appointment_date_cancel", Value: "12 de diciembre"},
+			{Type: "string", Key: "appointment_time_cancel", Value: "7:40 AM"},
+			{Type: "string", Key: "appointment_date_new", Value: "14 de diciembre"},
+			{Type: "string", Key: "appointment_time_new", Value: "7:40 AM"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Template TemplateBody `json:"template"`
+	}
+	if err := json.Unmarshal(f.bodies[0], &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"patient_name": "Ana", "old_date": "12 de diciembre", "old_time": "7:40 AM",
+		"appointment_date_new": "14 de diciembre", "appointment_time_new": "7:40 AM",
+	}
+	if !reflect.DeepEqual(got.Template.Parameters, want) {
+		t.Fatalf("parámetros = %v, quiero %v", got.Template.Parameters, want)
+	}
+	for k := range got.Template.Parameters {
+		if len(k) > 20 {
+			t.Errorf("nombre de parámetro de %d caracteres: %q", len(k), k)
+		}
+	}
+}
