@@ -762,7 +762,14 @@ var pediatricNeurologyCups = map[string]bool{
 func checkAgeRestrictionHandler(cfg *config.Config) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		cupsCode := sess.GetContext("cups_code")
-		age, _ := strconv.Atoi(sess.GetContext("patient_age"))
+		rawAge := sess.GetContext("patient_age")
+		age, _ := strconv.Atoi(rawAge)
+		// Sin edad en la sesión no se sabe: no se bloquea a nadie con «tienes 0 años» (pruebas del
+		// flujo completo, 2026-11-30). La búsqueda de horarios aplica igual sus filtros por médico.
+		if strings.TrimSpace(rawAge) == "" {
+			return sm.NewResult(sm.StateSearchSlots).
+				WithEvent("validations_complete", nil), nil
+		}
 
 		if adultNeurologyCups[cupsCode] && age < 18 {
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "age_restriction_blocked",
