@@ -66,10 +66,19 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 		Target: sm.StateUploadMedicalOrder, NoInput: true,
 	}
 	for _, step := range []string{
-		sm.StateAskMedicalOrder, sm.StateUploadMedicalOrder, sm.StateValidateOCR, sm.StateOCRFailed,
+		sm.StateUploadMedicalOrder, sm.StateValidateOCR, sm.StateOCRFailed,
 	} {
 		sm.RegisterStaticReturnMenu(step, askOrderAgain)
 	}
+	// ASK_MEDICAL_ORDER con PARTICULAR pregunta antes si tiene orden (E6): el agente contesta «Sí»
+	// por el paciente. «No tengo orden» no se le ofrece: escala a un agente (particular sin orden)
+	// y lo devolvería a la cola.
+	sm.RegisterReturnMenu(sm.StateAskMedicalOrder, func(sess *session.Session) []sm.ReturnOption {
+		if sess == nil || sess.GetContext("entity_category") != "PARTICULAR" {
+			return []sm.ReturnOption{askOrderAgain}
+		}
+		return []sm.ReturnOption{askOrderAgain, noInputPayloadOption("Sí, tiene orden médica", "has_order_yes")}
+	})
 	// En la confirmación de lo leído, el agente también contesta los botones del paciente.
 	sm.RegisterStaticReturnMenu(sm.StateConfirmOCRResult,
 		askOrderAgain,

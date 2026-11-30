@@ -734,6 +734,10 @@ func representativeSess(step string) *session.Session {
 		sess.Context["entity_list_names"] = "SANITAS|NUEVA EPS|FAMISANAR"
 		sess.Context["entity_list_codes"] = "EPS005,EPS037,EPS017"
 		sess.Context["entity_list_count"] = "3"
+	case sm.StateAskMedicalOrder:
+		// «Sí, tiene orden» solo existe con PARTICULAR, tras mostrarle la pregunta.
+		sess.Context["entity_category"] = "PARTICULAR"
+		sess.Context["_prompted_has_order"] = "1"
 	case sm.StateCreateAppointment:
 		// Su única salida propia es seguir con el siguiente grupo: solo existe si queda uno.
 		sess = twoGroupsSess(step, 0)
@@ -1020,5 +1024,33 @@ func TestSelectWaitingListReturn_OffersTheShownEntries(t *testing.T) {
 	}
 	if !empty["wl_new"] || empty["wl-1"] {
 		t.Errorf("sin lista guardada: %v", empty)
+	}
+}
+
+// TestAskMedicalOrderReturnMenu_ParticularHasOrderOption (E6): con PARTICULAR el agente puede
+// contestar «Sí, tiene orden» y el bot pide la foto; sin PARTICULAR no aparece.
+func TestAskMedicalOrderReturnMenu_ParticularHasOrderOption(t *testing.T) {
+	m := returnMenuMachine()
+	sess := representativeSess(sm.StateAskMedicalOrder)
+	var data string
+	for _, o := range sm.ReturnOptionsFor(sess, sm.StateAskMedicalOrder) {
+		if o.Value == "has_order_yes" {
+			data = o.Data
+		}
+	}
+	if data != "has_order_yes" {
+		t.Fatal("falta la opción «Sí, tiene orden médica» con PARTICULAR")
+	}
+	res, err := m.Process(context.Background(), sess, virtualAgentMessage(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateUploadMedicalOrder {
+		t.Errorf("NextState = %q, quería %q", res.NextState, sm.StateUploadMedicalOrder)
+	}
+	for _, o := range sm.ReturnOptionsFor(testSess(sm.StateAskMedicalOrder), sm.StateAskMedicalOrder) {
+		if o.Value == "has_order_yes" {
+			t.Error("sin PARTICULAR no debe ofrecerse «Sí, tiene orden médica»")
+		}
 	}
 }
