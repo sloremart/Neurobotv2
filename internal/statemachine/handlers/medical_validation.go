@@ -686,11 +686,17 @@ func checkExistingHandler(apptSvc *services.AppointmentService) sm.StateHandler 
 	}
 }
 
-// APPOINTMENT_EXISTS (automático) — informa que ya tiene cita y va al menú.
+// APPOINTMENT_EXISTS (automático) — informa que ya tiene cita. Si la orden tiene más grupos, sigue
+// con el siguiente (R8.4 de las pruebas del flujo completo, 2026-11-30: antes cerraba y los demás
+// procedimientos de la orden se perdían); si era el último, cierra como siempre.
 func appointmentExistsHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		cupsName := sess.GetContext("cups_name")
-		return buildAutoCloseResult(fmt.Sprintf("Ya tienes una cita pendiente para *%s*.", cupsName)).
+		notice := fmt.Sprintf("Ya tienes una cita pendiente para *%s*.", sess.GetContext("cups_name"))
+		if next := advanceToNextProcedure(sess); next != nil {
+			next.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: notice}}, next.Messages...)
+			return next.WithEvent("appointment_exists_skipped", nil), nil
+		}
+		return buildAutoCloseResult(notice).
 			WithEvent("appointment_exists_blocked", nil), nil
 	}
 }
