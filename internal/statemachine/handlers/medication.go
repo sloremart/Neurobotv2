@@ -118,26 +118,32 @@ func medicationCheckExcelHandler(medRepo *local.MedicationPendingRepo) sm.StateH
 			return medicationWithoutAuthorization(sess, rec), nil
 		}
 
-		// Guardar datos del medicamento en sesión
-		sess.SetContext("med_medicamento", rec.Medicamento)
-		sess.SetContext("med_nombre_comercial", rec.NombreComercial)
-		sess.SetContext("med_concentracion", rec.Concentracion)
-		sess.SetContext("med_forma_farmaceutica", rec.FormaFarmaceutica)
-		sess.SetContext("med_saldo", fmt.Sprintf("%d", rec.SaldoActual))
-
-		// Mostrar info del medicamento y preguntar fecha de última aplicación
-		medDesc := buildMedDescription(rec)
-		msg := fmt.Sprintf(
-			"✅ Encontramos tu medicamento en nuestro listado:\n\n%s\n\n"+
-				"Para continuar con la solicitud necesito algunos datos clínicos.\n\n"+
-				"📅 ¿Cuándo fue la *última vez* que te aplicaste este medicamento?\n"+
-				"_(Escribe la fecha, ej: 15/08/2026 o \"hace 6 meses\")_",
-			medDesc,
-		)
-		return sm.NewResult(sm.StateMedicationAskLastDate).
-			WithText(msg).
-			WithEvent("medication_excel_found", map[string]interface{}{"medicamento": rec.Medicamento}), nil
+		return medicationFoundResult(rec), nil
 	}
+}
+
+// medicationFoundResult es la salida de MEDICATION_CHECK_EXCEL con el medicamento autorizado: lo
+// muestra, pregunta la última aplicación y DEVUELVE sus datos en UpdateCtx (sess.SetContext no se
+// persiste entre turnos: el nombre salía vacío en el turno de la orden, R12.2 de las pruebas del
+// flujo completo, 2026-11-30).
+func medicationFoundResult(rec *local.MedicationPendingRecord) *sm.StateResult {
+	msg := fmt.Sprintf(
+		"✅ Encontramos tu medicamento en nuestro listado:\n\n%s\n\n"+
+			"Para continuar con la solicitud necesito algunos datos clínicos.\n\n"+
+			"📅 ¿Cuándo fue la *última vez* que te aplicaste este medicamento?\n"+
+			"_(Escribe la fecha, ej: 15/08/2026 o \"hace 6 meses\")_",
+		buildMedDescription(rec),
+	)
+	return sm.NewResult(sm.StateMedicationAskLastDate).
+		WithText(msg).
+		WithContextMap(map[string]string{
+			"med_medicamento":        rec.Medicamento,
+			"med_nombre_comercial":   rec.NombreComercial,
+			"med_concentracion":      rec.Concentracion,
+			"med_forma_farmaceutica": rec.FormaFarmaceutica,
+			"med_saldo":              fmt.Sprintf("%d", rec.SaldoActual),
+		}).
+		WithEvent("medication_excel_found", map[string]interface{}{"medicamento": rec.Medicamento})
 }
 
 // medicationWithoutAuthorization es la salida de MEDICATION_CHECK_EXCEL cuando el medicamento del
@@ -223,8 +229,8 @@ func medicationAskLastDateHandler() sm.StateHandler {
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor escribe la fecha de tu última aplicación. Ejemplo: *15/08/2026* o *\"hace 6 meses\"*."), nil
 		}
-		sess.SetContext("med_last_date", text)
 		return sm.NewResult(sm.StateMedicationAskDose).
+			WithContext("med_last_date", text).
 			WithText("💉 ¿Cuál es la *dosis* que te aplicas?\n_(Ej: 1 jeringa de 40mg, 2 viales, etc.)_"), nil
 	}
 }
@@ -238,8 +244,8 @@ func medicationAskDoseHandler() sm.StateHandler {
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor escribe la dosis. Ejemplo: *1 jeringa de 40mg*."), nil
 		}
-		sess.SetContext("med_dose", text)
 		return sm.NewResult(sm.StateMedicationAskFrequency).
+			WithContext("med_dose", text).
 			WithText("🔁 ¿Con qué *frecuencia* te aplicas el medicamento?\n_(Ej: cada mes, cada 3 meses, semanal, etc.)_"), nil
 	}
 }
@@ -253,9 +259,9 @@ func medicationAskFrequencyHandler() sm.StateHandler {
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor escribe la frecuencia. Ejemplo: *cada mes*."), nil
 		}
-		sess.SetContext("med_frequency", text)
 
 		r := sm.NewResult(sm.StateMedicationAskSymptoms).
+			WithContext("med_frequency", text).
 			WithText(medicationSymptomsQuestion)
 		r.Messages = append(r.Messages, medicationSymptomsButtons())
 		return r, nil
@@ -323,8 +329,8 @@ func medicationReceiveHistoriaHandler() sm.StateHandler {
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor envía la *historia clínica* como foto o PDF."), nil
 		}
-		sess.SetContext("med_historia_url", mediaURL)
 		return sm.NewResult(sm.StateMedicationReceiveOrden).
+			WithContext("med_historia_url", mediaURL).
 			WithText("✅ Historia clínica recibida.\n\n" +
 				"2️⃣ Ahora envía la *orden médica* (foto o PDF)."), nil
 	}
@@ -383,8 +389,9 @@ func medicationReceiveOrdenHandler(ocrSvc *services.OCRService) sm.StateHandler 
 		}
 
 		// No coincide: pedir confirmación antes de continuar.
-		sess.SetContext("med_order_found_name", foundName)
+		// En UpdateCtx: MEDICATION_CONFIRM_ORDEN lo lee en el turno siguiente.
 		r := sm.NewResult(sm.StateMedicationConfirmOrden).
+			WithContext("med_order_found_name", foundName).
 			WithText(medicationOrderMismatchText(foundName, pendingName)).
 			WithEvent("medication_order_mismatch", map[string]interface{}{"found": foundName, "pending": pendingName})
 		r.Messages = append(r.Messages, medicationConfirmOrdenButtons())
@@ -417,13 +424,12 @@ func medicationConfirmOrdenHandler() sm.StateHandler {
 	}
 }
 
-// medicationOrderMismatchText es la pregunta de MEDICATION_CONFIRM_ORDEN: el medicamento de la
-// orden no coincide con el autorizado.
+// medicationOrderMismatchText es el aviso de MEDICATION_CONFIRM_ORDEN: el medicamento de la orden no
+// coincide con el autorizado. La pregunta «¿Deseas continuar?» va en los botones (no se repite).
 func medicationOrderMismatchText(foundName, pendingName string) string {
 	return fmt.Sprintf(
 		"⚠️ El medicamento encontrado en la orden es:\n*%s*\n\n"+
-			"El medicamento registrado en tu autorización es:\n*%s*\n\n"+
-			"¿Deseas continuar de todas formas?",
+			"El medicamento registrado en tu autorización es:\n*%s*",
 		foundName, pendingName,
 	)
 }
