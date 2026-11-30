@@ -2072,6 +2072,9 @@ func (r *AppointmentRepo) duplicateAgendaForDayTx(ctx context.Context, tx *sql.T
 // fetchProcedures / fetchProceduresBatch
 // ────────────────────────────────────────────────────────────────────────────
 
+// En citas_procedimientos no hay nombre: sale de sis_proc con el mismo código (o su base sin
+// sufijo) y el mismo manual (tipo) de la fila; sin fila en sis_proc queda el código (T1 de las
+// plantillas, 2026-11-30: «Cita: 883101»).
 func (r *AppointmentRepo) fetchProcedures(ctx context.Context, apptID string) ([]domain.AppointmentProcedure, error) {
 	var procs []domain.AppointmentProcedure
 	apptIDInt, _ := strconv.ParseInt(apptID, 10, 64)
@@ -2079,9 +2082,16 @@ func (r *AppointmentRepo) fetchProcedures(ctx context.Context, apptID string) ([
 	// Tabla de procedimientos/imágenes
 	rows, err := r.db.QueryContext(ctx, `
 	SELECT CAST(cp.id AS VARCHAR(20)), @p1,
-	       ISNULL(cp.id_procedimiento,''), ISNULL(cp.id_procedimiento,''),
+	       ISNULL(cp.id_procedimiento,''), COALESCE(spn.nombreve, cp.id_procedimiento, ''),
 	       ISNULL(cp.Cantidad,1), CAST(0.0 AS FLOAT), ISNULL(cp.Servicio,0)
-	FROM citas_procedimientos cp WITH (NOLOCK) WHERE cp.id_cita = @p2`, apptID, apptIDInt)
+	FROM citas_procedimientos cp WITH (NOLOCK)
+	OUTER APPLY (
+		SELECT TOP 1 sp.nombreve FROM sis_proc sp WITH (NOLOCK)
+		WHERE sp.tipo = cp.tipo AND ISNULL(sp.nombreve,'') <> ''
+		  AND sp.codigo IN (cp.id_procedimiento, LEFT(cp.id_procedimiento, CHARINDEX('-', cp.id_procedimiento + '-') - 1))
+		ORDER BY CASE WHEN sp.codigo = cp.id_procedimiento THEN 0 ELSE 1 END
+	) spn
+	WHERE cp.id_cita = @p2`, apptID, apptIDInt)
 	if err != nil {
 		return nil, err
 	}
@@ -2141,9 +2151,15 @@ func (r *AppointmentRepo) fetchProceduresBatch(ctx context.Context, apptIDs []st
 
 	q1 := fmt.Sprintf(`
 	SELECT CAST(cp.id AS VARCHAR(20)), CAST(cp.id_cita AS VARCHAR(20)),
-	       ISNULL(cp.id_procedimiento,''), ISNULL(cp.id_procedimiento,''),
+	       ISNULL(cp.id_procedimiento,''), COALESCE(spn.nombreve, cp.id_procedimiento, ''),
 	       ISNULL(cp.Cantidad,1), CAST(0.0 AS FLOAT), ISNULL(cp.Servicio,0)
 	FROM citas_procedimientos cp WITH (NOLOCK)
+	OUTER APPLY (
+		SELECT TOP 1 sp.nombreve FROM sis_proc sp WITH (NOLOCK)
+		WHERE sp.tipo = cp.tipo AND ISNULL(sp.nombreve,'') <> ''
+		  AND sp.codigo IN (cp.id_procedimiento, LEFT(cp.id_procedimiento, CHARINDEX('-', cp.id_procedimiento + '-') - 1))
+		ORDER BY CASE WHEN sp.codigo = cp.id_procedimiento THEN 0 ELSE 1 END
+	) spn
 	WHERE cp.id_cita IN (%s)`, clause)
 	if err := fetchTable(q1, args); err != nil {
 		return result, err
