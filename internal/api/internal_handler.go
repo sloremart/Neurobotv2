@@ -176,6 +176,7 @@ type InternalHandler struct {
 	agentsInNectar  bool                 // puente de Néctar cableado y AGENTS_SOURCE=nectar: los agentes viven allá
 	urgent          UrgentReporter       // optional: aviso urgente de volver a Bird (nil = sin aviso)
 	reminders       ReminderReader       // optional: avisos de confirmación (vistas de detalle)
+	reminderCache   reminderCache        // cruce de avisos de las vistas de detalle (5 min)
 }
 
 // SetAgentsInNectar marca que los agentes viven en Néctar: main lo enciende solo si el puente se

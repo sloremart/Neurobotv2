@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -27,12 +29,55 @@ const (
 // reminderRank ordena las categorías: menor = mejor resultado.
 var reminderRank = map[string]int{reminderConfirmed: 0, reminderOther: 1, reminderNoAnswer: 2, reminderNotSent: 3}
 
-// reminderHistoryDays es la retención del historial de avisos (CleanupHistory(ctx, 45)); el corte de
-// «sin dato» deja un día de margen (44).
+// El historial de avisos se borra a los 45 días (CleanupHistory, por resolved_at a la hora del reloj). El
+// aviso del día antes de una cita del día D se crea en D−1, así que el corte de «sin dato» queda en hoy−43
+// y la lectura arranca a las 00:00 de hoy−45 (lo que aún no se borró del aviso de hoy−43 está ahí).
 const (
-	reminderHistoryDays = 45
-	reminderCutoffDays  = 44
+	reminderReadDays   = 45
+	reminderCutoffDays = 43
+	reminderCacheTTL   = 5 * time.Minute
 )
+
+// reminderWindow devuelve desde cuándo leer los avisos y el corte (YYYY-MM-DD): las citas con fecha anterior
+// son «sin dato».
+func reminderWindow(now time.Time) (since time.Time, cutoff string) {
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	return day.AddDate(0, 0, -reminderReadDays), day.AddDate(0, 0, -reminderCutoffDays).Format("2006-01-02")
+}
+
+// reminderCache guarda el cruce de avisos (mejor categoría por paciente y fecha) unos minutos: no depende del
+// rango pedido, solo del día, y resolverlo cuesta una lectura local más varias a SIESA.
+type reminderCache struct {
+	mu   sync.Mutex
+	at   time.Time
+	day  string
+	byPD map[domain.PatientDate]string
+}
+
+func (c *reminderCache) get(day string, now time.Time) (map[domain.PatientDate]string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.byPD != nil && c.day == day && now.Sub(c.at) < reminderCacheTTL && !now.Before(c.at) {
+		return c.byPD, true
+	}
+	return nil, false
+}
+
+func (c *reminderCache) put(day string, now time.Time, m map[domain.PatientDate]string) {
+	c.mu.Lock()
+	c.at, c.day, c.byPD = now, day, m
+	c.mu.Unlock()
+}
+
+// canonicalCitaID normaliza el id guardado en el historial al formato que devuelve SIESA (entero decimal);
+// "" si no es un número.
+func canonicalCitaID(id string) string {
+	n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
+	if err != nil {
+		return ""
+	}
+	return strconv.FormatInt(n, 10)
+}
 
 // classifyReminder traduce el estado final de un aviso de confirmación a su categoría. Solo WhatsApp:
 // escalated_to_ivr es un WhatsApp sin respuesta (el IVR se omite); un aviso que no salió no consta.
@@ -232,36 +277,55 @@ func (h *InternalHandler) buildDetail(ctx context.Context, botCedula, from, to s
 	if err != nil {
 		return resp, err
 	}
+	since, cutoff := reminderWindow(now)
 	reminders := map[domain.PatientDate]string{}
-	if h.reminders != nil {
-		records, err := h.reminders.ConfirmationReminders(ctx, now.AddDate(0, 0, -reminderHistoryDays))
-		if err != nil {
+	// Con todo el rango antes del corte (to exclusivo) todas las citas son «sin dato»: no se leen avisos.
+	if h.reminders != nil && to > cutoff {
+		if reminders, err = h.reminderCategories(ctx, since, today, now); err != nil {
 			return resp, err
-		}
-		ids := make([]string, 0, len(records))
-		for _, rec := range records {
-			ids = append(ids, rec.CitaID)
-		}
-		where, err := h.siesaAnalytics.CitaPatientDates(ctx, ids)
-		if err != nil {
-			return resp, err
-		}
-		for _, rec := range records {
-			key, ok := where[rec.CitaID]
-			if !ok {
-				continue
-			}
-			cat := classifyReminder(rec.Status, rec.Unsent)
-			if prev, seen := reminders[key]; !seen || reminderRank[cat] < reminderRank[prev] {
-				reminders[key] = cat
-			}
 		}
 	}
-	cutoff := now.AddDate(0, 0, -reminderCutoffDays).Format("2006-01-02")
 	resp.ByAsunto, resp.ByContract, resp.ByReminder = aggregateDetail(citas, reminders, cutoff)
 	if h.cfg != nil {
 		grid := h.cfg.Hours().OpenHourGrid()
 		resp.Horario = &grid
 	}
 	return resp, nil
+}
+
+// reminderCategories lee los avisos de confirmación desde since y los cruza con SIESA: la mejor categoría
+// por (paciente, fecha de la cita). Cacheado por día unos minutos.
+func (h *InternalHandler) reminderCategories(ctx context.Context, since time.Time, today string, now time.Time) (map[domain.PatientDate]string, error) {
+	if m, ok := h.reminderCache.get(today, now); ok {
+		return m, nil
+	}
+	records, err := h.reminders.ConfirmationReminders(ctx, since)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(records))
+	for _, rec := range records {
+		if id := canonicalCitaID(rec.CitaID); id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	where, err := h.siesaAnalytics.CitaPatientDates(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := map[domain.PatientDate]string{}
+	for _, rec := range records {
+		key, ok := where[canonicalCitaID(rec.CitaID)]
+		if !ok {
+			continue
+		}
+		cat := classifyReminder(rec.Status, rec.Unsent)
+		if prev, found := out[key]; !found || reminderRank[cat] < reminderRank[prev] {
+			out[key] = cat
+		}
+	}
+	h.reminderCache.put(today, now, out)
+	return out, nil
 }

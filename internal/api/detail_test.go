@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -133,5 +134,62 @@ func TestHandleSiesaDetalle_NoAnalytics(t *testing.T) {
 	h.HandleSiesaDetalle(rec, httptest.NewRequest("GET", "/x", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("code=%d", rec.Code)
+	}
+}
+
+// El aviso del día antes de una cita del día D se crea en D−1: el corte deja «sin dato» solo lo anterior a
+// hoy−43 y la lectura arranca a las 00:00 de hoy−45, para no perder el aviso del día límite.
+func TestReminderWindow(t *testing.T) {
+	now := time.Date(2026, 11, 29, 15, 30, 0, 0, time.Local)
+	since, cutoff := reminderWindow(now)
+	if cutoff != "2026-10-17" || !since.Equal(time.Date(2026, 10, 15, 0, 0, 0, 0, time.Local)) {
+		t.Fatalf("since=%v cutoff=%s", since, cutoff)
+	}
+}
+
+type countingReminders struct {
+	calls   int
+	records []domain.ReminderRecord
+}
+
+func (c *countingReminders) ConfirmationReminders(context.Context, time.Time) ([]domain.ReminderRecord, error) {
+	c.calls++
+	return c.records, nil
+}
+
+// El cruce de avisos se guarda 5 min; los ids se deduplican y se normalizan; un rango anterior al corte
+// no lee avisos.
+func TestBuildDetail_Reminders(t *testing.T) {
+	var lookups [][]string
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	analytics := &mockSiesaAnalyticsReader{
+		outcomesFn: func(context.Context, string, string, string, string) ([]domain.CitaOutcome, error) {
+			return []domain.CitaOutcome{cita("12", "P1", "2026-11-20", 8, true, true, true, false, false)}, nil
+		},
+		patientDatesFn: func(_ context.Context, ids []string) (map[string]domain.PatientDate, error) {
+			lookups = append(lookups, ids)
+			return map[string]domain.PatientDate{"12": {PatientID: "P1", Date: "2026-11-20"}}, nil
+		},
+	}
+	rem := &countingReminders{records: []domain.ReminderRecord{
+		{CitaID: " 0012", Status: "confirmed"},
+		{CitaID: "12", Status: "expired"},
+	}}
+	h := &InternalHandler{siesaAnalytics: analytics, reminders: rem, cfg: &config.Config{}}
+	for i := 0; i < 2; i++ {
+		resp, err := h.buildDetail(context.Background(), "1", "2026-11-01", "2026-11-30", now)
+		if err != nil || len(resp.ByReminder) != 1 || resp.ByReminder[0].Category != reminderConfirmed {
+			t.Fatalf("vuelta %d: %+v %v", i, resp.ByReminder, err)
+		}
+	}
+	if rem.calls != 1 || len(lookups) != 1 || len(lookups[0]) != 1 || lookups[0][0] != "12" {
+		t.Errorf("una lectura con un id canónico: calls=%d lookups=%v", rem.calls, lookups)
+	}
+	h2 := &InternalHandler{siesaAnalytics: analytics, reminders: &countingReminders{}, cfg: &config.Config{}}
+	if _, err := h2.buildDetail(context.Background(), "1", "2026-09-01", "2026-10-01", now); err != nil {
+		t.Fatal(err)
+	}
+	if h2.reminders.(*countingReminders).calls != 0 {
+		t.Error("rango anterior al corte no debe leer avisos")
 	}
 }
