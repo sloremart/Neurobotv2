@@ -51,3 +51,28 @@ func hasEscalationNotice(res *sm.StateResult) bool {
 	}
 	return false
 }
+
+// TestAskGestationalWeeks_InvalidCountsAndEscalates (N1): el texto que no es un número de semanas
+// cuenta como reintento y, agotados, escala con el aviso (antes era un bucle sin fin).
+func TestAskGestationalWeeks_InvalidCountsAndEscalates(t *testing.T) {
+	h := askGestationalWeeksHandler()
+	sess := testSess(sm.StateAskGestationalWeeks)
+	sess.Context["cups_code"] = "881436"
+	sess.Context["_prompted_weeks"] = "1"
+
+	res, err := h(context.Background(), sess, textM("xyz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateAskGestationalWeeks || sess.RetryCount != 1 {
+		t.Fatalf("1.er inválido: NextState=%q RetryCount=%d", res.NextState, sess.RetryCount)
+	}
+	for i := 0; i < 10 && res.NextState != sm.StateEscalateToAgent; i++ {
+		if res, err = h(context.Background(), sess, textM("xyz")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res.NextState != sm.StateEscalateToAgent || !hasEscalationNotice(res) {
+		t.Errorf("se esperaba escalar con aviso tras los reintentos; NextState=%q", res.NextState)
+	}
+}

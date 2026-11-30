@@ -890,9 +890,9 @@ func askGestationalWeeksHandler() sm.StateHandler {
 		// Parsear número de semanas (paciente o agente con número específico).
 		weeks, ok := parseGestationalWeeks(msg.Text)
 		if !ok {
-			// Respuesta no reconocida: re-preguntar (máx 3 intentos antes de escalar).
-			return sm.NewResult(sess.CurrentState).
-				WithText(fmt.Sprintf("Por favor indica el número de semanas (ejemplo: *12* o *12.5*).\n\n%s", questionText)), nil
+			// Respuesta no reconocida: cuenta como reintento y, agotados, escala (N1).
+			return sm.RetryOrEscalate(sess,
+				fmt.Sprintf("Por favor indica el número de semanas (ejemplo: *12* o *12.5*).\n\n%s", questionText)), nil
 		}
 
 		maxWeeks := float64(gr.max) / 10.0
