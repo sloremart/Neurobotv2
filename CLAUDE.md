@@ -359,9 +359,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   «Entendido», «Reprogramar»; lista de espera «Agendar», «No, gracias». Néctar entrega el título como `interactive_reply_id` y el bot lo traduce a payload.
 - Nombres de parámetro de plantilla hacia Néctar: Meta rechaza al enviar (código 100) los de más de 20 caracteres aunque apruebe la plantilla;
   `nectar.metaParamNames` traduce `appointment_{date,time}_{cancel,new}` a `old_date`/`old_time`/`new_date`/`new_time` (plantillas `_v2` de reprogramación).
-- Título de botón ESCRITO = pulsarlo (2026-11-30, `statemachine/typed_button.go`): la máquina guarda los botones del último mensaje con botones
-  y su paso (`_shown_buttons`); en ese paso, un texto igual a un título (sin mayúsculas, tildes ni puntuación final) llega como postback. Sirve
-  para números que no reciben interactivos (Meta 131026, p. ej. el canal de pruebas de Néctar) y para quien escribe lo que ve.
+- Título de botón o de fila de lista ESCRITO = elegirlo (2026-11-30, `statemachine/typed_reply.go`): la máquina guarda las opciones del ÚLTIMO
+  mensaje interactivo (botones o lista) y su paso (`_shown_buttons`); en ese paso, un texto igual a un título (sin mayúsculas, tildes, emojis ni
+  puntuación final) llega como postback; dos opciones con el mismo título no se traducen. Sirve para números que no reciben interactivos
+  (Meta 131026, p. ej. el canal de pruebas de Néctar) y para quien escribe lo que ve.
 - Contacto (D2): el bot lee `contact` de `GET state` una vez por conversación (caché 24 h) y lo guarda en `contact_identifier`
   (migración 045); `TESTING_WHITELIST_PHONES` rige para los entrantes de Néctar con ese contacto (contacto vacío pasa).
 - Horario: `NECTAR_SCHEDULE_ENABLED` (por defecto false) hace que el horario y festivos de Néctar manden en atención y escalación; encenderlo
