@@ -428,3 +428,25 @@ func TestUnsupported_FileStepsAskForTheFile(t *testing.T) {
 		t.Error("en un paso de texto el aviso sigue pidiendo la respuesta como texto")
 	}
 }
+
+// Revisión final C1 (2026-11-30): una sesión NUEVA nace en CHECK_BUSINESS_HOURS; si su primer
+// mensaje es «menú», el interceptor devolvía ese mismo estado, la cadena no arrancaba y el paciente
+// no recibía nada. Con la sesión en CHECK_BUSINESS_HOURS el interceptor no actúa: el paso normal
+// hace exactamente lo mismo.
+func TestMenuReset_NewSessionLetsTheHoursStepRun(t *testing.T) {
+	m := NewMachine()
+	m.AddInterceptor(MenuResetInterceptor())
+	ran := false
+	m.Register(StateCheckBusinessHours, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		ran = true
+		return NewResult(StateMainMenu).WithText("saludo"), nil
+	})
+	sess := newSess(StateCheckBusinessHours)
+	res, err := m.Process(context.Background(), sess, textMsg("Menú"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ran || res.NextState != StateMainMenu || len(res.Messages) == 0 {
+		t.Fatalf("la sesión nueva debe recibir el saludo: corrió=%v estado=%s mensajes=%d", ran, res.NextState, len(res.Messages))
+	}
+}

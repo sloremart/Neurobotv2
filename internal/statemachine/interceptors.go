@@ -32,6 +32,11 @@ func MenuResetInterceptor() Interceptor {
 		if !keywords[input] {
 			return nil, false
 		}
+		// Sesión nueva (nace en CHECK_BUSINESS_HOURS): el paso normal ya hace lo mismo. Devolver ese
+		// estado como siguiente no arranca la cadena y el paciente no recibiría nada (revisión final C1).
+		if sess.CurrentState == StateCheckBusinessHours {
+			return nil, false
+		}
 
 		sess.RetryCount = 0
 
