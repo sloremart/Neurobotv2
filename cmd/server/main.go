@@ -159,6 +159,12 @@ func main() {
 
 	// Bird client
 	birdClient := bird.NewClient(cfg)
+	if cfg.TestingOutboundWhitelistOnly {
+		// Pruebas locales: plantillas, aperturas y llamadas proactivas solo a TESTING_WHITELIST_PHONES.
+		birdClient.SetOutboundAllowed(cfg.OutboundAllowed)
+		slog.Warn("lista de salida de pruebas activa: lo proactivo solo sale a TESTING_WHITELIST_PHONES",
+			"phones", len(cfg.TestingWhitelistPhones))
+	}
 	safeGo("bird-cache-cleanup", func() { birdClient.StartCacheCleanup(ctx) })
 
 	// Néctar: con NECTAR_BASE_URL puesta, las conversaciones nectar:* se desvían a las rutas

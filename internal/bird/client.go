@@ -182,7 +182,9 @@ type Client struct {
 	// All configured team IDs for agent availability checks.
 	teamIDs []string
 	// Kill switches de notificaciones (en negativo: zero-value = habilitado, no rompe el cliente de test).
-	notifWADisabled  bool // true → SendTemplate no envía (WhatsApp)
+	notifWADisabled bool // true → SendTemplate no envía (WhatsApp)
+	// outboundAllowed filtra los envíos proactivos por teléfono (lista de salida de pruebas); nil = todo sale.
+	outboundAllowed  func(phone string) bool
 	notifIVRDisabled bool // true → PlaceCall no llama (IVR)
 	// ConversationID cache: phone → conversationID (from conversation.created webhook).
 	// Self-replacing: new conversation.created overwrites the old entry automatically.
@@ -1219,6 +1221,9 @@ func (c *Client) SendTemplate(to string, tmpl TemplateConfig) (string, error) {
 	if c.nectarKeyWithoutBridge(to) {
 		return "", ErrNectarBridgeOff
 	}
+	if c.outboundBlocked(to) {
+		return "", ErrOutboundNotWhitelisted
+	}
 	if !c.allowSend(to) {
 		return "", ErrSendRateLimited
 	}
@@ -1302,6 +1307,9 @@ func (c *Client) PlaceCall(to string, params map[string]string) (string, error) 
 	if c.notifIVRDisabled {
 		slog.Info("ivr notifications disabled — skipping call", "to", utils.MaskPhone(to))
 		return "", ErrIVRNotificationsDisabled
+	}
+	if c.outboundBlocked(to) {
+		return "", ErrOutboundNotWhitelisted
 	}
 	if !c.allowSend(to) {
 		return "", ErrSendRateLimited

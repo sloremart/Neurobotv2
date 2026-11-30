@@ -126,6 +126,9 @@ func (c *Client) SendProactiveTemplate(ctx context.Context, phone string, tmpl T
 	if c.notifWADisabled {
 		return ProactiveSend{}, ErrWhatsAppNotificationsDisabled
 	}
+	if c.outboundBlocked(phone) {
+		return ProactiveSend{}, ErrOutboundNotWhitelisted
+	}
 	// La apertura solo direcciona por teléfono: un username/BSUID se rechazaría con un 4xx. Se
 	// corta ANTES de cualquier llamada, con el mismo error que el gate E.164 de Bird.
 	if !utils.IsE164(phone) {

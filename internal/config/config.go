@@ -284,6 +284,10 @@ type Config struct {
 
 	// Testing whitelist — only these phones can interact with the bot (empty = all allowed)
 	TestingWhitelistPhones []string
+	// TestingOutboundWhitelistOnly (TESTING_OUTBOUND_WHITELIST_ONLY): con true, las plantillas, aperturas y
+	// llamadas proactivas SOLO salen a TESTING_WHITELIST_PHONES. Para probar plantillas en local contra una
+	// réplica de producción sin escribirle a pacientes reales. Por defecto false (producción).
+	TestingOutboundWhitelistOnly bool
 
 	// NewLineAnnouncement (NEW_LINE_ANNOUNCEMENT): mientras conviven las dos líneas, el texto con
 	// el que los saludos de la línea de Bird anuncian la nueva. Vacía = apagado (saludo de siempre).
@@ -479,7 +483,8 @@ func Load() *Config {
 		TelegramChatID:   os.Getenv("TELEGRAM_CHAT_ID"),
 
 		// Testing whitelist
-		TestingWhitelistPhones: parseCSVList(os.Getenv("TESTING_WHITELIST_PHONES")),
+		TestingWhitelistPhones:       parseCSVList(os.Getenv("TESTING_WHITELIST_PHONES")),
+		TestingOutboundWhitelistOnly: getEnvBool("TESTING_OUTBOUND_WHITELIST_ONLY", false),
 
 		// Transición de líneas
 		NewLineAnnouncement: strings.TrimSpace(os.Getenv("NEW_LINE_ANNOUNCEMENT")),
@@ -676,6 +681,22 @@ func (c *Config) IsPhoneWhitelisted(phone string) bool {
 	}
 	for _, p := range c.TestingWhitelistPhones {
 		if p == phone {
+			return true
+		}
+	}
+	return false
+}
+
+// OutboundAllowed dice si un envío proactivo a phone puede salir: siempre, salvo con
+// TESTING_OUTBOUND_WHITELIST_ONLY, donde solo los teléfonos de TESTING_WHITELIST_PHONES (comparados por
+// dígitos, para que +57… y 57… valgan igual). Con la lista vacía y la bandera encendida no sale nada.
+func (c *Config) OutboundAllowed(phone string) bool {
+	if !c.TestingOutboundWhitelistOnly {
+		return true
+	}
+	want := digitsOnly(phone)
+	for _, p := range c.TestingWhitelistPhones {
+		if d := digitsOnly(p); d != "" && d == want {
 			return true
 		}
 	}

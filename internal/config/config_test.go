@@ -318,3 +318,20 @@ func TestAIRecoveryModel(t *testing.T) {
 		t.Errorf("con variable: %q", got)
 	}
 }
+
+// Lista de salida de pruebas: apagada deja salir todo; encendida, solo los teléfonos de la lista
+// (comparados por dígitos); encendida con la lista vacía, nada.
+func TestOutboundAllowed(t *testing.T) {
+	c := &Config{TestingWhitelistPhones: []string{"+573000000001"}}
+	if !c.OutboundAllowed("+573111111111") {
+		t.Error("apagada: todo sale")
+	}
+	c.TestingOutboundWhitelistOnly = true
+	if !c.OutboundAllowed("573000000001") || c.OutboundAllowed("+573111111111") {
+		t.Error("encendida: solo la lista, por dígitos")
+	}
+	c.TestingWhitelistPhones = nil
+	if c.OutboundAllowed("+573000000001") {
+		t.Error("encendida sin lista: nada sale")
+	}
+}
