@@ -22,17 +22,12 @@ const agentCommandResumeProblem = "El bot no pudo retomar la sesión; vuelva a d
 // agentCloseFarewell es la despedida al paciente cuando el agente da el caso por resuelto.
 const agentCloseFarewell = "Tu consulta ha sido resuelta. Gracias por comunicarte con nosotros!"
 
-// nectarNeutralCloseText es el cierre al paciente cuando Néctar resolvió sin decir si el asesor le
-// respondió: no dice «resuelta» (puede que nadie le haya contestado) y le deja la salida. Es el mismo
-// texto con que Néctar cierra cuando el asesor no respondió.
-const nectarNeutralCloseText = "Damos por cerrada tu solicitud. Si aún necesitas ayuda, escribe *menú*."
-
 // closeNectarConversation es la mitad de handleAgentClose propia de Néctar (la sesión ya está
 // completada cuando se llama).
 //
-// Con motivo (cmd.Reason, de conversacion_resuelta; CloseReasonResolved si vino sin él) la resolvió
-// Néctar: el bot no la cierra (ya está cerrada) y la despedida sigue el reparto acordado con Néctar
-// (resolvedFarewell). Sin motivo el cierre lo decidió
+// Con motivo (cmd.Reason, de conversacion_resuelta; CloseReasonResolved si vino sin él) la
+// resolvió el agente en Néctar y ya cerró con el paciente: el bot ni se despide ni cierra —la
+// conversación ya no es suya y los dos envíos morirían en 404—. Sin motivo el cierre lo decidió
 // el agente desde el menú de retornos, la conversación volvió al bot, y la despedida y el cierre
 // sí le tocan a él.
 //
@@ -41,17 +36,8 @@ const nectarNeutralCloseText = "Damos por cerrada tu solicitud. Si aún necesita
 // que no queda nada en vuelo que el cierre pueda cortar.
 func (p *MessageWorkerPool) closeNectarConversation(sess *session.Session, cmd AgentCommand) {
 	if cmd.Reason != "" {
-		text := resolvedFarewell(cmd)
-		slog.Info("nectar: resuelta en Néctar, el bot no cierra",
-			"conversation_id", sess.ConversationID, "session_id", sess.ID, "reason", cmd.Reason,
-			"agent_replied", cmd.AgentReplied != nil && *cmd.AgentReplied, "farewell", text != "")
-		if text == "" {
-			return
-		}
-		if _, err := p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, text); err != nil {
-			slog.Warn("farewell on nectar resolved failed",
-				"conversation_id", sess.ConversationID, "session_id", sess.ID, "error", err)
-		}
+		slog.Info("nectar: resuelta en Néctar, el bot no se despide ni cierra",
+			"conversation_id", sess.ConversationID, "session_id", sess.ID, "reason", cmd.Reason)
 		return
 	}
 	if _, err := p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, agentCloseFarewell); err != nil {
@@ -61,22 +47,6 @@ func (p *MessageWorkerPool) closeNectarConversation(sess *session.Session, cmd A
 	if err := p.birdClient.CloseFeedItems(sess.PhoneNumber, sess.ConversationID); err != nil {
 		slog.Warn("close conversation on agent close failed (nectar)",
 			"conversation_id", sess.ConversationID, "session_id", sess.ID, "error", err)
-	}
-}
-
-// resolvedFarewell es lo que el bot le dice al paciente cuando Néctar resolvió la conversación: la
-// despedida si el asesor le respondió, nada si no (cierra Néctar) o si la cola venció (avisó Néctar),
-// y el texto neutro si Néctar no dijo si el asesor respondió.
-func resolvedFarewell(cmd AgentCommand) string {
-	switch {
-	case cmd.Reason == CloseReasonQueueExpired:
-		return ""
-	case cmd.AgentReplied == nil:
-		return nectarNeutralCloseText
-	case *cmd.AgentReplied:
-		return agentCloseFarewell
-	default:
-		return ""
 	}
 }
 

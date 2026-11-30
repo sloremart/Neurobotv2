@@ -30,9 +30,6 @@ type AgentCommand struct {
 	// consta). Solo viajan con Action "close" de una resuelta.
 	ResolvedBy  string
 	EscalatedBy string
-	// AgentReplied es conversacion_resuelta.asesor_respondio: decide quién se despide del paciente
-	// (closeNectarConversation). nil = Néctar no lo mandó.
-	AgentReplied *bool
 
 	// EventID es el event_id del aviso de Néctar que originó el comando (resuelta/devuelta): su
 	// fila del WAL la cierra el worker al terminar el comando, como processMessage la de un

@@ -1398,32 +1398,6 @@ func TestHandleNectarNotice_ResolvedCarriesWhoClosedAndEscalated(t *testing.T) {
 	}
 }
 
-// Reparto del cierre (2026-11-29): asesor_respondio viaja al comando tal cual; ausente = nil.
-func TestHandleNectarNotice_ResolvedCarriesAgentReplied(t *testing.T) {
-	cases := []struct {
-		name, extra string
-		want        *bool
-	}{
-		{"respondió", `,"asesor_respondio":true`, ptrBool(true)},
-		{"no respondió", `,"asesor_respondio":false`, ptrBool(false)},
-		{"ausente", ``, nil},
-	}
-	for i, c := range cases {
-		sink := &sinkRecorder{}
-		h := newNectarHandler(newMemInbox(), sink)
-		body := fmt.Sprintf(`{"event_id":"e-rep-%d","kind":"conversacion_resuelta","conversation_id":81,"occurred_at":"2026-10-30T20:15:04Z"%s}`, i, c.extra)
-		if rec := postNotice(h, signedNotice(nectarTestSecret, body)); rec.Code != http.StatusOK {
-			t.Fatalf("%s: got %d", c.name, rec.Code)
-		}
-		got := sink.commands[0].AgentReplied
-		if (got == nil) != (c.want == nil) || (got != nil && *got != *c.want) {
-			t.Errorf("%s: got %v want %v", c.name, got, c.want)
-		}
-	}
-}
-
-func ptrBool(b bool) *bool { return &b }
-
 // inFlightSink es el pool falso que además dice qué avisos tiene todavía en memoria.
 type inFlightSink struct {
 	*sinkRecorder

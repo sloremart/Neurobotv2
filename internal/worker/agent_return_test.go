@@ -265,55 +265,39 @@ func TestHandleAgentResume_NectarNoInterstitialText(t *testing.T) {
 	})
 }
 
-// conversacion_resuelta (reparto acordado con Néctar, 2026-11-29): con `asesor_respondio` = true el bot
-// manda su despedida; con false no manda nada (cierra Néctar); sin el campo, el texto neutro, para que el
-// paciente nunca se quede colgado; con motivo cola_vencida Néctar ya avisó. Nunca cierra la conversación:
-// ya la resolvió Néctar.
+// conversacion_resuelta: el agente ya cerró con el paciente en Néctar, así que el bot ni se
+// despide ni cierra: la conversación ya no es suya y los dos envíos morirían en 404.
 func TestHandleAgentClose_NectarResolvedSkipsFarewell(t *testing.T) {
 	const farewell = "Tu consulta ha sido resuelta. Gracias por comunicarte con nosotros!"
-	yes, no := true, false
-	cases := []struct {
-		name    string
-		reason  string
-		replied *bool
-		want    []string
-	}{
-		{"asesor respondió", CloseReasonResolved, &yes, []string{farewell}},
-		{"asesor no respondió: cierra Néctar", CloseReasonResolved, &no, nil},
-		{"sin el campo: texto neutro", CloseReasonResolved, nil, []string{nectarNeutralCloseText}},
-		{"cola vencida: avisó Néctar", CloseReasonQueueExpired, nil, nil},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			pool, sm, sender, sess := escalatedPool(t)
-			asNectar(sess)
-			completed := false
-			sm.completeFn = func(_ context.Context, s *session.Session) error {
-				completed = true
-				s.Status = session.StatusCompleted
-				return nil
-			}
-			pool.processAgentCommand(context.Background(), AgentCommand{
-				Action: "close", Phone: sess.PhoneNumber, Reason: c.reason, AgentReplied: c.replied,
-			})
-			if !completed {
-				t.Fatal("la sesión se completa")
-			}
-			if got := sentTexts(sender); len(got) != len(c.want) || (len(got) == 1 && got[0] != c.want[0]) {
-				t.Fatalf("enviados %v, want %v", got, c.want)
-			}
-			sender.mu.Lock()
-			closed := append([]string(nil), sender.closedConvs...)
-			sender.mu.Unlock()
-			if len(closed) != 0 {
-				t.Fatalf("el bot no cierra una conversación que ya resolvió Néctar, got %v", closed)
-			}
-		})
-	}
-}
 
-func TestHandleAgentClose_NectarMenuClose(t *testing.T) {
-	const farewell = "Tu consulta ha sido resuelta. Gracias por comunicarte con nosotros!"
+	t.Run("nectar resuelta", func(t *testing.T) {
+		pool, sm, sender, sess := escalatedPool(t)
+		asNectar(sess)
+		completed := false
+		sm.completeFn = func(_ context.Context, s *session.Session) error {
+			completed = true
+			s.Status = session.StatusCompleted
+			return nil
+		}
+
+		pool.processAgentCommand(context.Background(), AgentCommand{
+			Action: "close", Phone: sess.PhoneNumber, Reason: CloseReasonResolved,
+		})
+
+		if !completed {
+			t.Fatal("la sesión se completa")
+		}
+		if n := len(sentTexts(sender)); n != 0 {
+			t.Fatalf("resuelta en Néctar: el bot no se despide, got %v", sentTexts(sender))
+		}
+		sender.mu.Lock()
+		closed := append([]string(nil), sender.closedConvs...)
+		sender.mu.Unlock()
+		if len(closed) != 0 {
+			t.Fatalf("resuelta en Néctar: el bot no cierra una conversación que ya no es suya, got %v", closed)
+		}
+	})
+
 	t.Run("nectar cerrar desde el menú se despide", func(t *testing.T) {
 		pool, _, sender, sess := escalatedPool(t)
 		asNectar(sess)

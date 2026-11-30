@@ -621,7 +621,6 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 		enqueueNectarCommand(sink, n, worker.AgentCommand{
 			Action: "close", Phone: key, Reason: reason,
 			ResolvedBy: n.Actor.Label(), EscalatedBy: n.EscalatedBy.Label(),
-			AgentReplied: n.AgentReplied,
 		})
 		return
 	case nectar.KindConversationReturned:
