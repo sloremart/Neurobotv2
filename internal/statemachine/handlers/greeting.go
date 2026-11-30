@@ -107,6 +107,18 @@ func noAgentsText(cfg *config.Config) string {
 		hours + " Por favor escríbenos en ese horario y con gusto te ayudamos. 😊"
 }
 
+// outOfHoursNotice explica en el saludo fuera de horario por qué el menú es más corto (R1.9 de las
+// pruebas del flujo completo, 2026-11-30: el saludo era igual al de siempre y el paciente no sabía
+// por qué no podía agendar).
+func outOfHoursNotice(cfg *config.Config) string {
+	notice := "⏰ En este momento estamos *fuera de nuestro horario de atención*."
+	if hours := cfg.Hours().DescribeEmphasized(); hours != "" {
+		notice += " Atendemos " + hours
+	}
+	return notice + " Mientras tanto puedes consultar tus resultados, nuestras sedes o la guía del bot; " +
+		"para agendar o hablar con un asesor, escríbenos en ese horario."
+}
+
 // minutesToClose son los minutos que le quedan a la jornada vigente en t, o 0 si está cerrado.
 func minutesToClose(h config.BusinessHours, t time.Time) int {
 	return h.MinutesToClose(t)
@@ -232,7 +244,7 @@ func outOfHoursHandler(cfg *config.Config) sm.StateHandler {
 			r.WithText(announcement)
 		}
 		return r.
-			WithList(welcomeText+"\n\n¿En qué puedo ayudarte hoy?", "Ver opciones",
+			WithList(welcomeText+"\n\n"+outOfHoursNotice(cfg)+"\n\n¿En qué puedo ayudarte hoy?", "Ver opciones",
 				sm.ListSection{
 					Title: "Opciones disponibles",
 					Rows:  buildOutOfHoursRows(cfg),
