@@ -248,3 +248,69 @@ func TestHandle_BudgetExhaustedWritesReason(t *testing.T) {
 		t.Fatalf("motivo = %q, quería ia_recuperacion_agotada", got)
 	}
 }
+
+// TestTryStart_HumanRequestInsideSentenceSkipsRecovery (E1/N10): el interceptor escala con
+// «asesor» dentro de una frase; la guarda de la IA debe reconocer el mismo pedido. Antes solo
+// reconocía la palabra sola, así que la frase gastaba una llamada a la IA y el paciente recibía
+// «Te voy a conectar…» dos veces.
+func TestTryStart_HumanRequestInsideSentenceSkipsRecovery(t *testing.T) {
+	const blocked = "ASK_DOC_TYPE"
+
+	var escalations int
+	m := sm.NewMachine()
+	m.RegisterWithConfig(blocked, sm.HandlerConfig{
+		InputType:    sm.InputText,
+		TextValidate: func(string) bool { return false },
+		AIRecovery:   true,
+		Handler: func(_ context.Context, sess *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
+			return sm.NewResult(sess.CurrentState).WithText("Elige el tipo de documento"), nil
+		},
+	})
+	m.AddInterceptor(sm.EscalationKeywordsInterceptor())
+	m.Register(sm.StateEscalateToAgent, func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		escalations++
+		if escalations > 5 {
+			return sm.NewResult(sm.StateEscalated), nil
+		}
+		preState := sess.GetContext("_pre_auto_state")
+		if preState == "" || preState == sm.StateEscalateToAgent {
+			preState = sess.CurrentState
+		}
+		if rc := m.Recovery(); rc != nil && !rc.Active(sess) {
+			if res, ok := rc.TryStart(ctx, sess, msg, preState); ok {
+				return res, nil
+			}
+		}
+		return sm.NewResult(sm.StateEscalated), nil
+	})
+
+	ai := &stubAI{}
+	m.SetRecoveryCoordinator(NewCoordinator(m, ai, Config{Enabled: true, MaxPatientAttempts: 2}))
+
+	sess := newRecoverySession(blocked)
+	res, err := m.Process(context.Background(), sess, bird.InboundMessage{
+		ID: "msg-frase", Phone: sess.PhoneNumber, MessageType: "text",
+		Text: "quiero hablar con un asesor", ReceivedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("Process devolvió error: %v", err)
+	}
+	if ai.calls != 0 {
+		t.Errorf("la IA se llamó %d veces; un pedido de asesor en una frase no se recupera", ai.calls)
+	}
+	if escalations != 1 {
+		t.Errorf("el handler de escalación se ejecutó %d veces, se esperaba 1", escalations)
+	}
+	if res.NextState != sm.StateEscalated {
+		t.Errorf("NextState = %q, se esperaba %q", res.NextState, sm.StateEscalated)
+	}
+	notices := 0
+	for _, out := range res.Messages {
+		if sm.OutboundText(out) == sm.EscalationNoticeText {
+			notices++
+		}
+	}
+	if notices != 1 {
+		t.Errorf("el aviso de escalación salió %d veces, se esperaba 1", notices)
+	}
+}

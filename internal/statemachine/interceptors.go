@@ -275,17 +275,29 @@ var escalationKeywords = map[string]bool{
 	"asesora": true, "asesores": true, "agentes": true,
 }
 
-// IsEscalationKeyword indica si el texto es un pedido explícito de hablar con un humano.
+// IsEscalationKeyword indica si el texto es un pedido explícito de hablar con un humano: la palabra
+// sola o como token de una frase («quiero hablar con un asesor»). Es la MISMA regla del interceptor:
+// si divergen, la frase escala por el interceptor pero la IA la toma como dato y el paciente recibe
+// el aviso dos veces (E1).
 func IsEscalationKeyword(text string) bool {
-	return escalationKeywords[strings.TrimSpace(strings.ToLower(text))]
+	input := strings.TrimSpace(strings.ToLower(text))
+	if escalationKeywords[input] {
+		return true
+	}
+	// "agente" → sí. "quiero hablar con un agente" → sí. "agentecia" → no.
+	for _, word := range strings.Fields(input) {
+		// Quitar puntuación final común (,.:!?)
+		if escalationKeywords[strings.TrimRight(word, ".,;:!?")] {
+			return true
+		}
+	}
+	return false
 }
 
 // EscalationKeywordsInterceptor allows users to request a human agent from any state
 // by typing keywords like "agente", "asesor", "humano" (R-CHAT-04). «ayuda» ya no escala:
 // la atiende HelpWordInterceptor.
 func EscalationKeywordsInterceptor() Interceptor {
-	keywords := escalationKeywords
-
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, bool) {
 		// No interceptar en estados terminales o ya escalados
 		if sess.CurrentState == StateTerminated || sess.CurrentState == StateEscalated ||
@@ -299,21 +311,7 @@ func EscalationKeywordsInterceptor() Interceptor {
 		}
 
 		input := strings.TrimSpace(strings.ToLower(msg.Text))
-
-		// Coincidencia exacta (palabra sola) o como token dentro de una frase.
-		// "agente" → sí. "quiero hablar con un agente" → sí. "agentecia" → no.
-		matched := keywords[input]
-		if !matched {
-			for _, word := range strings.Fields(input) {
-				// Quitar puntuación final común (,.:!?)
-				word = strings.TrimRight(word, ".,;:!?")
-				if keywords[word] {
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched {
+		if !IsEscalationKeyword(input) {
 			return nil, false
 		}
 
