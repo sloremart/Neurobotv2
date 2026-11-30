@@ -110,8 +110,7 @@ func RegisterIdentificationHandlers(m *sm.Machine, patientSvc *services.PatientS
 	m.Register(sm.StateAskUpdateEmail, askUpdateEmailHandler())
 	// Campos del agente: el celular lo juzga el TextValidate del paso (sin Validate propio); el
 	// correo, el mismo emailOr(contactEmailNoAnswers) del handler.
-	registerAgentField(sm.StateAskUpdatePhone, asking(updatePhoneQuestion,
-		agentTextInput("Celular nuevo del paciente (10 dígitos)", sm.InputKindNumber, nil, "")),
+	registerAgentField(sm.StateAskUpdatePhone, asking(updatePhoneQuestion, updatePhoneReturnInput()),
 		askAgainOption())
 	registerAgentField(sm.StateAskUpdateEmail, asking(contactEmailQuestion,
 		agentTextInput("Correo nuevo del paciente (o NA si no tiene)", sm.InputKindText, emailOr(contactEmailNoAnswers),
@@ -558,3 +557,18 @@ const (
 	updatePhoneQuestion    = "Ingresa tu número de celular (debe ser un número con WhatsApp):\n\nEj: 3001234567"
 	contactEmailQuestion   = "Ingresa tu correo electrónico o responde *NA* si no tienes:"
 )
+
+// updatePhonePattern es el `patron` del celular nuevo (V23): celular colombiano de 10 dígitos que
+// empieza por 3, con +57 (o 57) y espacios o guiones opcionales. Es más estricto que
+// validators.ColombianPhone (que también lee «3107558761 / 3125920492»): el asesor escribe uno
+// solo; nunca deja pasar lo que el paso rechaza.
+const updatePhonePattern = `^\s*(\+?57)?[\s-]*3[0-9]{2}([\s-]*[0-9]){7}\s*$`
+
+// updatePhoneReturnInput es el campo del agente en ASK_UPDATE_PHONE: lo juzga el TextValidate
+// del paso (sin Validate propio); el patrón solo adelanta el rechazo a la consola de Néctar.
+func updatePhoneReturnInput() sm.ReturnInput {
+	in := agentTextInput("Celular nuevo del paciente (10 dígitos)", sm.InputKindNumber, nil, "")
+	in.Pattern = updatePhonePattern
+	in.Help = "Celular colombiano de 10 dígitos que empieza por 3 (ej: 3001234567)."
+	return in
+}
