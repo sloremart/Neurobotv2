@@ -169,6 +169,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber), "count", n, "pre_state", preState)
 			// Desde el corte el bot deja de responder a la sesión hasta que la tome un agente o venza:
 			// la marca se persiste y la lee EscalationCapInterceptor en FALLBACK_MENU.
+			sm.DivertPendingPreEscalation(ctx)
 			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
 				WithContext(sm.CtxEscalationCapped, "1").
 				// El corte no crea escalación: el texto no promete que alguien revisará el caso.
@@ -195,10 +196,6 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				return escalationExit(res), nil
 			}
 		}
-		// La IA no actuó: el aviso en espera sale ahora, antes de cualquier escalate (en Néctar,
-		// después del escalate la conversación ya no es del bot).
-		sm.FlushPendingPreEscalation(ctx, sess)
-
 		// Gate de disponibilidad: si NO hay agentes disponibles O el centro está CERRADO, NO crear
 		// una escalación destinada a no-show/expiración. Se avisa el horario y se vuelve al menú (no
 		// se pierde al paciente). Cubre todas las vías de escalación (keyword, reintentos agotados,
@@ -250,8 +247,13 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				r.WithContext(sm.CtxEscalationCount, bumpEscalationCount(sess))
 			}
 			r.Messages = append(r.Messages, buildMainMenuList(cfg))
+			sm.DivertPendingPreEscalation(ctx)
 			return escalationDiverted(preState, r), nil
 		}
+		// Hay escalación: el aviso en espera sale ahora, antes de cualquier escalate (en Néctar,
+		// después del escalate la conversación ya no es del bot). Va DESPUÉS del gate para no
+		// prometer un agente que el gate desmiente (A1).
+		sm.FlushPendingPreEscalation(ctx, sess)
 
 		slog.Debug(
 			"escalation_start",

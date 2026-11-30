@@ -242,6 +242,11 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 					prevMessages = nil
 					sess.SetContext(CtxEscalationNoticeFlushed, "1")
 				}
+			default:
+				// Sin gancho de pre-envío (Bird) el aviso viaja en el resultado; la espera solo sirve
+				// para que un desvío lo quite (DivertPendingPreEscalation).
+				pending = &pendingPreEscalation{msgs: prevMessages}
+				handlerCtx = withPendingPreEscalation(ctx, pending)
 			}
 		}
 		prevEvents := result.Events
@@ -266,8 +271,11 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 			return nil, fmt.Errorf("auto handler %s: %w", result.NextState, err)
 		}
 		// El aviso que la IA descartó o que ya salió por el pre-envío no se repite en el resultado.
-		if pending != nil && (pending.dropped || pending.flushed) {
+		switch {
+		case pending != nil && (pending.dropped || pending.flushed):
 			prevMessages = nil
+		case pending != nil && pending.diverted:
+			prevMessages = WithoutConnectionNotice(prevMessages)
 		}
 
 		// Combinar resultados: mensajes previos + nuevos

@@ -56,6 +56,26 @@ func noAgentsServer(t *testing.T) *httptest.Server {
 	return srv
 }
 
+// agentsAvailableServer: Bird con un asesor disponible → el gate deja escalar.
+func agentsAvailableServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/workspaces/ws-test/agents":
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"results":[{"id":"agent-1","displayName":"A","teams":[{"id":"team-fallback","name":"CC"}],"availability":{"status":"active","activity":"available"},"rootItemAssignedCount":0}]}`))
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/search/feed-items"):
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"results":[{"id":"fi-conv-test","feedId":"channel:ch-test","closed":false}]}`))
+		default:
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"id":"msg-ok"}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 // El caso que el equipo de hdg-bot pidió provocar: reintentos agotados + gate sin asesores.
 func TestNoticeContradiction_RetriesExhausted_GateBlocks(t *testing.T) {
 	srv := noAgentsServer(t)
@@ -85,10 +105,11 @@ func TestNoticeContradiction_RetriesExhausted_GateBlocks(t *testing.T) {
 	joined := strings.Join(reads, "\n@@@\n")
 	promete := strings.Contains(joined, "Te voy a conectar con un agente")
 	desmiente := strings.Contains(joined, "no hay asesores disponibles")
-	if !promete || !desmiente {
-		t.Fatalf("la contradicción documentada ya no se reproduce — si fue la decisión de producto del §1, invertir este test; si no, alguien cambió el auto-chain sin querer: %s", joined)
+	// A1 (prueba e2e 2026-11-30): si el gate desvía no hay escalación, así que el aviso genérico de
+	// conexión no sale; solo el desvío.
+	if promete || !desmiente {
+		t.Fatalf("con el desvío sin asesores el paciente no debe leer la promesa de agente: %s", joined)
 	}
-	t.Log("CONTRADICCIÓN VIGENTE: el paciente lee la promesa de agente y su desmentido en el mismo globo.")
 }
 
 // ¿El aviso CUESTA un mensaje? El documento de hdg-bot supone que sí ("es un mensaje entero"),
@@ -206,10 +227,14 @@ func TestNoticeDeferred_UntilRecoveryDecides(t *testing.T) {
 		wantFlush bool
 	}{
 		{"la IA toma el caso", &fakeRecovery{clarify: "¿Me confirmas tu número de documento?"}, false},
-		{"la IA no actúa", decliningRecovery{}, true},
+		{"la IA no actúa y no hay asesores", decliningRecovery{}, false},
+		{"la IA no actúa y hay asesores", decliningRecovery{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := noAgentsServer(t)
+			if tc.name == "la IA no actúa y hay asesores" {
+				srv = agentsAvailableServer(t)
+			}
 			m := sm.NewMachine()
 			RegisterEscalationHandlers(m, bird.NewClientForTest(srv.URL), testEscalationConfig(), nil)
 			m.SetRecoveryCoordinator(tc.recovery)
