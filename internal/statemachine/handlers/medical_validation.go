@@ -87,7 +87,7 @@ func registerMedicalAgentFields() {
 			"Debe ser un número mayor que 0 y hasta 30 (mg/dL).")), askAgainOption())
 	registerAgentField(sm.StateGfrExamDate, asking(examDateQuestion,
 		agentTextInput("Fecha de toma del examen de creatinina", sm.InputKindDate, validExamDate,
-			"Debe ser una fecha válida que no sea futura.")), askAgainOption())
+			"Debe ser una fecha válida que no sea futura. El examen vale máximo 30 días desde la toma: si es más antiguo, el bot avisa al paciente que lleve uno actualizado.")), askAgainOption())
 	registerAgentField(sm.StateGfrHeight, asking(heightQuestion,
 		agentTextInput("Estatura en centímetros (ej: 170)", sm.InputKindNumber, validHeightCm,
 			"Debe ser la estatura en centímetros, entre 30 y 250.")), askAgainOption())

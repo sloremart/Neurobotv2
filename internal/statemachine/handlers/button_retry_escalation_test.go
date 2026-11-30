@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
@@ -74,5 +75,15 @@ func TestAskGestationalWeeks_InvalidCountsAndEscalates(t *testing.T) {
 	}
 	if res.NextState != sm.StateEscalateToAgent || !hasEscalationNotice(res) {
 		t.Errorf("se esperaba escalar con aviso tras los reintentos; NextState=%q", res.NextState)
+	}
+}
+
+// TestGfrExamDateAgentHelp_MentionsThe30Days (N16): la ayuda del campo del agente dice que el
+// examen vale máximo 30 días.
+func TestGfrExamDateAgentHelp_MentionsThe30Days(t *testing.T) {
+	m := returnMenuMachine()
+	d := m.InputDescriptor(testSess(sm.StateGfrExamDate), sm.StateGfrExamDate)
+	if len(d.Fields) != 1 || !strings.Contains(d.Fields[0].Help, "30 días") {
+		t.Errorf("ayuda = %+v", d.Fields)
 	}
 }
