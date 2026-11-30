@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -1357,5 +1358,50 @@ func TestRegBarrio_CapGivesUp(t *testing.T) {
 	}
 	if last.UpdateCtx["reg_barrio"] != "" {
 		t.Errorf("tras el tope reg_barrio esperado vacío, got %q", last.UpdateCtx["reg_barrio"])
+	}
+}
+
+// TestRegMunicipality_DefaultVillavicencioIsAButton (E4): el atajo a Villavicencio ya no es «0»
+// (palabra de reinicio global, que borraba el registro) sino un botón en el aviso de «no encontré».
+func TestRegMunicipality_DefaultVillavicencioIsAButton(t *testing.T) {
+	repo := &mockMunicipalityRepo{
+		searchFn: func(_ context.Context, _ string) ([]domain.Municipality, error) { return nil, nil },
+	}
+	h := regMunicipalityHandler(repo)
+	sess := testSess(sm.StateRegMunicipality)
+	res, err := h(context.Background(), sess, textM("Zzzz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateRegMunicipality || len(res.Messages) != 1 {
+		t.Fatalf("NextState=%q mensajes=%d", res.NextState, len(res.Messages))
+	}
+	bm, ok := res.Messages[0].(*sm.ButtonMessage)
+	if !ok {
+		t.Fatalf("se esperaba un mensaje con botón, llegó %#v", res.Messages[0])
+	}
+	if strings.Contains(bm.Text, "*0*") {
+		t.Errorf("el aviso no debe ofrecer «0» (reinicia la conversación): %q", bm.Text)
+	}
+	if len(bm.Buttons) != 1 || bm.Buttons[0].Payload != municipalityDefaultPayload {
+		t.Fatalf("botones = %+v", bm.Buttons)
+	}
+
+	res, err = h(context.Background(), sess, postbackM(municipalityDefaultPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateRegZone || res.UpdateCtx["reg_municipality"] != "001" ||
+		res.UpdateCtx["reg_department"] != "50" || res.UpdateCtx["reg_municipality_name"] != "VILLAVICENCIO - META" {
+		t.Errorf("el botón debe elegir Villavicencio; NextState=%q ctx=%v", res.NextState, res.UpdateCtx)
+	}
+
+	sess.RetryCount = 50
+	res, err = h(context.Background(), sess, textM("Zzzz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || !hasEscalationNotice(res) {
+		t.Errorf("al agotar reintentos se esperaba escalar con aviso; NextState=%q", res.NextState)
 	}
 }

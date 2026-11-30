@@ -737,8 +737,27 @@ func regEmailHandler() sm.StateHandler {
 }
 
 // REG_MUNICIPALITY (interactivo) — búsqueda fuzzy de municipios
+// municipalityDefaultPayload es el botón del aviso de municipio no encontrado que elige
+// Villavicencio - Meta sin escribirlo.
+const municipalityDefaultPayload = "muni_default"
+
 func regMunicipalityHandler(municipalityRepo repository.MunicipalityRepository) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		// Botón «Usar Villavicencio» del aviso de municipio no encontrado (E4: antes era «0», que el
+		// interceptor de menú toma como reinicio y borraba el registro).
+		if msg.IsPostback && msg.PostbackPayload == municipalityDefaultPayload {
+			sess.RetryCount = 0
+			return sm.NewResult(sm.StateRegZone).
+				WithContext("reg_municipality", "001").
+				WithContext("reg_department", "50").
+				WithContext("reg_municipality_name", "VILLAVICENCIO - META").
+				WithButtons(
+					"Municipio seleccionado: *VILLAVICENCIO - META*\n\nSelecciona tu *zona*:",
+					sm.Button{Text: "Urbana", Payload: "U"},
+					sm.Button{Text: "Rural", Payload: "R"},
+				), nil
+		}
+
 		// Selección desde lista (postback con código de municipio)
 		if msg.IsPostback {
 			sess.RetryCount = 0
@@ -772,20 +791,6 @@ func regMunicipalityHandler(municipalityRepo repository.MunicipalityRepository) 
 				WithText(municipalityPrompt), nil
 		}
 
-		// Atajo: si el paciente escribe "0" usa Villavicencio por defecto
-		if input == "0" {
-			sess.RetryCount = 0
-			return sm.NewResult(sm.StateRegZone).
-				WithContext("reg_municipality", "001").
-				WithContext("reg_department", "50").
-				WithContext("reg_municipality_name", "VILLAVICENCIO - META").
-				WithButtons(
-					"Municipio seleccionado: *VILLAVICENCIO - META*\n\nSelecciona tu *zona*:",
-					sm.Button{Text: "Urbana", Payload: "U"},
-					sm.Button{Text: "Rural", Payload: "R"},
-				), nil
-		}
-
 		results, err := municipalityRepo.Search(ctx, input)
 		if err != nil {
 			return sm.NewResult(sess.CurrentState).
@@ -793,8 +798,16 @@ func regMunicipalityHandler(municipalityRepo repository.MunicipalityRepository) 
 		}
 
 		if len(results) == 0 {
-			// Mismo tope que el resto de pasos: al tercer municipio sin resultados, agente.
-			return sm.RetryOrEscalate(sess, "No encontré ese municipio. Escribe el municipio y departamento (ej: *Villavicencio - Meta*, *Acacías - Meta*) o escribe *0* para usar Villavicencio por defecto:"), nil
+			// Mismo tope que el resto de pasos: agotados los reintentos sin resultados, agente.
+			const notFound = "No encontré ese municipio. Escribe el municipio y departamento (ej: *Villavicencio - Meta*, *Acacías - Meta*) o toca *Usar Villavicencio*:"
+			r := sm.RetryOrEscalate(sess, notFound)
+			if r.NextState == sess.CurrentState && !sm.IsAgentResumeTurn(sess) {
+				r.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
+					Text:    notFound,
+					Buttons: []sm.Button{{Text: "Usar Villavicencio", Payload: municipalityDefaultPayload}},
+				}}
+			}
+			return r, nil
 		}
 
 		outcome, errResult := sm.ValidateSearchCount(sess, len(results), 5,
