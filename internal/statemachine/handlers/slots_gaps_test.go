@@ -85,3 +85,30 @@ func TestSearchSlots_ScheduleErrorOffersRetry(t *testing.T) {
 		t.Errorf("falta el evento slot_search_error: %+v", res.Events)
 	}
 }
+
+// Revisión final I3 (2026-11-30): para un bloqueo (053105) la búsqueda toma el médico de la última
+// consulta de neurología como preferido, pero lo guardaba con sess.SetContext y se perdía: la
+// inscripción a lista de espera del turno siguiente no lo llevaba. Debe ir en el resultado.
+func TestSearchSlots_BloqueoPreferredDoctorIsPersisted(t *testing.T) {
+	slotSvc := services.NewSlotService(
+		&testutil.MockProcedureRepo{FindSubjectTypeForCupsFn: func(context.Context, string) (int, error) { return 16, nil }},
+		&testutil.MockScheduleRepo{},
+	)
+	apptSvc := services.NewAppointmentService(&testutil.MockAppointmentRepo{
+		FindLastDoctorForCupsFn: func(context.Context, string, []string) (string, error) { return "DOC-NEURO-9", nil },
+	}, nil)
+	m := sm.NewMachine()
+	RegisterSlotHandlers(m, slotSvc, apptSvc, nil, fixedPrice{price: 1000}, entityWithManual(), nil, nil, nil)
+	sess := testSess(sm.StateSearchSlots)
+	sess.Context["cups_code"] = "053105"
+	sess.Context["patient_id"] = "P1"
+	sess.Context["patient_contract"] = "13"
+	sess.Context["patient_age"] = "50"
+	res, err := m.Process(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.UpdateCtx["preferred_doctor_doc"] != "DOC-NEURO-9" {
+		t.Fatalf("preferred_doctor_doc debe ir en UpdateCtx: estado %s ctx %+v", res.NextState, res.UpdateCtx)
+	}
+}

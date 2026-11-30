@@ -755,6 +755,9 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 		var slots []services.AvailableSlot
 		var err error
 		var successfulCupsCode string
+		// Lo que la búsqueda decide y el turno siguiente necesita va en el resultado: sess.SetContext no
+		// se persiste (revisión final I3: el médico preferido del bloqueo se perdía).
+		persist := map[string]string{}
 
 		for _, code := range cupsCodesToTry {
 			// Look up procedure details from Antares: address, preparation, video only.
@@ -787,6 +790,7 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 						slog.Warn("bloqueo_last_doctor_lookup_error", "patient_id", patientID, "error", err)
 					} else if lastDoc != "" {
 						sess.SetContext("preferred_doctor_doc", lastDoc)
+						persist["preferred_doctor_doc"] = lastDoc
 						slog.Debug("bloqueo_preferred_doctor_set", "patient_id", patientID, "doctor_doc", lastDoc)
 					}
 				}
@@ -872,12 +876,14 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "no_slots",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": cupsCode}})
 			return sm.NewResult(sm.StateNoSlotsAvailable).
+				WithContextMap(persist).
 				WithEvent("no_slots_found", map[string]interface{}{"cups_code": cupsCode}), nil
 		}
 
 		// Update cups_code in session to the one that actually found slots
 		if successfulCupsCode != "" && successfulCupsCode != cupsCode {
 			sess.SetContext("cups_code", successfulCupsCode)
+			persist["cups_code"] = successfulCupsCode
 		}
 
 		slotsJSON, _ := json.Marshal(slots)
@@ -886,6 +892,7 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 		slog.Debug("search_slots_saving_json", "slots_count", len(slots), "json_length", len(slotsJSON))
 
 		result := sm.NewResult(sm.StateShowSlots).
+			WithContextMap(persist).
 			WithContext("available_slots_json", string(slotsJSON)).
 			WithText(slotListText(cupsName, slots)).
 			WithEvent("slots_found", map[string]interface{}{"count": len(slots)})
