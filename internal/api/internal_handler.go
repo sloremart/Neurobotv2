@@ -1669,7 +1669,8 @@ func (h *InternalHandler) HandleSendAgendaConfirmations(w http.ResponseWriter, r
 			}
 			visited++
 			firstAppt := group[0]
-			phone := utils.ParseColombianPhone(firstAppt.PatientPhone)
+			// FindByAgendaAndDate no trae nombre ni teléfono: salen de la ficha del paciente.
+			patientName, phone := h.resolvePatientNamePhone(ctx, &firstAppt)
 			if phone == "" {
 				skipped++
 				slog.Warn("agenda confirmation: invalid phone", "patient_id", firstAppt.PatientID)
@@ -1692,7 +1693,7 @@ func (h *InternalHandler) HandleSendAgendaConfirmations(w http.ResponseWriter, r
 				VersionID: h.cfg.BirdTemplateConfirmVersionID,
 				Locale:    h.cfg.BirdTemplateConfirmLocale,
 				Params: []bird.TemplateParam{
-					{Type: "string", Key: "patient_name", Value: firstAppt.PatientName},
+					{Type: "string", Key: "patient_name", Value: patientName},
 					{Type: "string", Key: "clinic_name", Value: h.cfg.CenterName},
 					{Type: "string", Key: "appointment_date", Value: utils.FormatFriendlyDateStr(req.Date)},
 					{Type: "string", Key: "appointment_time", Value: services.FormatTimeSlot(firstAppt.TimeSlot)},
@@ -1841,8 +1842,10 @@ func (h *InternalHandler) HandleCancelAgenda(w http.ResponseWriter, r *http.Requ
 				}
 				visited++
 				firstAppt := group[0]
-				phone := utils.ParseColombianPhone(firstAppt.PatientPhone)
+				// FindByAgendaAndDate no trae nombre ni teléfono: salen de la ficha del paciente.
+				patientName, phone := h.resolvePatientNamePhone(ctx, &firstAppt)
 				if phone == "" {
+					slog.Warn("cancel agenda: paciente sin teléfono", "patient_id", firstAppt.PatientID)
 					continue
 				}
 
@@ -1851,7 +1854,7 @@ func (h *InternalHandler) HandleCancelAgenda(w http.ResponseWriter, r *http.Requ
 					VersionID: h.cfg.BirdTemplateCancellationVersionID,
 					Locale:    h.cfg.BirdTemplateCancellationLocale,
 					Params: []bird.TemplateParam{
-						{Type: "string", Key: "patient_name", Value: firstAppt.PatientName},
+						{Type: "string", Key: "patient_name", Value: patientName},
 						{Type: "string", Key: "appointment_date", Value: utils.FormatFriendlyDate(firstAppt.Date)},
 						{Type: "string", Key: "appointment_time", Value: services.FormatTimeSlot(firstAppt.TimeSlot)},
 						{Type: "string", Key: "reason", Value: req.Reason},
@@ -2371,8 +2374,11 @@ func (h *InternalHandler) sendRescheduleNotifications(appointments []domain.Appo
 			}
 			visited++
 			firstAppt := group[0]
-			phone := utils.ParseColombianPhone(firstAppt.PatientPhone)
+			// FindByAgendaAndDate no trae nombre ni teléfono: salen de la ficha del paciente (T4 de
+			// las plantillas, 2026-11-30: sin esto la reprogramación no avisaba a nadie).
+			patientName, phone := h.resolvePatientNamePhone(ctx, &firstAppt)
 			if phone == "" {
+				slog.Warn("reschedule agenda: paciente sin teléfono", "patient_id", firstAppt.PatientID)
 				continue
 			}
 
@@ -2381,7 +2387,7 @@ func (h *InternalHandler) sendRescheduleNotifications(appointments []domain.Appo
 				VersionID: h.cfg.BirdTemplateRescheduleVersionID,
 				Locale:    h.cfg.BirdTemplateRescheduleLocale,
 				Params: []bird.TemplateParam{
-					{Type: "string", Key: "patient_name", Value: firstAppt.PatientName},
+					{Type: "string", Key: "patient_name", Value: patientName},
 					{Type: "string", Key: "appointment_date_cancel", Value: utils.FormatFriendlyDateStr(req.OldDate)},
 					{Type: "string", Key: "appointment_time_cancel", Value: services.FormatTimeSlot(firstAppt.TimeSlot)},
 					{Type: "string", Key: "appointment_date_new", Value: utils.FormatFriendlyDateStr(req.NewDate)},
