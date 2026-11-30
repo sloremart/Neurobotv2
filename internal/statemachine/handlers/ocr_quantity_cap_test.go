@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -78,5 +79,40 @@ func TestAgentCupsReturnInput_RejectsQuantityAboveMax(t *testing.T) {
 	}
 	if rej := in.Validate(nil, "883141:"+strconv.Itoa(services.MaxCupsQuantity)); rej.Reason != "" {
 		t.Errorf("la cantidad del tope se acepta, got %q", rej.Reason)
+	}
+}
+
+// V23 (prueba e2e 2026-11-30): Néctar solo hace cumplir `patron` en su consola, así que el campo
+// publica uno que corta la cantidad por encima del tope antes de enviar. Lo que el patrón deja
+// pasar, el bot también lo acepta (el patrón nunca es más laxo que Validate).
+func TestAgentCupsReturnInput_PublishesQuantityPattern(t *testing.T) {
+	in := agentCupsReturnInput()
+	if in.Pattern == "" {
+		t.Fatal("el campo de CUPS debe publicar un patrón")
+	}
+	re := regexp.MustCompile(in.Pattern)
+	for _, ok := range []string{"883141", "883141:1", "883141:100", "883141:2 890274", " 883141:9  890274:45 ", "891901-72:3"} {
+		if !re.MatchString(ok) {
+			t.Errorf("el patrón debe aceptar %q", ok)
+		}
+		if rej := in.Validate(nil, ok); rej.Reason != "" {
+			t.Errorf("lo que el patrón acepta el bot también: %q → %q", ok, rej.Reason)
+		}
+	}
+	for _, bad := range []string{"883101:150", "883141:101", "883141:2 890274:1000", "", "   "} {
+		if re.MatchString(bad) {
+			t.Errorf("el patrón debe rechazar %q", bad)
+		}
+	}
+}
+
+// El patrón sigue al tope: si MaxCupsQuantity cambia, hay que cambiar agentCupsPattern.
+func TestAgentCupsPattern_FollowsMaxCupsQuantity(t *testing.T) {
+	re := regexp.MustCompile(agentCupsPattern)
+	if !re.MatchString("883141:" + strconv.Itoa(services.MaxCupsQuantity)) {
+		t.Error("el patrón debe aceptar la cantidad del tope")
+	}
+	if re.MatchString("883141:" + strconv.Itoa(services.MaxCupsQuantity+1)) {
+		t.Error("el patrón debe rechazar la cantidad del tope + 1")
 	}
 }

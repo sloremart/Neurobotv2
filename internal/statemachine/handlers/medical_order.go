@@ -112,6 +112,12 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	})
 }
 
+// agentCupsPattern es el `patron` del campo de CUPS (V23): tokens `codigo` o `codigo:cantidad`
+// con cantidad de 1 a services.MaxCupsQuantity (100), para que la consola de Néctar corte una
+// cantidad mayor antes de enviar. Es más estricto que ParseAgentCups (rechaza una cantidad 0 o no
+// numérica, que el bot leería como 1): el asesor la corrige; nunca deja pasar lo que el bot rechaza.
+const agentCupsPattern = `^\s*[^\s:]+(:(100|[1-9][0-9]?))?(\s+[^\s:]+(:(100|[1-9][0-9]?))?)*\s*$`
+
 // agentCupsReturnInput es el campo de CUPS que el agente de Néctar llena en los pasos de la orden.
 // Validate lee con services.ParseAgentCups, la MISMA gramática del comando `/bot cups`, para que
 // un dato que el campo acepta nunca sea uno que el comando rechaza.
@@ -120,6 +126,7 @@ func agentCupsReturnInput() sm.ReturnInput {
 		Kind:     sm.InputKindText,
 		Label:    "CUPS leídos de la orden (código[:cantidad], separados por espacio)",
 		Required: true,
+		Pattern:  agentCupsPattern,
 		Command:  sm.ReturnCommandCups,
 		Validate: func(_ *session.Session, value string) sm.InputRejection {
 			cups := services.ParseAgentCups(value)
