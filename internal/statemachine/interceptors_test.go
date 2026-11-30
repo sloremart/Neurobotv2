@@ -401,3 +401,28 @@ func TestHelpWordInterceptor_NoteDoesNotStack(t *testing.T) {
 		t.Fatalf("la nota debe aparecer una vez, salió %d: %q", n, text)
 	}
 }
+
+// TestUnsupported_FileStepsAskForTheFile (N14): en los pasos que esperan una foto o PDF el aviso
+// pide ese archivo, no «tu respuesta como texto».
+func TestUnsupported_FileStepsAskForTheFile(t *testing.T) {
+	cases := map[string]string{
+		StateUploadMedicalOrder:        "orden médica",
+		StateUploadEmgOrder:            "orden médica",
+		StateMedicationReceiveHistoria: "historia clínica",
+		StateMedicationReceiveOrden:    "orden médica",
+	}
+	for state, doc := range cases {
+		result, ok := UnsupportedMessageInterceptor()(context.Background(), newSess(state), typedMsg("sticker"))
+		if !ok {
+			t.Fatalf("%s: no interceptó el sticker", state)
+		}
+		text := OutboundText(result.Messages[0])
+		if strings.Contains(text, "como texto") || !strings.Contains(text, doc) || !strings.Contains(text, "foto") {
+			t.Errorf("%s: aviso = %q", state, text)
+		}
+	}
+	result, _ := UnsupportedMessageInterceptor()(context.Background(), newSess(StateAskDocument), typedMsg("sticker"))
+	if !strings.Contains(OutboundText(result.Messages[0]), "como texto") {
+		t.Error("en un paso de texto el aviso sigue pidiendo la respuesta como texto")
+	}
+}

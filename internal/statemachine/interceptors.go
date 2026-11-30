@@ -96,6 +96,14 @@ func EscalationCapKeys() []string {
 	return []string{CtxEscalationCount, CtxEscalationCapped}
 }
 
+// fileStepDocument son los pasos que esperan una foto o PDF y el documento que piden.
+var fileStepDocument = map[string]string{
+	StateUploadMedicalOrder:        "orden médica",
+	StateUploadEmgOrder:            "orden médica",
+	StateMedicationReceiveHistoria: "historia clínica",
+	StateMedicationReceiveOrden:    "orden médica",
+}
+
 // UnsupportedMessageInterceptor rechaza tipos de mensaje no soportados
 func UnsupportedMessageInterceptor() Interceptor {
 	unsupported := map[string]bool{
@@ -108,8 +116,13 @@ func UnsupportedMessageInterceptor() Interceptor {
 			return nil, false
 		}
 
+		text := "⚠️ Solo puedo procesar mensajes de texto y fotos de órdenes médicas. Por favor, envía tu respuesta como texto."
+		// En los pasos que esperan un archivo se pide ese archivo, no un texto (N14).
+		if doc, ok := fileStepDocument[sess.CurrentState]; ok {
+			text = "⚠️ No puedo procesar ese tipo de mensaje. Por favor, envía una *foto* o *PDF* de tu " + doc + "."
+		}
 		result := NewResult(sess.CurrentState).
-			WithText("⚠️ Solo puedo procesar mensajes de texto y fotos de órdenes médicas. Por favor, envía tu respuesta como texto.").
+			WithText(text).
 			WithEvent("unsupported_message", map[string]interface{}{
 				"type":  msg.MessageType,
 				"state": sess.CurrentState,
