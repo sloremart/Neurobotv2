@@ -131,6 +131,23 @@ func TestRescheduleDayOfAgenda(t *testing.T) {
 		return
 	}
 
+	// Los escenarios MOVE dependen de datos fijos de la copia: la reserva 711 VACÍA el 2026-07-16. La
+	// copia se recarga desde producción y esa reserva puede traer citas; entonces el MOVE choca con
+	// PK_citas por estado de datos, no por un bug. Se salta diciendo por qué (pruebas del flujo
+	// completo, 2026-11-30); el escenario CREATE no depende de esto.
+	requireEmptyReserve := func(t *testing.T) {
+		t.Helper()
+		var occupied int
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM programacion_medico_detalle WHERE IdProgramacionMedico=711 AND CAST(Fecha AS DATE)='2026-07-16' AND IdCita IS NOT NULL`,
+		).Scan(&occupied); err != nil {
+			t.Fatalf("leer la reserva 711: %v", err)
+		}
+		if occupied > 0 {
+			t.Skipf("datos de la copia: la reserva 711 del 2026-07-16 tiene %d cupos ocupados; el MOVE necesita la reserva vacía", occupied)
+		}
+	}
+
 	// Escenario CREATE: duplicar la agenda para un día libre del médico y mover el día ahí.
 	t.Run("CREATE_duplicando", func(t *testing.T) {
 		const newDate = "2026-12-19" // médico 8 sin agenda ese día (verificado)
@@ -168,6 +185,7 @@ func TestRescheduleDayOfAgenda(t *testing.T) {
 
 	// Escenario MOVE: mover el día a una agenda existente del mismo médico con misma grilla libre.
 	t.Run("MOVE_a_existente", func(t *testing.T) {
+		requireEmptyReserve(t)
 		const destAgenda = 711
 		const newDate = "2026-07-16" // 711 es la reserva del médico (misma grilla, Bloqueado=1) (verificado)
 		cs := snapCitas(t)
@@ -202,6 +220,7 @@ func TestRescheduleDayOfAgenda(t *testing.T) {
 
 	// DryRun: valida + calcula el resumen pero NO muta (rollback). Verifica que la BD quede intacta.
 	t.Run("DRY_RUN_no_muta", func(t *testing.T) {
+		requireEmptyReserve(t)
 		const destAgenda = 711
 		const newDate = "2026-07-16"
 		res, err := repo.RescheduleDayOfAgenda(ctx, domain.RescheduleDayInput{
@@ -228,6 +247,7 @@ func TestRescheduleDayOfAgenda(t *testing.T) {
 
 	// FindDoctorAgendasOnDate debe listar las agendas del médico ese día, incluida la reserva vacía 711.
 	t.Run("doctor_agendas_on_date", func(t *testing.T) {
+		requireEmptyReserve(t)
 		ags, err := repo.FindDoctorAgendasOnDate(ctx, "8", "2026-07-16")
 		if err != nil {
 			t.Fatalf("FindDoctorAgendasOnDate: %v", err)

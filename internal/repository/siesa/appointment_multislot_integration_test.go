@@ -25,32 +25,31 @@ func TestCreateMultiSlot(t *testing.T) {
 	repo := NewAppointmentRepo(db, "", 0)
 	ctx := context.Background()
 
-	const agenda = 315 // TAC (médico 4, asunto 3) — validado
 	const espacios = 3
 
-	// Inicio de un tramo de `espacios` grid-rows CONTIGUAS y libres (no el primer libre a ciegas):
-	// tomar el primer libre y asumir que los siguientes lo están es frágil — si el 3.º contiguo ya
-	// está ocupado por una cita real, repo.Create devuelve "slots_consecutivos_insuficientes" y el
-	// test falla por estado de datos, no por un bug. El LEAD recorre la rejilla por Fecha y exige que
-	// las 2 filas siguientes (espacios-1=2) también estén libres, que es justo lo que el claim reclama.
+	// Agenda de TAC (médico 4, asunto 3) con un tramo de `espacios` grid-rows CONTIGUAS y libres. La
+	// agenda NO va fija: la copia de SIESA se recarga desde producción y un id fijo (antes 315) se
+	// queda sin rejilla. El LEAD recorre la rejilla de cada agenda por Fecha y exige que las 2 filas
+	// siguientes (espacios-1=2) también estén libres, que es justo lo que el claim reclama.
+	var agenda int
 	var fecha time.Time
 	err := db.QueryRowContext(ctx, `
 		WITH g AS (
-		    SELECT Fecha, IdCita, Bloqueado, SinProgramacion,
-		           LEAD(IdCita, 1)    OVER (ORDER BY Fecha) AS c1,
-		           LEAD(IdCita, 2)    OVER (ORDER BY Fecha) AS c2,
-		           LEAD(Bloqueado, 1) OVER (ORDER BY Fecha) AS b1,
-		           LEAD(Bloqueado, 2) OVER (ORDER BY Fecha) AS b2
-		    FROM programacion_medico_detalle WITH (NOLOCK)
-		    WHERE IdProgramacionMedico=@p1 AND SinProgramacion=0 AND Fecha>=GETDATE()
+		    SELECT pmd.IdProgramacionMedico AS agenda, pmd.Fecha, pmd.IdCita, pmd.Bloqueado,
+		           LEAD(pmd.IdCita, 1)    OVER (PARTITION BY pmd.IdProgramacionMedico ORDER BY pmd.Fecha) AS c1,
+		           LEAD(pmd.IdCita, 2)    OVER (PARTITION BY pmd.IdProgramacionMedico ORDER BY pmd.Fecha) AS c2,
+		           LEAD(pmd.Bloqueado, 1) OVER (PARTITION BY pmd.IdProgramacionMedico ORDER BY pmd.Fecha) AS b1,
+		           LEAD(pmd.Bloqueado, 2) OVER (PARTITION BY pmd.IdProgramacionMedico ORDER BY pmd.Fecha) AS b2
+		    FROM programacion_medico_detalle pmd WITH (NOLOCK)
+		    JOIN programacion_medico pm WITH (NOLOCK) ON pm.id = pmd.IdProgramacionMedico AND pm.activo = 1
+		    WHERE pmd.Medico = 4 AND pm.id_sede = 3 AND pmd.SinProgramacion = 0 AND pmd.Fecha >= GETDATE()
 		)
-		SELECT TOP 1 Fecha FROM g
+		SELECT TOP 1 agenda, Fecha FROM g
 		WHERE IdCita IS NULL AND c1 IS NULL AND c2 IS NULL
-		  AND Bloqueado=0 AND b1=0 AND b2=0
-		ORDER BY Fecha`,
-		agenda).Scan(&fecha)
+		  AND Bloqueado = 0 AND b1 = 0 AND b2 = 0
+		ORDER BY Fecha`).Scan(&agenda, &fecha)
 	if err != nil {
-		t.Fatalf("buscar tramo de %d slots contiguos libres: %v", espacios, err)
+		t.Fatalf("buscar agenda de TAC con tramo de %d slots contiguos libres: %v", espacios, err)
 	}
 	timeSlot := fecha.Format("200601021504") // YYYYMMDDHHmm
 
