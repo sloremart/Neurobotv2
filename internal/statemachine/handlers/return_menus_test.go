@@ -995,3 +995,30 @@ func TestResolveGuards_DeclaredWherePendingWork(t *testing.T) {
 		t.Error("DeclaredResolveGuards debe devolver una copia")
 	}
 }
+
+// SELECT_WAITING_LIST: el asesor puede agendar por el paciente cualquiera de las citas en espera que
+// el bot le mostró, o seguir con una cita nueva; sin la lista guardada solo queda la cita nueva.
+func TestSelectWaitingListReturn_OffersTheShownEntries(t *testing.T) {
+	r := buildWaitingListSelection([]domain.WaitingListEntry{
+		{ID: "wl-1", CupsName: "RESONANCIA DE CEREBRO", CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+		{ID: "wl-2", CupsName: "ELECTROMIOGRAFIA", CreatedAt: time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)},
+	})
+	sess := testSess(sm.StateSelectWaitingList)
+	for k, v := range r.UpdateCtx {
+		sess.Context[k] = v
+	}
+	got := map[string]string{}
+	for _, o := range sm.ReturnOptionsFor(sess, sm.StateSelectWaitingList) {
+		got[o.Value] = o.Data + "|" + o.Label
+	}
+	if got["wl-1"] != "wl-1|Agendar de la lista de espera: RESONANCIA DE CEREBRO" || got["wl-2"] == "" || got["wl_new"] == "" {
+		t.Errorf("opciones: %v", got)
+	}
+	empty := map[string]bool{}
+	for _, o := range sm.ReturnOptionsFor(testSess(sm.StateSelectWaitingList), sm.StateSelectWaitingList) {
+		empty[o.Value] = true
+	}
+	if !empty["wl_new"] || empty["wl-1"] {
+		t.Errorf("sin lista guardada: %v", empty)
+	}
+}

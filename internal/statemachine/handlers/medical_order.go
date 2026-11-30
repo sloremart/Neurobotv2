@@ -33,6 +33,7 @@ import (
 func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, procedureRepo repository.ProcedureRepository, birdClient *bird.Client, wlRepo WaitingListCreator, apptSvc *services.AppointmentService, medRepo *local.MedicationPendingRepo) {
 	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(wlRepo, ocrSvc, birdClient))
 	m.Register(sm.StateSelectWaitingList, selectWaitingListHandler(wlRepo))
+	sm.RegisterReturnMenu(sm.StateSelectWaitingList, waitingListReturnOptions)
 	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, birdClient))
 	// La segunda lectura del código la hace el OCR; sin él (nil) se salta ese paso.
 	var cupsReader CupsCodeReader
@@ -325,10 +326,12 @@ func boolTo1(b bool) string {
 // buildWaitingListSelection arma la lista para que el paciente elija una cita ya en espera o "nueva".
 func buildWaitingListSelection(entries []domain.WaitingListEntry) *sm.StateResult {
 	rows := make([]sm.ListRow, 0, len(entries)+1)
+	shown := make([]waitingListShown, 0, len(entries))
 	for i, e := range entries {
 		if i >= 9 { // límite de filas de lista en WhatsApp (dejamos 1 para "cita nueva")
 			break
 		}
+		shown = append(shown, waitingListShown{ID: e.ID, Name: e.CupsName})
 		rows = append(rows, sm.ListRow{
 			ID:          e.ID,
 			Title:       truncate(e.CupsName, 24),
@@ -336,13 +339,41 @@ func buildWaitingListSelection(entries []domain.WaitingListEntry) *sm.StateResul
 		})
 	}
 	rows = append(rows, sm.ListRow{ID: "wl_new", Title: "➕ Es una cita nueva"})
+	shownJSON, _ := json.Marshal(shown)
 	return sm.NewResult(sm.StateSelectWaitingList).
+		WithContext(ctxWaitingListShown, string(shownJSON)).
 		WithList(
 			"Tienes procedimientos en *lista de espera*. ¿Deseas agendar uno de estos ahora o es una *cita nueva*?",
 			"Ver opciones",
 			sm.ListSection{Title: "En lista de espera", Rows: rows},
 		).
 		WithEvent("waiting_list_offered", map[string]interface{}{"count": len(entries)})
+}
+
+// ctxWaitingListShown guarda las citas en espera que se le mostraron al paciente (id y nombre), para
+// que el asesor de Néctar pueda elegir una por él en el menú de retorno del paso.
+const ctxWaitingListShown = "wl_offer_shown_json"
+
+type waitingListShown struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// waitingListReturnOptions es el menú del asesor en SELECT_WAITING_LIST: agendar por el paciente una
+// de las citas en espera que vio (el mismo id que el botón de la lista) o seguir con una cita nueva.
+func waitingListReturnOptions(sess *session.Session) []sm.ReturnOption {
+	var shown []waitingListShown
+	if sess != nil {
+		_ = json.Unmarshal([]byte(sess.GetContext(ctxWaitingListShown)), &shown)
+	}
+	opts := make([]sm.ReturnOption, 0, len(shown)+1)
+	for _, e := range shown {
+		if e.ID == "" || e.ID == "wl_new" {
+			continue
+		}
+		opts = append(opts, payloadOption("Agendar de la lista de espera: "+e.Name, e.ID))
+	}
+	return append(opts, payloadOption("Es una cita nueva (seguir con la orden médica)", "wl_new"))
 }
 
 // SELECT_WAITING_LIST (interactivo) — el paciente elige una cita ya en lista de espera (retoma la
