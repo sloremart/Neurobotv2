@@ -140,3 +140,25 @@ type PeriodOccupancy struct {
 	Occupied []OccupiedAsuntoRow
 	Free     []FreeAgendaRow
 }
+
+// CitaOutcome es una cita del período de las vistas de detalle con su resultado (definición de
+// NoShowByDay): uso interno del bot, el endpoint solo publica agregados.
+type CitaOutcome struct {
+	CitaID       string
+	Contract     string
+	ContractName string
+	PatientID    string // autoid
+	Date         string // YYYY-MM-DD
+	Asunto       int
+	Bot          bool
+	Cancelled    bool // estado C
+	Past         bool // fecha < hoy
+	Attended     bool // estado A
+	Unclosed     bool // confirmada (AsistenciaConfirmada=1 o estado CC) pero no finalizada
+}
+
+// PatientDate es el paciente y la fecha de una cita (clave del cruce con los recordatorios).
+type PatientDate struct {
+	PatientID string
+	Date      string
+}

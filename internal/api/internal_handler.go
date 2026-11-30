@@ -137,6 +137,10 @@ type SiesaAnalyticsReader interface {
 	// PeriodOccupancy: cupos ocupados (por asunto de la cita, y del bot) y libres (por asuntos de la
 	// agenda) en [from, to).
 	PeriodOccupancy(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error)
+	// CitaOutcomes: citas del período con su resultado (vistas de detalle; uso interno, una por cita).
+	CitaOutcomes(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaOutcome, error)
+	// CitaPatientDates: paciente y fecha de citas sueltas (las de los avisos de confirmación).
+	CitaPatientDates(ctx context.Context, citaIDs []string) (map[string]domain.PatientDate, error)
 	// MRCGroupMonthlyConsumption: consumo del mes de un grupo MRC (misma métrica del gate del bot)
 	// + cuánto de ese consumo creó el BOT (cod_user_asigna_cita = cédula del bot). Para validar
 	// reportes de sobrecupo de la entidad y para el monitoreo del auditor (H145).

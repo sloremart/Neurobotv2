@@ -705,6 +705,22 @@ type mockSiesaAnalyticsReader struct {
 	opportunityFn     func(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
 	citaValuesFn      func(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error)
 	occupancyFn       func(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error)
+	outcomesFn        func(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaOutcome, error)
+	patientDatesFn    func(ctx context.Context, citaIDs []string) (map[string]domain.PatientDate, error)
+}
+
+func (m *mockSiesaAnalyticsReader) CitaOutcomes(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaOutcome, error) {
+	if m.outcomesFn != nil {
+		return m.outcomesFn(ctx, botCedula, from, to, today)
+	}
+	return nil, nil
+}
+
+func (m *mockSiesaAnalyticsReader) CitaPatientDates(ctx context.Context, citaIDs []string) (map[string]domain.PatientDate, error) {
+	if m.patientDatesFn != nil {
+		return m.patientDatesFn(ctx, citaIDs)
+	}
+	return map[string]domain.PatientDate{}, nil
 }
 
 func (m *mockSiesaAnalyticsReader) CitaValues(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error) {
