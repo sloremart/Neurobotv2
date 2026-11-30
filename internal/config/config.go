@@ -160,8 +160,10 @@ type Config struct {
 	OpenAIDocModel string
 
 	// Recuperación asistida por IA (capa antes de escalar; ver docs/RECUPERACION-IA.md).
-	// Reutiliza OpenAIAPIKey pero con su PROPIO modelo (fijo en código, distinto al del OCR).
-	// El modelo y el max_tokens de salida son constantes internas (recovery.DefaultModel/...).
+	// Reutiliza OpenAIAPIKey pero con su PROPIO modelo (distinto al del OCR).
+	// AIRecoveryModel es ese modelo (AI_RECOVERY_MODEL, por defecto recovery.DefaultModel): va por
+	// variable porque gpt-4.1-nano dejó de existir (404) y la capa falló en silencio un mes.
+	AIRecoveryModel              string
 	AIRecoveryEnabled            bool
 	AIRecoveryMaxPatientAttempts int
 	AIRecoveryMonthlyLimit       int
@@ -407,6 +409,7 @@ func Load() *Config {
 		OpenAIDocModel: getEnv("OPENAI_DOC_MODEL", "gpt-4.1"),
 
 		// Recuperación asistida por IA (3 env; modelo y max_tokens fijos en código)
+		AIRecoveryModel:              getEnv("AI_RECOVERY_MODEL", "gpt-4.1-mini"),
 		AIRecoveryEnabled:            getEnvBool("AI_RECOVERY_ENABLED", true),
 		AIRecoveryMaxPatientAttempts: getEnvInt("AI_RECOVERY_MAX_PATIENT_ATTEMPTS", 2),
 		AIRecoveryMonthlyLimit:       getEnvInt("AI_RECOVERY_MONTHLY_LIMIT", 0),

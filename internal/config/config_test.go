@@ -304,3 +304,17 @@ func TestNectarTeamByGroup_UnknownStillFails(t *testing.T) {
 		t.Errorf("el error no lista siau entre los válidos: %v", err)
 	}
 }
+
+// Modelo de la recuperación con IA: gpt-4.1-nano dejó de existir (404 desde fines de octubre de 2026)
+// y la capa falló en silencio un mes. El modelo va por variable para cambiarlo sin tocar código.
+func TestAIRecoveryModel(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("AI_RECOVERY_MODEL", "")
+	if got := Load().AIRecoveryModel; got != "gpt-4.1-mini" {
+		t.Errorf("por defecto: %q", got)
+	}
+	t.Setenv("AI_RECOVERY_MODEL", "gpt-4o-mini")
+	if got := Load().AIRecoveryModel; got != "gpt-4o-mini" {
+		t.Errorf("con variable: %q", got)
+	}
+}

@@ -30,6 +30,9 @@ func (*AIRecovery) Name() string { return "ai_recovery" }
 func (a *AIRecovery) Try(ctx context.Context, req Request) Result {
 	dec, usage, err := a.llm.Complete(ctx, systemPrompt(req), userPrompt(req))
 	if err != nil {
+		// La causa va al log (estado HTTP, tiempo agotado, JSON ilegible): sin ella, el modelo retirado
+		// (404) pasó un mes como un «llm_error» mudo. El error no lleva el texto del paciente.
+		slog.Warn("ai_recovery_llm_failed", "state", req.BlockedState, "error", err)
 		return Result{Handled: false, Reason: "llm_error", Usage: usage}
 	}
 	res := Result{
