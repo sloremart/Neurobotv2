@@ -86,8 +86,8 @@ func RegisterIdentificationHandlers(m *sm.Machine, patientSvc *services.PatientS
 		InputType: sm.InputButton,
 		Options:   []string{"contact_ok", "contact_update"},
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
-			phone := utils.FormatPhoneDisplay(sess.GetContext("patient_phone"))
-			email := sess.GetContext("patient_email")
+			phone := utils.FormatPhoneDisplayMasked(sess.GetContext("patient_phone")) // P-1
+			email := utils.MaskEmail(sess.GetContext("patient_email"))
 			if email == "" {
 				email = "(no registrado)"
 			}
@@ -419,16 +419,17 @@ func showContactInfoHandler() sm.StateHandler {
 		if !hasEmail {
 			return sm.NewResult(sm.StateAskUpdateEmail).
 				WithContext("contact_new_phone", parsedPhone).
-				WithText(fmt.Sprintf("Tu celular registrado es: *%s*\n\nAhora necesitamos tu correo electrónico para enviarte información importante.\n\nIngresa tu email o responde *NA* si no tienes:", utils.FormatPhoneDisplay(rawPhone))).
+				WithText(fmt.Sprintf("Tu celular registrado es: *%s*\n\nAhora necesitamos tu correo electrónico para enviarte información importante.\n\nIngresa tu email o responde *NA* si no tienes:", utils.FormatPhoneDisplayMasked(rawPhone))).
 				WithEvent("contact_info_missing", map[string]interface{}{"missing": "email"}), nil
 		}
 
 		// Ambos datos completos → mostrar y pedir confirmación
-		phoneDisplay := utils.FormatPhoneDisplay(rawPhone)
+		// P-1: parcialmente ocultos; quien escriba el documento de otro no ve sus datos completos.
+		phoneDisplay := utils.FormatPhoneDisplayMasked(rawPhone)
 
 		return sm.NewResult(sm.StateConfirmContactInfo).
 			WithButtons(
-				fmt.Sprintf("Tus datos de contacto registrados son:\n\nCelular: *%s*\nEmail: *%s*\n\nEs importante que estén actualizados ya que los usamos para enviarte recordatorios y confirmaciones de citas por WhatsApp.\n\n¿Son correctos?", phoneDisplay, rawEmail),
+				fmt.Sprintf("Tus datos de contacto registrados son:\n\nCelular: *%s*\nEmail: *%s*\n\nEs importante que estén actualizados ya que los usamos para enviarte recordatorios y confirmaciones de citas por WhatsApp.\n\n¿Son correctos?", phoneDisplay, utils.MaskEmail(rawEmail)),
 				sm.Button{Text: "Sí, son correctos", Payload: "contact_ok"},
 				sm.Button{Text: "No, actualizar", Payload: "contact_update"},
 			).
@@ -446,10 +447,10 @@ func confirmContactInfoHandler(patientSvc *services.PatientService) sm.StateHand
 		if result != nil {
 			// L7: re-renderizar los botones en el reintento por input inválido (no en la escalación).
 			if result.NextState == sess.CurrentState {
-				phoneDisplay := utils.FormatPhoneDisplay(sess.GetContext("patient_phone"))
+				phoneDisplay := utils.FormatPhoneDisplayMasked(sess.GetContext("patient_phone"))
 				result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 					Text: fmt.Sprintf("Tus datos de contacto registrados son:\n\nCelular: *%s*\nEmail: *%s*\n\n¿Son correctos?",
-						phoneDisplay, sess.GetContext("patient_email")),
+						phoneDisplay, utils.MaskEmail(sess.GetContext("patient_email"))),
 					Buttons: []sm.Button{
 						{Text: "Sí, son correctos", Payload: "contact_ok"},
 						{Text: "No, actualizar", Payload: "contact_update"},

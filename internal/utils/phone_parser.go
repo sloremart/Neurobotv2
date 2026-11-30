@@ -98,3 +98,18 @@ func FormatPhoneDisplay(phone string) string {
 	d := parsed[3:] // quitar "+57"
 	return "+57 " + d[:3] + " " + d[3:6] + " " + d[6:]
 }
+
+// FormatPhoneDisplayMasked es FormatPhoneDisplay con los 3 dígitos del medio ocultos («+57 310 *** 3616»):
+// lo que el bot le muestra al paciente para que reconozca SU número sin revelárselo a quien escriba el
+// documento de otro (P-1, 2026-11-30). Un número que no se puede leer queda con MaskPhoneAlways.
+func FormatPhoneDisplayMasked(phone string) string {
+	parsed := ParseColombianPhone(phone)
+	if parsed == "" {
+		if phone == "" {
+			return "(no registrado)"
+		}
+		return MaskPhoneAlways(phone)
+	}
+	d := parsed[3:]
+	return "+57 " + d[:3] + " *** " + d[6:]
+}
