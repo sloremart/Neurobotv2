@@ -42,7 +42,12 @@ func (r *StateResult) WithText(text string) *StateResult {
 // puede ir vacía) seguida de la promesa de agente (promise). La promesa queda marcada para que un
 // desvío sin asesores la quite y no contradiga el aviso de «no hay asesores» (R4.7, 2026-11-30).
 func (r *StateResult) WithEscalationText(context, promise string) *StateResult {
-	text := strings.TrimSpace(strings.TrimSpace(context) + " " + promise)
+	// Un salto de línea al final de context se respeta (título en su línea); si no, un espacio.
+	sep := " "
+	if strings.HasSuffix(context, "\n") {
+		sep = "\n"
+	}
+	text := strings.TrimSpace(strings.TrimSpace(context) + sep + promise)
 	r.Messages = append(r.Messages, &TextMessage{Text: text, AgentPromise: promise})
 	return r
 }

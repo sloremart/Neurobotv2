@@ -63,7 +63,7 @@ func assertNameDoubt(t *testing.T, res *sm.StateResult, name string) {
 	if !strings.Contains(res.UpdateCtx[sm.CtxOCRUnreadNames], name) || !strings.Contains(res.UpdateCtx["escalation_note"], name) {
 		t.Errorf("%q: el agente ve el nombre leído: %v", name, res.UpdateCtx)
 	}
-	if got := firstText(t, res); got != ocrUnreadEscalationText {
+	if got := firstText(t, res); got != ocrUnreadEscalationText+" "+ocrUnreadPromise {
 		t.Errorf("aviso de siempre al paciente: %q", got)
 	}
 }

@@ -616,7 +616,10 @@ func ocrSourceLabel(r *services.OCRResult) string {
 }
 
 // ocrUnreadEscalationText es el aviso al paciente cuando la orden no se pudo leer y pasa a un agente.
-const ocrUnreadEscalationText = "No pudimos leer el código (CUPS) de tu orden. Te comunico con un agente para ayudarte a agendar tu cita."
+const (
+	ocrUnreadEscalationText = "No pudimos leer el código (CUPS) de tu orden."
+	ocrUnreadPromise        = "Te comunico con un agente para ayudarte a agendar tu cita."
+)
 
 // failedOrderReads es el contador de lecturas fallidas seguidas de la sesión (CtxOCRFailedReads).
 func failedOrderReads(sess *session.Session) int {
@@ -654,7 +657,7 @@ func capFailedOrderReads(sess *session.Session, res *sm.StateResult) *sm.StateRe
 	observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_failed_reads_cap",
 		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: cause, Attrs: map[string]interface{}{"n": n}})
 	esc := sm.NewResult(sm.StateEscalateToAgent).
-		WithText(ocrUnreadEscalationText).
+		WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
 		WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRFailedReads).
 		WithContext(sm.CtxOCRFailureCause, cause).
 		WithEvent("ocr_failed_reads_cap", map[string]interface{}{"reads": n, "cause": cause})
@@ -754,7 +757,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 		observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_no_cups_code",
 			observability.EmitOpts{Phone: sess.PhoneNumber})
 		return sm.NewResult(sm.StateEscalateToAgent).
-			WithText(ocrUnreadEscalationText).
+			WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
 			WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRNoCode).
 			WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames).
 			WithEvent("ocr_no_cups_code", map[string]interface{}{"cups_count": len(ocrResult.Cups)}), nil
@@ -1065,7 +1068,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			observability.Emit(trace, "agendar", "ocr_no_cups_code",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"n": len(unreadNames)}})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText(ocrUnreadEscalationText).
+				WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRNoCode).
 				WithContext("escalation_note", strings.Join(slices.Concat(unreadNotes, discardNotes, doubts), " ")).
 				WithEvent("ocr_no_cups_code", map[string]interface{}{"unassigned": len(unreadNames)}), nil

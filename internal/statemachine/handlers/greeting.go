@@ -443,7 +443,7 @@ func mainMenuHandler(cfg *config.Config) sm.StateHandler {
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonSIAU).
 				WithContext(sm.CtxPatientAskedForAgent, "1").
-				WithText(siauNoticeText).
+				WithEscalationText(siauNoticeText, siauNoticePromise).
 				WithEvent("siau_requested", nil).
 				WithEvent("menu_selected", map[string]interface{}{"option": "siau"}), nil
 		case "ubicacion":
@@ -497,8 +497,11 @@ func medicationCheckSanitasHandler(cfg *config.Config) sm.StateHandler {
 }
 
 // siauNoticeText es lo que ve el paciente al pedir Atención al usuario (SIAU).
-const siauNoticeText = "🧑‍💼 *Atención al usuario (SIAU)*\nTe comunico con nuestra área de atención al usuario. " +
-	"Escribe tu consulta, sugerencia o queja."
+// siauNoticePromise es su promesa (marcada: si no hay asesores, el desvío la quita).
+const (
+	siauNoticeText    = "🧑‍💼 *Atención al usuario (SIAU)*\n"
+	siauNoticePromise = "Te comunico con nuestra área de atención al usuario. Escribe tu consulta, sugerencia o queja."
+)
 
 // buildMainMenuList arma el menú principal: 8 opciones, 7 sin IMAGING_RESULTS_URL (cfg nil = sin imágenes).
 func buildMainMenuList(cfg *config.Config) *sm.ListMessage {

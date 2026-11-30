@@ -95,7 +95,7 @@ func TestUploadOrder_ThirdFailedReadEscalates(t *testing.T) {
 	if got := res.UpdateCtx[sm.CtxEscalationReason]; got != sm.EscalationReasonOCRFailedReads {
 		t.Errorf("motivo = %q, quería %q", got, sm.EscalationReasonOCRFailedReads)
 	}
-	if len(res.Messages) != 1 || res.Messages[0].(*sm.TextMessage).Text != ocrUnreadEscalationText {
+	if len(res.Messages) != 1 || res.Messages[0].(*sm.TextMessage).Text != ocrUnreadEscalationText+" "+ocrUnreadPromise {
 		t.Errorf("texto al paciente: %+v", res.Messages)
 	}
 	if res.UpdateCtx[sm.CtxOCRFailureCause] == "" {
@@ -245,7 +245,7 @@ func TestUploadEmgOrder_ThirdFailedReadEscalates(t *testing.T) {
 	if got := res.UpdateCtx[sm.CtxEscalationReason]; got != sm.EscalationReasonOCRFailedReads {
 		t.Errorf("motivo = %q, quería %q", got, sm.EscalationReasonOCRFailedReads)
 	}
-	if len(res.Messages) != 1 || res.Messages[0].(*sm.TextMessage).Text != ocrUnreadEscalationText {
+	if len(res.Messages) != 1 || res.Messages[0].(*sm.TextMessage).Text != ocrUnreadEscalationText+" "+ocrUnreadPromise {
 		t.Errorf("texto al paciente: %+v", res.Messages)
 	}
 	if res.UpdateCtx[sm.CtxOCRFailureCause] != sm.OCRFailureNoProcedures {

@@ -345,10 +345,15 @@ func TestNoticeContradiction_StepOwnEscalationTextOnDivert(t *testing.T) {
 	}
 }
 
-// Ningún texto propio de escalación de los pasos promete un agente con WithText (sin marcar): si lo
-// hiciera, un desvío sin asesores lo dejaría contradiciendo el aviso. Va con WithEscalationText.
+// Ningún texto propio de escalación de los pasos lleva la promesa de agente PEGADA a su explicación
+// (en un WithText, una constante o un ayudante): si lo hiciera, un desvío sin asesores la dejaría
+// contradiciendo el aviso. La promesa va sola, como segundo argumento de WithEscalationText (o en una
+// constante que empieza por ella), así que todo texto que la contenga debe EMPEZAR por ella.
 func TestNoUnmarkedAgentPromiseInHandlers(t *testing.T) {
-	promise := regexp.MustCompile(`WithText\("[^"]*(Te voy a comunicar|Te comunicaremos|Te voy a conectar|Te conecto|Te comunico con|Te comunicamos con|En un momento un asesor|En un momento uno de nuestros asesores)`)
+	phrases := `(Te voy a comunicar|Te comunicaremos|Te voy a conectar|Te conecto|Te comunico con|Te comunicamos con|En un momento un asesor|En un momento uno de nuestros asesores)`
+	literal := regexp.MustCompile(`"([^"\n]*` + phrases + `[^"\n]*)"`)
+	startsWithPromise := regexp.MustCompile(`^` + phrases)
+	pureWithText := regexp.MustCompile(`WithText\("` + phrases)
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -359,8 +364,13 @@ func TestNoUnmarkedAgentPromiseInHandlers(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, line := range strings.Split(string(b), "\n") {
-			if promise.MatchString(line) {
-				t.Errorf("%s:%d promete un agente con WithText sin marcar: usar WithEscalationText", f, i+1)
+			if pureWithText.MatchString(line) {
+				t.Errorf("%s:%d promesa de agente en WithText: usar WithEscalationText", f, i+1)
+			}
+			for _, m := range literal.FindAllStringSubmatch(line, -1) {
+				if !startsWithPromise.MatchString(m[1]) {
+					t.Errorf("%s:%d promesa pegada a la explicación: separarla con WithEscalationText", f, i+1)
+				}
 			}
 		}
 	}

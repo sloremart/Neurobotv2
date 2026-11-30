@@ -81,18 +81,18 @@ func confirmConsolidateHandler(apptSvc *services.AppointmentService) sm.StateHan
 
 		case "consolidate_yes":
 			if apptSvc == nil {
-				return escalateEmg("No pudimos agregar los procedimientos automáticamente. Te comunico con un agente."), nil
+				return escalateEmg("No pudimos agregar los procedimientos automáticamente."), nil
 			}
 			apptID := sess.GetContext("consolidate_appt_id")
 			appt, _, err := apptSvc.FindBlockByAppointmentID(ctx, apptID)
 			if err != nil || appt == nil {
 				//nolint:nilerr // se maneja escalando a agente, no se propaga el error a la FSM.
-				return escalateEmg("No pude cargar tu cita. Te comunico con un agente."), nil
+				return escalateEmg("No pude cargar tu cita."), nil
 			}
 			var newCups []services.CUPSEntry
 			if uerr := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &newCups); uerr != nil || len(newCups) == 0 {
 				//nolint:nilerr // se maneja escalando a agente, no se propaga el error a la FSM.
-				return escalateEmg("No pudimos procesar los procedimientos. Te comunico con un agente."), nil
+				return escalateEmg("No pudimos procesar los procedimientos."), nil
 			}
 			res, err := apptSvc.ConsolidateIntoAppointment(ctx, appt, newCups, sess.GetContext("patient_contract"))
 			if err != nil {
@@ -106,11 +106,11 @@ func confirmConsolidateHandler(apptSvc *services.AppointmentService) sm.StateHan
 						WithEvent("mrc_limit_blocked", map[string]interface{}{"appt_id": apptID, "source": "emg_consolidation"}), nil
 				}
 				slog.Warn("emg_consolidation: consolidate failed", "appt_id", apptID, "error", err)
-				return escalateEmg("No pudimos agregar los procedimientos a tu cita. Te comunico con un agente."), nil
+				return escalateEmg("No pudimos agregar los procedimientos a tu cita."), nil
 			}
 			if res.NeedsReschedule {
 				// Defensivo: con orden dependiente-sola el bloque no crece; si pasa, reprogramación manual.
-				return escalateEmg("Tu cita necesita reprogramarse para incluir estos procedimientos. Te comunico con un agente."), nil
+				return escalateEmg("Tu cita necesita reprogramarse para incluir estos procedimientos."), nil
 			}
 			return buildAutoCloseResult(fmt.Sprintf("Listo ✅ Agregamos estos procedimientos a tu cita del *%s*. Se realizarán en la misma sesión — no necesitas otra cita.", appt.Date.Format("2006-01-02"))).
 				WithEvent("emg_consolidated", map[string]interface{}{"appt_id": apptID, "added": res.AddedCups}), nil
@@ -211,8 +211,12 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client)
 }
 
 // escalateEmg construye una escalada a agente con mensaje.
-func escalateEmg(text string) *sm.StateResult {
+// emgAgentPromise es la promesa de agente de las escalaciones de la consolidación EMG (marcada para los
+// desvíos sin asesores).
+const emgAgentPromise = "Te comunico con un agente."
+
+func escalateEmg(context string) *sm.StateResult {
 	return sm.NewResult(sm.StateEscalateToAgent).
-		WithText(text).
+		WithEscalationText(context, emgAgentPromise).
 		WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmgConsolidationFailed)
 }
