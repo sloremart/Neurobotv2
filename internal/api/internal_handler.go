@@ -85,6 +85,12 @@ type FlowTraceReader interface {
 	Stats(ctx context.Context, flow string, from, to time.Time) (*domain.FlowStats, error)
 }
 
+// SessionTimelineReader lee lo que una sesión dejó en la BD local para GET /api/internal/sessions/timeline.
+type SessionTimelineReader interface {
+	FindEventsBySession(ctx context.Context, sessionID string, limit int) ([]localrepo.ChatEvent, error)
+	FindEscalationsBySession(ctx context.Context, sessionID string) ([]localrepo.EscalationRecord, error)
+}
+
 // flowEventJSON da forma a un FlowEvent para las respuestas de los endpoints de observabilidad.
 func flowEventJSON(e domain.FlowEvent) map[string]interface{} {
 	return map[string]interface{}{
@@ -166,17 +172,18 @@ type InternalHandler struct {
 	tracker         InternalEventLogger
 	cfg             *config.Config
 	startTime       time.Time
-	reminderRunner  ReminderRunner       // optional: manual trigger for WA reminders
-	sessionReader   SessionDebugReader   // optional: session debug queries
-	flowReader      FlowTraceReader      // optional: flow-events trace queries
-	siesaRef        SiesaRefReader       // optional: SIESA reference catalogs (médicos, asuntos)
-	siesaAnalytics  SiesaAnalyticsReader // optional: SIESA aggregated KPIs (ocupación, citas, conciliación)
-	cupsMedico      CupsMedicoReader     // optional: cups_medico reader for the conciliación cross
-	patientRepo     PatientReader        // optional: resolver teléfono/nombre del paciente al notificar
-	agentsInNectar  bool                 // puente de Néctar cableado y AGENTS_SOURCE=nectar: los agentes viven allá
-	urgent          UrgentReporter       // optional: aviso urgente de volver a Bird (nil = sin aviso)
-	reminders       ReminderReader       // optional: avisos de confirmación (vistas de detalle)
-	reminderCache   reminderCache        // cruce de avisos de las vistas de detalle (5 min)
+	reminderRunner  ReminderRunner        // optional: manual trigger for WA reminders
+	sessionReader   SessionDebugReader    // optional: session debug queries
+	flowReader      FlowTraceReader       // optional: flow-events trace queries
+	timeline        SessionTimelineReader // optional: línea de tiempo de una sesión (eventos + escalaciones)
+	siesaRef        SiesaRefReader        // optional: SIESA reference catalogs (médicos, asuntos)
+	siesaAnalytics  SiesaAnalyticsReader  // optional: SIESA aggregated KPIs (ocupación, citas, conciliación)
+	cupsMedico      CupsMedicoReader      // optional: cups_medico reader for the conciliación cross
+	patientRepo     PatientReader         // optional: resolver teléfono/nombre del paciente al notificar
+	agentsInNectar  bool                  // puente de Néctar cableado y AGENTS_SOURCE=nectar: los agentes viven allá
+	urgent          UrgentReporter        // optional: aviso urgente de volver a Bird (nil = sin aviso)
+	reminders       ReminderReader        // optional: avisos de confirmación (vistas de detalle)
+	reminderCache   reminderCache         // cruce de avisos de las vistas de detalle (5 min)
 }
 
 // SetAgentsInNectar marca que los agentes viven en Néctar: main lo enciende solo si el puente se
@@ -253,6 +260,11 @@ func (h *InternalHandler) SetSessionReader(r SessionDebugReader) {
 // SetFlowReader injects the flow-events reader for the observability endpoints.
 func (h *InternalHandler) SetFlowReader(r FlowTraceReader) {
 	h.flowReader = r
+}
+
+// SetTimelineReader injects the session timeline reader (GET /api/internal/sessions/timeline).
+func (h *InternalHandler) SetTimelineReader(r SessionTimelineReader) {
+	h.timeline = r
 }
 
 // SetSiesaRefReader injects the SIESA reference catalog reader (médicos, asuntos).
@@ -2678,12 +2690,19 @@ func (h *InternalHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		Data      map[string]interface{} `json:"data,omitempty"`
 		StateFrom string                 `json:"state_from,omitempty"`
 		StateTo   string                 `json:"state_to,omitempty"`
+		Line      string                 `json:"line"`
 		CreatedAt string                 `json:"created_at"`
 	}
 
-	result := make([]eventJSON, len(events))
-	for i, e := range events {
-		result[i] = eventJSON{
+	// ?line=bird|main|legacy filtra por la línea por la que entró el paciente.
+	lineFilter := q.Get("line")
+	result := make([]eventJSON, 0, len(events))
+	for _, e := range events {
+		line := channelLine(e.PhoneNumber, e.NectarLine)
+		if lineFilter != "" && line != lineFilter {
+			continue
+		}
+		result = append(result, eventJSON{
 			ID:        e.ID,
 			SessionID: e.SessionID,
 			Phone:     e.PhoneNumber,
@@ -2691,8 +2710,9 @@ func (h *InternalHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 			Data:      e.EventData,
 			StateFrom: e.StateFrom,
 			StateTo:   e.StateTo,
+			Line:      line,
 			CreatedAt: e.CreatedAt.Format(time.RFC3339),
-		}
+		})
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -2795,6 +2815,18 @@ func (h *InternalHandler) HandleSessionContext(w http.ResponseWriter, r *http.Re
 	})
 }
 
+// channelLine es la línea por la que entró el paciente: «bird», o en Néctar «main» (la principal; la
+// columna vacía también lo es) o «legacy» (el número que era de Bird, desde el día +7).
+func channelLine(phone, nectarLine string) string {
+	if !session.IsNectarSession(phone) {
+		return "bird"
+	}
+	if nectarLine == "" {
+		return "main"
+	}
+	return nectarLine
+}
+
 func sessionToJSON(s *session.Session) map[string]interface{} {
 	m := map[string]interface{}{
 		"id":              s.ID,
@@ -2811,6 +2843,7 @@ func sessionToJSON(s *session.Session) map[string]interface{} {
 		"last_activity":   s.LastActivity.Format(time.RFC3339),
 		"expires_at":      s.ExpiresAt.Format(time.RFC3339),
 		"created_at":      s.CreatedAt.Format(time.RFC3339),
+		"line":            channelLine(s.PhoneNumber, s.NectarLine),
 	}
 	if s.EscalatedAt != nil {
 		m["escalated_at"] = s.EscalatedAt.Format(time.RFC3339)

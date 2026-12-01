@@ -18,7 +18,9 @@ type ChatEvent struct {
 	EventData   map[string]interface{}
 	StateFrom   string
 	StateTo     string
-	CreatedAt   time.Time
+	// NectarLine es la línea de Néctar del evento («main», «legacy» o vacía = principal o Bird).
+	NectarLine string
+	CreatedAt  time.Time
 }
 
 // EventRepo handles persistence and querying of chat events.
@@ -178,7 +180,8 @@ func (r *EventRepo) FindByPhone(ctx context.Context, phone string, from, to time
 	}
 
 	const cols = `id, session_id, phone_number, event_type, event_data,
-		COALESCE(state_from,'') AS state_from, COALESCE(state_to,'') AS state_to, created_at`
+		COALESCE(state_from,'') AS state_from, COALESCE(state_to,'') AS state_to,
+		COALESCE(nectar_line,'') AS nectar_line, created_at`
 	// La segunda rama excluye lo que ya trajo la primera (UNION ALL no deduplica).
 	query := fmt.Sprintf(`SELECT %[1]s FROM chat_events WHERE phone_number = ?%[2]s
 		UNION ALL
@@ -203,7 +206,7 @@ func (r *EventRepo) FindByPhone(ctx context.Context, phone string, from, to time
 		var e ChatEvent
 		var dataJSON string
 		if err := rows.Scan(&e.ID, &e.SessionID, &e.PhoneNumber, &e.EventType,
-			&dataJSON, &e.StateFrom, &e.StateTo, &e.CreatedAt); err != nil {
+			&dataJSON, &e.StateFrom, &e.StateTo, &e.NectarLine, &e.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan event row: %w", err)
 		}
 		if dataJSON != "" {

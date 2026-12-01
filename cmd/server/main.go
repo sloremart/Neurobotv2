@@ -592,6 +592,7 @@ func main() {
 			internalHandler.SetUrgentReporter(urgent)
 		}
 		internalHandler.SetSessionReader(sessionRepo)
+		internalHandler.SetTimelineReader(localrepo.NewSessionTimelineRepo(localDB))
 		internalHandler.SetReminderReader(notifRepo)
 		internalHandler.SetFlowReader(flowRepo)
 		if repos.Patient != nil {
@@ -661,6 +662,7 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/sessions", internalHandler.HandleSessions)
 		internalMux.HandleFunc("GET /api/internal/sessions/context", internalHandler.HandleSessionContext)
 		internalMux.HandleFunc("GET /api/internal/flow-trace", internalHandler.HandleFlowTrace)
+		internalMux.HandleFunc("GET /api/internal/sessions/timeline", internalHandler.HandleSessionTimeline)
 		internalMux.HandleFunc("GET /api/internal/flow-events", internalHandler.HandleFlowEvents)
 		internalMux.HandleFunc("GET /api/internal/anomalies", internalHandler.HandleAnomalies)
 		internalMux.HandleFunc("GET /api/internal/flow-stats", internalHandler.HandleFlowStats)
