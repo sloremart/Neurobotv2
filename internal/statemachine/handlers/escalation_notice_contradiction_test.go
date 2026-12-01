@@ -398,3 +398,43 @@ func TestNoAgentsWithinHours_DoesNotSoundOutOfHours(t *testing.T) {
 		t.Fatalf("dentro del horario no debe sonar a fuera de horario: %s", joined)
 	}
 }
+
+// M2 de la revisión final: con AI_RECOVERY_ENABLED=false (sin capa de IA) el aviso de escalación
+// salía por el pre-envío ANTES de mirar si hay asesores; sin asesores el paciente leía la promesa y
+// luego «no hay asesores». Espera al gate como con la IA.
+func TestPreEscalationFlush_WithoutRecoveryWaitsForTheGate(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		agents    bool
+		wantFlush bool
+	}{
+		{"sin asesores", false, false},
+		{"con asesores", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := noAgentsServer(t)
+			if tc.agents {
+				srv = agentsAvailableServer(t)
+			}
+			m := sm.NewMachine()
+			RegisterEscalationHandlers(m, bird.NewClientForTest(srv.URL), testEscalationConfig(), nil)
+			flushed := 0
+			m.SetPreEscalationFlush(func(context.Context, *session.Session, []sm.OutboundMessage) bool {
+				flushed++
+				return true
+			})
+			m.Register(stuckState, func(_ context.Context, s *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+				return sm.ValidateWithRetry(s, msg.Text, func(string) bool { return false }, "Dato inválido."), nil
+			})
+			sess := testSess(stuckState)
+			sess.ConversationID = "conv-test"
+			sess.RetryCount = 2
+			if _, err := m.Process(context.Background(), sess, textM("dato que no valida")); err != nil {
+				t.Fatal(err)
+			}
+			if got := flushed == 1; got != tc.wantFlush {
+				t.Fatalf("pre-envío del aviso: llamado %d veces, esperado=%v", flushed, tc.wantFlush)
+			}
+		})
+	}
+}

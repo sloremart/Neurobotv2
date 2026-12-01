@@ -1002,7 +1002,9 @@ func TestPreEscalationFlush_NectarSendsBeforeEscalate(t *testing.T) {
 		return NewResult(StateEscalateToAgent).WithText("Te conecto con un asesor"), nil
 	})
 	var markAtEscalate string
-	m.Register(StateEscalateToAgent, func(_ context.Context, sess *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+	m.Register(StateEscalateToAgent, func(ctx context.Context, sess *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+		// Como el handler real: pasado el gate de asesores, el aviso en espera sale antes de escalar.
+		FlushPendingPreEscalation(ctx, sess)
 		order = append(order, "escalate")
 		markAtEscalate = sess.GetContext(CtxEscalationNoticeFlushed)
 		return NewResult(StateEscalated), nil

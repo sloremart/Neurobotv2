@@ -241,15 +241,12 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 		var pending *pendingPreEscalation
 		if result.NextState == StateEscalateToAgent && len(prevMessages) > 0 {
 			switch {
-			case m.recovery != nil:
-				// Con la capa de IA el aviso espera a que el handler decida (pre_escalation.go, N19).
+			case m.recovery != nil || m.preEscalationFlush != nil:
+				// El aviso espera a que el handler decida (pre_escalation.go, N19): sale por el
+				// pre-envío solo DESPUÉS del gate de asesores, haya o no capa de IA (M2 de la
+				// revisión final: sin IA salía antes y contradecía el «no hay asesores»).
 				pending = &pendingPreEscalation{msgs: prevMessages, flush: m.preEscalationFlush}
 				handlerCtx = withPendingPreEscalation(ctx, pending)
-			case m.preEscalationFlush != nil:
-				if m.preEscalationFlush(ctx, sess, prevMessages) {
-					prevMessages = nil
-					sess.SetContext(CtxEscalationNoticeFlushed, "1")
-				}
 			default:
 				// Sin gancho de pre-envío (Bird) el aviso viaja en el resultado; la espera solo sirve
 				// para que un desvío lo quite (DivertPendingPreEscalation).
