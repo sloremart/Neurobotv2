@@ -69,6 +69,8 @@ func IgnoredByEscalationCap(sess *session.Session, msg bird.InboundMessage) bool
 	if sess.CurrentState != StateFallbackMenu || sess.GetContext(CtxEscalationCapped) == "" {
 		return false
 	}
+	// El título del botón escrito vale como el botón (canales sin interactivos, R14.3b).
+	msg = typedReplyAsPostback(sess, msg)
 	if msg.IsPostback {
 		return msg.PostbackPayload != "action:restart" && msg.PostbackPayload != "action:end"
 	}

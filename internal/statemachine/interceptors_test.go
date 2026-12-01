@@ -450,3 +450,20 @@ func TestMenuReset_NewSessionLetsTheHoursStepRun(t *testing.T) {
 		t.Fatalf("la sesión nueva debe recibir el saludo: corrió=%v estado=%s mensajes=%d", ran, res.NextState, len(res.Messages))
 	}
 }
+
+// R14.3b (2026-11-30, canal sin interactivos): con el tope de escalaciones alcanzado, el título
+// «Volver al inicio» ESCRITO se ignoraba porque el corte miraba el texto crudo antes de traducirlo
+// al botón (M4 de la revisión final). Escrito, vale como el botón.
+func TestEscalationCap_TypedButtonTitleIsNotIgnored(t *testing.T) {
+	sess := newSess(StateFallbackMenu)
+	sess.Context[CtxEscalationCapped] = "1"
+	sess.Context[CtxShownButtons] = `{"state":"FALLBACK_MENU","buttons":{"volver al inicio":"action:restart","terminar chat":"action:end"}}`
+	for _, text := range []string{"Volver al inicio", "terminar chat"} {
+		if IgnoredByEscalationCap(sess, bird.InboundMessage{MessageType: "text", Text: text}) {
+			t.Errorf("%q escrito debe valer como el botón del corte", text)
+		}
+	}
+	if !IgnoredByEscalationCap(sess, bird.InboundMessage{MessageType: "text", Text: "asesor"}) {
+		t.Error("otro texto sigue ignorado")
+	}
+}
