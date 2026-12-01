@@ -1614,6 +1614,12 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, "Error al retomar sesion: "+err.Error())
 		return agentCommandResumeProblem
 	}
+	// Lo leído va también a la BD, como en /bot cups.
+	if err := p.sessionManager.SaveState(ctx, sess, statemachine.StateValidateOCR,
+		map[string]string{"ocr_cups_json": sess.GetContext("ocr_cups_json")}, nil); err != nil {
+		slog.Error("no se pudo guardar la orden escrita", "error", err,
+			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+	}
 	p.clearNextDayQueueMark(ctx, sess)
 	p.clearEscalationCap(ctx, sess)
 	_ = p.birdClient.UnassignFeedItem(sess.PhoneNumber, sess.ConversationID, false)
@@ -1731,14 +1737,15 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 	if mergeEmg {
 		clearCtx = append(clearCtx, "emg_dep_cups_json")
 	}
-	if len(clearCtx) > 0 {
-		if err := p.sessionManager.SaveState(ctx, sess, statemachine.StateValidateOCR, nil, clearCtx); err != nil {
-			slog.Error("no se pudo borrar el contexto antes de validar los CUPS", "error", err,
-				"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
-		}
-		for _, k := range cmd.ClearCtx {
-			delete(sess.Context, k)
-		}
+	// Los CUPS escritos van también a la BD (ResumeFromEscalation no guarda el contexto): si
+	// VALIDATE_OCR no los re-guarda, p. ej. porque vuelve a escalar, el turno siguiente los perdía.
+	persisted := map[string]string{"ocr_cups_json": sess.GetContext("ocr_cups_json")}
+	if err := p.sessionManager.SaveState(ctx, sess, statemachine.StateValidateOCR, persisted, clearCtx); err != nil {
+		slog.Error("no se pudo guardar el contexto antes de validar los CUPS", "error", err,
+			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+	}
+	for _, k := range cmd.ClearCtx {
+		delete(sess.Context, k)
 	}
 	p.clearNextDayQueueMark(ctx, sess)
 	p.clearEscalationCap(ctx, sess)

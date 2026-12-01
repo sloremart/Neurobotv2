@@ -1253,3 +1253,30 @@ func TestAgentReturns_WindowClosedIsTraced(t *testing.T) {
 		})
 	}
 }
+
+// Revisión final (menor): los CUPS que escribe el asesor quedaban en ocr_cups_json SOLO en memoria;
+// si VALIDATE_OCR no los re-guardaba (p. ej. vuelve a escalar por una duda), el turno siguiente los
+// perdía. Se guardan en la BD al reanudar.
+func TestHandleAgentCups_PersistsWrittenCups(t *testing.T) {
+	pool, sm, _, sess, _, _ := returnSession(t, statemachine.StateSearchSlots)
+	asNectar(sess)
+	saved := ""
+	sm.saveFn = func(_ context.Context, _ *session.Session, _ string, upd map[string]string, _ []string) error {
+		if v := upd["ocr_cups_json"]; v != "" {
+			saved = v
+		}
+		return nil
+	}
+	pool.machine.(*mockMessageProcessor).processFn = func(context.Context, *session.Session, bird.InboundMessage) (*statemachine.StateResult, error) {
+		return &statemachine.StateResult{NextState: statemachine.StateEscalateToAgent}, nil
+	}
+	pool.machine.(*mockMessageProcessor).returnInput = statemachine.ReturnInputResult{
+		Written: true, Value: "883141", Command: statemachine.ReturnCommandCups,
+	}
+	pool.processAgentCommand(context.Background(), AgentCommand{
+		Action: "resume", Phone: sess.PhoneNumber, ReturnValue: statemachine.ReturnInputPrefix + "883141",
+	})
+	if !strings.Contains(saved, "883141") {
+		t.Fatalf("ocr_cups_json debe guardarse en la BD, guardado = %q", saved)
+	}
+}
