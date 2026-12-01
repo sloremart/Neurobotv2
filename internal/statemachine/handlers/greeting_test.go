@@ -1091,6 +1091,22 @@ func TestMainMenu_SIAUEscalatesWithReason(t *testing.T) {
 	}
 }
 
+// M6 de la revisión final: en un desvío sin asesores la promesa se quita y quedaba el título
+// «Atención al usuario (SIAU)» suelto antes de «no hay asesores». El aviso entero es la promesa.
+func TestMainMenu_SIAUDivertedLeavesNoBareTitle(t *testing.T) {
+	m := sm.NewMachine()
+	RegisterGreetingHandlers(m, sampleConfig(), nil)
+	result, err := m.Process(context.Background(), testSess(sm.StateMainMenu), postbackM("siau"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range sm.WithoutConnectionNotice(result.Messages) {
+		if tm, ok := msg.(*sm.TextMessage); ok && strings.Contains(tm.Text, "SIAU") {
+			t.Errorf("en el desvío no debe quedar el título suelto: %q", tm.Text)
+		}
+	}
+}
+
 func TestOutOfHoursMenu_HasImagingAndResults(t *testing.T) {
 	ids := func(cfg *config.Config) string {
 		m := sm.NewMachine()
