@@ -198,6 +198,24 @@ clasificar también suma). Los que dispara el bot NO suman ni cortan: `ocr_sin_c
 
 ---
 
+### 3.9 Salida a producción (2026-11-30)
+
+- **Autoservicio y menú** (`trace=sess:<id>`): resultados, imágenes, SIAU, medicamentos, menú y menú posterior no emiten
+  traza propia; el worker copia sus eventos del chat a la traza (`worker.chatEventTrace`, tabla con flujo, paso, reason y
+  attrs sin PII). Flujos: `resultados` (`inicio`, `verificacion_fallida` attrs n, `verificado`, `pdf_enviado`,
+  `enlace_portal` reason, `sin_resultados`, `reiniciado`, `enlace_resultados`), `imagenes/enlace_enviado`,
+  `siau/solicitado`, `menu` (`opcion` reason, `fuera_de_horario`, `ubicacion`, `ayuda`, `accion_posterior`,
+  `volver_al_inicio`, `terminar_chat`, `despedida`) y `medicamentos` (entidad, listado, orden, síntomas, endovenosa,
+  agendar). Un evento nuevo de esos flujos se agrega a la tabla Y al catálogo (lo exige
+  `TestTraceChatEvents_AllStepsAreCataloged`).
+- **`infra/send_undelivered`**: un mensaje del bot que no le llegó al paciente; reason `permanent`, `window_closed`,
+  `non_contactable`, `not_retryable`, `retries_exhausted`, `later_turn` o `shutdown`; attrs `state` y `msg_type`.
+  Los enviados quedan como evento del chat `message_sent`.
+- **Línea**: `/sessions`, `/events` y `/sessions/timeline` dicen `line` (`bird`, `main`, `legacy`); `/events?line=` filtra.
+- **`GET /api/internal/sessions/timeline?id=<session>`**: todo lo de una sesión en orden de tiempo (eventos del chat,
+  traza y escalaciones: escaló con motivo, primera respuesta del asesor, devuelta).
+- **Log**: `state_transition` (paso de cada turno, con `session_id` y `conversation_id`) va en info.
+
 ## 3A. Niveles de detalle y clasificación de acciones (todo el proyecto)
 
 El máximo nivel a registrar se fija con la variable de entorno **`FLOW_TRACE_LEVEL`**. Cada evento se

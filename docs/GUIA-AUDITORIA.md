@@ -53,6 +53,7 @@ curl -s -H "X-API-Key: $KEY" "$BASE/api/internal/flow-stats?flow=agendar" | jq
 
 | Endpoint | Parámetros | Para qué |
 |----------|-----------|----------|
+| `GET /sessions/timeline` | `id` (sesión, **obligatorio**) | TODO lo de una sesión en orden: eventos del chat, traza (`sess:<id>`) y escalaciones. El punto de entrada cuando un paciente reclama: `/sessions?phone=` da el `id`. |
 | `GET /flow-trace` | `trace_id` (**obligatorio**) | Recorrido completo de UN caso correlacionado, en orden. El punto de entrada cuando ya tienes un `trace_id` (p.ej. de una alerta de Telegram). |
 | `GET /flow-events` | `flow`, `outcome`, `reason`, `from=YYYY-MM-DD`, `to=YYYY-MM-DD`, `limit` (def 200; ventana def últimas 24h) | Buscar eventos por **tipo**: todos los `booking_failed`, todos los `outcome=error`, todos los `reason=gfr_low`, etc. |
 | `GET /flow-stats` | `flow`, `from`, `to` (def últimos 7d) | **Funnel** (conteo por step) + distribución por **outcome** + conteo por **reason**. Para ver dónde se caen los pacientes y la tasa de éxito de un flujo. |
