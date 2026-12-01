@@ -239,6 +239,9 @@ Los estados nuevos registran su menú de regreso para el asesor («Reanudar», �
 
 ## Operación
 
+> Plan de salida acordado el 2026-11-30 (etapas, responsables, Lumier incluido, equipos 7/8 de Néctar):
+> `docs/PLAN-PASO-A-NECTAR.md`. Lo que sigue es el detalle original.
+
 1. En Néctar, crear el equipo SIAU con sus asesores y poner su id en `NECTAR_TEAM_BY_GROUP` (`siau:<id>`). Lo mismo
    para el equipo de Medicamentos si se agrega como grupo; hoy medicamentos escala con su motivo.
 2. En el `.env`, `RESULTS_API_URL=http://192.168.1.211:8095` e `IMAGING_RESULTS_URL` (el enlace de Lumier, que hoy está

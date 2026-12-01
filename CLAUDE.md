@@ -342,6 +342,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 
 - La mensajería migra de Bird a Néctar portando el puente de hdg-bot (`internal/nectar`, `bird.NectarBridge`);
   diseño en `docs/superpowers/specs/2026-10-27-migracion-nectar-design.md`.
+- Salida a producción (plan del dueño, 2026-11-30): `docs/PLAN-PASO-A-NECTAR.md`. Día 0 el número de resultados de n8n
+  entra como línea principal (por ahí salen las plantillas) y el de citas sigue en Bird con el anuncio; día +7 el de Bird
+  pasa a Néctar como línea vieja y los asesores de WhatsApp a Néctar (voz sigue en Bird, a Néctar en ≤4 meses). Equipos
+  Neurodx: 8 Callcenter (todo agendamiento), 7 SIAU (`siau:7` solo con asesores y canal asociado).
 - `NECTAR_BASE_URL` vacía = puente apagado (todo por Bird). Configuración a medias (faltan clave, secreto de ida o de avisos) = puente apagado + error en
   el arranque (`nectarBridgeFromConfig`); lo mismo con una URL sin https que no sea de un stub local (`nectar.SafeBaseURL`). `/health` publica `nectar_host` (solo host).
 - Secretos: `NECTAR_SERVICE_KEY` y `NECTAR_NOTICE_SECRET` por cuenta (`openssl rand -hex 32`);
