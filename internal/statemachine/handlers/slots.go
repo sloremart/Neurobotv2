@@ -1577,6 +1577,16 @@ func confirmBookingHandler() sm.StateHandler {
 				WithEvent("booking_confirmed", nil), nil
 
 		case "booking_change":
+			// Vuelve a la lista que el paciente tenía abierta (también una página de «Ver más»), sin
+			// buscar de nuevo; solo sin lista guardada busca desde el principio (menor de las pruebas
+			// del flujo completo, 2026-11-30).
+			var listed []services.AvailableSlot
+			if json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &listed) == nil && len(listed) > 0 {
+				return sm.NewResult(sm.StateShowSlots).
+					WithClearCtx("selected_slot_id").
+					WithText(slotListText(sess.GetContext("cups_name"), listed)).
+					WithEvent("booking_change_requested", nil), nil
+			}
 			return sm.NewResult(sm.StateSearchSlots).
 				WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date", "slots_seen_keys").
 				WithEvent("booking_change_requested", nil), nil

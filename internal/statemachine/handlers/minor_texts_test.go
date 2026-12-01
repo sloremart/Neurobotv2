@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/testutil"
+
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
@@ -57,5 +60,56 @@ func TestReconfirmBookingRetry_KeepsRescheduleWarning(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(patientReads(res.Messages), "\n"), "será *cancelada*") {
 		t.Errorf("el reintento debe repetir el aviso de cancelación: %v", patientReads(res.Messages))
+	}
+}
+
+// Medicamentos solo para SANITAS, CAPITAL SALUD y FOMAG: con otra entidad el aviso salía después de
+// pedir documento y datos. Ahora sale al elegir la entidad (MEDICATION_CHECK_SANITAS lo da).
+func TestMedicationFlow_NotAllowedEntityStopsAtEntityChoice(t *testing.T) {
+	entityRepo := &testutil.MockEntityRepo{
+		FindByCodeFn: func(_ context.Context, code string) (*domain.Entity, error) {
+			return &domain.Entity{Code: code, Name: "NUEVA EPS", IsActive: true}, nil
+		},
+	}
+	for code, want := range map[string]string{"EPS002": sm.StateMedicationCheckSanitas, "EPS005": sm.StateAskDocumentType} {
+		sess := testSess(sm.StateAskEntityNumber)
+		sess.Context["entity_list_count"] = "1"
+		sess.Context["entity_list_codes"] = code
+		sess.Context["entity_category"] = "EPS"
+		sess.Context["medication_flow"] = "1"
+		res, err := askEntityNumberHandler(entityRepo)(context.Background(), sess, textM("1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != want {
+			t.Errorf("%s: estado %s, quiero %s", code, res.NextState, want)
+		}
+	}
+}
+
+// «Elegir otro horario» (R7.12) volvía a buscar desde la página 1 aunque el paciente viniera de
+// «Ver más». Vuelve a la lista que tenía abierta, sin buscar de nuevo.
+func TestBookingChange_ReturnsToTheOpenSlotPage(t *testing.T) {
+	sess := testSess(sm.StateConfirmBooking)
+	sess.Context["cups_name"] = "RX TORAX"
+	sess.Context["available_slots_json"] = `[{"date":"2026-12-15","time_display":"8:00 a.m."}]`
+	sess.Context["slots_after_date"] = "2026-12-10"
+	sess.Context["selected_slot_id"] = "x"
+	m := sm.NewMachine()
+	registerConfirmBookingConfig(m)
+	res, err := m.Process(context.Background(), sess, postbackM("booking_change"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateShowSlots {
+		t.Fatalf("estado %s, quiero SHOW_SLOTS", res.NextState)
+	}
+	for _, k := range res.ClearCtx {
+		if k == "available_slots_json" || k == "slots_after_date" {
+			t.Errorf("no debe borrar %s", k)
+		}
+	}
+	if !strings.Contains(strings.Join(patientReads(res.Messages), "\n"), "Horarios disponibles") {
+		t.Errorf("debe volver a mostrar la lista: %v", patientReads(res.Messages))
 	}
 }

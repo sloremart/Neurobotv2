@@ -278,8 +278,20 @@ func TestConfirmBooking_Change(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.NextState != sm.StateSearchSlots {
-		t.Errorf("expected SEARCH_SLOTS, got %s", result.NextState)
+	// Con la lista guardada vuelve a ella (TestBookingChange_ReturnsToTheOpenSlotPage).
+	if result.NextState != sm.StateShowSlots {
+		t.Errorf("expected SHOW_SLOTS, got %s", result.NextState)
+	}
+
+	// Sin lista guardada busca de nuevo.
+	sess2 := testSess(sm.StateConfirmBooking)
+	sess2.Context["selected_slot_id"] = slotKey(&slots[0])
+	r2, err := m.Process(context.Background(), sess2, postbackM("booking_change"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.NextState != sm.StateSearchSlots {
+		t.Errorf("sin lista: expected SEARCH_SLOTS, got %s", r2.NextState)
 	}
 }
 

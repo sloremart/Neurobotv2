@@ -12,6 +12,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
+	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
@@ -127,6 +128,9 @@ func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandle
 		if strings.Contains(strings.ToUpper(category), "PARTICULAR") {
 			hasSpecial := particularHasSpecialEntities(ctx, entityRepo)
 			if !hasSpecial {
+				if sess.GetContext("medication_flow") == "1" {
+					return sm.NewResult(sm.StateMedicationCheckSanitas), nil
+				}
 				return sm.NewResult(sm.StateAskDocumentType).
 					WithContext("client_type", label).
 					WithContext("entity_category", category).
@@ -425,6 +429,13 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 				WithEscalationText("Lo siento, no pude identificar tu entidad.", "Te comunico con un agente para ayudarte.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonEntityUnresolved).
 				WithEvent("entity_resolution_failed", map[string]interface{}{"index": index, "category": category}), nil
+		}
+
+		// Medicamentos con una entidad sin contratos de medicamentos: el aviso sale ya, no después de
+		// pedir documento y datos (MEDICATION_CHECK_SANITAS lo da y vuelve al menú).
+		if sess.GetContext("medication_flow") == "1" && !services.IsMedicationAllowedEntity(entityCode) {
+			return sm.NewResult(sm.StateMedicationCheckSanitas).
+				WithEvent("entity_number_selected", map[string]interface{}{"index": index, "code": entityCode}), nil
 		}
 
 		// PARTICULAR LIGA (empresa 50001) requiere atención manual → escalar a agente.

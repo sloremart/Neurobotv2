@@ -311,6 +311,18 @@ func IsMedicationAllowedContract(contractCode string) bool {
 	return false
 }
 
+// IsMedicationAllowedEntity dice si la entidad (empresa) tiene contratos de medicamentos: SANITAS
+// (EPS005: 4-7), CAPITAL SALUD (EPSC34: 14, 15) y FOMAG (RES004: 21). Sirve para avisar al elegir la
+// entidad, antes de pedir documento y datos; el contrato exacto lo sigue validando
+// IsMedicationAllowedContract.
+func IsMedicationAllowedEntity(entityCode string) bool {
+	switch entityCode {
+	case "EPS005", "EPSC34", "RES004":
+		return true
+	}
+	return false
+}
+
 // Restricciones de edad por doctor (hardcoded por negocio)
 var doctorAgeRestrictions = map[string]struct {
 	MinAge int
