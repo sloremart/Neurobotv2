@@ -172,3 +172,18 @@ func TestTypedListRow_IgnoresLeadingEmoji(t *testing.T) {
 		t.Fatalf("quería postback medicamentos, llegó %+v", got)
 	}
 }
+
+// M5 de la revisión final: el signo de tecla (1️⃣ = «1» + FE0F + U+20E3) y los signos iniciales
+// «¿»/«¡» quedaban en el título normalizado y el texto escrito no casaba.
+func TestNormalizeButtonTitle_KeycapAndLeadingMarks(t *testing.T) {
+	cases := map[string]string{
+		"1️⃣ Agendar":   "1 agendar",
+		"¿Es correcto?": "es correcto",
+		"¡Listo!":       "listo",
+	}
+	for in, want := range cases {
+		if got := normalizeButtonTitle(in); got != want {
+			t.Errorf("normalizeButtonTitle(%q) = %q, quiero %q", in, got, want)
+		}
+	}
+}

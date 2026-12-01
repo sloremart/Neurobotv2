@@ -105,11 +105,12 @@ func normalizeButtonTitle(s string) string {
 	s = repl.Replace(strings.ToLower(s))
 	// Los emojis y símbolos decorativos («💉 Aplicar medicamentos») no se escriben: fuera.
 	s = strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) || unicode.Is(unicode.Mn, r) || r == '‍' || r == '️' {
+		if unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) || unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || r == '‍' || r == '️' {
 			return -1
 		}
 		return r
 	}, s)
 	s = strings.Join(strings.Fields(s), " ")
-	return strings.TrimRight(s, ".,;:!¡?¿ ")
+	// Puntuación al final y signos de apertura al principio («¿Es correcto?»).
+	return strings.TrimLeft(strings.TrimRight(s, ".,;:!¡?¿ "), "¿¡ ")
 }
