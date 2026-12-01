@@ -138,8 +138,8 @@ func registerMedicalRecovery(m *sm.Machine) {
 // 883xxx = Resonancia Magnética, 871xxx/879xxx = Tomografía (TAC).
 // 921xxx = PET/CT — usa radiotrazadores, NUNCA contraste yodado → excluido.
 func isContrastable(cupsCode string) bool {
+	// 883 resonancia, 879 tomografía. La RX simple (871) no lleva contraste: no se le pregunta.
 	return strings.HasPrefix(cupsCode, "883") ||
-		strings.HasPrefix(cupsCode, "871") ||
 		strings.HasPrefix(cupsCode, "879")
 }
 
@@ -424,11 +424,13 @@ func gfrExamDateHandler() sm.StateHandler {
 		if limit.Before(today) {
 			limitMsg = fmt.Sprintf(
 				"⚠️ Tu examen de creatinina (tomado el *%s*) ya superó los *30 días* de vigencia. Puedes continuar agendando, pero deberás llevar un examen *actualizado* (máximo 30 días) el día de tu cita.",
-				examDate.Format("02/01/2006"))
+				examDate.Format("02/01/2006"),
+			)
 		} else {
 			limitMsg = fmt.Sprintf(
 				"Tu examen de creatinina es válido hasta el *%s* (30 días desde la toma). Puedes elegir una cita hasta esa fecha; si eliges una *posterior*, deberás repetir el examen para actualizarlo.",
-				limit.Format("02/01/2006"))
+				limit.Format("02/01/2006"),
+			)
 		}
 
 		age, _ := strconv.Atoi(sess.GetContext("patient_age"))
@@ -590,7 +592,8 @@ func gfrResultHandler(gfrSvc *services.GFRService, procRepo repository.Procedure
 // GFR_NOT_ELIGIBLE (automático) — GFR < 30, bloquea contraste.
 func gfrNotEligibleHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		return buildAutoCloseResult("Tu resultado de función renal no cumple con los requisitos para este examen con contraste.\n\nConsulta con tu médico tratante.").
+		// Sin repetir «Consulta con tu médico tratante»: ya lo dice el resultado del cálculo.
+		return buildAutoCloseResult("Tu resultado de función renal no cumple con los requisitos para este examen con contraste.").
 			WithEvent("gfr_not_eligible", map[string]interface{}{
 				"gfr_value": sess.GetContext("gfr_calculated"),
 			}), nil

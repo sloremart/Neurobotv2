@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 // Consolidación de órdenes EMG/NC de Fisiatría (docs/DISENO-CONSOLIDACION-EMG-CITAS.md).
@@ -47,7 +49,7 @@ func checkEmgConsolidationHandler(apptSvc *services.AppointmentService) sm.State
 		return sm.NewResult(sm.StateConfirmConsolidate).
 			WithContext("consolidate_appt_id", appt.ID).
 			WithButtons(
-				fmt.Sprintf("Ya tienes una cita el *%s* que incluye tu *electromiografía*.\n\nEstos procedimientos se realizan en esa misma sesión, así que los agregaremos a *esa cita* (no necesitas una aparte). ¿Confirmas?", appt.Date.Format("2006-01-02")),
+				fmt.Sprintf("Ya tienes una cita el *%s* que incluye tu *electromiografía*.\n\nEstos procedimientos se realizan en esa misma sesión, así que los agregaremos a *esa cita* (no necesitas una aparte). ¿Confirmas?", emgConsolidationDate(appt.Date)),
 				sm.Button{Text: "Sí, agregar", Payload: "consolidate_yes"},
 				sm.Button{Text: "No", Payload: "consolidate_no"},
 			).
@@ -112,7 +114,7 @@ func confirmConsolidateHandler(apptSvc *services.AppointmentService) sm.StateHan
 				// Defensivo: con orden dependiente-sola el bloque no crece; si pasa, reprogramación manual.
 				return escalateEmg("Tu cita necesita reprogramarse para incluir estos procedimientos."), nil
 			}
-			return buildAutoCloseResult(fmt.Sprintf("Listo ✅ Agregamos estos procedimientos a tu cita del *%s*. Se realizarán en la misma sesión — no necesitas otra cita.", appt.Date.Format("2006-01-02"))).
+			return buildAutoCloseResult(fmt.Sprintf("Listo ✅ Agregamos estos procedimientos a tu cita del *%s*. Se realizarán en la misma sesión — no necesitas otra cita.", emgConsolidationDate(appt.Date))).
 				WithEvent("emg_consolidated", map[string]interface{}{"appt_id": apptID, "added": res.AddedCups}), nil
 		}
 		return sm.NewResult(sess.CurrentState), nil
@@ -219,4 +221,10 @@ func escalateEmg(context string) *sm.StateResult {
 	return sm.NewResult(sm.StateEscalateToAgent).
 		WithEscalationText(context, emgAgentPromise).
 		WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmgConsolidationFailed)
+}
+
+// emgConsolidationDate es la fecha de la cita existente como la lee el paciente («Martes 1 de
+// Diciembre de 2026»), no en ISO crudo (menor de las pruebas del flujo completo, 2026-11-30).
+func emgConsolidationDate(t time.Time) string {
+	return utils.FormatFriendlyDate(t)
 }

@@ -241,7 +241,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			// automático que re-escala sin fin recibía este aviso y el menú en cada vuelta. Al paciente
 			// que pide un asesor una o dos veces de noche le sigue llegando igual.
 			r := sm.NewResult(sm.StateMainMenu).
-				WithText(noAgentsText(cfg)).
+				WithText(noAgentsDivertText(cfg, gate)).
 				WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
 			if countsTowardCap {
 				r.WithContext(sm.CtxEscalationCount, bumpEscalationCount(sess))

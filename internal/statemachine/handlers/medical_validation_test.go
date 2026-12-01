@@ -1145,8 +1145,11 @@ func TestIsContrastable(t *testing.T) {
 		cups string
 		want bool
 	}{
-		{"883533", true},  // Resonancia → contrastable
-		{"871100", true},  // Tomografía → contrastable
+		{"883533", true}, // Resonancia → contrastable
+		{"879111", true}, // Tomografía → contrastable
+		// RX simple (871xxx, asunto 2): no lleva contraste; no se le pregunta (menor de las pruebas del
+		// flujo completo, 2026-11-30). Si la orden dice «con contraste», lo detecta la lectura (ocr_is_contrasted).
+		{"871121", false},
 		{"890271", false}, // Consulta → not contrastable
 	}
 	for _, tt := range tests {

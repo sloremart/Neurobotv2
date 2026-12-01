@@ -49,9 +49,9 @@ func RegisterRegistrationHandlers(
 	// filas, por eso se ofrece como menú de texto numerado.
 	m.Register(sm.StateRegDocumentType, withCorrectionRedirect(regDocumentTypeHandler()))
 	sm.RegisterStaticReturnMenu(sm.StateRegDocumentType, documentTypeOptions()...)
-	m.Register(sm.StateRegFirstSurname, withCorrectionRedirect(regFieldHandler("reg_first_surname", "Por favor escribe tu primer apellido (solo letras, sin números, ni símbolos ni espacios).", validateName, sm.StateRegSecondSurname, "Si tienes *segundo apellido*, escríbelo. Si no, responde *NA*:")))
+	m.Register(sm.StateRegFirstSurname, withCorrectionRedirect(regFieldHandler("reg_first_surname", "Por favor escribe tu primer apellido (solo letras, sin números ni símbolos).", validateName, sm.StateRegSecondSurname, "Si tienes *segundo apellido*, escríbelo. Si no, responde *NA*:")))
 	m.Register(sm.StateRegSecondSurname, regOptionalFieldHandler("reg_second_surname", "Si tienes segundo apellido, escríbelo. Si no, responde *NA*:", sm.StateRegFirstName, "Por favor escribe tu *primer nombre* (solo letras, sin números ni símbolos):"))
-	m.Register(sm.StateRegFirstName, withCorrectionRedirect(regFieldHandler("reg_first_name", "Por favor escribe tu primer nombre (solo letras, sin números, ni símbolos ni espacios).", validateName, sm.StateRegSecondName, "Si tienes *segundo nombre*, escríbelo. Si no, responde *NA*:")))
+	m.Register(sm.StateRegFirstName, withCorrectionRedirect(regFieldHandler("reg_first_name", "Por favor escribe tu primer nombre (solo letras, sin números ni símbolos).", validateName, sm.StateRegSecondName, "Si tienes *segundo nombre*, escríbelo. Si no, responde *NA*:")))
 	m.Register(sm.StateRegSecondName, regOptionalFieldHandler("reg_second_name", "Si tienes segundo nombre, escríbelo. Si no, responde *NA*:", sm.StateRegBirthDate, "Ingresa tu *fecha de nacimiento*, por ejemplo *17/04/1992* (día/mes/año):"))
 	m.Register(sm.StateRegBirthDate, withCorrectionRedirect(regBirthDateHandler()))
 	sm.RegisterStaticReturnMenu(sm.StateRegGender,
@@ -1494,13 +1494,13 @@ func correctionFields() []correctionField {
 		{
 			ID: "corr_first_name", Title: "Primer nombre", State: sm.StateRegFirstName,
 			Prompt: func() sm.OutboundMessage {
-				return &sm.TextMessage{Text: "Por favor escribe tu primer nombre (solo letras, sin números, ni símbolos ni espacios)."}
+				return &sm.TextMessage{Text: "Por favor escribe tu primer nombre (solo letras, sin números ni símbolos)."}
 			},
 		},
 		{
 			ID: "corr_first_surname", Title: "Primer apellido", State: sm.StateRegFirstSurname,
 			Prompt: func() sm.OutboundMessage {
-				return &sm.TextMessage{Text: "Por favor escribe tu primer apellido (solo letras, sin números, ni símbolos ni espacios)."}
+				return &sm.TextMessage{Text: "Por favor escribe tu primer apellido (solo letras, sin números ni símbolos)."}
 			},
 		},
 		{

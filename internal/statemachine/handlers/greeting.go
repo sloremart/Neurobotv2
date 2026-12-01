@@ -119,6 +119,18 @@ func outOfHoursNotice(cfg *config.Config) string {
 		"para agendar o hablar con un asesor, escríbenos en ese horario."
 }
 
+// noAgentsDivertText es el aviso del desvío por falta de asesores. Fuera de horario da el horario de
+// atención (noAgentsText); DENTRO del horario, sin nadie conectado, pide volver a escribir en unos
+// minutos: el texto con el horario sonaba a «estamos cerrados» (menor de las pruebas del flujo
+// completo, 2026-11-30).
+func noAgentsDivertText(cfg *config.Config, gate string) string {
+	if gate == gateOutOfHours {
+		return noAgentsText(cfg)
+	}
+	return "En este momento no hay asesores disponibles. 🕐\n\n" +
+		"Por favor escríbenos de nuevo en unos minutos y con gusto te ayudamos. 😊"
+}
+
 // minutesToClose son los minutos que le quedan a la jornada vigente en t, o 0 si está cerrado.
 func minutesToClose(h config.BusinessHours, t time.Time) int {
 	return h.MinutesToClose(t)

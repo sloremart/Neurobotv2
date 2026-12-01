@@ -86,7 +86,7 @@ func TestEscalationDiversions_PatientAskingTwiceStillGetsNoAgentsNotice(t *testi
 		if len(res.Messages) != 2 {
 			t.Fatalf("pedido %d: esperaba aviso + menú, got %d mensajes", i, len(res.Messages))
 		}
-		if txt, ok := res.Messages[0].(*sm.TextMessage); !ok || txt.Text != noAgentsText(cfg) {
+		if txt, ok := res.Messages[0].(*sm.TextMessage); !ok || txt.Text != noAgentsDivertText(cfg, "") {
 			t.Errorf("pedido %d: el aviso es el de siempre, got %+v", i, res.Messages[0])
 		}
 		if _, ok := res.Messages[1].(*sm.ListMessage); !ok {

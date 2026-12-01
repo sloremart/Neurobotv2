@@ -1180,7 +1180,8 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 				if sd, err2 := time.Parse("2006-01-02", selected.Date); err2 == nil && sd.After(ld) {
 					summary += fmt.Sprintf(
 						"\n\n⚠️ *Recuerda:* esta cita (%s) queda *después* de la vigencia de tu examen de creatinina (%s). Deberás llevar un examen *actualizado* (máximo 30 días) el día de la cita.",
-						sd.Format("02/01/2006"), ld.Format("02/01/2006"))
+						sd.Format("02/01/2006"), ld.Format("02/01/2006"),
+					)
 				}
 			}
 		}
@@ -1207,7 +1208,8 @@ func noSlotsHandler(wlRepo WaitingListCreator) sm.StateHandler {
 		// ofrece de nuevo, solo se informa que aún no hay agenda (sigue en espera).
 		if sess.GetContext("from_waiting_list") == "1" {
 			return buildAutoCloseResult(fmt.Sprintf(
-				"Aún no hay horarios disponibles para *%s*.\n\nSigues en nuestra *lista de espera*; te avisaremos por WhatsApp apenas se abra un cupo.", cupsName)).
+				"Aún no hay horarios disponibles para *%s*.\n\nSigues en nuestra *lista de espera*; te avisaremos por WhatsApp apenas se abra un cupo.", cupsName,
+			)).
 				WithEvent("no_slots_from_waiting_list", map[string]interface{}{"cups_code": sess.GetContext("cups_code")}), nil
 		}
 
@@ -1566,12 +1568,7 @@ func confirmBookingHandler() sm.StateHandler {
 			// Reprogramación: se mantiene la SEGUNDA confirmación, porque al confirmar se CANCELA la
 			// cita vigente (consecuencia destructiva → el aviso extra se justifica).
 			if sess.GetContext("reschedule_appt_id") != "" {
-				return sm.NewResult(sm.StateReconfirmBooking).
-					WithButtons(
-						"⚠️ Al confirmar, tu cita actual será *cancelada* y se asignará este nuevo horario.\n\n¿Deseas continuar con la reprogramación?",
-						sm.Button{Text: "Sí, confirmar", Payload: "reconfirm_yes"},
-						sm.Button{Text: "No, volver", Payload: "reconfirm_no"},
-					).
+				return reconfirmBookingQuestion(sm.NewResult(sm.StateReconfirmBooking), sess).
 					WithEvent("booking_reconfirm_requested", nil), nil
 			}
 			// Cita NUEVA: un solo toque "Confirmar cita" → crear directamente. La doble confirmación
@@ -1589,6 +1586,21 @@ func confirmBookingHandler() sm.StateHandler {
 	}
 }
 
+// reconfirmBookingQuestion es la pregunta de RECONFIRM_BOOKING, la misma al llegar y en el reintento:
+// en una reprogramación repite el aviso de que la cita actual se cancela (menor de las pruebas del
+// flujo completo, 2026-11-30: el reintento lo perdía).
+func reconfirmBookingQuestion(r *sm.StateResult, sess *session.Session) *sm.StateResult {
+	body := "¿Estás seguro de *confirmar* esta cita?"
+	if sess.GetContext("reschedule_appt_id") != "" {
+		body = "⚠️ Al confirmar, tu cita actual será *cancelada* y se asignará este nuevo horario.\n\n¿Deseas continuar con la reprogramación?"
+	}
+	return r.WithButtons(
+		body,
+		sm.Button{Text: "Sí, confirmar", Payload: "reconfirm_yes"},
+		sm.Button{Text: "No, volver", Payload: "reconfirm_no"},
+	)
+}
+
 // RECONFIRM_BOOKING (interactivo) — segunda confirmación antes de crear la cita.
 func reconfirmBookingHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
@@ -1598,12 +1610,7 @@ func reconfirmBookingHandler(addrMapper *services.AddressMapper) sm.StateHandler
 				return result, nil
 			}
 			result.Messages = nil
-			return sm.NewResult(sess.CurrentState).
-				WithButtons(
-					"¿Estás seguro de *confirmar* esta cita?",
-					sm.Button{Text: "Sí, confirmar", Payload: "reconfirm_yes"},
-					sm.Button{Text: "No, volver", Payload: "reconfirm_no"},
-				), nil
+			return reconfirmBookingQuestion(sm.NewResult(sess.CurrentState), sess), nil
 		}
 
 		switch selected {

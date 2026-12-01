@@ -375,3 +375,26 @@ func TestNoUnmarkedAgentPromiseInHandlers(t *testing.T) {
 		}
 	}
 }
+
+// Menor de las pruebas del flujo completo (2026-11-30): dentro del horario, sin asesores conectados,
+// el desvío decía «Te atendemos en horario de L-V…», que suena a fuera de horario. Dentro del horario
+// pide volver a escribir en unos minutos; el texto con el horario queda para fuera de horario.
+func TestNoAgentsWithinHours_DoesNotSoundOutOfHours(t *testing.T) {
+	srv := noAgentsServer(t)
+	m := sm.NewMachine()
+	RegisterEscalationHandlers(m, bird.NewClientForTest(srv.URL), testEscalationConfig(), nil)
+	m.Register(stuckState, func(_ context.Context, s *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		return sm.ValidateWithRetry(s, msg.Text, func(string) bool { return false }, "Dato inválido."), nil
+	})
+	sess := testSess(stuckState)
+	sess.ConversationID = "conv-test"
+	sess.RetryCount = 2
+	res, err := m.Process(context.Background(), sess, textM("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(patientReads(res.Messages), "\n")
+	if !strings.Contains(joined, "no hay asesores disponibles") || strings.Contains(joined, "Te atendemos en horario") {
+		t.Fatalf("dentro del horario no debe sonar a fuera de horario: %s", joined)
+	}
+}
