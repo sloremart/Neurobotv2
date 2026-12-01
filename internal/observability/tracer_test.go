@@ -363,12 +363,14 @@ func TestCatalog_CoversEveryEmitInTree(t *testing.T) {
 		t.Fatalf("recorrer el árbol: %v", err)
 	}
 
-	// Los Emit con step en VARIABLE no se pueden verificar leyendo el fuente. Hoy hay exactamente uno
-	// (internal/recovery/coordinator.go, que emite los 7 pasos de 'recuperacion', todos catalogados).
+	// Los Emit con step en VARIABLE no se pueden verificar leyendo el fuente. Hoy hay exactamente dos:
+	// internal/recovery/coordinator.go (los 7 pasos de 'recuperacion', todos catalogados) e
+	// internal/worker/event_trace.go (la tabla chatEventTrace, que verifica
+	// TestTraceChatEvents_AllStepsAreCataloged).
 	// Se fija ese número: si aparece otro, este test falla a propósito para obligar a comprobar a mano
 	// que sus steps estén en el catálogo. Un test que ignora en silencio lo que no puede leer repite el
 	// mismo defecto que este test existe para evitar.
-	const knownDynamicEmitFiles = 1
+	const knownDynamicEmitFiles = 2
 	if len(dynamic) != knownDynamicEmitFiles {
 		t.Errorf("Emit con step dinámico en %d archivo(s), esperaba %d: %v\n"+
 			"  → verificá a mano que todos los steps posibles estén en el catálogo y actualizá esta constante",

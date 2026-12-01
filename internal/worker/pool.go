@@ -1023,16 +1023,7 @@ func (p *MessageWorkerPool) processMessage(parentCtx context.Context, msg bird.I
 		return
 	}
 
-	slog.Debug(
-		"state_transition",
-		"session_id", sess.ID,
-		"phone", utils.MaskPhone(msg.Phone),
-		"from", prevState,
-		"to", result.NextState,
-		"messages_count", len(result.Messages),
-		"events_count", len(result.Events),
-		"retry_count", sess.RetryCount,
-	)
+	logStateTransition(sess, msg.Phone, prevState, result)
 
 	// 8. Enviar mensajes de respuesta + persistir
 	p.sendAndSave(parentCtx, sess, msg.Phone, result)
@@ -1881,6 +1872,7 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 					observability.Emit(observability.TraceSession(sess.ID), "infra", "non_contactable_identifier",
 						observability.EmitOpts{Phone: phone})
 				}
+				reportUndelivered(sess.ID, phone, result.NextState, outMsg.Type(), permanentUndeliveredReason(err))
 				continue
 			}
 			// E6: async retry (retryDelay) via Channels API para errores transitorios
@@ -1891,7 +1883,7 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 			p.wg.Add(1)
 			go func(m statemachine.OutboundMessage, firstErr error) { //nolint:contextcheck // corre fuera del turno, ligado al app-ctx
 				defer p.wg.Done()
-				p.retrySend(sess.ID, phone, m, firstErr, turn)
+				p.retrySend(sess.ID, phone, result.NextState, m, firstErr, turn)
 			}(outMsg, err)
 			continue
 		}
@@ -2030,11 +2022,28 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 		p.tracker.LogBatch(ctx, sess.ID, phone, result.Events)
 	}
 	logResultEvents(sess.ID, phone, result.Events)
+	traceChatEvents(sess.ID, phone, result.Events)
 	return windowClosed
 }
 
 // logResultEvents deja en el log INFO cada evento con sus datos redactados (H2); los eventos
 // que van a chat_events no cambian.
+// logStateTransition deja en info el paso de cada turno, con la sesión y la conversación: con él se sigue
+// el recorrido de un paciente en /api/internal/logs (antes iba en debug y en producción no salía).
+func logStateTransition(sess *session.Session, phone, from string, result *statemachine.StateResult) {
+	slog.Info(
+		"state_transition",
+		"session_id", sess.ID,
+		"conversation_id", sess.ConversationID,
+		"phone", utils.MaskPhone(phone),
+		"from", from,
+		"to", result.NextState,
+		"messages_count", len(result.Messages),
+		"events_count", len(result.Events),
+		"retry_count", sess.RetryCount,
+	)
+}
+
 func logResultEvents(sessionID, phone string, events []statemachine.Event) {
 	for _, event := range events {
 		slog.Info(
@@ -2115,7 +2124,7 @@ func (p *MessageWorkerPool) sendMessageCtx(ctx context.Context, phone, conversat
 // si no EMPEZÓ un turno posterior, entregado o no: si no, aparecerían botones viejos con el estado ya
 // avanzado. Los mensajes de un mismo turno no se suprimen entre sí. Se mira antes de cada intento: uno
 // ya en vuelo puede cruzarse con el turno nuevo.
-func (p *MessageWorkerPool) retrySend(sessionID, phone string, msg statemachine.OutboundMessage, err error, turn uint64) {
+func (p *MessageWorkerPool) retrySend(sessionID, phone, state string, msg statemachine.OutboundMessage, err error, turn uint64) {
 	rateLimited := false // algún intento de este mensaje recibió un 429
 	for attempt := 1; ; attempt++ {
 		rateLimited = rateLimited || errors.Is(err, bird.ErrLineRateLimited)
@@ -2124,6 +2133,7 @@ func (p *MessageWorkerPool) retrySend(sessionID, phone string, msg statemachine.
 			// sendAndSave ya dejó el ERROR de este fallo, y no hubo reintento.
 			slog.Warn("send retry skipped (not retryable)",
 				"phone", utils.MaskPhone(phone), "type", msg.Type(), "error", err)
+			reportUndelivered(sessionID, phone, state, msg.Type(), "not_retryable")
 			return
 		}
 		if !retry {
@@ -2138,12 +2148,14 @@ func (p *MessageWorkerPool) retrySend(sessionID, phone string, msg statemachine.
 				"attempt", attempt,
 				"error", err,
 			)
+			reportUndelivered(sessionID, phone, state, msg.Type(), "retries_exhausted")
 			return
 		}
 		// L16: sleep cancelable por el app-ctx para no re-entregar un mensaje tras el shutdown.
 		select {
 		case <-time.After(wait):
 		case <-p.ctx.Done():
+			reportUndelivered(sessionID, phone, state, msg.Type(), "shutdown")
 			return
 		}
 		if (attempt > 1 || wait > p.retryDelay) && p.laterTurnStarted(phone, turn) {
@@ -2152,6 +2164,7 @@ func (p *MessageWorkerPool) retrySend(sessionID, phone string, msg statemachine.
 			if rateLimited {
 				reportRateLimitedLoss(sessionID, phone)
 			}
+			reportUndelivered(sessionID, phone, state, msg.Type(), "later_turn")
 			return
 		}
 		// Ligado al app-ctx: el apagado corta el intento en vuelo en vez de esperarlo. El tope de cada
@@ -2230,6 +2243,26 @@ func (p *MessageWorkerPool) laterTurnStarted(phone string, turn uint64) bool {
 	p.turnsMu.Lock()
 	defer p.turnsMu.Unlock()
 	return p.startedTurns[phone].turn > turn
+}
+
+// reportUndelivered deja en la traza de la sesión un mensaje que no le llegó al paciente: el motivo, el
+// paso del mensaje y su tipo, sin PII. Antes solo quedaba en el log (salvo el 429): el caso de soporte
+// «el bot no me respondió» no se veía en /flow-trace (observabilidad de la salida a producción).
+func reportUndelivered(sessionID, phone, state, msgType, reason string) {
+	observability.Emit(observability.TraceSession(sessionID), "infra", "send_undelivered",
+		observability.EmitOpts{Phone: phone, Reason: reason, Attrs: map[string]interface{}{"state": state, "msg_type": msgType}})
+}
+
+// permanentUndeliveredReason es el motivo de un envío con error permanente (sin reintento).
+func permanentUndeliveredReason(err error) string {
+	switch {
+	case errors.Is(err, nectar.ErrWindowClosed):
+		return "window_closed"
+	case errors.Is(err, bird.ErrNonContactable):
+		return "non_contactable"
+	default:
+		return "permanent"
+	}
 }
 
 // reportRateLimitedLoss deja el rastro de un mensaje que no sale y recibió algún 429 (con otro fallo basta

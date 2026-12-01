@@ -280,6 +280,9 @@ var catalog = map[string]stepSpec{
 	// send_rate_limited_undelivered: un mensaje que recibió algún 429 no sale porque se agotaron los reintentos o ya
 	// empezó un turno posterior, y queda este rastro.
 	"infra/send_rate_limited_undelivered": {LvOutcome, "error", ""}, // trace sess:<id>
+	// send_undelivered: un mensaje del bot no le llegó al paciente (error permanente, reintentos agotados,
+	// turno posterior o apagado); reason = motivo, attrs state + msg_type.
+	"infra/send_undelivered": {LvOutcome, "error", ""}, // trace sess:<id>
 	// non_contactable_identifier: el identificador del contacto no es un teléfono E.164 (nombres del
 	// workspace de Bird); ningún envío por Channels puede entregársele. Terminal con error: el
 	// paciente NO recibe respuesta por ese canal y el origen debe corregirse en Bird.
@@ -311,8 +314,49 @@ var catalog = map[string]stepSpec{
 	// turno; el siguiente vuelve a preguntar), así que no es un paciente colgado: info, no error.
 	"nectar/contacto_no_disponible": {LvMilestone, "info", ""},
 
+	// Flujos de autoservicio y menú (trace sess:<id>): el worker copia sus eventos del chat a la traza
+	// (worker.chatEventTrace, observabilidad de la salida a producción 2026-11-30).
+	"resultados/inicio":                      {LvMilestone, "info", ""},
+	"resultados/verificacion_fallida":        {LvMilestone, "retry", ""},
+	"resultados/verificado":                  {LvMilestone, "ok", ""},
+	"resultados/pdf_enviado":                 {LvOutcome, "ok", ""},
+	"resultados/enlace_portal":               {LvOutcome, "info", ""}, // reason = motivo (locked, siesa_down, not_pdf…)
+	"resultados/sin_resultados":              {LvOutcome, "info", ""},
+	"resultados/reiniciado":                  {LvMilestone, "retry", ""},
+	"resultados/enlace_resultados":           {LvOutcome, "ok", ""}, // flujo apagado: el enlace de siempre
+	"imagenes/enlace_enviado":                {LvOutcome, "ok", ""},
+	"siau/solicitado":                        {LvMilestone, "ok", ""},
+	"menu/opcion":                            {LvMilestone, "info", ""}, // reason = opción elegida
+	"menu/fuera_de_horario":                  {LvMilestone, "info", ""},
+	"menu/ubicacion":                         {LvOutcome, "ok", ""},
+	"menu/ayuda":                             {LvOutcome, "ok", ""},
+	"menu/accion_posterior":                  {LvMilestone, "info", ""}, // reason = acción
+	"menu/volver_al_inicio":                  {LvMilestone, "info", ""},
+	"menu/terminar_chat":                     {LvOutcome, "ok", ""},
+	"menu/despedida":                         {LvOutcome, "ok", ""},
+	"medicamentos/entidad_no_habilitada":     {LvOutcome, "blocked", ""},
+	"medicamentos/entidad_ok":                {LvMilestone, "ok", ""},
+	"medicamentos/en_listado":                {LvMilestone, "ok", ""},
+	"medicamentos/no_en_listado":             {LvOutcome, "blocked", ""},
+	"medicamentos/sin_autorizacion":          {LvOutcome, "blocked", ""},
+	"medicamentos/orden_ilegible":            {LvMilestone, "retry", ""},
+	"medicamentos/orden_validada":            {LvMilestone, "ok", ""},
+	"medicamentos/orden_no_coincide":         {LvMilestone, "retry", ""},
+	"medicamentos/orden_confirmada_paciente": {LvMilestone, "ok", ""},
+	"medicamentos/orden_reintento":           {LvMilestone, "retry", ""},
+	"medicamentos/sintomas":                  {LvOutcome, "blocked", ""},
+	"medicamentos/endovenosa_escalada":       {LvOutcome, "escalated", ""},
+	"medicamentos/agendar":                   {LvMilestone, "ok", ""},
+
 	// Reconciliación de invariantes (§4) — anomalía de "mal comportamiento silencioso".
 	"invariante/anomaly": {LvError, "error", ""},
+}
+
+// KnownStep dice si (flow, step) está en el catálogo; uno desconocido se guarda con un warning y el
+// nivel por defecto.
+func KnownStep(flow, step string) bool {
+	_, ok := catalog[flow+"/"+step]
+	return ok
 }
 
 // EmitOpts son los datos variables de un evento. Outcome/RefType vacíos usan los del catálogo.
@@ -335,6 +379,8 @@ var allowedAttrKeys = map[string]bool{
 	// Recuperación IA: conteo de tokens/llamadas del LLM (sin PII) para KPIs de costo,
 	// y "state" = estado bloqueado (para el KPI de recuperación por estado).
 	"tokens_in": true, "tokens_out": true, "llm_calls": true, "state": true,
+	// Envíos: tipo de mensaje que no se entregó (infra/send_undelivered).
+	"msg_type": true,
 	// Escalación (ciclo 98): diagnóstico por-capa de la resolución del conversation_id cuando el
 	// handoff falla con "empty conversation ID". Todo booleano/enum, sin PII. Permite saber en la
 	// PRÓXIMA ocurrencia qué capa cayó (webhook/caché/send/fetch/lookup) sin suponer.
