@@ -1181,3 +1181,39 @@ func TestMachine_ChainAppliesClearBeforeSet(t *testing.T) {
 		t.Fatalf("el paso siguiente debe ver la clave puesta, vio %q", seen)
 	}
 }
+
+// M1 de la revisión final: cada grupo de la orden que ya tiene cita se salta con varios pasos
+// automáticos y WithChainReset; el tope de 20 pasos por turno contaba todos los grupos juntos y una
+// orden con 6 grupos ya agendados se cortaba a medias (el paciente quedaba sin respuesta). El tope
+// es por grupo; uno absoluto sigue evitando un bucle de reinicios.
+func TestMachine_ChainCapIsPerGroup(t *testing.T) {
+	m := NewMachine()
+	groups := 0
+	// Un grupo = 4 pasos automáticos distintos; el último reinicia la guarda y vuelve al primero.
+	m.Register(StateCheckSpecialCups, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckExisting), nil
+	})
+	m.Register(StateCheckExisting, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckBusinessHours), nil
+	})
+	m.Register(StateCheckBusinessHours, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateGreeting), nil
+	})
+	m.Register(StateGreeting, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		groups++
+		if groups == 6 {
+			return NewResult(StateMainMenu).WithText("listo"), nil
+		}
+		return NewResult(StateCheckSpecialCups).WithChainReset(), nil
+	})
+	m.Register(StateMainMenu, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckSpecialCups), nil
+	})
+	res, err := m.Process(context.Background(), newTestSession(StateMainMenu), newTestMessage("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if groups != 6 || res.NextState != StateMainMenu {
+		t.Fatalf("debe recorrer los 6 grupos: grupos=%d estado=%s", groups, res.NextState)
+	}
+}

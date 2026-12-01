@@ -194,12 +194,17 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 	defer delete(sess.Context, CtxEscalationNoticeFlushed)
 
 	// 4. Si el resultado lleva a un estado automático, ejecutarlo encadenado
-	const maxAutoChain = 20 // Cycle guard: prevent infinite loops
+	// Cycle guard: maxAutoChain pasos por vuelta (cada grupo de la orden, WithChainReset reinicia la
+	// cuenta) y maxAutoChainTotal en el turno, contra un bucle de reinicios (M1 de la revisión final).
+	const maxAutoChain = 20
+	const maxAutoChainTotal = 200
 	visited := make(map[string]bool)
+	total := 0
 	for i := 0; IsAutomatic(result.NextState) && result.NextState != sess.CurrentState; i++ {
-		if i >= maxAutoChain {
+		total++
+		if i >= maxAutoChain || total > maxAutoChainTotal {
 			slog.Error("auto-chain cycle guard triggered",
-				"iterations", i,
+				"iterations", i, "total", total,
 				"current_state", sess.CurrentState,
 				"next_state", result.NextState,
 			)
@@ -316,6 +321,7 @@ func (m *Machine) Process(ctx context.Context, sess *session.Session, msg bird.I
 		// Otra vuelta legítima (siguiente grupo de la orden): los mismos pasos se pueden repetir.
 		if autoResult.ResetChainGuard {
 			visited = make(map[string]bool)
+			i = -1 // el for la deja en 0: la vuelta nueva tiene sus maxAutoChain pasos
 			autoResult.ResetChainGuard = false
 		}
 		result = autoResult
