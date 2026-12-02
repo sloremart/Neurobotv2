@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	localrepo "github.com/neuro-bot/neuro-bot/internal/repository/local"
@@ -96,8 +97,17 @@ func (s *RecordingService) RetryDownloads(ctx context.Context) error {
 	return nil
 }
 
-func (s *RecordingService) attemptFailed(ctx context.Context, row localrepo.IVRRecording, attempt int, err error) {
+// signedQuery es la parte firmada de un enlace de descarga (X-Amz-Signature…): da acceso a la grabación.
+var signedQuery = regexp.MustCompile(`\?[^\s"']*`)
+
+// sanitizeErr quita de un error los parámetros firmados de los enlaces que trae (url.Error los incluye).
+func sanitizeErr(err error) string {
+	return signedQuery.ReplaceAllString(err.Error(), "")
+}
+
+func (s *RecordingService) attemptFailed(ctx context.Context, row localrepo.IVRRecording, attempt int, rawErr error) {
 	callID := row.CallID
+	err := errors.New(sanitizeErr(rawErr))
 	if mErr := s.repo.MarkAttempt(ctx, callID, err.Error()); mErr != nil {
 		slog.Warn("telnyx: anotar intento de grabación", "call_id", callID, "error", mErr)
 	}

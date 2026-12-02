@@ -160,6 +160,9 @@ func newTestEngine(t *testing.T, api *fakeAPI, app *fakeApplier, cfg Config) *En
 	if cfg.RetryDelay == 0 {
 		cfg.RetryDelay = time.Millisecond
 	}
+	if cfg.CompletedGrace == 0 {
+		cfg.CompletedGrace = 20 * time.Millisecond
+	}
 	cfg.ConnectionID, cfg.From, cfg.Voice = "conn", "+576000000000", "AWS.Polly.Mia-Neural"
 	e := NewEngine(api, fakeGuard{}, cfg)
 	if app != nil {
@@ -509,4 +512,127 @@ func TestTraceSteps_AreCataloged(t *testing.T) {
 			t.Errorf("notif_recordatorio/%s no está en el catálogo", step)
 		}
 	}
+}
+
+// consumingApplier imita a NotificationManager: la respuesta y el cierre consumen la MISMA entrada
+// (callIDMap.LoadAndDelete), así que el primero que llega gana.
+type consumingApplier struct {
+	mu        sync.Mutex
+	known     map[string]bool
+	applied   []string
+	noAnswers []string
+}
+
+func (a *consumingApplier) HandleVoiceGatherResult(callID, keys string) notifications.VoiceOutcome {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.known[callID] {
+		return notifications.VoiceUnknownCall
+	}
+	delete(a.known, callID)
+	a.applied = append(a.applied, keys)
+	switch keys {
+	case "1":
+		return notifications.VoiceConfirmed
+	case "2":
+		return notifications.VoiceCancelled
+	}
+	return notifications.VoiceNoKey
+}
+
+func (a *consumingApplier) HandleVoiceCallCompleted(callID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.known[callID] {
+		delete(a.known, callID)
+		a.noAnswers = append(a.noAnswers, callID)
+	}
+}
+
+func (a *consumingApplier) snapshot() ([]string, []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.applied...), append([]string(nil), a.noAnswers...)
+}
+
+func answeredCall(t *testing.T, cfg Config) (*fakeAPI, *consumingApplier, *Engine, string) {
+	t.Helper()
+	api := &fakeAPI{}
+	app := &consumingApplier{known: map[string]bool{}}
+	e := newTestEngine(t, api, nil, cfg)
+	e.SetApplier(app)
+	id := place(t, e)
+	app.mu.Lock()
+	app.known[id] = true // RegisterCallID
+	app.mu.Unlock()
+	e.HandleEvent(ev("call.answered", id))
+	waitFor(t, "gather", func() bool { return api.count("gather") == 1 })
+	return api, app, e, id
+}
+
+// Revisión final I1: el colgado llega ANTES que la tecla (Telnyx no ordena): la confirmación se
+// aplica igual y no sale la nota de «no contestada».
+func TestConversation_HangupBeforeKeyStillApplies(t *testing.T) {
+	_, app, e, id := answeredCall(t, Config{CompletedGrace: 200 * time.Millisecond})
+	e.HandleEvent(ev("call.hangup", id))
+	time.Sleep(20 * time.Millisecond)
+	e.HandleEvent(ev("call.gather.ended", id, digits("1")))
+	waitFor(t, "aplicada", func() bool { a, _ := app.snapshot(); return len(a) == 1 })
+	time.Sleep(300 * time.Millisecond)
+	applied, noAnswers := app.snapshot()
+	if applied[0] != "1" || len(noAnswers) != 0 {
+		t.Fatalf("aplicado=%v no-contestada=%v", applied, noAnswers)
+	}
+}
+
+// Sin tecla tardía, el cierre llega tras la gracia.
+func TestConversation_HangupWithoutKeyCompletesAfterGrace(t *testing.T) {
+	_, app, e, id := answeredCall(t, Config{CompletedGrace: 50 * time.Millisecond})
+	e.HandleEvent(ev("call.hangup", id))
+	waitFor(t, "cierre", func() bool { _, n := app.snapshot(); return len(n) == 1 })
+}
+
+// Un primer 2 tardío tras colgar NO cancela (faltó el segundo 2); el segundo 2 tardío sí.
+func TestConversation_LateTwoAfterHangup(t *testing.T) {
+	_, app, e, id := answeredCall(t, Config{CompletedGrace: 100 * time.Millisecond})
+	e.HandleEvent(ev("call.hangup", id))
+	time.Sleep(20 * time.Millisecond)
+	e.HandleEvent(ev("call.gather.ended", id, digits("2")))
+	waitFor(t, "cierre normal", func() bool { _, n := app.snapshot(); return len(n) == 1 })
+	if a, _ := app.snapshot(); len(a) != 0 {
+		t.Fatalf("un solo 2 no cancela: %v", a)
+	}
+
+	api2, app2, e2, id2 := answeredCall(t, Config{CompletedGrace: 200 * time.Millisecond})
+	e2.HandleEvent(ev("call.gather.ended", id2, digits("2")))
+	waitFor(t, "pregunta", func() bool { g, _ := api2.last("gather"); return g.payload == ConfirmCancelText })
+	e2.HandleEvent(ev("call.hangup", id2))
+	time.Sleep(20 * time.Millisecond)
+	e2.HandleEvent(ev("call.gather.ended", id2, digits("2")))
+	waitFor(t, "cancelada", func() bool { a, _ := app2.snapshot(); return len(a) == 1 && a[0] == "2" })
+}
+
+// Revisión final I2: una llamada adoptada (reinicio) no toma cupo; al colgar no se bloquea.
+func TestConversation_AdoptedCallHangupDoesNotBlock(t *testing.T) {
+	api, app := &fakeAPI{}, &fakeApplier{}
+	e := newTestEngine(t, api, app, Config{CompletedGrace: 10 * time.Millisecond})
+	e.HandleEvent(ev("call.gather.ended", "v3:huerfana", digits("1")))
+	waitFor(t, "aplicada", func() bool { return len(app.keys()) == 1 })
+	e.HandleEvent(ev("call.hangup", "v3:huerfana"))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := e.Shutdown(ctx); err != nil {
+		t.Fatalf("el colgado de una llamada adoptada no debe bloquear: %v", err)
+	}
+}
+
+// Revisión final M4: la llamada de prueba oye el texto de lo que marcó, no el de error.
+func TestConversation_TestCallHearsKeyText(t *testing.T) {
+	api, app := &fakeAPI{}, &fakeApplier{outcome: notifications.VoiceTestCall}
+	e := newTestEngine(t, api, app, Config{})
+	id := place(t, e)
+	e.HandleEvent(ev("call.answered", id))
+	waitFor(t, "gather", func() bool { return api.count("gather") == 1 })
+	e.HandleEvent(ev("call.gather.ended", id, digits("1")))
+	waitFor(t, "texto", func() bool { s, ok := api.last("speak"); return ok && s.payload == ConfirmedText })
 }

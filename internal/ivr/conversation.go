@@ -80,6 +80,10 @@ func (e *Engine) onGatherEnded(ev telnyx.Event) {
 	d := digitOf(ev)
 	c := e.get(ev.CallControlID)
 	if c == nil {
+		if ended, ok := e.endedInfo(ev.CallControlID); ok {
+			e.lateKey(ev.CallControlID, ended, d)
+			return
+		}
 		// Reinicio a mitad de llamada: la tecla se atiende igual, sin el recordatorio.
 		switch d {
 		case "1":
@@ -152,7 +156,7 @@ func (e *Engine) startApply(c *call, keys string) {
 		close(done)
 		waitTimer.Stop()
 
-		e.speak(id, outcomeText(outcome), finalClientState)
+		e.speak(id, outcomeText(outcome, keys), finalClientState)
 		if outcome == notifications.VoiceNoKey {
 			trace(apptID, "ivr_no_key", id)
 		}
@@ -166,7 +170,18 @@ func (e *Engine) startApply(c *call, keys string) {
 	}()
 }
 
-func outcomeText(o notifications.VoiceOutcome) string {
+func outcomeText(o notifications.VoiceOutcome, keys string) string {
+	if o == notifications.VoiceTestCall {
+		// Llamada de prueba (test-voice-call): no toca citas, pero oye lo que oiría el paciente.
+		switch keys {
+		case "1":
+			return ConfirmedText
+		case "2":
+			return CancelledText
+		default:
+			return NoKeyText
+		}
+	}
 	switch o {
 	case notifications.VoiceConfirmed:
 		return ConfirmedText
@@ -179,25 +194,84 @@ func outcomeText(o notifications.VoiceOutcome) string {
 	}
 }
 
+// onHangup libera el cupo y, tras la gracia, cierra la llamada: «no contestada» si nadie aplicó una
+// respuesta, y el registro con la causa y la duración. La gracia cubre una tecla que llega después
+// del colgado (Telnyx no ordena los avisos) y un colgado que llega antes de RegisterCallID.
 func (e *Engine) onHangup(ev telnyx.Event) {
-	c := e.remove(ev.CallControlID)
+	id := ev.CallControlID
+	c := e.remove(id)
 	d := notifications.CallDetails{HangupCause: ev.HangupCause}
+	applying := false
 	if c != nil {
 		if c.holdTimer != nil {
 			c.holdTimer.Stop()
 		}
 		c.slotOnce.Do(func() { <-e.slots })
 		c.mu.Lock()
+		applying = c.stage == stageApplying || c.stage == stageFinal
 		if !c.answeredAt.IsZero() {
 			secs := int(time.Since(c.answeredAt).Seconds())
 			d.DurationSec = &secs
 		}
 		c.mu.Unlock()
 	}
-	if e.applier != nil {
-		e.applier.HandleVoiceCallCompleted(ev.CallControlID)
+	pc := &pendingCompletion{details: d}
+	e.mu.Lock()
+	if old, ok := e.pendingDone[id]; ok {
+		old.timer.Stop()
 	}
-	e.track(ev.CallControlID, d)
+	e.pendingDone[id] = pc
+	pc.timer = time.AfterFunc(e.cfg.CompletedGrace, func() {
+		e.mu.Lock()
+		if e.pendingDone[id] == pc {
+			delete(e.pendingDone, id)
+		}
+		e.mu.Unlock()
+		if !applying && e.applier != nil {
+			e.applier.HandleVoiceCallCompleted(id)
+		}
+		e.track(id, pc.details)
+	})
+	e.mu.Unlock()
+}
+
+// lateKey atiende una tecla que llegó después del colgado. Vale un 1, o el segundo 2 si la llamada
+// estaba en la pregunta de confirmación; un primer 2 o cualquier otra cosa no hacen nada (el cierre
+// sigue su gracia). No hay a quién decirle el resultado.
+func (e *Engine) lateKey(id string, ended endedCall, d string) {
+	var keys string
+	switch {
+	case ended.stage != stageMenu && ended.stage != stageConfirmCancel:
+		return // ya se aplicó una respuesta
+	case d == "1":
+		keys = "1"
+	case d == "2" && ended.stage == stageConfirmCancel:
+		keys = "2"
+	default:
+		return
+	}
+	e.mu.Lock()
+	pc := e.pendingDone[id]
+	stopped := pc != nil && pc.timer.Stop()
+	if stopped {
+		delete(e.pendingDone, id)
+	}
+	e.ended[id] = endedCall{apptID: ended.apptID, stage: stageApplying, at: ended.at}
+	e.mu.Unlock()
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		outcome := notifications.VoiceError
+		if e.applier != nil {
+			outcome = e.applier.HandleVoiceGatherResult(id, keys)
+		}
+		details := notifications.CallDetails{Keys: keys}
+		if stopped {
+			details.HangupCause, details.DurationSec = pc.details.HangupCause, pc.details.DurationSec
+		}
+		e.track(id, details)
+		slog.Info("telnyx: tecla tras el colgado aplicada", "call_id", id, "keys", keys, "outcome", outcome)
+	}()
 }
 
 // Comandos a Telnyx: un fallo solo se registra. Contra una llamada ya colgada Telnyx responde 422 y

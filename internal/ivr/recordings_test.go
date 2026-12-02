@@ -256,3 +256,11 @@ func TestLocalFile(t *testing.T) {
 		t.Fatal("una llamada sin grabación no tiene archivo")
 	}
 }
+
+// Revisión final M5: un error de descarga trae el enlace firmado de S3; no va al log ni a la BD.
+func TestRecordingError_StripsSignedURL(t *testing.T) {
+	err := sanitizeErr(errors.New(`Get "https://s3.amazonaws.com/rec.mp3?X-Amz-Signature=abc&X-Amz-Expires=600": dial tcp: timeout`))
+	if strings.Contains(err, "Signature") || strings.Contains(err, "X-Amz") || !strings.Contains(err, "s3.amazonaws.com/rec.mp3") {
+		t.Fatalf("error saneado: %q", err)
+	}
+}

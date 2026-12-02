@@ -63,6 +63,9 @@ type Config struct {
 	WaitTextAfter time.Duration
 	// RetryDelay: espera antes de reintentar una llamada rechazada por el límite de la cuenta (20 s).
 	RetryDelay time.Duration
+	// CompletedGrace: cuánto espera el cierre «no contestada» tras el colgado, por si la tecla llega
+	// después (Telnyx no ordena los avisos) o la llamada aún no está registrada (8 s).
+	CompletedGrace time.Duration
 }
 
 const (
@@ -113,8 +116,11 @@ type Engine struct {
 	mu    sync.Mutex
 	calls map[string]*call
 	seen  map[string]time.Time
-	// ended guarda la cita de las llamadas ya colgadas: el aviso de grabación llega después del colgado.
+	// ended guarda la cita y el paso de las llamadas ya colgadas: el aviso de grabación y una tecla
+	// tardía llegan después del colgado.
 	ended map[string]endedCall
+	// pendingDone son los cierres en espera de la gracia (CompletedGrace), por llamada.
+	pendingDone map[string]*pendingCompletion
 
 	wg sync.WaitGroup
 }
@@ -136,12 +142,17 @@ func NewEngine(api CallAPI, guard Guard, cfg Config) *Engine {
 	if cfg.RetryDelay <= 0 {
 		cfg.RetryDelay = 20 * time.Second
 	}
+	if cfg.CompletedGrace <= 0 {
+		cfg.CompletedGrace = 8 * time.Second
+	}
 	return &Engine{
 		api: api, guard: guard, cfg: cfg,
 		slots: make(chan struct{}, cfg.MaxConcurrent),
 		calls: map[string]*call{},
 		seen:  map[string]time.Time{},
 		ended: map[string]endedCall{},
+
+		pendingDone: map[string]*pendingCompletion{},
 	}
 }
 
@@ -269,14 +280,24 @@ func (e *Engine) adopt(id string, st stage) *call {
 	if c, ok := e.calls[id]; ok {
 		return c
 	}
-	c := &call{id: id, stage: st, slotOnce: &sync.Once{}}
+	// No tomó cupo (lo marcó el proceso anterior): su liberación queda ya hecha.
+	spent := &sync.Once{}
+	spent.Do(func() {})
+	c := &call{id: id, stage: st, slotOnce: spent}
 	e.calls[id] = c
 	return c
 }
 
 type endedCall struct {
 	apptID string
+	stage  stage
 	at     time.Time
+}
+
+// pendingCompletion es un cierre de llamada esperando la gracia.
+type pendingCompletion struct {
+	timer   *time.Timer
+	details notifications.CallDetails
 }
 
 func (e *Engine) remove(id string) *call {
@@ -291,9 +312,19 @@ func (e *Engine) remove(id string) *call {
 		}
 	}
 	if c != nil {
-		e.ended[id] = endedCall{apptID: c.apptID, at: now}
+		c.mu.Lock()
+		st := c.stage
+		c.mu.Unlock()
+		e.ended[id] = endedCall{apptID: c.apptID, stage: st, at: now}
 	}
 	return c
+}
+
+func (e *Engine) endedInfo(id string) (endedCall, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ec, ok := e.ended[id]
+	return ec, ok
 }
 
 // appointmentOf devuelve la cita de una llamada en curso o recién colgada ("" si no se sabe).
