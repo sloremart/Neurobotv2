@@ -1084,6 +1084,33 @@ func (m *NotificationManager) isTestCall(callID string) bool {
 	return ok
 }
 
+// VoiceOutcome es lo que pasó con la respuesta del paciente en la llamada IVR. Con Telnyx el bot se lo
+// dice al paciente antes de colgar (nunca «confirmada» si SIESA falló).
+type VoiceOutcome string
+
+// Resultados posibles de HandleVoiceGatherResult.
+const (
+	VoiceConfirmed   VoiceOutcome = "confirmed"
+	VoiceCancelled   VoiceOutcome = "cancelled"
+	VoiceError       VoiceOutcome = "error"
+	VoiceNoKey       VoiceOutcome = "no_key"
+	VoiceUnknownCall VoiceOutcome = "unknown_call"
+	VoiceTestCall    VoiceOutcome = "test"
+)
+
+// VoiceCaller hace la llamada IVR de un recordatorio (Bird Voice o Telnyx); devuelve el id de la llamada
+// con el que llegan sus eventos.
+type VoiceCaller interface {
+	PlaceCall(to string, params map[string]string) (string, error)
+}
+
+// CallDetails son los datos de una llamada que llegan con sus eventos (Telnyx); vacío o nil = no tocar.
+type CallDetails struct {
+	Provider, Keys, HangupCause string
+	AnsweredAt                  *time.Time
+	DurationSec                 *int
+}
+
 // HandleVoiceGatherResult processes the DTMF result from a Bird voice IVR call.
 //
 //   - keys == "1"  → confirm in DB, internal note to Bird Inbox, clear pending (no WA to patient)
@@ -1093,20 +1120,20 @@ func (m *NotificationManager) isTestCall(callID string) bool {
 //
 // If the call was never answered: no gather webhook fires, the post-IVR timer
 // continues and eventually escalates to a human agent.
-func (m *NotificationManager) HandleVoiceGatherResult(callID, keys string) {
+func (m *NotificationManager) HandleVoiceGatherResult(callID, keys string) VoiceOutcome {
 	if m.isTestCall(callID) {
 		slog.Info("IVR test call: gather result, no appointment action", "callId", callID, "keys", keys)
-		return
+		return VoiceTestCall
 	}
 	val, ok := m.callIDMap.LoadAndDelete(callID)
 	if !ok {
 		slog.Error("voice gather result: unknown or already processed callId", "callId", callID)
-		return
+		return VoiceUnknownCall
 	}
 	phone := val.(string)
 
 	if !m.lockPhone(phone) {
-		return
+		return VoiceError
 	}
 	// El DTMF aplica a todas las citas del paciente en esa fecha: sus otros pendings (otra clave para
 	// la misma persona, otra cita del día) se resuelven igual, después de soltar este candado.
@@ -1125,7 +1152,7 @@ func (m *NotificationManager) HandleVoiceGatherResult(callID, keys string) {
 
 		p, ok := m.takePending(phone)
 		if !ok {
-			return
+			return VoiceUnknownCall
 		}
 		if p.Timer != nil {
 			p.Timer.Stop()
@@ -1163,6 +1190,7 @@ func (m *NotificationManager) HandleVoiceGatherResult(callID, keys string) {
 			}
 			observability.Emit(observability.TraceNotif(p.AppointmentID), "notif_recordatorio", "error",
 				observability.EmitOpts{Phone: phone, Reason: "ivr_confirm_persist"})
+			return VoiceError
 		} else {
 			m.ivrInternalNote(p.ConversationID, phone, callID,
 				"✅ *IVR — Cita CONFIRMADA por el paciente via llamada telefonica.*\n"+
@@ -1176,6 +1204,7 @@ func (m *NotificationManager) HandleVoiceGatherResult(callID, keys string) {
 			}
 			observability.Emit(observability.TraceNotif(p.AppointmentID), "notif_recordatorio", "confirmed",
 				observability.EmitOpts{Phone: phone, Reason: "ivr"})
+			return VoiceConfirmed
 		}
 
 	case keys != "":
@@ -1184,7 +1213,7 @@ func (m *NotificationManager) HandleVoiceGatherResult(callID, keys string) {
 
 		p, ok := m.takePending(phone)
 		if !ok {
-			return
+			return VoiceUnknownCall
 		}
 		if p.Timer != nil {
 			p.Timer.Stop()
@@ -1223,6 +1252,7 @@ func (m *NotificationManager) HandleVoiceGatherResult(callID, keys string) {
 			}
 			observability.Emit(observability.TraceNotif(p.AppointmentID), "notif_recordatorio", "error",
 				observability.EmitOpts{Phone: phone, Reason: "ivr_cancel_persist"})
+			return VoiceError
 		} else {
 			m.ivrInternalNote(p.ConversationID, phone, callID,
 				"❌ *IVR — Cita CANCELADA por el paciente via llamada telefonica.*\n"+
@@ -1236,6 +1266,7 @@ func (m *NotificationManager) HandleVoiceGatherResult(callID, keys string) {
 			}
 			observability.Emit(observability.TraceNotif(p.AppointmentID), "notif_recordatorio", "cancelled",
 				observability.EmitOpts{Phone: phone, Reason: "ivr"})
+			return VoiceCancelled
 		}
 
 	default:
@@ -1254,6 +1285,7 @@ func (m *NotificationManager) HandleVoiceGatherResult(callID, keys string) {
 		if m.callTracker != nil {
 			_ = m.callTracker.UpdateCallResult(ctx, callID, "completed", "no_dtmf") // L11: KPI best-effort
 		}
+		return VoiceNoKey
 	}
 }
 

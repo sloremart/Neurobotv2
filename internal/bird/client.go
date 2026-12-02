@@ -1299,20 +1299,29 @@ func voiceNotificationURL(cfg *config.Config) string {
 	return strings.TrimRight(base, "/") + "/api/webhooks/voice"
 }
 
+// GuardOutboundCall aplica las guardas de toda llamada IVR saliente, sea cual sea el proveedor (Bird o
+// Telnyx): kill switch del IVR, lista de salida de pruebas y límite de envíos, en ese orden.
+func (c *Client) GuardOutboundCall(to string) error {
+	// Kill switch de notificaciones IVR: chokepoint único para TODAS las llamadas salientes.
+	if c.notifIVRDisabled {
+		slog.Info("ivr notifications disabled — skipping call", "to", utils.MaskPhone(to))
+		return ErrIVRNotificationsDisabled
+	}
+	if c.outboundBlocked(to) {
+		return ErrOutboundNotWhitelisted
+	}
+	if !c.allowSend(to) {
+		return ErrSendRateLimited
+	}
+	return nil
+}
+
 // PlaceCall inicia una llamada IVR via Bird Voice API.
 // Params esperados: patient_name, appointment_date, appointment_time, clinic_name, clinic_address.
 // Retorna el callId de Bird para correlacionar con el webhook DTMF posterior.
 func (c *Client) PlaceCall(to string, params map[string]string) (string, error) {
-	// Kill switch de notificaciones IVR: chokepoint único para TODAS las llamadas salientes.
-	if c.notifIVRDisabled {
-		slog.Info("ivr notifications disabled — skipping call", "to", utils.MaskPhone(to))
-		return "", ErrIVRNotificationsDisabled
-	}
-	if c.outboundBlocked(to) {
-		return "", ErrOutboundNotWhitelisted
-	}
-	if !c.allowSend(to) {
-		return "", ErrSendRateLimited
+	if err := c.GuardOutboundCall(to); err != nil {
+		return "", err
 	}
 	if c.voiceChannelID == "" {
 		return "", fmt.Errorf("voice channel not configured (BIRD_VOICE_CHANNEL_ID missing)")

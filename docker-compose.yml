@@ -32,6 +32,8 @@ services:
       start_period: 10s
     volumes:
       - bot-logs:/app/logs
+      # Grabaciones del IVR por Telnyx (IVR_RECORDINGS_DIR; ver docs/GUIA-TELNYX.md).
+      - ivr-recordings:/data/ivr-recordings
     networks:
       - botnet
     logging:
@@ -65,9 +67,10 @@ services:
     image: alpine:3.24.4
     container_name: neuro_bot_logs_init
     user: "0:0"
-    command: ["chown", "-R", "10001:10001", "/app/logs"]
+    command: ["chown", "-R", "10001:10001", "/app/logs", "/data/ivr-recordings"]
     volumes:
       - bot-logs:/app/logs
+      - ivr-recordings:/data/ivr-recordings
     network_mode: none
     restart: "no"
 
@@ -203,6 +206,7 @@ services:
 volumes:
   botdbdata:
   bot-logs:
+  ivr-recordings:
 
 networks:
   botnet:

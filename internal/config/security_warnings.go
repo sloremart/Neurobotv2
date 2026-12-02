@@ -40,6 +40,12 @@ func (c *Config) SecurityWarnings() []string {
 		warnings = append(warnings, "RESULTS_API_URL está definida pero RESULTS_HASH_SECRET está vacía: «Resultados» sigue con el enlace de siempre; genera la clave con `openssl rand -hex 32`")
 	}
 
+	// Sin el KYC Telnyx antepone un aviso en inglés a toda llamada y la limita (100/día). No hay API que
+	// diga el nivel de la cuenta: el operador lo declara cuando Telnyx la verifica.
+	if c.IVRProvider == IVRProviderTelnyx && !c.TelnyxAccountVerified {
+		warnings = append(warnings, "IVR_PROVIDER=telnyx con TELNYX_ACCOUNT_VERIFIED distinta de true: sin el KYC Telnyx antepone un aviso en inglés a cada llamada")
+	}
+
 	return warnings
 }
 

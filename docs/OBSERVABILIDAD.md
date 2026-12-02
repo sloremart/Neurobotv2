@@ -216,6 +216,15 @@ clasificar también suma). Los que dispara el bot NO suman ni cortan: `ocr_sin_c
   traza y escalaciones: escaló con motivo, primera respuesta del asesor, devuelta).
 - **Log**: `state_transition` (paso de cada turno, con `session_id` y `conversation_id`) va en info.
 
+### 3.10 IVR por Telnyx (2026-12-02)
+
+- Traza de la cita (`trace=notif:<appointment_id>`, flujo `notif_recordatorio`): además de `ivr_placed` y
+  `confirmed`/`cancelled`, `ivr_answered` (contestó), `ivr_no_key` (no marcó tras repetir), `ivr_recording_saved` (detalle)
+  e `ivr_recording_failed` (error: sin copia local tras 20 intentos; sigue en Telnyx). Los emite `internal/ivr` con el paso
+  en variable (lo cubre `TestTraceSteps_AreCataloged`).
+- Constancia: `GET /api/internal/ivr/calls`, `/ivr/calls/summary` y `/ivr/recordings/{call_id}` (`docs/GUIA-TELNYX.md`);
+  `communication_calls` guarda proveedor, tecla, causa del colgado, respuesta y duración.
+
 ## 3A. Niveles de detalle y clasificación de acciones (todo el proyecto)
 
 El máximo nivel a registrar se fija con la variable de entorno **`FLOW_TRACE_LEVEL`**. Cada evento se

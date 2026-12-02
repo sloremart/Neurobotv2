@@ -22,6 +22,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/database"
+	"github.com/neuro-bot/neuro-bot/internal/ivr"
 	"github.com/neuro-bot/neuro-bot/internal/logging"
 	"github.com/neuro-bot/neuro-bot/internal/monitor"
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
@@ -373,6 +374,24 @@ func main() {
 	// Fase 22: Notification persistence + preparations + tracking
 	notifRepo := localrepo.NewNotificationRepo(localDB)
 	callRepo := localrepo.NewCallRepo(localDB)
+
+	// IVR por Telnyx (IVR_PROVIDER=telnyx): el bot conduce la llamada; Bird Voice queda como siempre
+	// con IVR_PROVIDER=bird (docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md).
+	telnyxEngine, telnyxClient := telnyxEngineFromConfig(cfg, birdClient)
+	if telnyxEngine != nil {
+		if notifyManager != nil {
+			telnyxEngine.SetApplier(notifyManager)
+		}
+		telnyxEngine.SetTracker(callRepo)
+	}
+	voiceCaller, ivrProvider := voiceCallerFor(cfg, birdClient, telnyxEngine)
+	var recordings *ivr.RecordingService
+	if telnyxEngine != nil {
+		recordings = ivr.NewRecordingService(telnyxClient, localrepo.NewIVRRecordingRepo(localDB),
+			cfg.IVRRecordingsDir, cfg.IVRRecordingTelnyxDays, cfg.IVRRecordingLocalDays)
+		telnyxEngine.SetRecordings(recordings)
+		safeGo("ivr-recordings", func() { runRecordingJobs(ctx, recordings) })
+	}
 	if notifyManager != nil {
 		notifyManager.SetPersister(notifRepo)
 		notifyManager.SetSiesaPendingStore(notifRepo)
@@ -527,6 +546,7 @@ func main() {
 			AppointmentRepo: repos.Appointment,
 			AppointmentSvc:  appointmentSvc,
 			BirdClient:      birdClient,
+			VoiceCaller:     voiceCaller,
 			NotifyManager:   notifyManager,
 			WaitingListRepo: waitingListRepo,
 			SlotService:     slotSvc,
@@ -585,6 +605,7 @@ func main() {
 		if schedulerTasks != nil {
 			internalHandler.SetReminderRunner(schedulerTasks)
 		}
+		internalHandler.SetVoiceCaller(voiceCaller)
 		// Agentes en Néctar solo con puente real Y AGENTS_SOURCE=nectar: en la transición el puente
 		// está encendido pero la mayoría de agentes sigue en Bird.
 		internalHandler.SetAgentsInNectar(nectarBridge != nil && cfg.AgentsInNectar())
@@ -628,12 +649,15 @@ func main() {
 	if nectarBridge != nil {
 		nectarHealthURL = cfg.NectarBaseURL
 	}
-	mux.HandleFunc("GET /health", healthHandler(localDB, externalDB, nectarHealthURL, cfg.NectarLegacyArmed))
+	mux.HandleFunc("GET /health", healthHandlerWith(localDB, externalDB, nectarHealthURL, cfg.NectarLegacyArmed, ivrProvider))
 	mux.HandleFunc("POST /api/webhooks/whatsapp", webhookHandler.HandleWhatsApp)
 	mux.HandleFunc("POST /api/webhooks/whatsapp/outbound", webhookHandler.HandleWhatsAppOutbound)
 	mux.HandleFunc("POST /api/webhooks/conversations", webhookHandler.HandleConversation)
 	mux.HandleFunc("POST /api/webhooks/voice", webhookHandler.HandleVoiceWebhook)
 	mux.HandleFunc("POST /api/webhooks/voice/dtmf", webhookHandler.HandleVoiceDTMF)
+	if telnyxEngine != nil {
+		mux.HandleFunc("POST /api/webhooks/telnyx/voice", api.NewTelnyxHandler(cfg.TelnyxPublicKey, telnyxEngine, nil).HandleVoice)
+	}
 	// Néctar: avisos entrantes (cuatro kinds) y registro de capacidades. Se registran siempre: con
 	// NECTAR_BASE_URL vacío nadie los invoca y el tráfico de Bird no cambia. El patrón de las
 	// capacidades (con su método) lo comparten el mux y las pruebas.
@@ -663,6 +687,15 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/sessions/context", internalHandler.HandleSessionContext)
 		internalMux.HandleFunc("GET /api/internal/flow-trace", internalHandler.HandleFlowTrace)
 		internalMux.HandleFunc("GET /api/internal/sessions/timeline", internalHandler.HandleSessionTimeline)
+		// Constancia del IVR (llamadas por día y grabaciones de Telnyx).
+		var recReader api.IVRRecordingReader
+		if recordings != nil {
+			recReader = recordings
+		}
+		ivrHandler := api.NewIVRHandler(callRepo, recReader)
+		internalMux.HandleFunc("GET /api/internal/ivr/calls", ivrHandler.HandleCalls)
+		internalMux.HandleFunc("GET /api/internal/ivr/calls/summary", ivrHandler.HandleSummary)
+		internalMux.HandleFunc("GET /api/internal/ivr/recordings/{call_id}", ivrHandler.HandleRecording)
 		internalMux.HandleFunc("GET /api/internal/flow-events", internalHandler.HandleFlowEvents)
 		internalMux.HandleFunc("GET /api/internal/anomalies", internalHandler.HandleAnomalies)
 		internalMux.HandleFunc("GET /api/internal/flow-stats", internalHandler.HandleFlowStats)
@@ -742,6 +775,14 @@ func main() {
 	}
 	if stopWorkers(waitResponses, workerPool.Stop, responsesWaitTimeout, workersStopTimeout) {
 		slog.Info("shutdown complete")
+	}
+	// Respuestas del IVR por Telnyx en vuelo (aplicar en SIESA y decir el resultado).
+	if telnyxEngine != nil {
+		ivrCtx, ivrCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := telnyxEngine.Shutdown(ivrCtx); err != nil {
+			slog.Warn("telnyx: respuestas del IVR en vuelo al apagar", "error", err)
+		}
+		ivrCancel()
 	}
 	<-schedDone
 
@@ -859,8 +900,12 @@ func mountProtected(mux *http.ServeMux, guard func(http.Handler) http.Handler, d
 // ni claves ni ruta), o "none". legacyArmed (opcional) publica `nectar_legacy: armed` solo cuando la
 // línea vieja de Néctar quedó armada; sin ella el cuerpo es el de siempre.
 func healthHandler(localDB, externalDB *sql.DB, nectarBaseURL string, legacyArmed ...bool) http.HandlerFunc {
+	return healthHandlerWith(localDB, externalDB, nectarBaseURL, len(legacyArmed) > 0 && legacyArmed[0], "")
+}
+
+// healthHandlerWith es healthHandler con ivr_provider (bird, telnyx u off; vacío = no se publica).
+func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy bool, ivrProvider string) http.HandlerFunc {
 	cache := &healthCache{}
-	legacy := len(legacyArmed) > 0 && legacyArmed[0]
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		cache.mu.Lock()
@@ -904,6 +949,9 @@ func healthHandler(localDB, externalDB *sql.DB, nectarBaseURL string, legacyArme
 			health["nectar_host"] = nectarHealth(nectarBaseURL)
 			if legacy {
 				health["nectar_legacy"] = "armed"
+			}
+			if ivrProvider != "" {
+				health["ivr_provider"] = ivrProvider
 			}
 
 			cache.health = health

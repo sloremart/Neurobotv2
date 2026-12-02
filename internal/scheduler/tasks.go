@@ -78,6 +78,8 @@ type Tasks struct {
 	AppointmentRepo repository.AppointmentRepository
 	AppointmentSvc  *services.AppointmentService // SOAT month filter for WL check
 	BirdClient      *bird.Client
+	// VoiceCaller hace la llamada IVR (Telnyx con IVR_PROVIDER=telnyx); nil = BirdClient.
+	VoiceCaller     notifications.VoiceCaller
 	NotifyManager   *notifications.NotificationManager
 	WaitingListRepo WaitingListRepo
 	SlotService     *services.SlotService
@@ -900,6 +902,14 @@ func ivrCallFirst(pending *notifications.PendingNotification, appt domain.Appoin
 	return pending.Phone < call.pending.Phone
 }
 
+// voiceCaller es quien hace la llamada IVR: el inyectado (Telnyx) o, si no hay, Bird.
+func (t *Tasks) voiceCaller() notifications.VoiceCaller {
+	if t.VoiceCaller != nil {
+		return t.VoiceCaller
+	}
+	return t.BirdClient
+}
+
 func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 	if t.Cfg != nil && !t.Cfg.IVRNotificationsEnabled {
 		slog.Info("voice reminders skipped — IVR notifications disabled (IVR_NOTIFICATIONS_ENABLED=false)")
@@ -943,12 +953,14 @@ func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 			}
 		}
 
-		callID, err := t.BirdClient.PlaceCall(dialPhone, map[string]string{
+		callID, err := t.voiceCaller().PlaceCall(dialPhone, map[string]string{
 			"patient_name":     appt.PatientName,
 			"appointment_date": utils.FormatFriendlyDate(appt.Date),
 			"appointment_time": services.FormatTimeSlot(appt.TimeSlot),
 			"clinic_name":      t.Cfg.CenterName,
 			"clinic_address":   clinicAddress,
+			// Para la traza de la llamada (Telnyx); Bird no lo usa.
+			"appointment_id": pending.AppointmentID,
 		})
 		if err != nil {
 			slog.Error("voice call failed", "phone", utils.MaskPhone(dialPhone), "error", err)

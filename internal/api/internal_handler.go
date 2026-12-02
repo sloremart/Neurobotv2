@@ -18,6 +18,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/ivr"
 	"github.com/neuro-bot/neuro-bot/internal/logging"
 	"github.com/neuro-bot/neuro-bot/internal/monitor"
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
@@ -166,6 +167,7 @@ type InternalHandler struct {
 	waitingListRepo WaitingListReader
 	eventRepo       EventKPIReader
 	birdClient      *bird.Client
+	voiceCaller     notifications.VoiceCaller
 	notifyManager   *notifications.NotificationManager
 	notifyCounter   NotificationCounter
 	workerStats     WorkerPoolStats
@@ -245,6 +247,17 @@ func NewInternalHandler(
 		cfg:             cfg,
 		startTime:       startTime,
 	}
+}
+
+// SetVoiceCaller elige quién hace la llamada de prueba del IVR (Telnyx con IVR_PROVIDER=telnyx); sin
+// llamarla, Bird.
+func (h *InternalHandler) SetVoiceCaller(vc notifications.VoiceCaller) { h.voiceCaller = vc }
+
+func (h *InternalHandler) caller() notifications.VoiceCaller {
+	if h.voiceCaller != nil {
+		return h.voiceCaller
+	}
+	return h.birdClient
 }
 
 // SetReminderRunner injects the task runner for manual reminder triggers.
@@ -1580,7 +1593,7 @@ func (h *InternalHandler) HandleTestVoiceCall(w http.ResponseWriter, r *http.Req
 
 	slog.Info("test voice call requested", "phone", utils.MaskPhone(req.Phone), "patient", req.PatientName)
 
-	callID, err := h.birdClient.PlaceCall(req.Phone, map[string]string{
+	callID, err := h.caller().PlaceCall(req.Phone, map[string]string{
 		"patient_name":     req.PatientName,
 		"appointment_date": req.AppointmentDate,
 		"appointment_time": req.AppointmentTime,
@@ -1595,6 +1608,8 @@ func (h *InternalHandler) HandleTestVoiceCall(w http.ResponseWriter, r *http.Req
 			http.Error(w, "call failed: ivr notifications disabled", http.StatusConflict)
 		case errors.Is(err, bird.ErrSendRateLimited):
 			http.Error(w, "call failed: rate limited", http.StatusTooManyRequests)
+		case errors.Is(err, ivr.ErrNoCallSlot):
+			http.Error(w, "call failed: no call slot", http.StatusServiceUnavailable)
 		default:
 			http.Error(w, "call failed", http.StatusBadGateway)
 		}
