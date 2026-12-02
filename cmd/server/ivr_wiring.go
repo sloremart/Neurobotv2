@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"log/slog"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
@@ -47,4 +49,31 @@ func voiceCallerFor(cfg *config.Config, birdClient *bird.Client, engine *ivr.Eng
 		return ivrOff{}, "off"
 	}
 	return engine, config.IVRProviderTelnyx
+}
+
+// runRecordingJobs reintenta cada 10 min las grabaciones sin copia local y aplica la retención al
+// arrancar y cada 24 h.
+func runRecordingJobs(ctx context.Context, rs *ivr.RecordingService) {
+	retention := func() {
+		if err := rs.ApplyRetention(ctx, time.Now()); err != nil && ctx.Err() == nil {
+			slog.Error("telnyx: retención de grabaciones", "error", err)
+		}
+	}
+	retention()
+	retry := time.NewTicker(10 * time.Minute)
+	daily := time.NewTicker(24 * time.Hour)
+	defer retry.Stop()
+	defer daily.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-retry.C:
+			if err := rs.RetryDownloads(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("telnyx: reintento de grabaciones", "error", err)
+			}
+		case <-daily.C:
+			retention()
+		}
+	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/database"
+	"github.com/neuro-bot/neuro-bot/internal/ivr"
 	"github.com/neuro-bot/neuro-bot/internal/logging"
 	"github.com/neuro-bot/neuro-bot/internal/monitor"
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
@@ -384,7 +385,13 @@ func main() {
 		telnyxEngine.SetTracker(callRepo)
 	}
 	voiceCaller, ivrProvider := voiceCallerFor(cfg, birdClient, telnyxEngine)
-	_ = telnyxClient
+	var recordings *ivr.RecordingService
+	if telnyxEngine != nil {
+		recordings = ivr.NewRecordingService(telnyxClient, localrepo.NewIVRRecordingRepo(localDB),
+			cfg.IVRRecordingsDir, cfg.IVRRecordingTelnyxDays, cfg.IVRRecordingLocalDays)
+		telnyxEngine.SetRecordings(recordings)
+		safeGo("ivr-recordings", func() { runRecordingJobs(ctx, recordings) })
+	}
 	if notifyManager != nil {
 		notifyManager.SetPersister(notifRepo)
 		notifyManager.SetSiesaPendingStore(notifRepo)
