@@ -687,6 +687,15 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/sessions/context", internalHandler.HandleSessionContext)
 		internalMux.HandleFunc("GET /api/internal/flow-trace", internalHandler.HandleFlowTrace)
 		internalMux.HandleFunc("GET /api/internal/sessions/timeline", internalHandler.HandleSessionTimeline)
+		// Constancia del IVR (llamadas por día y grabaciones de Telnyx).
+		var recReader api.IVRRecordingReader
+		if recordings != nil {
+			recReader = recordings
+		}
+		ivrHandler := api.NewIVRHandler(callRepo, recReader)
+		internalMux.HandleFunc("GET /api/internal/ivr/calls", ivrHandler.HandleCalls)
+		internalMux.HandleFunc("GET /api/internal/ivr/calls/summary", ivrHandler.HandleSummary)
+		internalMux.HandleFunc("GET /api/internal/ivr/recordings/{call_id}", ivrHandler.HandleRecording)
 		internalMux.HandleFunc("GET /api/internal/flow-events", internalHandler.HandleFlowEvents)
 		internalMux.HandleFunc("GET /api/internal/anomalies", internalHandler.HandleAnomalies)
 		internalMux.HandleFunc("GET /api/internal/flow-stats", internalHandler.HandleFlowStats)

@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 )
@@ -53,4 +54,87 @@ func (r *CallRepo) UpdateCallDetails(ctx context.Context, callID string, d notif
 		 WHERE bird_call_id = ?`,
 		d.Provider, d.Keys, d.HangupCause, answered, duration, callID)
 	return err
+}
+
+// CallRecord es una llamada IVR con su grabación, para la constancia en la API interna.
+type CallRecord struct {
+	CallID, Phone, AppointmentID, Provider, Status, Result, Keys, HangupCause string
+	CreatedAt                                                                 time.Time
+	AnsweredAt                                                                *time.Time
+	DurationSec                                                               *int
+	HasLocalRecording, HasTelnyxRecording                                     bool
+}
+
+// CallDaySummary resume las llamadas IVR de un día.
+type CallDaySummary struct {
+	Day                                                              string
+	Calls, Answered, Confirmed, Cancelled, NoKey, Errors, Recordings int
+}
+
+// ListCalls devuelve las llamadas IVR de [from, to), las más recientes primero; phone y appointmentID
+// filtran si no están vacíos.
+func (r *CallRepo) ListCalls(ctx context.Context, from, to time.Time, phone, appointmentID string, limit int) ([]CallRecord, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT c.bird_call_id, c.phone_number, COALESCE(c.appointment_id, ''), COALESCE(c.provider, ''),
+		       COALESCE(c.status, ''), COALESCE(c.result, ''), COALESCE(c.dtmf_keys, ''), COALESCE(c.hangup_cause, ''),
+		       c.created_at, c.answered_at, c.duration_sec,
+		       COALESCE(rec.downloaded_at IS NOT NULL AND rec.local_deleted_at IS NULL, 0),
+		       COALESCE(rec.call_id IS NOT NULL AND rec.telnyx_deleted_at IS NULL, 0)
+		FROM communication_calls c
+		LEFT JOIN ivr_recordings rec ON rec.call_id = c.bird_call_id
+		WHERE c.created_at >= ? AND c.created_at < ?
+		  AND (? = '' OR c.phone_number = ?)
+		  AND (? = '' OR c.appointment_id = ?)
+		ORDER BY c.created_at DESC
+		LIMIT ?`, from, to, phone, phone, appointmentID, appointmentID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []CallRecord
+	for rows.Next() {
+		var c CallRecord
+		var callID sql.NullString
+		var answered sql.NullTime
+		var dur sql.NullInt64
+		if err := rows.Scan(&callID, &c.Phone, &c.AppointmentID, &c.Provider, &c.Status, &c.Result, &c.Keys,
+			&c.HangupCause, &c.CreatedAt, &answered, &dur, &c.HasLocalRecording, &c.HasTelnyxRecording); err != nil {
+			return nil, err
+		}
+		c.CallID = callID.String
+		c.AnsweredAt = nullTimePtr(answered)
+		if dur.Valid {
+			d := int(dur.Int64)
+			c.DurationSec = &d
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// DailySummary cuenta por día las llamadas IVR de [from, to).
+func (r *CallRepo) DailySummary(ctx context.Context, from, to time.Time) ([]CallDaySummary, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DATE_FORMAT(c.created_at, '%Y-%m-%d') AS d, COUNT(*),
+		       COALESCE(SUM(c.answered_at IS NOT NULL OR c.result IN ('confirmed', 'cancelled', 'no_dtmf', 'error')), 0),
+		       COALESCE(SUM(c.result = 'confirmed'), 0), COALESCE(SUM(c.result = 'cancelled'), 0),
+		       COALESCE(SUM(c.result = 'no_dtmf'), 0), COALESCE(SUM(c.result = 'error'), 0),
+		       COALESCE(SUM(rec.downloaded_at IS NOT NULL), 0)
+		FROM communication_calls c
+		LEFT JOIN ivr_recordings rec ON rec.call_id = c.bird_call_id
+		WHERE c.created_at >= ? AND c.created_at < ?
+		GROUP BY d ORDER BY d`, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []CallDaySummary
+	for rows.Next() {
+		var s CallDaySummary
+		if err := rows.Scan(&s.Day, &s.Calls, &s.Answered, &s.Confirmed, &s.Cancelled, &s.NoKey, &s.Errors, &s.Recordings); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }

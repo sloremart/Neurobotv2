@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/telnyx"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
@@ -46,7 +47,7 @@ type DetailsTracker interface {
 
 // RecordingSink recibe el aviso de grabación lista (RecordingService).
 type RecordingSink interface {
-	OnRecordingSaved(ctx context.Context, callID string, ev telnyx.Event)
+	OnRecordingSaved(ctx context.Context, callID, appointmentID string, ev telnyx.Event)
 }
 
 // Config del motor. Los plazos en cero toman su valor por defecto.
@@ -88,6 +89,7 @@ const (
 type call struct {
 	mu         sync.Mutex
 	id         string
+	apptID     string
 	greet      string
 	stage      stage
 	tries      int
@@ -111,6 +113,8 @@ type Engine struct {
 	mu    sync.Mutex
 	calls map[string]*call
 	seen  map[string]time.Time
+	// ended guarda la cita de las llamadas ya colgadas: el aviso de grabación llega después del colgado.
+	ended map[string]endedCall
 
 	wg sync.WaitGroup
 }
@@ -137,6 +141,7 @@ func NewEngine(api CallAPI, guard Guard, cfg Config) *Engine {
 		slots: make(chan struct{}, cfg.MaxConcurrent),
 		calls: map[string]*call{},
 		seen:  map[string]time.Time{},
+		ended: map[string]endedCall{},
 	}
 }
 
@@ -185,7 +190,7 @@ func (e *Engine) PlaceCall(to string, params map[string]string) (string, error) 
 		return "", err
 	}
 
-	c := &call{id: id, greet: greeting(params), stage: stageRinging, slotOnce: release}
+	c := &call{id: id, apptID: params["appointment_id"], greet: greeting(params), stage: stageRinging, slotOnce: release}
 	c.holdTimer = time.AfterFunc(e.cfg.SlotHold, func() { c.slotOnce.Do(func() { <-e.slots }) })
 	e.mu.Lock()
 	e.calls[id] = c
@@ -269,12 +274,48 @@ func (e *Engine) adopt(id string, st stage) *call {
 	return c
 }
 
+type endedCall struct {
+	apptID string
+	at     time.Time
+}
+
 func (e *Engine) remove(id string) *call {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	c := e.calls[id]
 	delete(e.calls, id)
+	now := time.Now()
+	for k, v := range e.ended {
+		if now.Sub(v.at) > seenTTL {
+			delete(e.ended, k)
+		}
+	}
+	if c != nil {
+		e.ended[id] = endedCall{apptID: c.apptID, at: now}
+	}
 	return c
+}
+
+// appointmentOf devuelve la cita de una llamada en curso o recién colgada ("" si no se sabe).
+func (e *Engine) appointmentOf(id string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c, ok := e.calls[id]; ok {
+		return c.apptID
+	}
+	return e.ended[id].apptID
+}
+
+// traceSteps son todos los pasos que el IVR por Telnyx deja con trace (TestTraceSteps_AreCataloged).
+var traceSteps = []string{"ivr_answered", "ivr_no_key", "ivr_recording_saved", "ivr_recording_failed"}
+
+// trace deja un paso en la traza de la cita (notif:<appointment_id>), si se conoce la cita.
+func trace(apptID, step, callID string) {
+	if apptID == "" {
+		return
+	}
+	observability.Emit(observability.TraceNotif(apptID), "notif_recordatorio", step,
+		observability.EmitOpts{RefType: "call", RefID: callID})
 }
 
 func (e *Engine) track(callID string, d notifications.CallDetails) {

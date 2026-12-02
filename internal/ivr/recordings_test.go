@@ -163,7 +163,7 @@ func savedEvent(callID, recID, url string) telnyx.Event {
 func TestOnRecordingSaved_DownloadsAndMarks(t *testing.T) {
 	repo, api := newMemRecordings(), &fakeRecAPI{}
 	svc := NewRecordingService(api, repo, t.TempDir(), 30, 365)
-	svc.OnRecordingSaved(context.Background(), "v3:call-1", savedEvent("v3:call-1", "rec-1", "https://s3/a.mp3"))
+	svc.OnRecordingSaved(context.Background(), "v3:call-1", "", savedEvent("v3:call-1", "rec-1", "https://s3/a.mp3"))
 
 	r := repo.row("v3:call-1")
 	if r.DownloadedAt == nil || r.LocalPath == "" || r.TelnyxRecordingID != "rec-1" || r.DurationMs != 45000 {
@@ -183,7 +183,7 @@ func TestRetryDownloads_ExpiredLinkFetchesNew(t *testing.T) {
 	repo := newMemRecordings()
 	api := &fakeRecAPI{failURLs: map[string]bool{"https://s3/viejo.mp3": true}, fresh: "https://s3/nuevo.mp3"}
 	svc := NewRecordingService(api, repo, t.TempDir(), 30, 365)
-	svc.OnRecordingSaved(context.Background(), "v3:call-1", savedEvent("v3:call-1", "rec-1", "https://s3/viejo.mp3"))
+	svc.OnRecordingSaved(context.Background(), "v3:call-1", "", savedEvent("v3:call-1", "rec-1", "https://s3/viejo.mp3"))
 	if r := repo.row("v3:call-1"); r.DownloadedAt != nil || r.Attempts != 1 {
 		t.Fatalf("el primer intento falla y se anota: %+v", r)
 	}
@@ -204,7 +204,7 @@ func TestRetryDownloads_GivesUpAt20(t *testing.T) {
 	repo := newMemRecordings()
 	api := &fakeRecAPI{failURLs: map[string]bool{"https://s3/x.mp3": true}, fresh: "https://s3/x.mp3"}
 	svc := NewRecordingService(api, repo, t.TempDir(), 30, 365)
-	svc.OnRecordingSaved(context.Background(), "v3:call-1", savedEvent("v3:call-1", "rec-1", "https://s3/x.mp3"))
+	svc.OnRecordingSaved(context.Background(), "v3:call-1", "", savedEvent("v3:call-1", "rec-1", "https://s3/x.mp3"))
 	for i := 0; i < 25; i++ {
 		_ = svc.RetryDownloads(context.Background())
 	}
@@ -219,8 +219,8 @@ func TestApplyRetention_NeverDeletesTelnyxWithoutLocal(t *testing.T) {
 	api := &fakeRecAPI{failURLs: map[string]bool{"https://s3/falla.mp3": true}}
 	svc := NewRecordingService(api, repo, t.TempDir(), 30, 365)
 	ctx := context.Background()
-	svc.OnRecordingSaved(ctx, "v3:sin-copia", savedEvent("v3:sin-copia", "rec-a", "https://s3/falla.mp3"))
-	svc.OnRecordingSaved(ctx, "v3:con-copia", savedEvent("v3:con-copia", "rec-b", "https://s3/ok.mp3"))
+	svc.OnRecordingSaved(ctx, "v3:sin-copia", "", savedEvent("v3:sin-copia", "rec-a", "https://s3/falla.mp3"))
+	svc.OnRecordingSaved(ctx, "v3:con-copia", "", savedEvent("v3:con-copia", "rec-b", "https://s3/ok.mp3"))
 
 	now := time.Now().AddDate(0, 0, 31) // 31 días después
 	if err := svc.ApplyRetention(ctx, now); err != nil {
@@ -248,7 +248,7 @@ func TestApplyRetention_NeverDeletesTelnyxWithoutLocal(t *testing.T) {
 func TestLocalFile(t *testing.T) {
 	repo, api := newMemRecordings(), &fakeRecAPI{}
 	svc := NewRecordingService(api, repo, t.TempDir(), 30, 365)
-	svc.OnRecordingSaved(context.Background(), "v3:call-1", savedEvent("v3:call-1", "rec-1", "https://s3/a.mp3"))
+	svc.OnRecordingSaved(context.Background(), "v3:call-1", "", savedEvent("v3:call-1", "rec-1", "https://s3/a.mp3"))
 	if p, ok, err := svc.LocalFile(context.Background(), "v3:call-1"); err != nil || !ok || p == "" {
 		t.Fatalf("LocalFile: %q %v %v", p, ok, err)
 	}

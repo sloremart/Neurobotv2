@@ -57,18 +57,21 @@ func NewRecordingService(api RecordingAPI, repo RecordingRepo, dir string, telny
 
 // OnRecordingSaved registra la grabación y la baja de inmediato (el enlace del aviso vence a los 10
 // min). Si falla, RetryDownloads la reintenta con un enlace nuevo.
-func (s *RecordingService) OnRecordingSaved(ctx context.Context, callID string, ev telnyx.Event) {
+func (s *RecordingService) OnRecordingSaved(ctx context.Context, callID, appointmentID string, ev telnyx.Event) {
 	if ev.RecordingID == "" {
 		slog.Warn("telnyx: aviso de grabación sin recording_id", "call_id", callID)
 		return
 	}
-	row := localrepo.IVRRecording{CallID: callID, TelnyxRecordingID: ev.RecordingID, DurationMs: ev.DurationMillis, RecordedAt: time.Now()}
+	row := localrepo.IVRRecording{
+		CallID: callID, TelnyxRecordingID: ev.RecordingID, AppointmentID: appointmentID,
+		DurationMs: ev.DurationMillis, RecordedAt: time.Now(),
+	}
 	if err := s.repo.Upsert(ctx, row); err != nil {
 		slog.Error("telnyx: registrar grabación", "call_id", callID, "error", err)
 		return
 	}
 	if err := s.download(ctx, row, ev.RecordingMP3URL); err != nil {
-		s.attemptFailed(ctx, callID, 1, err)
+		s.attemptFailed(ctx, row, 1, err)
 	}
 }
 
@@ -87,18 +90,20 @@ func (s *RecordingService) RetryDownloads(ctx context.Context) error {
 			err = s.download(ctx, row, rec.MP3URL)
 		}
 		if err != nil {
-			s.attemptFailed(ctx, row.CallID, row.Attempts+1, err)
+			s.attemptFailed(ctx, row, row.Attempts+1, err)
 		}
 	}
 	return nil
 }
 
-func (s *RecordingService) attemptFailed(ctx context.Context, callID string, attempt int, err error) {
+func (s *RecordingService) attemptFailed(ctx context.Context, row localrepo.IVRRecording, attempt int, err error) {
+	callID := row.CallID
 	if mErr := s.repo.MarkAttempt(ctx, callID, err.Error()); mErr != nil {
 		slog.Warn("telnyx: anotar intento de grabación", "call_id", callID, "error", mErr)
 	}
 	if attempt >= maxDownloadAttempts {
 		slog.Error("telnyx: grabación sin copia local tras los intentos; sigue en Telnyx", "call_id", callID, "attempts", attempt, "error", err)
+		trace(row.AppointmentID, "ivr_recording_failed", callID)
 		return
 	}
 	slog.Warn("telnyx: descarga de grabación fallida", "call_id", callID, "attempt", attempt, "error", err)
@@ -144,6 +149,7 @@ func (s *RecordingService) download(ctx context.Context, row localrepo.IVRRecord
 		return fmt.Errorf("grabación bajada pero sin registrar: %w", err)
 	}
 	slog.Info("telnyx: grabación guardada", "call_id", row.CallID, "bytes", n)
+	trace(row.AppointmentID, "ivr_recording_saved", row.CallID)
 	return nil
 }
 

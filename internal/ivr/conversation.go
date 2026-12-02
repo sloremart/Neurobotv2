@@ -40,7 +40,7 @@ func (e *Engine) process(ev telnyx.Event) {
 		if e.recordings != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			e.recordings.OnRecordingSaved(ctx, ev.CallControlID, ev)
+			e.recordings.OnRecordingSaved(ctx, ev.CallControlID, e.appointmentOf(ev.CallControlID), ev)
 		}
 	}
 }
@@ -60,6 +60,7 @@ func (e *Engine) onAnswered(ev telnyx.Event) {
 	c.answeredAt = time.Now()
 	c.stage, c.tries = stageMenu, 1
 	e.gather(c.id, openingText(c.greet))
+	trace(c.apptID, "ivr_answered", c.id)
 	answered := c.answeredAt
 	go e.track(c.id, notifications.CallDetails{AnsweredAt: &answered})
 }
@@ -132,7 +133,7 @@ func (e *Engine) onGatherEnded(ev telnyx.Event) {
 // con c.mu tomado.
 func (e *Engine) startApply(c *call, keys string) {
 	c.stage = stageApplying
-	id := c.id
+	id, apptID := c.id, c.apptID
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
@@ -152,6 +153,9 @@ func (e *Engine) startApply(c *call, keys string) {
 		waitTimer.Stop()
 
 		e.speak(id, outcomeText(outcome), finalClientState)
+		if outcome == notifications.VoiceNoKey {
+			trace(apptID, "ivr_no_key", id)
+		}
 		c.mu.Lock()
 		c.stage = stageFinal
 		c.mu.Unlock()

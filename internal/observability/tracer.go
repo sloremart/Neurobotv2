@@ -124,11 +124,17 @@ var catalog = map[string]stepSpec{
 	// Recordatorio / IVR (§3.3 / §3A) — trace notif:<apptID>
 	"notif_recordatorio/reminder_sent": {LvMilestone, "ok", "bird_msg"},
 	"notif_recordatorio/ivr_placed":    {LvMilestone, "ok", "call"},
-	"notif_recordatorio/confirmed":     {LvOutcome, "ok", ""},
-	"notif_recordatorio/cancelled":     {LvOutcome, "ok", ""},
-	"notif_recordatorio/escalated":     {LvOutcome, "escalated", ""},
-	"notif_recordatorio/expired":       {LvOutcome, "info", ""},
-	"notif_recordatorio/error":         {LvError, "error", ""},
+	// IVR por Telnyx (2026-12-02): el paciente contestó, no marcó tecla, y la grabación quedó o no
+	// en el servidor (ivr_recording_failed = se agotaron los intentos; sigue en Telnyx).
+	"notif_recordatorio/ivr_answered":         {LvMilestone, "ok", "call"},
+	"notif_recordatorio/ivr_no_key":           {LvMilestone, "info", "call"},
+	"notif_recordatorio/ivr_recording_saved":  {LvFull, "ok", "call"},
+	"notif_recordatorio/ivr_recording_failed": {LvError, "error", "call"},
+	"notif_recordatorio/confirmed":            {LvOutcome, "ok", ""},
+	"notif_recordatorio/cancelled":            {LvOutcome, "ok", ""},
+	"notif_recordatorio/escalated":            {LvOutcome, "escalated", ""},
+	"notif_recordatorio/expired":              {LvOutcome, "info", ""},
+	"notif_recordatorio/error":                {LvError, "error", ""},
 	// D-04: el paciente respondió «Confirmar»/«Cancelar» y SIESA no respondió; la respuesta quedó
 	// pendiente (milestone: la traza sigue abierta hasta confirmed/cancelled/escalated) y cada
 	// reintento fallido del proceso de fondo deja siesa_retry_failed (detalle, attr n = intentos).

@@ -959,6 +959,8 @@ func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 			"appointment_time": services.FormatTimeSlot(appt.TimeSlot),
 			"clinic_name":      t.Cfg.CenterName,
 			"clinic_address":   clinicAddress,
+			// Para la traza de la llamada (Telnyx); Bird no lo usa.
+			"appointment_id": pending.AppointmentID,
 		})
 		if err != nil {
 			slog.Error("voice call failed", "phone", utils.MaskPhone(dialPhone), "error", err)

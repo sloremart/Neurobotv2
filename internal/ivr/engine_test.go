@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/telnyx"
 )
 
@@ -468,4 +469,44 @@ func TestConversation_UnknownCall(t *testing.T) {
 		t.Fatalf("teclas: %v", k)
 	}
 	_ = finalState
+}
+
+// Traza (Task 7): contestó y «sin tecla» quedan en la traza de la cita (notif:<appointment_id>).
+func TestConversation_TraceSteps(t *testing.T) {
+	sink := &observability.CaptureSink{}
+	stop := observability.StartCapture(sink)
+	api, app := &fakeAPI{}, &fakeApplier{}
+	e := newTestEngine(t, api, app, Config{})
+	params := map[string]string{"appointment_id": "apt-9"}
+	for k, v := range testParams {
+		params[k] = v
+	}
+	id, err := e.PlaceCall("+573000000000", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.HandleEvent(ev("call.answered", id))
+	waitFor(t, "gather", func() bool { return api.count("gather") == 1 })
+	e.HandleEvent(ev("call.gather.ended", id, timeout))
+	waitFor(t, "repite", func() bool { return api.count("gather") == 2 })
+	e.HandleEvent(ev("call.gather.ended", id, timeout))
+	waitFor(t, "sin tecla", func() bool { s, ok := api.last("speak"); return ok && s.payload == NoKeyText })
+	time.Sleep(100 * time.Millisecond) // el paso ivr_no_key sale justo después del speak
+	stop()                             // drena el buffer de la traza
+
+	if ev := sink.FindStep("notif_recordatorio", "ivr_answered"); ev == nil || ev.TraceID != observability.TraceNotif("apt-9") {
+		t.Fatalf("ivr_answered: %+v", ev)
+	}
+	if sink.FindStep("notif_recordatorio", "ivr_no_key") == nil {
+		t.Fatal("falta ivr_no_key")
+	}
+}
+
+// Cada paso que deja el IVR está en el catálogo de la traza (el Emit usa el paso en variable).
+func TestTraceSteps_AreCataloged(t *testing.T) {
+	for _, step := range traceSteps {
+		if !observability.KnownStep("notif_recordatorio", step) {
+			t.Errorf("notif_recordatorio/%s no está en el catálogo", step)
+		}
+	}
 }
