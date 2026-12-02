@@ -1,0 +1,290 @@
+// Package ivr conduce la llamada IVR del recordatorio por Telnyx: marca con cupos, habla, recoge la
+// tecla, la aplica (NotificationManager) y dice el resultado real. Diseño:
+// docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md.
+package ivr
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/neuro-bot/neuro-bot/internal/notifications"
+	"github.com/neuro-bot/neuro-bot/internal/telnyx"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
+)
+
+// ErrNoCallSlot indica que no se liberó ningún cupo de llamada en el plazo (SlotWait).
+var ErrNoCallSlot = errors.New("ivr: sin cupo de llamada")
+
+// CallAPI es lo que el motor usa de Telnyx (*telnyx.Client la cumple).
+type CallAPI interface {
+	Dial(ctx context.Context, r telnyx.DialRequest) (string, error)
+	GatherUsingSpeak(ctx context.Context, callControlID string, g telnyx.GatherRequest) error
+	Speak(ctx context.Context, callControlID, payload, voice, clientState, commandID string) error
+	Hangup(ctx context.Context, callControlID, commandID string) error
+}
+
+// Guard aplica las guardas de toda llamada saliente (kill switch, lista de pruebas, límite de envíos).
+type Guard interface {
+	GuardOutboundCall(to string) error
+}
+
+// Applier aplica la respuesta del paciente al recordatorio (NotificationManager).
+type Applier interface {
+	HandleVoiceGatherResult(callID, keys string) notifications.VoiceOutcome
+	HandleVoiceCallCompleted(callID string)
+}
+
+// DetailsTracker completa el registro de la llamada (local.CallRepo).
+type DetailsTracker interface {
+	UpdateCallDetails(ctx context.Context, callID string, d notifications.CallDetails) error
+}
+
+// RecordingSink recibe el aviso de grabación lista (RecordingService).
+type RecordingSink interface {
+	OnRecordingSaved(ctx context.Context, callID string, ev telnyx.Event)
+}
+
+// Config del motor. Los plazos en cero toman su valor por defecto.
+type Config struct {
+	ConnectionID, From, Voice string
+	// MaxConcurrent: llamadas abiertas a la vez (límite de la cuenta de Telnyx).
+	MaxConcurrent int
+	// SlotWait: cuánto espera PlaceCall un cupo libre (3 min).
+	SlotWait time.Duration
+	// SlotHold: a los cuánto se da por liberado un cupo si el colgado no llega (150 s).
+	SlotHold time.Duration
+	// WaitTextAfter: si aplicar la respuesta tarda más, se dice «Un momento, por favor.» (3 s).
+	WaitTextAfter time.Duration
+	// RetryDelay: espera antes de reintentar una llamada rechazada por el límite de la cuenta (20 s).
+	RetryDelay time.Duration
+}
+
+const (
+	dialTimeoutSecs   = 30
+	dialTimeLimitSecs = 120
+	gatherTimeoutMs   = 10000
+	maxDialAttempts   = 3
+	commandTimeout    = 15 * time.Second
+	seenTTL           = time.Hour
+	providerTelnyx    = "telnyx"
+)
+
+type stage int
+
+const (
+	stageRinging stage = iota
+	stageMenu
+	stageConfirmCancel
+	stageApplying
+	stageFinal
+)
+
+// call es una llamada en curso.
+type call struct {
+	mu         sync.Mutex
+	id         string
+	greet      string
+	stage      stage
+	tries      int
+	answeredAt time.Time
+	slotOnce   *sync.Once // libera el cupo una sola vez (colgado o SlotHold)
+	holdTimer  *time.Timer
+}
+
+// Engine marca las llamadas y conduce su conversación por los eventos de Telnyx.
+type Engine struct {
+	api   CallAPI
+	guard Guard
+	cfg   Config
+
+	applier    Applier
+	tracker    DetailsTracker
+	recordings RecordingSink
+
+	slots chan struct{}
+
+	mu    sync.Mutex
+	calls map[string]*call
+	seen  map[string]time.Time
+
+	wg sync.WaitGroup
+}
+
+// NewEngine arma el motor.
+func NewEngine(api CallAPI, guard Guard, cfg Config) *Engine {
+	if cfg.MaxConcurrent <= 0 {
+		cfg.MaxConcurrent = 2
+	}
+	if cfg.SlotWait <= 0 {
+		cfg.SlotWait = 3 * time.Minute
+	}
+	if cfg.SlotHold <= 0 {
+		cfg.SlotHold = 150 * time.Second
+	}
+	if cfg.WaitTextAfter <= 0 {
+		cfg.WaitTextAfter = 3 * time.Second
+	}
+	if cfg.RetryDelay <= 0 {
+		cfg.RetryDelay = 20 * time.Second
+	}
+	return &Engine{
+		api: api, guard: guard, cfg: cfg,
+		slots: make(chan struct{}, cfg.MaxConcurrent),
+		calls: map[string]*call{},
+		seen:  map[string]time.Time{},
+	}
+}
+
+// SetApplier conecta el NotificationManager (se crea aparte en main).
+func (e *Engine) SetApplier(a Applier) { e.applier = a }
+
+// SetTracker conecta el registro de llamadas.
+func (e *Engine) SetTracker(t DetailsTracker) { e.tracker = t }
+
+// SetRecordings conecta el servicio de grabaciones.
+func (e *Engine) SetRecordings(r RecordingSink) { e.recordings = r }
+
+// PlaceCall marca al paciente con el recordatorio (cumple notifications.VoiceCaller). Espera un cupo
+// libre hasta SlotWait. Devuelve el call_control_id, con el que llegan los eventos de la llamada.
+func (e *Engine) PlaceCall(to string, params map[string]string) (string, error) {
+	if err := e.guard.GuardOutboundCall(to); err != nil {
+		return "", err
+	}
+	if !e.acquireSlot() {
+		return "", ErrNoCallSlot
+	}
+	release := e.releaser()
+
+	commandID := uuid.NewString()
+	var id string
+	var err error
+	for attempt := 1; attempt <= maxDialAttempts; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+		id, err = e.api.Dial(ctx, telnyx.DialRequest{
+			ConnectionID: e.cfg.ConnectionID, To: to, From: e.cfg.From, CommandID: commandID,
+			TimeoutSecs: dialTimeoutSecs, TimeLimitSecs: dialTimeLimitSecs, Record: true,
+		})
+		cancel()
+		// Solo el rechazo por el límite de la cuenta se reintenta (con otro command_id: el anterior no
+		// creó nada). Un 5xx ya lo reintentó el cliente con el mismo command_id; otro intento podría
+		// duplicar la llamada, y cada llamada se cobra.
+		if err == nil || !errors.Is(err, telnyx.ErrCallLimit) || attempt == maxDialAttempts {
+			break
+		}
+		slog.Warn("telnyx: límite de llamadas, reintento", "to", utils.MaskPhone(to), "attempt", attempt)
+		time.Sleep(e.cfg.RetryDelay)
+		commandID = uuid.NewString()
+	}
+	if err != nil {
+		release.Do(func() { <-e.slots })
+		return "", err
+	}
+
+	c := &call{id: id, greet: greeting(params), stage: stageRinging, slotOnce: release}
+	c.holdTimer = time.AfterFunc(e.cfg.SlotHold, func() { c.slotOnce.Do(func() { <-e.slots }) })
+	e.mu.Lock()
+	e.calls[id] = c
+	e.mu.Unlock()
+	slog.Info("telnyx: llamada IVR iniciada", "to", utils.MaskPhone(to), "call_id", id)
+	return id, nil
+}
+
+func (e *Engine) acquireSlot() bool {
+	t := time.NewTimer(e.cfg.SlotWait)
+	defer t.Stop()
+	select {
+	case e.slots <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+func (e *Engine) releaser() *sync.Once { return &sync.Once{} }
+
+// HandleEvent recibe un evento de Telnyx. No bloquea: cada evento corre en su goroutine y los de una
+// misma llamada se serializan con su candado. Un evento repetido (mismo ID) se ignora.
+func (e *Engine) HandleEvent(ev telnyx.Event) {
+	if e.alreadySeen(ev.ID) {
+		return
+	}
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		e.process(ev)
+	}()
+}
+
+// Shutdown espera los eventos y respuestas en curso (apagado ordenado).
+func (e *Engine) Shutdown(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() { e.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *Engine) alreadySeen(id string) bool {
+	if id == "" {
+		return false
+	}
+	now := time.Now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.seen[id]; ok {
+		return true
+	}
+	for k, at := range e.seen {
+		if now.Sub(at) > seenTTL {
+			delete(e.seen, k)
+		}
+	}
+	e.seen[id] = now
+	return false
+}
+
+func (e *Engine) get(id string) *call {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.calls[id]
+}
+
+// adopt registra una llamada que el motor no conocía (reinicio a mitad de llamada).
+func (e *Engine) adopt(id string, st stage) *call {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c, ok := e.calls[id]; ok {
+		return c
+	}
+	c := &call{id: id, stage: st, slotOnce: &sync.Once{}}
+	e.calls[id] = c
+	return c
+}
+
+func (e *Engine) remove(id string) *call {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.calls[id]
+	delete(e.calls, id)
+	return c
+}
+
+func (e *Engine) track(callID string, d notifications.CallDetails) {
+	if e.tracker == nil {
+		return
+	}
+	d.Provider = providerTelnyx
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	if err := e.tracker.UpdateCallDetails(ctx, callID, d); err != nil {
+		slog.Warn("telnyx: registro de la llamada", "call_id", callID, "error", err)
+	}
+}
