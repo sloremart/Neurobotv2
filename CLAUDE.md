@@ -675,7 +675,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   que devuelve `HandleVoiceGatherResult` (`VoiceOutcome`: confirmed/cancelled/error/no_key/unknown_call/test; error → «No
   pudimos registrar tu respuesta…»); «Un momento, por favor.» si aplicar tarda >3 s; cuelga al terminar ese speak. Eventos
   repetidos (mismo `data.id`, 1 h) se ignoran; un gather tardío mientras aplica no hace nada; una llamada desconocida (reinicio)
-  atiende 1 y 2 igual (con 2 pregunta la confirmación) y cuelga lo demás. Con Bird la semántica de teclas no cambia (≠1 cancela).
+  atiende 1 y 2 igual (con 2 pregunta la confirmación) y cuelga lo demás (no tomó cupo: su colgado no lo libera). El cierre «no
+  contestada» y el registro del colgado esperan 8 s de gracia: una tecla que llega DESPUÉS del colgado (Telnyx no ordena) se aplica
+  igual si es 1 o el segundo 2 (nunca un primer 2); cubre también el colgado que llega antes de `RegisterCallID`. La llamada de
+  prueba oye el texto de su tecla. Con Bird la semántica de teclas no cambia (≠1 cancela).
 - Webhook `POST /api/webhooks/telnyx/voice` (solo registrado con Telnyx armado): firma mala → 401; cuerpo ilegible firmado → 200.
 - Migración 053: `communication_calls` (`bird_call_id` VARCHAR(255) para el `call_control_id`; `provider`, `dtmf_keys`,
   `hangup_cause`, `answered_at`) y `ivr_recordings`. Grabaciones (`ivr.RecordingService`): al llegar `call.recording.saved` se
