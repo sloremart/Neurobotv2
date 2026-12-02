@@ -107,7 +107,7 @@ func (e *Engine) onGatherEnded(ev telnyx.Event) {
 			c.stage, c.tries = stageConfirmCancel, 1
 			e.gather(c.id, ConfirmCancelText)
 		default:
-			if c.tries < 2 {
+			if c.tries < 2 && e.canRepeat(c) {
 				c.tries = 2
 				e.gather(c.id, MenuText)
 				return
@@ -121,7 +121,7 @@ func (e *Engine) onGatherEnded(ev telnyx.Event) {
 		case "1":
 			e.startApply(c, "1")
 		default:
-			if c.tries < 2 {
+			if c.tries < 2 && e.canRepeat(c) {
 				c.tries = 2
 				e.gather(c.id, ConfirmCancelText)
 				return
@@ -131,6 +131,12 @@ func (e *Engine) onGatherEnded(ev telnyx.Event) {
 	default:
 		// Ya aplicando o terminada: un gather tardío o repetido no hace nada.
 	}
+}
+
+// canRepeat dice si aún cabe repetir dentro del minuto (RepeatCutoff desde que contestó). Una
+// llamada adoptada tras un reinicio no sabe cuándo contestó: no repite. Se llama con c.mu tomado.
+func (e *Engine) canRepeat(c *call) bool {
+	return !c.answeredAt.IsZero() && time.Since(c.answeredAt) < e.cfg.RepeatCutoff
 }
 
 // startApply aplica la respuesta fuera del candado (SIESA puede tardar) y dice el resultado. Se llama

@@ -10,7 +10,8 @@ Cómo poner en marcha la llamada IVR del recordatorio (13:00) por Telnyx en vez 
 - Mismos destinatarios y mismo horario que hoy (tarea de las 13:00, una llamada por paciente).
 - La llamada: «Esta llamada puede ser grabada.» + recordatorio + «Para confirmar tu cita, oprime 1. Para cancelarla,
   oprime 2.» Con 2 pide confirmar la cancelación (2 otra vez cancela, 1 confirma). Otra tecla o silencio repite una
-  vez; después «No recibimos tu respuesta…» y la cita queda como estaba.
+  vez (si quedan más de ~20 s antes del corte); después «No recibimos tu respuesta…» y la cita queda como estaba.
+- La llamada dura como máximo 57 s desde que contesta (Telnyx la corta): se factura un solo minuto.
 - Grabación de cada llamada contestada: copia en Telnyx (respaldo, 30 días) y en el servidor (1 año).
 - Volver a Bird: `IVR_PROVIDER=bird` y `docker compose up -d bot`.
 

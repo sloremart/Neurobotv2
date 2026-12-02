@@ -101,14 +101,14 @@ guardan `RegisterCallID`, el pending persistido y `communication_calls.bird_call
 
 La tarea de las 13:00 hoy marca cada 3 s sin más límite; con llamadas de hasta ~60 s se solaparían ~20 y Telnyx rechaza
 lo que pase su límite (403 `D1`). Con Telnyx el caller usa un semáforo de `TELNYX_MAX_CONCURRENT`: marca solo con un cupo
-libre y lo libera con `call.hangup` (o a los 150 s si el aviso no llega). Un 403 por límite o un 5xx deja al paciente en
+libre y lo libera con `call.hangup` (o a los 100 s si el aviso no llega). Un 403 por límite o un 5xx deja al paciente en
 una cola de reintento de la misma pasada (máx. 2 reintentos, tras liberarse un cupo); la pasada termina cuando se vacía la
 cola o a las 14:30. Con 89 llamadas en el día pico y 2 cupos (~50 s cada una) la pasada dura ~40 min: aceptable.
 
 ### Paquete `internal/telnyx`
 
 Cliente HTTP mínimo (sin SDK; 6 endpoints):
-- `Dial` → `POST /v2/calls` con `connection_id`, `to`, `from`, `timeout_secs: 30`, `time_limit_secs: 120`,
+- `Dial` → `POST /v2/calls` con `connection_id`, `to`, `from`, `timeout_secs: 30`, `time_limit_secs: 57`,
   `record: "record-from-answer"`, `record_format: "mp3"`, `record_channels: "single"`, `client_state` (base64 del JSON
   `{"v":1,"n":<clave del pending>,"a":<appointment_id>}`), `command_id` determinista por pending+día (un reintento no
   duplica la llamada).
@@ -122,7 +122,7 @@ Cliente HTTP mínimo (sin SDK; 6 endpoints):
 
 Una tabla en memoria por `call_control_id` (estado, intentos, resultado) protegida por un mutex por llamada; los eventos se
 deduplican por `data.id` (caché con TTL de 1 h). Para no depender de comportamientos no confirmados de Telnyx, el menú
-acepta cualquier tecla (`valid_digits` = todas, `maximum_digits: 1`, `maximum_tries: 1`, `timeout_millis: 10000`,
+acepta cualquier tecla (`valid_digits` = todas, `maximum_digits: 1`, `maximum_tries: 1`, `timeout_millis: 8000`,
 `terminating_digit: ""`) y el bot decide.
 
 1. `call.answered` → `gather_using_speak` con: «Esta llamada puede ser grabada. Hola {nombre}, te hablamos desde {clínica}
@@ -138,9 +138,9 @@ acepta cualquier tecla (`valid_digits` = todas, `maximum_digits: 1`, `maximum_tr
 3. Aplicar: se separa de `NotificationManager.HandleVoiceGatherResult` una función que devuelve el resultado
    (`confirmed` | `cancelled` | `error` | `unknown_call`) en vez de solo registrar; Bird la sigue usando a través del
    envoltorio de hoy (su comportamiento no cambia: con Bird, otra tecla sigue cancelando). Con el resultado, `speak`:
-   - `confirmed`: «¡Gracias! Tu cita quedó confirmada. Si necesitas las preparaciones, escríbenos por WhatsApp a este
-     mismo número. Hasta pronto.»
-   - `cancelled`: «Listo, tu cita fue cancelada. Si quieres agendar de nuevo, escríbenos por WhatsApp. Hasta pronto.»
+   - `confirmed`: «¡Gracias! Tu cita quedó confirmada. Hasta pronto.»
+   - `cancelled`: «Listo, tu cita fue cancelada. Para agendar de nuevo, escríbenos por WhatsApp.»
+   (acortados el 2026-12-02 para caber en el minuto)
    - `error` o `unknown_call`: «No pudimos registrar tu respuesta en este momento. Te contactaremos por WhatsApp. Hasta
      pronto.» (la nota interna al asesor y la traza de error siguen como hoy).
    La aplicación en SIESA puede tardar (hasta 30 s): el webhook responde 200 de inmediato y el trabajo corre aparte,
@@ -181,9 +181,11 @@ acepta cualquier tecla (`valid_digits` = todas, `maximum_digits: 1`, `maximum_tr
 1. **Confirmar la cancelación**: con `2`, antes de cancelar, «Para confirmar la cancelación oprime 2 otra vez; para
    conservar tu cita oprime 1.» Evita cancelaciones por toque accidental (antimeta) a cambio de ~5 s. APROBADO por el dueño
    (2026-12-02); con `1` en esa pregunta la cita se confirma.
-2. `time_limit_secs: 120` solo como red de seguridad: el flujo normal (aviso, recordatorio, tecla, resultado) dura ~35-45 s
-   y se factura un minuto; con un reintento, la confirmación de la cancelación o una SIESA lenta puede pasar de 60 s y
-   cobrar un segundo minuto, pero nunca se corta la llamada antes de que el paciente oiga el resultado.
+2. Máximo un minuto (decisión del dueño 2026-12-02, por ahorro; reemplaza la red de seguridad de 120 s):
+   `time_limit_secs: 57` (Telnyx cuenta desde que contesta y factura 60/60), espera de tecla 8 s, y pasados 36 s desde
+   que contestó no se repite el menú ni la pregunta de cancelación (se aplica «sin tecla»). Si aun así llega el corte
+   (SIESA muy lenta, recordatorio muy largo), la respuesta ya aplicada queda aplicada y solo se pierde el final del
+   mensaje; una cancelación sin el segundo 2 nunca se aplica.
 3. Voz por defecto `AWS.Polly.Mia-Neural` (es-MX, confirmada en Telnyx); `Azure.es-CO-SalomeNeural` (acento colombiano)
    se prueba en la cuenta de prueba y, si Telnyx la acepta, se cambia por `.env`.
 4. Sin AMD (como hoy). Un buzón escucha el recordatorio (nombre, fecha, hora): mismo riesgo que hoy con Bird.

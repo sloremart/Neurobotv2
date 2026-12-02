@@ -57,7 +57,8 @@ type Config struct {
 	MaxConcurrent int
 	// SlotWait: cuánto espera PlaceCall un cupo libre (3 min).
 	SlotWait time.Duration
-	// SlotHold: a los cuánto se da por liberado un cupo si el colgado no llega (150 s).
+	// SlotHold: a los cuánto se da por liberado un cupo si el colgado no llega (100 s: 30 de timbre +
+	// 57 de llamada + margen).
 	SlotHold time.Duration
 	// WaitTextAfter: si aplicar la respuesta tarda más, se dice «Un momento, por favor.» (3 s).
 	WaitTextAfter time.Duration
@@ -66,12 +67,18 @@ type Config struct {
 	// CompletedGrace: cuánto espera el cierre «no contestada» tras el colgado, por si la tecla llega
 	// después (Telnyx no ordena los avisos) o la llamada aún no está registrada (8 s).
 	CompletedGrace time.Duration
+	// RepeatCutoff: pasado este tiempo desde que contestó, no se repite el menú ni la pregunta de
+	// cancelación (no cabría repetir, esperar la tecla y decir el resultado antes del corte de 57 s);
+	// se aplica «sin tecla» (36 s).
+	RepeatCutoff time.Duration
 }
 
 const (
-	dialTimeoutSecs   = 30
-	dialTimeLimitSecs = 120
-	gatherTimeoutMs   = 10000
+	dialTimeoutSecs = 30
+	// dialTimeLimitSecs: corte duro desde que contesta (Telnyx cuenta desde el answer). Telnyx factura
+	// por minuto iniciado (60/60): 57 s deja margen para que la llamada nunca pase a un segundo minuto.
+	dialTimeLimitSecs = 57
+	gatherTimeoutMs   = 8000
 	maxDialAttempts   = 3
 	commandTimeout    = 15 * time.Second
 	seenTTL           = time.Hour
@@ -134,7 +141,7 @@ func NewEngine(api CallAPI, guard Guard, cfg Config) *Engine {
 		cfg.SlotWait = 3 * time.Minute
 	}
 	if cfg.SlotHold <= 0 {
-		cfg.SlotHold = 150 * time.Second
+		cfg.SlotHold = 100 * time.Second
 	}
 	if cfg.WaitTextAfter <= 0 {
 		cfg.WaitTextAfter = 3 * time.Second
@@ -144,6 +151,9 @@ func NewEngine(api CallAPI, guard Guard, cfg Config) *Engine {
 	}
 	if cfg.CompletedGrace <= 0 {
 		cfg.CompletedGrace = 8 * time.Second
+	}
+	if cfg.RepeatCutoff <= 0 {
+		cfg.RepeatCutoff = 36 * time.Second
 	}
 	return &Engine{
 		api: api, guard: guard, cfg: cfg,

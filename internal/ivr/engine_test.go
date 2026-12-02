@@ -25,6 +25,8 @@ type fakeAPI struct {
 	mu       sync.Mutex
 	cmds     []cmd
 	dials    int
+	lastDial telnyx.DialRequest
+	gathers  []telnyx.GatherRequest
 	dialErrs []error // uno por intento de Dial, en orden; nil = éxito
 	speakErr error
 }
@@ -33,6 +35,7 @@ func (f *fakeAPI) Dial(_ context.Context, r telnyx.DialRequest) (string, error) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dials++
+	f.lastDial = r
 	if len(f.dialErrs) > 0 {
 		err := f.dialErrs[0]
 		f.dialErrs = f.dialErrs[1:]
@@ -47,6 +50,9 @@ func (f *fakeAPI) Dial(_ context.Context, r telnyx.DialRequest) (string, error) 
 
 func (f *fakeAPI) GatherUsingSpeak(_ context.Context, id string, g telnyx.GatherRequest) error {
 	f.add(cmd{kind: "gather", callID: id, payload: g.Payload, clientState: g.ClientState})
+	f.mu.Lock()
+	f.gathers = append(f.gathers, g)
+	f.mu.Unlock()
 	return nil
 }
 
@@ -371,6 +377,58 @@ func TestConversation_RepeatThenNoKey(t *testing.T) {
 	waitFor(t, "sin tecla", func() bool { s, ok := api.last("speak"); return ok && s.payload == NoKeyText })
 	if k := app.keys(); len(k) != 1 || k[0] != "" {
 		t.Fatalf("se aplica «sin tecla»: %v", k)
+	}
+}
+
+// Ahorro (dueño 2026-12-02): la llamada nunca pasa de un minuto facturado.
+func TestConversation_CallFitsInOneMinute(t *testing.T) {
+	api, app := &fakeAPI{}, &fakeApplier{}
+	e := newTestEngine(t, api, app, Config{})
+	id := place(t, e)
+	api.mu.Lock()
+	limit := api.lastDial.TimeLimitSecs
+	api.mu.Unlock()
+	if limit < 30 || limit > 57 {
+		t.Fatalf("time_limit_secs debe dejar la llamada en un minuto (30..57): %d", limit)
+	}
+	e.HandleEvent(ev("call.answered", id))
+	waitFor(t, "gather", func() bool { return api.count("gather") == 1 })
+	api.mu.Lock()
+	ms := api.gathers[0].TimeoutMillis
+	api.mu.Unlock()
+	if ms != 8000 {
+		t.Fatalf("espera de la tecla: %d ms", ms)
+	}
+}
+
+// Sin tiempo para repetir y responder dentro del minuto, no se repite: se aplica «sin tecla».
+func TestConversation_NoRepeatNearTimeLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		second string // tecla que lleva a la pregunta de cancelación ("" = se queda en el menú)
+	}{{"menu", ""}, {"confirmar cancelacion", "2"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, app := &fakeAPI{}, &fakeApplier{}
+			e := newTestEngine(t, api, app, Config{RepeatCutoff: time.Millisecond})
+			id := place(t, e)
+			e.HandleEvent(ev("call.answered", id))
+			waitFor(t, "gather", func() bool { return api.count("gather") == 1 })
+			want := 1
+			if tc.second != "" {
+				e.HandleEvent(ev("call.gather.ended", id, digits(tc.second)))
+				want = 2
+				waitFor(t, "pregunta", func() bool { return api.count("gather") == 2 })
+			}
+			time.Sleep(5 * time.Millisecond)
+			e.HandleEvent(ev("call.gather.ended", id, timeout))
+			waitFor(t, "sin tecla", func() bool { s, ok := api.last("speak"); return ok && s.payload == NoKeyText })
+			if n := api.count("gather"); n != want {
+				t.Fatalf("no debe repetir cerca del límite: %d gathers", n)
+			}
+			if k := app.keys(); len(k) != 1 || k[0] != "" {
+				t.Fatalf("se aplica «sin tecla»: %v", k)
+			}
+		})
 	}
 }
 

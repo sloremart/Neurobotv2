@@ -8,8 +8,8 @@ const (
 	MenuText          = "Para confirmar tu cita, oprime 1. Para cancelarla, oprime 2."
 	ConfirmCancelText = "Para confirmar la cancelación, oprime 2 otra vez. Si prefieres conservar y confirmar tu cita, oprime 1."
 	WaitText          = "Un momento, por favor."
-	ConfirmedText     = "¡Gracias! Tu cita quedó confirmada. Si necesitas las preparaciones, escríbenos por WhatsApp a este mismo número. Hasta pronto."
-	CancelledText     = "Listo, tu cita fue cancelada. Si quieres agendar de nuevo, escríbenos por WhatsApp. Hasta pronto."
+	ConfirmedText     = "¡Gracias! Tu cita quedó confirmada. Hasta pronto."
+	CancelledText     = "Listo, tu cita fue cancelada. Para agendar de nuevo, escríbenos por WhatsApp."
 	ErrorText         = "No pudimos registrar tu respuesta en este momento. Te contactaremos por WhatsApp. Hasta pronto."
 	NoKeyText         = "No recibimos tu respuesta. Te escribiremos por WhatsApp. Hasta pronto."
 )
