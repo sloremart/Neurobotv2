@@ -141,3 +141,22 @@ func TestSecurityWarnings_ResultsHashSecret(t *testing.T) {
 		t.Errorf("sin API no debe avisar: %v", w)
 	}
 }
+
+// IVR por Telnyx: sin el KYC de la cuenta, Telnyx antepone un aviso en inglés a toda llamada. Telnyx no
+// publica una API con el nivel de la cuenta, así que el operador lo declara y, mientras no, se avisa.
+func TestSecurityWarnings_TelnyxNotVerified(t *testing.T) {
+	cfg := safeConfig()
+	cfg.IVRProvider = IVRProviderTelnyx
+	if !hasWarning(cfg.SecurityWarnings(), "TELNYX_ACCOUNT_VERIFIED") {
+		t.Fatal("telnyx sin cuenta verificada debe avisar")
+	}
+	cfg.TelnyxAccountVerified = true
+	if hasWarning(cfg.SecurityWarnings(), "TELNYX_ACCOUNT_VERIFIED") {
+		t.Fatal("con la cuenta verificada no avisa")
+	}
+	cfg = safeConfig()
+	cfg.IVRProvider = IVRProviderBird
+	if len(cfg.SecurityWarnings()) != 0 {
+		t.Fatal("con Bird no hay aviso nuevo")
+	}
+}

@@ -302,6 +302,21 @@ type Config struct {
 	// está encendido y la mayoría de agentes sigue en Bird. Se lee con AgentsInNectar().
 	AgentsSource string
 
+	// IVR por Telnyx (2026-12-02, docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md).
+	// IVRProvider (IVR_PROVIDER): "bird" (default) o "telnyx"; otro valor tumba el arranque.
+	IVRProvider            string
+	TelnyxAPIKey           string // TELNYX_API_KEY: llave de API v2 (Bearer)
+	TelnyxPublicKey        string // TELNYX_PUBLIC_KEY: llave pública Ed25519 (base64) de los webhooks
+	TelnyxConnectionID     string // TELNYX_CONNECTION_ID: id de la Call Control Application
+	TelnyxFromNumber       string // TELNYX_FROM_NUMBER: número de origen (E.164)
+	TelnyxVoice            string // TELNYX_VOICE: voz de speak (default AWS.Polly.Mia-Neural)
+	TelnyxBaseURL          string // TELNYX_BASE_URL: solo para pruebas con un stub (default https://api.telnyx.com)
+	TelnyxMaxConcurrent    int    // TELNYX_MAX_CONCURRENT: llamadas abiertas a la vez (default 2)
+	TelnyxAccountVerified  bool   // TELNYX_ACCOUNT_VERIFIED: la cuenta pasó el KYC (sin él, aviso en inglés)
+	IVRRecordingsDir       string // IVR_RECORDINGS_DIR: carpeta de las grabaciones (default /data/ivr-recordings)
+	IVRRecordingTelnyxDays int    // IVR_RECORDING_TELNYX_DAYS: días de la copia en Telnyx (default 30)
+	IVRRecordingLocalDays  int    // IVR_RECORDING_LOCAL_DAYS: días de la copia local (default 365)
+
 	// Scaling — configurable pool sizes and DB connections for load profiles
 	ScalingProfile    string // "normal" or "high-load" (informational, for monitoring alerts)
 	WorkerPoolSize    int    // Worker goroutines (default 10)
@@ -518,6 +533,23 @@ func Load() *Config {
 		log.Fatalf("AGENTS_SOURCE inválida: %v", err)
 	}
 	cfg.AgentsSource = agentsSource
+
+	ivrProvider, err := parseIVRProvider(os.Getenv("IVR_PROVIDER"))
+	if err != nil {
+		log.Fatalf("IVR_PROVIDER inválida: %v", err)
+	}
+	cfg.IVRProvider = ivrProvider
+	cfg.TelnyxAPIKey = os.Getenv("TELNYX_API_KEY")
+	cfg.TelnyxPublicKey = os.Getenv("TELNYX_PUBLIC_KEY")
+	cfg.TelnyxConnectionID = os.Getenv("TELNYX_CONNECTION_ID")
+	cfg.TelnyxFromNumber = os.Getenv("TELNYX_FROM_NUMBER")
+	cfg.TelnyxVoice = getEnv("TELNYX_VOICE", "AWS.Polly.Mia-Neural")
+	cfg.TelnyxBaseURL = getEnv("TELNYX_BASE_URL", "https://api.telnyx.com")
+	cfg.TelnyxMaxConcurrent = getEnvInt("TELNYX_MAX_CONCURRENT", 2)
+	cfg.TelnyxAccountVerified = getEnvBool("TELNYX_ACCOUNT_VERIFIED", false)
+	cfg.IVRRecordingsDir = getEnv("IVR_RECORDINGS_DIR", "/data/ivr-recordings")
+	cfg.IVRRecordingTelnyxDays = getEnvInt("IVR_RECORDING_TELNYX_DAYS", 30)
+	cfg.IVRRecordingLocalDays = getEnvInt("IVR_RECORDING_LOCAL_DAYS", 365)
 
 	teams, err := parseNectarTeamByGroup(os.Getenv("NECTAR_TEAM_BY_GROUP"))
 	if err != nil {
@@ -903,6 +935,30 @@ const (
 // AgentsInNectar dice si el informe de agentes debe leerse en Néctar. main lo combina con el
 // puente: sin puente armado los agentes siguen en Bird diga lo que diga AGENTS_SOURCE.
 func (c *Config) AgentsInNectar() bool { return c.AgentsSource == AgentsSourceNectar }
+
+// Valores de IVR_PROVIDER.
+const (
+	IVRProviderBird   = "bird"
+	IVRProviderTelnyx = "telnyx"
+)
+
+// parseIVRProvider lee IVR_PROVIDER: vacía = Bird, sin distinguir mayúsculas; cualquier otro valor
+// tumba el arranque (un typo no puede dejar el IVR en otro proveedor en silencio).
+func parseIVRProvider(raw string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "":
+		return IVRProviderBird, nil
+	case IVRProviderBird, IVRProviderTelnyx:
+		return v, nil
+	default:
+		return "", fmt.Errorf("proveedor %q desconocido (valores: bird, telnyx)", raw)
+	}
+}
+
+// TelnyxConfigured dice si están las cuatro variables sin las que no se puede llamar por Telnyx.
+func (c *Config) TelnyxConfigured() bool {
+	return c.TelnyxAPIKey != "" && c.TelnyxPublicKey != "" && c.TelnyxConnectionID != "" && c.TelnyxFromNumber != ""
+}
 
 // parseAgentsSource lee AGENTS_SOURCE: vacía = Bird, sin distinguir mayúsculas, y cualquier
 // otro valor tumba el arranque — un typo no puede dejar el informe en la fuente equivocada en
