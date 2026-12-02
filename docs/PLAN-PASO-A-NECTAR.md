@@ -20,7 +20,8 @@ técnica. Nunca poner aquí valores de secretos ni números de teléfono.
 | Día +7 | Igual | Pasa a Néctar como **segunda línea** del mismo bot (línea vieja); sigue el anuncio | WhatsApp: todos en Néctar, una sola bandeja para los dos números. Voz en Bird |
 | ≤ 4 meses | Igual | Igual | La voz también pasa a Néctar (todo en un lugar, con una bandeja a la medida de Neuro) |
 
-- El IVR de recordatorio (13:00) sigue por Bird Voice hasta que migre la voz.
+- El IVR de recordatorio (13:00) sigue por Bird Voice hasta que migre la voz, o antes por Telnyx con `IVR_PROVIDER=telnyx`
+  (`docs/GUIA-TELNYX.md`).
 - La semana con asesores en los dos lados es obligatoria: cada número escala a SU plataforma (canal nuevo → Néctar;
   canal de Bird → bandeja de Bird). Un lado sin asesores deja a sus pacientes sin atención (el bot desvía con «no hay
   asesores»).

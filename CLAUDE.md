@@ -408,7 +408,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 
 ## ROBUSTEZ (auditoría 2026-11-03)
 
-- Apagado: el contenedor `bot` tiene `stop_grace_period: 75s` (el apagado ordenado suma hasta 67 s, `cmd/server/shutdown.go`); se aplica al
+- Apagado: el contenedor `bot` tiene `stop_grace_period: 75s` (el apagado ordenado suma hasta 72 s, `cmd/server/shutdown.go`; los últimos 5 s esperan las respuestas en vuelo del IVR por Telnyx); se aplica al
   recrearlo (`docker compose up -d bot`). Espera primero las respuestas a plantillas en vuelo (hasta 32 s: cubre `ConfirmBlock`, no 30 s
   más de candado del teléfono) y luego para el pool, cuyo drenado (hasta 15 s) toma los mensajes virtuales que encolaron.
   Residual: el pool espera a los workers en vuelo sin plazo (`wg.Wait`) antes de drenar; si un mensaje en vuelo pasa de
@@ -656,6 +656,37 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   `testdata/cups_one_digit_conflicts.txt` (regenerar con `CUPS_SWEEP_WRITE=1`, que falla si algún par del oro se
   perdería y solo con `CUPS_SWEEP_WRITE=force` los borra, diciendo cuáles) sobre el catálogo activo
   `testdata/cups_catalog_active.tsv`.
+
+## IVR POR TELNYX (2026-12-02; spec `docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md`, guía `docs/GUIA-TELNYX.md`)
+
+- `IVR_PROVIDER` = `bird` (por defecto: Bird Voice como siempre) o `telnyx` (otro valor tumba el arranque). Con `telnyx` y
+  sin alguna de `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_CONNECTION_ID`, `TELNYX_FROM_NUMBER` el IVR queda APAGADO
+  (`ivrOff`, nunca cae a Bird) con un error al arrancar. `TELNYX_ACCOUNT_VERIFIED` ≠ `true` → aviso en `SecurityWarnings` (sin el
+  KYC Telnyx antepone un aviso en inglés y limita a 100 llamadas/día). `/health` publica `ivr_provider` (`bird`/`telnyx`/`off`).
+- Un solo punto de llamada: `notifications.VoiceCaller` (`bird.Client` o `ivr.Engine`), usado por la tarea de las 13:00 y por
+  `test-voice-call`; las guardas (kill switch, lista de salida, límite de envíos) son `bird.Client.GuardOutboundCall`, también con Telnyx.
+- `internal/telnyx`: transporte (API v2 sin SDK, firma Ed25519 de webhooks ±5 min, reintento único de 5xx con el mismo
+  `command_id`). `internal/ivr`: motor. Marca con cupos (`TELNYX_MAX_CONCURRENT`, 2; el cupo se libera con `call.hangup` o a los
+  150 s); solo un 403 `D1` (límite de la cuenta) se reintenta (2 veces, otro `command_id`); un 5xx no (duplicaría una llamada
+  cobrada). Dial: 30 s de timbre, `time_limit_secs` 120 (red de seguridad), grabación mp3 desde que contesta.
+- Conversación (la conduce el bot; el gather acepta cualquier tecla y decide el bot): aviso de grabación + saludo de siempre +
+  menú; 1 confirma; 2 pregunta «Para confirmar la cancelación, oprime 2 otra vez…» (2 cancela, 1 confirma; nunca se cancela
+  sin el segundo 2); otra tecla o silencio repite una vez y luego `NoKeyText` (aplica «sin tecla»). Dice el resultado REAL
+  que devuelve `HandleVoiceGatherResult` (`VoiceOutcome`: confirmed/cancelled/error/no_key/unknown_call/test; error → «No
+  pudimos registrar tu respuesta…»); «Un momento, por favor.» si aplicar tarda >3 s; cuelga al terminar ese speak. Eventos
+  repetidos (mismo `data.id`, 1 h) se ignoran; un gather tardío mientras aplica no hace nada; una llamada desconocida (reinicio)
+  atiende 1 y 2 igual (con 2 pregunta la confirmación) y cuelga lo demás. Con Bird la semántica de teclas no cambia (≠1 cancela).
+- Webhook `POST /api/webhooks/telnyx/voice` (solo registrado con Telnyx armado): firma mala → 401; cuerpo ilegible firmado → 200.
+- Migración 053: `communication_calls` (`bird_call_id` VARCHAR(255) para el `call_control_id`; `provider`, `dtmf_keys`,
+  `hangup_cause`, `answered_at`) y `ivr_recordings`. Grabaciones (`ivr.RecordingService`): al llegar `call.recording.saved` se
+  baja el mp3 a `IVR_RECORDINGS_DIR/AAAA/MM/<sha256(call_id)[:32]>.mp3` (volumen `ivr-recordings`, chown en `bot-logs-init`);
+  si falla, reintento cada 10 min con enlace nuevo (`GET /v2/recordings/{id}`; el del aviso vence a los 10 min), máx. 20 y
+  luego ERROR. Retención diaria: borra en Telnyx a los `IVR_RECORDING_TELNYX_DAYS` (30) SOLO si la copia local existe; borra
+  del disco a los `IVR_RECORDING_LOCAL_DAYS` (365).
+- Constancia (API interna): `GET /api/internal/ivr/calls?from&to[&phone|&appointment_id]` (teléfono enmascarado, máx. 92 días),
+  `/ivr/calls/summary`, `/ivr/recordings/{call_id}` (mp3 local, o 302 a enlace fresco de Telnyx, o 404; cada acceso al log).
+  Traza `notif:<appointment_id>` con `ivr_answered`, `ivr_no_key`, `ivr_recording_saved`, `ivr_recording_failed` (la tarea pasa
+  `appointment_id` en los params de la llamada; Bird lo ignora).
 
 ## RESULTADOS Y SIAU (2026-11-27; spec `docs/superpowers/specs/2026-11-27-resultados-y-siau-design.md`)
 
