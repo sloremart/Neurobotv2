@@ -1,6 +1,6 @@
 # IVR de recordatorios por Telnyx — diseño (parte 1: IVR clásico con grabación)
 
-Fecha: 2026-12-02. Rama: `feat/ivr-telnyx` (desde `feat/migracion-nectar`). Estado: borrador para aprobación del dueño.
+Fecha: 2026-12-02. Rama: `feat/ivr-telnyx` (desde `feat/migracion-nectar`). Estado: aprobado por el dueño el 2026-12-02 (incluida la confirmación de la cancelación).
 
 ## Por qué
 
@@ -179,8 +179,8 @@ acepta cualquier tecla (`valid_digits` = todas, `maximum_digits: 1`, `maximum_tr
 ## Decisiones mías (para que las revise el dueño)
 
 1. **Confirmar la cancelación**: con `2`, antes de cancelar, «Para confirmar la cancelación oprime 2 otra vez; para
-   conservar tu cita oprime 1.» Evita cancelaciones por toque accidental (antimeta) a cambio de ~5 s. Propuesta; si el
-   dueño prefiere cancelar directo con `2`, se quita.
+   conservar tu cita oprime 1.» Evita cancelaciones por toque accidental (antimeta) a cambio de ~5 s. APROBADO por el dueño
+   (2026-12-02); con `1` en esa pregunta la cita se confirma.
 2. `time_limit_secs: 120` solo como red de seguridad: el flujo normal (aviso, recordatorio, tecla, resultado) dura ~35-45 s
    y se factura un minuto; con un reintento, la confirmación de la cancelación o una SIESA lenta puede pasar de 60 s y
    cobrar un segundo minuto, pero nunca se corta la llamada antes de que el paciente oiga el resultado.
