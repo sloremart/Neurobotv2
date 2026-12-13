@@ -43,7 +43,7 @@ services:
           memory: 256M
 
   db:
-    image: mysql:8.0
+    image: mysql:8.4.13
     container_name: neuro_bot_db
     restart: unless-stopped
     environment:
@@ -53,7 +53,7 @@ services:
       MYSQL_PASSWORD: ${DB_PASSWORD:-botpass}
       TZ: America/Bogota
     command: >
-      --default-authentication-plugin=mysql_native_password
+      --mysql-native-password=ON
       --tls-version=TLSv1.2
       --mysqlx=0
       --innodb-buffer-pool-size=256M
