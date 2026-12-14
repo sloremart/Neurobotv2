@@ -93,6 +93,16 @@ func (m *handoffMemory) find(phone string) *handoffSend {
 	return nil
 }
 
+// sent dice si algún envío de la llamada salió.
+func (m *handoffMemory) sent() bool {
+	for _, s := range m.Sends {
+		if s.Outcome == outcomeSent {
+			return true
+		}
+	}
+	return false
+}
+
 func loadHandoffMemory(c *Call) handoffMemory {
 	var m handoffMemory
 	if raw := c.Session.Context[handoffMemKey]; raw != "" {
@@ -119,7 +129,6 @@ func (h *Handoff) Handle(ctx context.Context, c *Call, args json.RawMessage) (Re
 	if !handoffReasons[reason] {
 		reason = "otro"
 	}
-	c.Record.Reason = reason
 
 	raw := in.Phone
 	if strings.TrimSpace(raw) == "" {
@@ -138,7 +147,14 @@ func (h *Handoff) Handle(ctx context.Context, c *Call, args json.RawMessage) (Re
 		c.Session.Context = map[string]string{}
 	}
 	mem := loadHandoffMemory(c)
+	alreadySent := mem.sent()
+	if !alreadySent { // lo ya enviado no se degrada con un intento posterior
+		c.Record.Reason = reason
+	}
 	if prev := mem.find(phone); prev != nil { // el mismo número otra vez: se repite, sin enviar
+		if prev.Outcome == outcomeRejected && alreadySent {
+			return h.reply(outcomeSent), nil // ya salió a otro número: no se pide otro
+		}
 		return h.reply(prev.Outcome), nil
 	}
 	if mem.Attempts >= maxHandoffSends {
@@ -161,7 +177,9 @@ func (h *Handoff) Handle(ctx context.Context, c *Call, args json.RawMessage) (Re
 	mem.Sends[len(mem.Sends)-1].Outcome = outcome
 	saveHandoffMemory(c, mem)
 
-	c.Record.Outcome = handoffRecordOutcome[outcome]
+	if !alreadySent {
+		c.Record.Outcome = handoffRecordOutcome[outcome]
+	}
 	trace := observability.TraceSession(c.Session.ID)
 	if outcome == outcomeSent {
 		h.record(ctx, c, sent)
@@ -187,11 +205,13 @@ func (h *Handoff) record(ctx context.Context, c *Call, sent bird.ProactiveSend) 
 // classify traduce el error del envío a un desenlace. Se distingue con errors.Is/As, nunca por texto:
 //   - nil → enviada;
 //   - ErrConversationWithAgent → ya hay un asesor;
-//   - ErrOpenInDoubt, y todo error que no se reconoce (plazo, corte de transporte, 5xx sin motivo): la plantilla pudo
-//     haber salido, así que no se dice que falló ni se reenvía;
+//   - nectar.NotSent (no se pudo conectar o resolver Néctar): nada salió y fallaría igual con otro número → alterno;
+//   - ErrOpenInDoubt, y todo error que no se reconoce (plazo, corte de transporte, 5xx sin motivo, 503 agotado): la
+//     plantilla pudo haber salido, así que no se dice que falló ni se reenvía;
 //   - configuración de la cuenta, kill switch, lista de salida, tope de envíos, puente apagado, límite de la línea:
 //     no dependen del número, y pedir otro lo gastaría en vano → teléfono alterno (la configuración además deja un Error);
-//   - el resto de lo permanente (número no E.164, 4xx del destinatario, sin WhatsApp): ese número no sirve → pedir otro.
+//   - SOLO el número es culpable si es ErrNonContactable (no E.164) o nectar.ErrRecipientRejected (phone_invalid) →
+//     pedir otro; cualquier otro permanente (un 4xx de otra causa) no depende del número → alterno.
 func (h *Handoff) classify(c *Call, err error) string {
 	switch {
 	case err == nil:
@@ -208,8 +228,10 @@ func (h *Handoff) classify(c *Call, err error) string {
 		errors.Is(err, bird.ErrSendRateLimited), errors.Is(err, bird.ErrLineRateLimited),
 		errors.Is(err, bird.ErrNectarBridgeOff):
 		return outcomeFallback
-	case errors.Is(err, bird.ErrNonContactable), errors.Is(err, bird.ErrPermanentSend):
+	case errors.Is(err, bird.ErrNonContactable), errors.Is(err, nectar.ErrRecipientRejected):
 		return outcomeRejected
+	case errors.Is(err, bird.ErrPermanentSend), nectar.NotSent(err):
+		return outcomeFallback
 	default:
 		return outcomeDoubt
 	}

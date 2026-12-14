@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -261,7 +262,7 @@ func TestHandoff_PhrasesReadWellWithoutConfiguredNumbers(t *testing.T) {
 }
 
 func TestHandoff_RejectedAsksAnotherNumberOnceThenFallback(t *testing.T) {
-	rejected := fmt.Errorf("nectar: POST: status 422 reason %q: %w", "phone_invalid", bird.ErrPermanentSend)
+	rejected := fmt.Errorf("nectar: POST: status 422 reason %q: %w", "phone_invalid", nectar.ErrRecipientRejected)
 	f := newHandoffFixture(callerPhone, failSend(rejected), failSend(rejected), okSend("1"))
 	assertReply(t, f.do(t, "", "agendar"), StatusRetry, sayAsk)
 	// el mismo número repite la petición sin enviar
@@ -279,7 +280,7 @@ func TestHandoff_NonContactableIsTheNumbersFault(t *testing.T) {
 }
 
 func TestHandoff_RejectedAfterASendHasNoAttemptLeftForAnotherNumber(t *testing.T) {
-	f := newHandoffFixture(callerPhone, okSend("77"), failSend(bird.ErrPermanentSend))
+	f := newHandoffFixture(callerPhone, okSend("77"), failSend(nectar.ErrRecipientRejected))
 	f.do(t, "", "agendar")
 	r := f.do(t, otherPhone, "agendar")
 	if r.Status != StatusOK || !strings.Contains(r.Say, fallbackTel) {
@@ -289,13 +290,16 @@ func TestHandoff_RejectedAfterASendHasNoAttemptLeftForAnotherNumber(t *testing.T
 
 func TestHandoff_NotTheNumbersFaultGoesToTheFallbackPhone(t *testing.T) {
 	cases := map[string]error{
-		"configuración":   fmt.Errorf("x: %w", nectar.ErrUnauthorized),
-		"plantilla":       nectar.ErrTemplateRejected,
-		"kill switch":     bird.ErrWhatsAppNotificationsDisabled,
-		"lista de salida": bird.ErrOutboundNotWhitelisted,
-		"tope de envíos":  bird.ErrSendRateLimited,
-		"429 de línea":    bird.ErrLineRateLimited,
-		"puente apagado":  bird.ErrNectarBridgeOff,
+		"configuración":                  fmt.Errorf("x: %w", nectar.ErrUnauthorized),
+		"plantilla":                      nectar.ErrTemplateRejected,
+		"kill switch":                    bird.ErrWhatsAppNotificationsDisabled,
+		"lista de salida":                bird.ErrOutboundNotWhitelisted,
+		"tope de envíos":                 bird.ErrSendRateLimited,
+		"429 de línea":                   bird.ErrLineRateLimited,
+		"puente apagado":                 bird.ErrNectarBridgeOff,
+		"4xx sin relación con el número": fmt.Errorf("nectar: POST: status 400 reason %q: %w", "otra_cosa", bird.ErrPermanentSend),
+		"Néctar no responde (dial)":      &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
+		"Néctar no responde (DNS)":       &net.DNSError{Err: "no such host", Name: "nectar.invalid"},
 	}
 	for name, cause := range cases {
 		f := newHandoffFixture(callerPhone, failSend(cause), okSend("1"))
@@ -480,5 +484,31 @@ func TestCloseUnanswered_ListErrorIsReturned(t *testing.T) {
 	store := &fakeHandoffs{listErr: errors.New("db")}
 	if err := CloseUnanswered(context.Background(), store, func(string) error { return nil }, idle, closeNow); err == nil {
 		t.Error("el fallo de la lista debe devolverse")
+	}
+}
+
+func TestHandoff_ExhaustedServiceUnavailableStaysInDoubt(t *testing.T) {
+	f := newHandoffFixture(callerPhone, failSend(errors.New("nectar: POST /api/bot/conversations/open: status 503 reason \"\"")))
+	if r := f.do(t, "", "agendar"); !strings.Contains(r.Say, "Debería llegarte") {
+		t.Errorf("503 agotado = %+v", r)
+	}
+}
+
+func TestHandoff_LaterFailureDoesNotDowngradeTheSentOutcome(t *testing.T) {
+	f := newHandoffFixture(callerPhone, okSend("77"), failSend(bird.ErrOutboundNotWhitelisted))
+	f.do(t, "", "agendar")
+	f.do(t, otherPhone, "siau")
+	if f.call.Record.Outcome != "whatsapp_enviado" || f.call.Record.Reason != "agendar" {
+		t.Errorf("registro = %q / %q", f.call.Record.Outcome, f.call.Record.Reason)
+	}
+}
+
+func TestHandoff_RepeatingARejectedNumberAfterASendAnswersSent(t *testing.T) {
+	f := newHandoffFixture(callerPhone, failSend(nectar.ErrRecipientRejected), okSend("77"))
+	assertReply(t, f.do(t, "", "agendar"), StatusRetry, sayAsk)
+	assertReply(t, f.do(t, otherPhone, "agendar"), StatusGoWhatsApp, sayOK)
+	assertReply(t, f.do(t, "", "agendar"), StatusGoWhatsApp, sayOK)
+	if len(f.sender.phones) != 2 {
+		t.Errorf("envíos = %v", f.sender.phones)
 	}
 }
