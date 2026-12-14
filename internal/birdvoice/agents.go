@@ -21,11 +21,12 @@ const (
 	agentsRead   = 4 * time.Second // plazo de la lectura: nadie espera más por ella
 	ghostStrikes = 2               // timbres seguidos que no llegan al navegador del asesor
 	ghostFor     = 2 * time.Minute // cuánto se le descarta antes de volver a probar
+	doubtFor     = 5 * time.Minute // cuánto se prefiere esperar a otro antes que timbrarle solo a él
 )
 
 type ghost struct {
 	strikes int
-	until   time.Time
+	at      time.Time // último timbre que no le llegó
 }
 
 // agentBoard es la vista de los asesores con las dos trampas de Bird corregidas: el que quedó «en llamada»
@@ -199,11 +200,15 @@ func (b *agentBoard) agentsInCall(ctx context.Context, agents []Agent) map[strin
 
 func (b *agentBoard) evaluate(agents []Agent, inCall map[string]bool) presence {
 	value := nobody
+	doubtful := false // disponible, pero el último timbre no le llegó
 	for _, a := range agents {
 		switch a.Availability.Activity {
 		case "available":
-			if g := b.ghosts[a.ID]; g == nil || time.Now().After(g.until) {
+			switch g, now := b.ghosts[a.ID], time.Now(); {
+			case g == nil || now.Sub(g.at) >= doubtFor:
 				value = free
+			case g.strikes < ghostStrikes || now.Sub(g.at) >= ghostFor:
+				doubtful = true
 			}
 		case "in-call":
 			if b.stuck(a, inCall) {
@@ -214,6 +219,10 @@ func (b *agentBoard) evaluate(agents []Agent, inCall map[string]bool) presence {
 				value = busy
 			}
 		}
+	}
+	// Con otro asesor atendiendo se espera a ese: timbrarle al que no está conectado ocupa el turno 30 segundos.
+	if value == nobody && doubtful {
+		return free
 	}
 	return value
 }
@@ -229,8 +238,8 @@ func (b *agentBoard) alertStuck(a Agent) {
 		"asesor", a.Name, "desde", since.Local().Format("02/01 15:04"))
 }
 
-// noteLegs mira a quiénes les llegó de verdad el timbre de este intento. Dos seguidos sin llegar al
-// navegador = el asesor figura disponible sin estar conectado: deja de contar un rato.
+// noteLegs mira a quiénes les llegó de verdad el timbre de este intento. Uno sin llegar al navegador: se prefiere
+// esperar a otro asesor que esté atendiendo. Dos seguidos: figura disponible sin estar conectado y deja de contar.
 func (b *agentBoard) noteLegs(ctx context.Context, channelID string, since time.Time) {
 	calls, err := b.api.ListCalls(ctx, channelID)
 	if err != nil {
@@ -265,8 +274,7 @@ func (b *agentBoard) noteLegs(ctx context.Context, channelID string, since time.
 			g = &ghost{}
 			b.ghosts[id] = g
 		}
-		if g.strikes++; g.strikes >= ghostStrikes {
-			g.until = time.Now().Add(ghostFor)
-		}
+		g.strikes++
+		g.at = time.Now()
 	}
 }

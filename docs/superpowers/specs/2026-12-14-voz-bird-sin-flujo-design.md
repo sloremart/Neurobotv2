@@ -32,8 +32,9 @@ voz de Bird. La voz sale de Bird en unos meses: esto es un puente, no una plataf
   conferencia abierta el bot le devuelve por API el estado que él había elegido (`lastActivitySet`; a quien eligió
   Ausente no lo pone Disponible). Autorizado por el dueño. Se intenta una vez; si no se puede, no cuenta y sale un
   ERROR a Telegram. Si la lista de conferencias no alcanza para saberlo, no se toca.
-- «Disponible» al que dos timbres seguidos no le llegan = sin conexión (no cuenta por 2
-  minutos). Si no se puede leer el estado se supone que hay alguien.
+- «Disponible» al que un timbre no le llega = en duda: durante 5 minutos no se le timbra solo a él si otro asesor está
+  atendiendo (ocuparía el turno 30 segundos y el que cuelga esperaría). Dos seguidos = sin conexión: no cuenta por 2
+  minutos. Si no se puede leer el estado se supone que hay alguien.
 - Si el flujo de Bird atiende la llamada (`flowRun`, o ya tiene órdenes), el bot no la toca.
 - Antes de hablarle, ponerle música, timbrar o colgar, el bot relee la conferencia: si un asesor ya contestó, la
   suelta. Si no puede leerla, no hace nada y reintenta; nunca cuelga a ciegas.
@@ -59,5 +60,5 @@ voz de Bird. La voz sale de Bird en unos meses: esto es un puente, no una plataf
 - Si el bot se reinicia justo mientras el paciente oprime 1, la llamada termina y no se le escribe.
 - Con el bot caído no contesta nadie; el flujo queda apagado pero intacto.
 - Comprobado en vivo con el 608 (2026-12-14): tecla 1, espera con música y segundo aviso, reinicio con una llamada en
-  espera y contestar después. Falta: dos llamadas a la vez. `gather` con `retries: 0` no dice el texto: va en 1. La
+  espera y contestar después, dos llamadas a la vez en orden. `gather` con `retries: 0` no dice el texto: va en 1. La
   música se pone una vez y vuelve sola tras cada mensaje; pedirla otra vez da 500.

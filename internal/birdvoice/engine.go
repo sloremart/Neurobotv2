@@ -350,7 +350,9 @@ func (e *Engine) run(ctx context.Context, c *call) {
 		st := e.agents.state(ctx)
 		musicDue := !musicAt.IsZero() && now.After(musicAt)
 		quiet := now.Before(c.quietUntil)
-		sayDue := !quiet && now.After(announceAt)
+		// Con un asesor libre primero se timbra: la oferta de WhatsApp lo frenaría unos 15 segundos. Si de tanto
+		// timbrar sin respuesta el mensaje se atrasa, se dice igual.
+		sayDue := !quiet && now.After(announceAt) && (st != free || now.After(announceAt.Add(e.opt.RingFor)))
 		tooLong := !quiet && now.Sub(c.created) >= e.opt.MaxWait
 		if st != nobody {
 			nobodySince = time.Time{}

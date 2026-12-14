@@ -763,3 +763,60 @@ func TestEngine_MusicIsNotAskedTwice(t *testing.T) {
 		t.Errorf("música pedida %d veces", f.musicAsked)
 	}
 }
+
+func TestAgents_UnreachedAgentYieldsToTheOneTalking(t *testing.T) {
+	end := time.Now()
+	miss := func(f *fakeBird, n int) {
+		f.legs = append(f.legs, Call{ID: fmt.Sprintf("l%d", n), Type: "webrtc", Direction: "outgoing", Status: "no-answer", To: "client:a1", CreatedAt: end, EndedAt: &end})
+	}
+	for name, tc := range map[string]struct {
+		others []Agent
+		misses int
+		want   presence
+	}{
+		"un fallo y otro hablando": {[]Agent{agent("a2", "in-call", 0)}, 1, busy},
+		"un fallo y otro libre":    {[]Agent{agent("a2", "available", 0)}, 1, free},
+		"un fallo y nadie más":     {nil, 1, free},
+		"dos fallos y nadie más":   {nil, 2, nobody},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(append([]Agent{agent("a1", "available", 0)}, tc.others...)...)
+			b := newAgentBoard(f, time.Minute)
+			for i := 0; i < tc.misses; i++ {
+				miss(f, i)
+				b.noteLegs(context.Background(), "ch", end)
+			}
+			if got := b.state(context.Background()); got != tc.want {
+				t.Errorf("presencia %v, esperada %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Con un asesor recién libre y el mensaje ya vencido, primero timbra.
+func TestEngine_RingsBeforeAnnouncing(t *testing.T) {
+	f := newFake(agent("a1", "available", 0))
+	f.onRing = func(f *fakeBird, conf string) {
+		if len(f.rings) == 1 {
+			unanswered(f, conf)
+			return
+		}
+		connect(f, conf)
+	}
+	e := startEngine(t, f, func(o *Options) {
+		o.Announce, o.RingGap, o.RingFor = time.Millisecond, 30*time.Millisecond, time.Second
+	})
+	e.HandleEvent(f.incoming("c1", "ringing", 0))
+	eventually(t, "segundo timbre", func() bool { return len(f.ringsOf()) == 2 })
+	if f.saidTo("c1") != GreetingText {
+		t.Errorf("habló con un asesor libre: %q", f.saidTo("c1"))
+	}
+}
+
+func TestEngine_AnnouncesEvenIfRingingNeverWorks(t *testing.T) {
+	f := newFake(agent("a1", "available", 0))
+	f.onRing = unanswered
+	e := startEngine(t, f, func(o *Options) { o.Announce = 5 * time.Millisecond })
+	e.HandleEvent(f.incoming("c1", "ringing", 0))
+	eventually(t, "mensaje", func() bool { return strings.Contains(f.saidTo("c1"), BusyText) })
+}
