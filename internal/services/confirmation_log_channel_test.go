@@ -15,7 +15,7 @@ func (c *captureConfirmLog) InsertBatch(_ context.Context, e []domain.Confirmati
 	return nil
 }
 
-// T4 de las plantillas (2026-11-30): confirmation_log.channel es enum('whatsapp','ivr') y la
+// T4 de las plantillas (2026-11-30): confirmation_log.channel es enum('whatsapp','ivr','voz') y la
 // confirmación por aviso y por el flujo pasan «whatsapp_bot»: MySQL rechazaba la fila («Data
 // truncated for column 'channel'») y esas confirmaciones nunca quedaban en el log.
 func TestConfirmBlock_LogChannelFitsTheEnum(t *testing.T) {
@@ -23,6 +23,7 @@ func TestConfirmBlock_LogChannelFitsTheEnum(t *testing.T) {
 		{"whatsapp_bot", "whatsapp"},
 		{"whatsapp", "whatsapp"},
 		{"ivr", "ivr"},
+		{"voz", "voz"},
 	} {
 		svc := NewAppointmentService(&mockAppointmentRepo{}, &config.Config{})
 		log := &captureConfirmLog{}
