@@ -75,7 +75,11 @@ func VoiceHandoffInterceptor(cfg *config.Config, accepted func(ctx context.Conte
 				// El aviso de datos va aquí porque se salta el saludo.
 				result = startAgendarFlow(sm.NewResult(sm.StateAskClientType).WithText(welcomeText(cfg)))
 			}
-			// Sin contexto viejo, como la palabra «menú».
+			// Sin contexto viejo, como la palabra «menú», salvo la orden ya enviada: el bot dijo que no hacía falta
+			// reenviarla. Tras terminar un trámite (POST_ACTION_MENU) sería la orden de ese trámite.
+			if pages := sm.StashedOrderURLs(sess); len(pages) > 0 && sess.CurrentState != sm.StatePostActionMenu {
+				result.WithContext(sm.StashedOrderURLsKey, sm.EncodeStashedOrderURLs(pages))
+			}
 			result.WithClearCtx("__all__").
 				WithEvent("voice_handoff_resumed", map[string]interface{}{"from_state": sess.CurrentState})
 			sess.RetryCount = 0

@@ -33,7 +33,11 @@ type PendingNotification struct {
 	// Unsent: el recordatorio NO salió (se registró igual para que el IVR de las 13:00 llame). Con
 	// esta marca solo el botón de la plantilla cuenta como respuesta; cualquier otro mensaje sigue
 	// el flujo normal del bot (HandleInvalidInput no lo consume). Se persiste.
-	Unsent        bool
+	Unsent bool
+	// PassThrough: el paciente tocó «Seguir con mi cita» con este aviso en espera. Sus mensajes siguen al worker
+	// (HandleInvalidInput no los consume) y solo los botones del propio aviso lo resuelven; el IVR y el
+	// vencimiento no cambian. No se persiste: tras un reinicio se pierde y el aviso vuelve a pedir sus botones.
+	PassThrough   bool
 	AppointmentID string
 	// AppointmentSlot: fecha y hora (TimeSlot YYYYMMDDHHmm) de la cita recordada, si se conoce. Se
 	// persiste: si la respuesta queda pendiente de SIESA (D-04), detecta la cita movida con el mismo id.
@@ -821,6 +825,40 @@ func (m *NotificationManager) AcceptsPostback(phone, payload string) bool {
 	return !p.Unsent || answersType(p.Type, payload)
 }
 
+// LetMessagesThrough marca el pending de phone para que los mensajes del paciente sigan al worker sin
+// resolverlo (PassThrough). Lo llama el toque del botón del WhatsApp de una llamada. Sin pending no hace nada.
+func (m *NotificationManager) LetMessagesThrough(phone string) {
+	if !m.HasPending(phone) {
+		return
+	}
+	if !m.lockPhone(phone) {
+		return // ya avisó: el mensaje sigue al worker y el aviso queda como estaba
+	}
+	defer m.unlockPhone(phone)
+	val, ok := m.pending.Load(phone)
+	if !ok {
+		return // lo resolvió una respuesta en curso
+	}
+	p := val.(*PendingNotification)
+	p.PassThrough = true
+	m.storePending(phone, p)
+}
+
+// PassesPostback dice si la pulsación id, tal como llegó (sin traducir), es del flujo de chat y debe seguir al
+// worker aunque phone tenga un aviso en espera. Solo con PassThrough; sin la marca, siempre false.
+func (m *NotificationManager) PassesPostback(phone, id string) bool {
+	if !m.lockPhone(phone) {
+		return flowButtonIDs[id] // sin candado no se ve la marca: un id que también es del flujo no resuelve nada
+	}
+	defer m.unlockPhone(phone)
+	val, ok := m.pending.Load(phone)
+	if !ok {
+		return false
+	}
+	p := val.(*PendingNotification)
+	return p.PassThrough && !answersOwnButton(p.Type, id)
+}
+
 // sessionFreeForAdoption: la conversación no está con un agente. Es la señal que respeta el worker
 // (sesión escalada = el bot no procesa); con Néctar la toma de un agente también deja la sesión
 // escalada. Sin repositorio o con error no se puede saber: no se adopta.
@@ -848,9 +886,11 @@ func (m *NotificationManager) HandleInvalidInput(phone, conversationID string) b
 	defer m.unlockPhone(phone)
 
 	// Recordatorio que no salió: el paciente no tiene botones que repetirle; su mensaje sigue el
-	// flujo normal y el pending queda intacto para el IVR (regla del dueño).
-	if val, ok := m.pending.Load(phone); ok && val.(*PendingNotification).Unsent {
-		return false
+	// flujo normal y el pending queda intacto para el IVR (regla del dueño). Igual con PassThrough.
+	if val, ok := m.pending.Load(phone); ok {
+		if p := val.(*PendingNotification); p.Unsent || p.PassThrough {
+			return false
+		}
 	}
 
 	p, ok := m.takePending(phone) // atomic claim

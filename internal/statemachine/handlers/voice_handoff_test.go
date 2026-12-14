@@ -14,6 +14,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/testutil"
 )
 
 // El aviso de tratamiento de datos tal como lo lee el paciente: lo comparten el saludo, el menú fuera de
@@ -145,6 +146,48 @@ func TestVoiceHandoff_NewOrMenu_StartsScheduling(t *testing.T) {
 			if !reflect.DeepEqual(*keys, []string{voiceTestKey}) {
 				t.Errorf("%s: accepted = %v", state, *keys)
 			}
+		}
+	}
+}
+
+// La orden ya enviada se conserva (el bot dijo que no hacía falta reenviarla), salvo tras terminar un trámite. El
+// resultado se guarda como lo hace el worker: borrar todo y luego escribir lo nuevo.
+func TestVoiceHandoff_KeepsStashedOrder(t *testing.T) {
+	const page = "http://x/orden.jpg"
+	for _, c := range []struct {
+		state, key, value string
+		at                time.Time
+		keeps             bool
+	}{
+		{sm.StateCheckBusinessHours, sm.StashedOrderURLsKey, `["` + page + `"]`, voiceOpenTime, true},
+		{sm.StateMainMenu, sm.StashedOrderURLsKey, `["` + page + `"]`, voiceOpenTime, true},
+		{sm.StateMainMenu, sm.StashedOrderURLsKey, `["` + page + `"]`, voiceClosedTime, true},
+		{sm.StateMainMenu, "stashed_order_url", page, voiceOpenTime, true}, // clave legada
+		{sm.StateOutOfHoursMenu, sm.StashedOrderURLsKey, `["` + page + `"]`, voiceOpenTime, true},
+		{sm.StateFallbackMenu, sm.StashedOrderURLsKey, `["` + page + `"]`, voiceOpenTime, true},
+		{sm.StatePostActionMenu, sm.StashedOrderURLsKey, `["` + page + `"]`, voiceOpenTime, false},
+	} {
+		m, _ := voiceMachine(voiceConfig())
+		sess := voiceSess(c.state)
+		sess.SetContext(c.key, c.value)
+		sess.SetContext("medication_flow", "1")
+		res := processAt(t, c.at, m, sess, postbackM(VoiceHandoffButton))
+
+		if !clearsAll(res) {
+			t.Fatalf("%s: debe borrar el contexto viejo", c.state)
+		}
+		mgr := session.NewSessionManager(&testutil.MockSessionRepo{}, 60)
+		if err := mgr.ClearAllContext(context.Background(), sess); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.SaveState(context.Background(), sess, res.NextState, res.UpdateCtx, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(sm.StashedOrderURLs(sess)) == 1; got != c.keeps {
+			t.Errorf("%s: orden guardada = %v, quiero %v", c.state, got, c.keeps)
+		}
+		if sess.GetContext("medication_flow") != "" {
+			t.Errorf("%s: quedó contexto viejo: %v", c.state, sess.Context)
 		}
 	}
 }

@@ -60,6 +60,23 @@ func answersType(notifType, payload string) bool {
 	return false
 }
 
+// flowButtonIDs son los ids que usan a la vez un botón de aviso y uno del flujo de chat: confirm, cancel y
+// reschedule (NOTIF_PENDING, NOTIF_RESCHEDULE_FALLBACK) y agendar (menú principal; traducido como título sería
+// el «Agendar» de la lista de espera). Néctar manda el TÍTULO de los botones de plantilla y el id de los demás.
+var flowButtonIDs = map[string]bool{"confirm": true, "cancel": true, "reschedule": true, "agendar": true}
+
+// answersOwnButton dice si id, tal como llegó, solo puede ser un botón del aviso notifType. Un id compartido con
+// el flujo cuenta como del flujo: el precio es que el «Confirmar» que reenvía HandleInvalidInput (id confirm) y
+// el «Reprogramar» reenviado de una cancelación (reschedule) no resuelven un aviso con PassThrough; los de la
+// plantilla sí.
+func answersOwnButton(notifType, id string) bool {
+	if flowButtonIDs[id] {
+		return false
+	}
+	payload, ok := TemplateButtonPayload(id)
+	return ok && answersType(notifType, payload)
+}
+
 // titleOrder fija el orden de búsqueda por título. «Reprogramar» aparece dos veces (reprogramar
 // en la confirmación, reschedule en la cancelación); gana el primero, y da igual: normalizePostback
 // lleva los dos a "reschedule" antes de despachar por tipo.

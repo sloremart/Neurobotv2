@@ -52,6 +52,9 @@ type nectarNotifier interface {
 	HandleInvalidInput(phone, conversationID string) bool
 	AdoptPhonePending(contactPhone, sessionKey, conversationID, payload string) bool
 	AcceptsPostback(phone, payload string) bool
+	// LetMessagesThrough y PassesPostback: el paso desde una llamada con un aviso en espera.
+	LetMessagesThrough(phone string)
+	PassesPostback(phone, id string) bool
 }
 
 // nectarSeen es la memoria local de event_id vistos: segunda línea detrás del WAL (y la
@@ -717,14 +720,21 @@ func enqueueNectarCommand(sink nectarDispatcher, n nectar.Notice, cmd worker.Age
 // mensaje (false = al worker).
 //
 // El botón de la plantilla de una llamada (handlers.IsVoiceHandoff, solo con el agente de voz encendido) va
-// siempre al worker y no toca ningún pending: el recordatorio en espera sigue con sus botones.
+// siempre al worker. Si hay un aviso en espera no lo resuelve: lo marca para que los mensajes siguientes pasen y
+// el paciente pueda agendar; desde ahí solo lo resuelven sus propios botones (PassesPostback).
 func (h *WebhookHandler) routeNectarInbound(msg bird.InboundMessage, contact bird.NectarContact) bool {
-	if h.cfg.VoiceAgentProvider != "" && handlers.IsVoiceHandoff(msg) {
-		return false
-	}
 	notify := h.nectarNotifierOrNil()
 	if notify == nil {
 		return false
+	}
+	if h.cfg.VoiceAgentProvider != "" {
+		if handlers.IsVoiceHandoff(msg) {
+			notify.LetMessagesThrough(msg.Phone)
+			return false
+		}
+		if msg.IsPostback && notify.HasPending(msg.Phone) && notify.PassesPostback(msg.Phone, msg.PostbackPayload) {
+			return false
+		}
 	}
 	payload, notifPostback := "", false
 	if msg.IsPostback {
