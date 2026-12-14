@@ -161,7 +161,7 @@ const (
 )
 type ActionSpec struct { Name, Description string; Schema json.RawMessage; Timeout time.Duration; Slow bool }
 func Catalog(booking, open bool) []ActionSpec
-func Instructions(booking, open bool, hoursText, fallbackPhone, whatsAppNumber string) string
+func Instructions(booking, open bool, hoursText, fallbackPhone, whatsAppNumber, callerMobile string) string
 
 // Call es la llamada viva; el manejador la recibe con el candado tomado.
 type Call struct { Start CallStart; Session *session.Session; Record local.VoiceCall; Step *Step }
@@ -186,6 +186,7 @@ func NewService(store Store, o Options) *Service // cumple Agent
 func (s *Service) Handle(action string, h HandlerFunc)
 func (s *Service) CallIDByToken(token string) (string, bool) // false tras End
 func (s *Service) Shutdown(ctx context.Context) error        // espera las acciones en vuelo
+func (s *Service) LinkConversation(ctx context.Context, callID, conversationID string) error
 ```
 
 - [ ] **Step 1: Pruebas del catálogo:**
@@ -297,6 +298,11 @@ func (c *Client) DeleteConversation(ctx context.Context, conversationID string) 
 
 ### Task 7: Adaptador de Telnyx y contrato común
 
+**Arrastre de la revisión de las tareas 2 a 5:**
+- `CallerPhone` va en E.164 o `""`, nunca una dirección SIP. Deduplicar `call.initiated`: un `Start` con un `call_id` ya terminado da error de clave repetida.
+- Llamar `End` al tope de duración aunque no llegue el colgado: sin eso la llamada y su token no mueren.
+- Llamar `Service.LinkConversation` en cuanto se conozca el `conversation_id` y repetir si falla.
+
 **Files:**
 - Create: `internal/voiceagent/agenttest/contract.go`, `internal/voiceagent/providers/telnyxai/{adapter,tools}.go`
 - Test: `internal/voiceagent/agenttest/fake_test.go`, `internal/voiceagent/providers/telnyxai/adapter_test.go`
@@ -383,6 +389,12 @@ usa el formato compatible con OpenAI, con `VOICE_SIM_BASE_URL`, `VOICE_SIM_API_K
 
 ### Task 9: Cableado, consulta y guía
 
+**Arrastre de la revisión de las tareas 2 a 5:**
+- No encender el agente sin puente de Néctar ni si `VOICE_AGENT_TEMPLATE_PROJECT_ID` no está en `NECTAR_TEMPLATE_NAMES`.
+- `busy` cuenta también las sesiones escaladas. Programar `ApplyRetention`: hoy solo existe el método.
+- El resumen tolera llamadas sin `ended_at`. Para unir `voz/handoff_accepted` con la llamada, `AcceptHandoff` tendría que devolver el `call_id`.
+- Telegram no agrupa los errores de envío de llamadas distintas (la sesión va en el log): dejar un ERROR sin sesión y la sesión en un Warn. Registrar también la causa de `ErrOpenInDoubt`.
+
 **Files:**
 - Create: `cmd/server/voice_wiring.go`, `internal/api/voice_internal.go`, `docs/GUIA-AGENTE-VOZ.md`
 - Modify: `cmd/server/main.go`, `cmd/server/ivr_wiring.go` (grabaciones también con solo el agente encendido), `cmd/server/shutdown.go`, `internal/api/middleware.go` (hoy registra la ruta completa), `CLAUDE.md`
@@ -413,6 +425,11 @@ el despliegue y el desvío del 324.
 # Parte 2 — Etapa 2 (agendar, confirmar y cancelar por voz)
 
 ### Task 10: La segunda Machine
+
+**Arrastre de la revisión de las tareas 2 a 5, primer paso de esta tarea, en `service.go`:**
+- Una acción general que se ejecutó, no dio `retry` ni `error` y no abre paso borra el paso anterior: si no, «¿la agendo?» se podría contestar con la sesión ya cambiada.
+- Recortar `Reason` (100) y `Outcome` (40) en `finalRecord`; un `Status` vacío o desconocido del manejador es error con log.
+- Alguien debe llenar `VoiceCall.Stage`. `Runner.Answer` necesita un envoltorio que lea `opcion`; `c.Step` ya es nil cuando corre.
 
 **Files:**
 - Create: `internal/voiceagent/flow/{runner,speech}.go`
@@ -475,6 +492,8 @@ así corre `routeAfterContactInfo` sin exportarla.
 
 ### Task 13: Orden dictada
 
+**Arrastre de la revisión de las tareas 2 a 5:** el servicio recuerda el último resultado, también `retry`. Dictar dos veces la orden idéntica devuelve lo guardado y no cuenta como segunda falla: decidirlo aquí, con su prueba.
+
 **Files:**
 - Create: `internal/services/cups_dictated.go`, `internal/voiceagent/flow/order.go`
 - Test: `internal/services/cups_dictated_test.go`, `internal/services/testdata/cups_dictated_pairs.txt`, `internal/voiceagent/flow/order_test.go`
@@ -496,6 +515,8 @@ func (r *Runner) RegisterOrder(ctx context.Context, c *voiceagent.Call, args jso
 - [ ] **Step 5: Implementar.** `DictatedNameMatches` exige: sin `CupsNamesConflict`; misma modalidad si se dijo; y al menos `minCandidateScore` de las palabras de búsqueda en los dos sentidos, sin lo que el catálogo pone entre paréntesis. La orden se escribe en `ocr_cups_json` y se alimenta `VALIDATE_OCR`. Verde. Commit.
 
 ### Task 14: Horarios y agendamiento
+
+**Arrastre de la revisión de las tareas 2 a 5:** un paso a WhatsApp posterior no debe pisar el desenlace de una cita ya agendada. Con la BD local lenta, el resultado ya conocido se entrega sin esperar a la auditoría.
 
 **Files:**
 - Create: `internal/voiceagent/flow/slots.go`
