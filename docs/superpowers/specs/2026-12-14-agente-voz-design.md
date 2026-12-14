@@ -284,6 +284,7 @@ Migración 054 (siguiente libre; verificar al crear):
 - `voice_agent_calls`: `call_id` (PK), `provider`, `conversation_id`, teléfono, inicio, fin, etapa, paso abierto, último
   resultado, contexto (JSON), desenlace, motivo, citas creadas/confirmadas/canceladas.
 - `voice_agent_actions`: una fila por acción con nombre, estado y milisegundos. Sin argumentos.
+- `voice_agent_handoffs`: una fila por WhatsApp enviado, con la conversación y cuándo se aceptó o se cerró.
 - `confirmation_log.channel`: más `voz`.
 
 Privacidad: el contexto se borra a las 24 h de terminar y el teléfono se enmascara a los 30 días. Logs y eventos sin

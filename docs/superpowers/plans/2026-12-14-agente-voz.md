@@ -109,17 +109,23 @@ type VoiceCall struct {
 	EndedAt                                                   *time.Time
 	Outcome, Reason, StepJSON, ContextJSON                    string
 	Created, Confirmed, Cancelled                             []string
-	HandoffKey                                                string
-	HandoffAt, HandoffAcceptedAt, HandoffClosedAt             *time.Time
+}
+// VoiceHandoff es UN envío de WhatsApp; una llamada puede tener dos.
+type VoiceHandoff struct {
+	ID                   int64
+	CallID, Key          string // Key: "nectar:<id>"
+	SentAt               time.Time
+	AcceptedAt, ClosedAt *time.Time
 }
 func NewVoiceAgentRepo(db *sql.DB) *VoiceAgentRepo
 func (r *VoiceAgentRepo) Create(ctx context.Context, c VoiceCall) error
 func (r *VoiceAgentRepo) Save(ctx context.Context, c VoiceCall) error
 func (r *VoiceAgentRepo) Get(ctx context.Context, callID string) (*VoiceCall, error)
 func (r *VoiceAgentRepo) LogAction(ctx context.Context, callID, name, status string, took time.Duration) error
+func (r *VoiceAgentRepo) AddHandoff(ctx context.Context, h VoiceHandoff) error
 func (r *VoiceAgentRepo) AcceptHandoff(ctx context.Context, key string, now time.Time) (bool, error)
-func (r *VoiceAgentRepo) UnansweredHandoffs(ctx context.Context, before time.Time) ([]VoiceCall, error)
-func (r *VoiceAgentRepo) MarkHandoffClosed(ctx context.Context, callID string, now time.Time) error
+func (r *VoiceAgentRepo) UnansweredHandoffs(ctx context.Context, before time.Time) ([]VoiceHandoff, error)
+func (r *VoiceAgentRepo) MarkHandoffClosed(ctx context.Context, id int64, now time.Time) error
 func (r *VoiceAgentRepo) List(ctx context.Context, from, to time.Time) ([]VoiceCall, error)
 func (r *VoiceAgentRepo) ApplyRetention(ctx context.Context, now time.Time) error
 ```
@@ -134,8 +140,8 @@ want := []string{"TELNYX_API_KEY", "TELNYX_PUBLIC_KEY", "TELNYX_AGENT_CONNECTION
 
   Con `VOICE_AGENT_BOOKING_ENABLED=true` y sin `RESULTS_HASH_SECRET`, se suma ese nombre. Por defecto: `false`, 5 llamadas, 10 minutos.
 - [ ] **Step 2: Implementar la configuración** con el patrón de `parseIVRProvider`; agregar las variables a `.env.example`. Prueba en verde.
-- [ ] **Step 3: Migración 054:** `voice_agent_calls` con `call_id VARCHAR(255)` PK, `session_id VARCHAR(36)` único e índice por `started_at`; `voice_agent_actions` (id, call_id, name, status, duration_ms, created_at); `ALTER TABLE confirmation_log MODIFY channel ENUM('whatsapp','ivr','voz') NOT NULL`. El `down` borra las filas `voz` antes de reducir el enum.
-- [ ] **Step 4: Prueba de integración:** guardar y leer conserva todos los campos; `AcceptHandoff` es `true` solo la primera vez y solo dentro de 24 h; `ApplyRetention` vacía `ContextJSON` y `StepJSON` a las 24 h del fin y enmascara `Phone` y `HandoffKey` a los 30 días, sin borrar filas.
+- [ ] **Step 3: Migración 054:** `voice_agent_calls` con `call_id VARCHAR(255)` PK, `session_id VARCHAR(36)` único e índice por `started_at`; `voice_agent_actions` (id, call_id, name, status, duration_ms, created_at); `voice_agent_handoffs` (id, call_id, handoff_key con índice, sent_at, accepted_at, closed_at); `ALTER TABLE confirmation_log MODIFY channel ENUM('whatsapp','ivr','voz') NOT NULL`. El `down` borra las filas `voz` antes de reducir el enum.
+- [ ] **Step 4: Prueba de integración:** guardar y leer conserva todos los campos; `AcceptHandoff` es `true` solo la primera vez y solo dentro de 24 h; `ApplyRetention` vacía `ContextJSON` y `StepJSON` a las 24 h del fin y enmascara `Phone` a los 30 días, sin borrar filas.
 - [ ] **Step 5: Implementar el repo** y correr `go test -tags integration -run VoiceAgent ./internal/repository/local/` con `LOCAL_TEST_DSN` hacia una base de pruebas. Verde. Commit.
 
 ### Task 3: Núcleo: interfaz, catálogo y servicio
@@ -194,6 +200,8 @@ func (s *Service) Shutdown(ctx context.Context) error        // espera las accio
   - Manejador más lento que el plazo → `StatusRetry` con «Sigo en eso, dame un momento.»; al repetir llega el resultado real.
   - `responder_paso` con un paso viejo u opción ajena → devuelve el paso vigente, sin ejecutar.
   - Si el horario cierra a mitad de llamada, `pasar_a_whatsapp` responde con el horario y no envía.
+  - Una respuesta con `Options` abre un paso: el servicio le pone `StepID` (único) y lo guarda en `Call.Step`; contestarlo lo gasta.
+  - Un `StatusError` no se guarda (la misma acción se puede repetir), salvo en `responder_paso`: ese resultado se guarda siempre, para no repetir una escritura en SIESA.
   - Pánico en el manejador → `StatusError` y la llamada sigue viva.
   - Tras reiniciar el proceso, una llamada viva no se retoma: su acción recibe un rechazo y no toca SIESA.
 - [ ] **Step 3: Implementar.** El trabajo corre con `context.WithoutCancel` y tope de 60 s; `Do` espera 18 s. El id de sesión es `"voz-"` + 32 hexadecimales. Las instrucciones llevan: presentación (frase exacta de la spec), una pregunta a la vez, repetir números, decir `Say` sin cambiar los hechos, 123 en emergencias y nada de consejo médico.
@@ -214,13 +222,14 @@ func MobilePhone(raw string, forwarded []string) string // "+573…" o ""
 type TemplateSender interface {
 	SendProactiveTemplate(ctx context.Context, phone string, t bird.TemplateConfig) (bird.ProactiveSend, error)
 }
-func NewHandoff(sender TemplateSender, tmpl bird.TemplateConfig, o Options) *Handoff
+func NewHandoff(sender TemplateSender, store HandoffStore, tmpl bird.TemplateConfig, o Options) *Handoff
 // args: {"telefono": "", "motivo": "agendar|resultados|siau|otro"}; telefono "" = el que llama
 func (h *Handoff) Handle(ctx context.Context, c *Call, args json.RawMessage) (Reply, error)
 
 type HandoffStore interface { // lo cumple *local.VoiceAgentRepo
-	UnansweredHandoffs(ctx context.Context, before time.Time) ([]local.VoiceCall, error)
-	MarkHandoffClosed(ctx context.Context, callID string, now time.Time) error
+	AddHandoff(ctx context.Context, h local.VoiceHandoff) error
+	UnansweredHandoffs(ctx context.Context, before time.Time) ([]local.VoiceHandoff, error)
+	MarkHandoffClosed(ctx context.Context, id int64, now time.Time) error
 }
 // busy: la clave tiene sesión activa o un pending.
 func CloseUnanswered(ctx context.Context, store HandoffStore, closeConv func(key string) error, busy func(ctx context.Context, key string) (bool, error), now time.Time) error
