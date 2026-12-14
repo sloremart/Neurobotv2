@@ -30,6 +30,7 @@ func birdInboundFromConfig(cfg *config.Config, wa *voiceWhatsApp) (*birdvoice.En
 	opt := birdvoice.Options{
 		Channels: cfg.BirdInboundChannelIDs,
 		Open:     open,
+		Hours:    schedule.Spoken,
 		MaxQueue: cfg.BirdInboundMaxQueue,
 		MaxWait:  time.Duration(cfg.BirdInboundMaxWaitMin) * time.Minute,
 		Announce: time.Duration(cfg.BirdInboundAnnounceSec) * time.Second,

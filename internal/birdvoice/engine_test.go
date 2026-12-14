@@ -303,7 +303,7 @@ func TestEngine_Farewells(t *testing.T) {
 		mod   func(*Options)
 		want  string
 	}{
-		{"cerrado", ok, func(o *Options) { o.Open = func(time.Time) bool { return false } }, ClosedText},
+		{"cerrado", ok, func(o *Options) { o.Open = func(time.Time) bool { return false } }, closedMessage("")},
 		{"nadie conectado", agent("a1", "not-available", 0), nil, NoAgentsText},
 		{"el único está trabado", agent("a1", "in-call", time.Hour), nil, NoAgentsText},
 		{"espera máxima", agent("a1", "in-call", 0), func(o *Options) { o.MaxWait = 30 * time.Millisecond }, MaxWaitText},
@@ -387,7 +387,7 @@ func TestEngine_ResumesAfterRestart(t *testing.T) {
 	if got := strings.Join(f.rings, ","); got != "esperando,sin-aviso" {
 		t.Errorf("timbres %s: no se le timbra a quien ya habla con un asesor", got)
 	}
-	if len(f.answered) != 1 || f.answered[0] != "sin-aviso" || len(f.said["esperando"])+len(f.said["hablando"]) != 0 {
+	if len(f.answered) != 1 || f.answered[0] != "sin-aviso" || strings.Join(f.said["esperando"], "|") != RecordedText || len(f.said["hablando"]) != 0 {
 		t.Errorf("contestadas=%v dicho=%v", f.answered, f.said)
 	}
 }
@@ -684,16 +684,72 @@ func TestEngine_OfferOnlyToMobilesAndWhenBirdAccepts(t *testing.T) {
 
 // Las despedidas también ofrecen la tecla; si nadie la oprime cuelga el motor, y eso no es haber elegido.
 func TestEngine_FarewellOffersTheKey(t *testing.T) {
-	f, h := newFake(agent("a1", "available", 0)), &handoffs{}
-	e := startEngine(t, f, func(o *Options) { h.on(o); o.Open = func(time.Time) bool { return false } })
+	f, h := newFake(agent("a1", "in-call", 0)), &handoffs{}
+	e := startEngine(t, f, func(o *Options) { h.on(o); o.MaxQueue = 1 })
+	e.HandleEvent(f.incoming("c0", "ringing", time.Second)) // llena la fila
 	ev := f.incoming("c1", "ringing", 0)
 	f.from("c1", testMobile)
 	e.HandleEvent(ev)
 	eventually(t, "cuelga", func() bool { return f.isHung("c1") })
 	f.finish(e, ev, "api")
 	time.Sleep(20 * time.Millisecond)
-	if h.list() != "" || f.offeredTo("c1") != closedText.offer || f.saidTo("c1") != "" {
+	if h.list() != "" || f.offeredTo("c1") != fullText.offer || f.saidTo("c1") != "" {
 		t.Errorf("escritos %q, ofrecido %q, dicho %q", h.list(), f.offeredTo("c1"), f.saidTo("c1"))
+	}
+}
+
+// Fuera de horario WhatsApp tampoco agenda: ni se ofrece la tecla ni se le escribe; se dicen las horas vigentes.
+func TestEngine_ClosedSaysTheHoursWithoutWhatsApp(t *testing.T) {
+	f, h := newFake(agent("a1", "available", 0)), &handoffs{}
+	e := startEngine(t, f, func(o *Options) {
+		h.on(o)
+		o.Open = func(time.Time) bool { return false }
+		o.Hours = func() string { return "los lunes, de 8 de la mañana a 12 del día" }
+	})
+	ev := f.incoming("c1", "ringing", 0)
+	f.from("c1", testMobile)
+	e.HandleEvent(ev)
+	eventually(t, "cuelga", func() bool { return f.isHung("c1") })
+	f.finish(e, ev, "api")
+	time.Sleep(20 * time.Millisecond)
+	want := closedMessage("los lunes, de 8 de la mañana a 12 del día")
+	if h.list() != "" || f.offeredTo("c1") != "" || f.saidTo("c1") != want || len(f.ringsOf()) != 0 {
+		t.Errorf("escritos %q, ofrecido %q, dicho %q", h.list(), f.offeredTo("c1"), f.saidTo("c1"))
+	}
+}
+
+// El asesor no puede contestar antes de que el paciente oiga que se graba, tampoco si llama de un fijo.
+func TestEngine_DoesNotRingBeforeTheRecordingNotice(t *testing.T) {
+	f := newFake(agent("a1", "available", 0))
+	f.onRing = connect
+	e := startEngine(t, f, func(o *Options) { o.TalkTime = func(string) time.Duration { return 80 * time.Millisecond } })
+	e.HandleEvent(f.incoming("c1", "ringing", 0))
+	eventually(t, "saludo", func() bool { return f.saidTo("c1") != "" })
+	time.Sleep(40 * time.Millisecond)
+	if n := len(f.ringsOf()); n != 0 {
+		t.Fatalf("timbró %d veces con el saludo a medias", n)
+	}
+	eventually(t, "timbra al terminar", func() bool { return len(f.ringsOf()) == 1 })
+}
+
+// Tras un reinicio no se sabe si alcanzó a oír el aviso: se le dice antes de timbrar, una sola vez.
+func TestEngine_ResumedCallHearsTheNoticeBeforeRinging(t *testing.T) {
+	f := newFake(agent("a1", "available", 0))
+	f.onRing = func(f *fakeBird, conf string) {
+		if len(f.said["c1"]) == 0 {
+			t.Error("timbró sin decir que se graba")
+		}
+		if len(f.rings) < 2 {
+			unanswered(f, conf)
+		} else {
+			connect(f, conf)
+		}
+	}
+	f.incoming("c1", "ongoing", 5*time.Second)
+	startEngine(t, f, nil)
+	eventually(t, "segundo timbre", func() bool { return len(f.ringsOf()) == 2 })
+	if f.saidTo("c1") != RecordedText {
+		t.Errorf("dicho %q", f.saidTo("c1"))
 	}
 }
 

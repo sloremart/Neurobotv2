@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +66,71 @@ func (h *Hours) Open(t time.Time) bool {
 	return ok && m >= w.From.minutes() && m < w.To.minutes()
 }
 
+var weekdays = []struct{ key, one, many string }{
+	{"monday", "lunes", "lunes"},
+	{"tuesday", "martes", "martes"},
+	{"wednesday", "miércoles", "miércoles"},
+	{"thursday", "jueves", "jueves"},
+	{"friday", "viernes", "viernes"},
+	{"saturday", "sábado", "sábados"},
+	{"sunday", "domingo", "domingos"},
+}
+
+// spoken dice la hora como se lee en voz alta: «7 de la mañana», «12 y 30 del día».
+func (c clock) spoken() string {
+	h, part := c.Hour%12, "de la mañana"
+	switch {
+	case c.Hour == 0 || c.Hour >= 19:
+		part = "de la noche"
+	case c.Hour == 12:
+		part = "del día"
+	case c.Hour > 12:
+		part = "de la tarde"
+	}
+	say := strconv.Itoa(h)
+	switch h {
+	case 0:
+		say = "12"
+	case 1:
+		say = "una"
+	}
+	if c.Minute > 0 {
+		say += " y " + strconv.Itoa(c.Minute)
+	}
+	return say + " " + part
+}
+
+// spoken dice la semana uniendo los días seguidos que tienen las mismas horas.
+func (h *Hours) spoken() string {
+	var groups []string
+	for i := 0; i < len(weekdays); i++ {
+		w, ok := h.Weekly[weekdays[i].key]
+		if !ok {
+			continue
+		}
+		first := i
+		for i+1 < len(weekdays) {
+			if next, ok := h.Weekly[weekdays[i+1].key]; !ok || next != w {
+				break
+			}
+			i++
+		}
+		days := "los " + weekdays[first].many
+		switch i - first {
+		case 0:
+		case 1:
+			days += " y " + weekdays[i].many
+		default:
+			days = "de " + weekdays[first].one + " a " + weekdays[i].one
+		}
+		groups = append(groups, days+", de "+w.From.spoken()+" a "+w.To.spoken())
+	}
+	if last := len(groups) - 1; last > 0 {
+		groups[last] = "y " + groups[last]
+	}
+	return strings.Join(groups, ", ")
+}
+
 // HoursReader lee el horario de Bird (Client).
 type HoursReader interface {
 	BusinessHours(ctx context.Context) (Hours, error)
@@ -97,6 +163,16 @@ func (s *Schedule) Open(t time.Time) bool {
 		return s.fallback(t)
 	}
 	return s.cur.Open(t)
+}
+
+// Spoken dice las horas vigentes para la despedida; vacío si todavía no se ha leído el horario.
+func (s *Schedule) Spoken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cur == nil {
+		return ""
+	}
+	return s.cur.spoken()
 }
 
 // Refresh lee el horario una vez.

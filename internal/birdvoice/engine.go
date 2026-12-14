@@ -14,6 +14,7 @@ import (
 type Options struct {
 	Channels   []string                   // canales que atiende el bot (los demás se ignoran)
 	Open       func(time.Time) bool       // horario de atención con festivos
+	Hours      func() string              // las horas de atención dichas en voz alta, para la despedida de cerrado
 	MaxQueue   int                        // llamadas esperando a la vez (10)
 	MaxWait    time.Duration              // espera máxima desde que entró (10 min)
 	Announce   time.Duration              // cada cuánto se le habla a quien espera (2 min)
@@ -55,6 +56,9 @@ func (o *Options) defaults() {
 	if o.Open == nil {
 		o.Open = func(time.Time) bool { return true }
 	}
+	if o.Hours == nil {
+		o.Hours = func() string { return "" }
+	}
 	if o.TalkTime == nil {
 		// Medido con la voz de Bird: unos 14 caracteres por segundo, más el arranque.
 		o.TalkTime = func(s string) time.Duration {
@@ -80,10 +84,11 @@ type call struct {
 	resumed           bool      // ya estaba contestada al conocerla (reinicio del bot)
 	full              bool      // llegó con la fila llena
 	greet             bool      // retomada tras un intento fallido: todavía no oyó el saludo
+	noticed           bool      // ya se le dijo que se graba
 	rung              bool      // ya se les timbró a los asesores por ella
 	ringFailed        bool      // ya se avisó de un timbre fallido
 	phone             string    // celular al que se le puede escribir; "" = no se le ofrece WhatsApp
-	quietUntil        time.Time // Bird aún dice la oferta o espera la tecla: no se timbra ni se habla encima
+	quietUntil        time.Time // Bird aún dice el aviso o la oferta, o espera la tecla: no se timbra ni se habla encima
 	offerUntil        time.Time // hasta aquí Bird puede despedir y colgar por la tecla
 	hungByBot         bool      // la colgó el motor, no la tecla
 	failures          int       // fallos seguidos de Bird con ella
@@ -367,7 +372,7 @@ func (e *Engine) run(ctx context.Context, c *call) {
 	var musicAt time.Time
 	switch {
 	case !e.opt.Open(time.Now()):
-		e.farewell(ctx, c, log, "closed", closedText)
+		e.farewell(ctx, c, log, "closed", message{plain: closedMessage(e.opt.Hours())})
 		return
 	case c.full:
 		e.farewell(ctx, c, log, "queue_full", fullText)
@@ -379,6 +384,10 @@ func (e *Engine) run(ctx context.Context, c *call) {
 		log.Info("voz entrante: llamada retomada", "ahead", e.ahead(c))
 	default:
 		musicAt = e.talk(ctx, c, log, greetingText)
+		c.noticed = true
+		if c.quietUntil.Before(musicAt) { // el asesor no contesta antes de que se oiga que se graba
+			c.quietUntil = musicAt
+		}
 	}
 	if c.resumed && !c.greet {
 		musicAt = time.Now() // el reinicio pudo caer antes de ponerla
@@ -424,6 +433,10 @@ func (e *Engine) run(ctx context.Context, c *call) {
 			case alone:
 				e.farewell(ctx, c, log, "no_agents", noAgentsText)
 				return
+			case myTurn && !c.noticed: // retomada: no se sabe si alcanzó a oír el aviso
+				e.releaseTurn(c)
+				e.say(ctx, c, log, RecordedText)
+				c.noticed, c.quietUntil = true, time.Now().Add(e.opt.TalkTime(RecordedText))
 			case myTurn:
 				if e.ring(ctx, c, log, conf, &musicAt) {
 					e.connected(ctx, c, log)
@@ -471,7 +484,7 @@ func (e *Engine) talk(ctx context.Context, c *call, log *slog.Logger, t message)
 
 // offer dice el texto y deja la tecla 1 armada. false = no se puede ofrecer o Bird falló (se dice el texto simple).
 func (e *Engine) offer(ctx context.Context, c *call, log *slog.Logger, text string) bool {
-	if e.opt.WhatsApp == nil || c.phone == "" {
+	if e.opt.WhatsApp == nil || c.phone == "" || text == "" {
 		return false
 	}
 	err := e.api.Offer(ctx, c.channel, c.id, text, AcceptedText, e.opt.KeyWait)
