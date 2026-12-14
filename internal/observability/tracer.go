@@ -328,6 +328,7 @@ var catalog = map[string]stepSpec{
 	"resultados/pdf_enviado":                 {LvOutcome, "ok", ""},
 	"resultados/enlace_portal":               {LvOutcome, "info", ""}, // reason = motivo (locked, siesa_down, not_pdf…)
 	"resultados/sin_resultados":              {LvOutcome, "info", ""},
+	"resultados/nombre_distinto":             {LvOutcome, "warn", ""},
 	"resultados/reiniciado":                  {LvMilestone, "retry", ""},
 	"resultados/enlace_resultados":           {LvOutcome, "ok", ""}, // flujo apagado: el enlace de siempre
 	"imagenes/enlace_enviado":                {LvOutcome, "ok", ""},

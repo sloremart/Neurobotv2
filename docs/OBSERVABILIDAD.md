@@ -203,7 +203,7 @@ clasificar también suma). Los que dispara el bot NO suman ni cortan: `ocr_sin_c
 - **Autoservicio y menú** (`trace=sess:<id>`): resultados, imágenes, SIAU, medicamentos, menú y menú posterior no emiten
   traza propia; el worker copia sus eventos del chat a la traza (`worker.chatEventTrace`, tabla con flujo, paso, reason y
   attrs sin PII). Flujos: `resultados` (`inicio`, `verificacion_fallida` attrs n, `verificado`, `pdf_enviado`,
-  `enlace_portal` reason, `sin_resultados`, `reiniciado`, `enlace_resultados`), `imagenes/enlace_enviado`,
+  `enlace_portal` reason, `sin_resultados`, `nombre_distinto` reason, `reiniciado`, `enlace_resultados`), `imagenes/enlace_enviado`,
   `siau/solicitado`, `menu` (`opcion` reason, `fuera_de_horario`, `ubicacion`, `ayuda`, `accion_posterior`,
   `volver_al_inicio`, `terminar_chat`, `despedida`) y `medicamentos` (entidad, listado, orden, síntomas, endovenosa,
   agendar). Un evento nuevo de esos flujos se agrega a la tabla Y al catálogo (lo exige
