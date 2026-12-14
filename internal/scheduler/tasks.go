@@ -939,50 +939,13 @@ func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 		pending, appt := call.pending, call.appt
 		dialPhone := pending.DialPhone()
 
-		// Resolve address from first procedure in the appointment (via center_location_id → center_locations)
-		clinicAddress := ""
-		if t.ProcedureRepo != nil {
-			for _, proc := range appt.Procedures {
-				if proc.CupCode == "" {
-					continue
-				}
-				if p, err := t.ProcedureRepo.FindByCode(ctx, utils.BaseCupCode(proc.CupCode)); err == nil && p != nil && p.Address != "" {
-					clinicAddress = p.Address
-					break
-				}
-			}
-		}
-
-		callID, err := t.voiceCaller().PlaceCall(dialPhone, map[string]string{
-			"patient_name":     appt.PatientName,
-			"appointment_date": utils.FormatFriendlyDate(appt.Date),
-			"appointment_time": services.FormatTimeSlot(appt.TimeSlot),
-			"clinic_name":      t.Cfg.CenterName,
-			"clinic_address":   clinicAddress,
-			// Para la traza de la llamada (Telnyx); Bird no lo usa.
-			"appointment_id": pending.AppointmentID,
-		})
+		callID, err := t.placeReminderCall(ctx, dialPhone, appt)
 		if err != nil {
 			slog.Error("voice call failed", "phone", utils.MaskPhone(dialPhone), "error", err)
 			continue
 		}
 
-		// Register callId → clave del pending (no el teléfono marcado) para correlacionar el DTMF
-		if callID != "" {
-			t.NotifyManager.RegisterCallID(callID, pending.Phone)
-		}
-
-		// Mark IVR sent: stops old safety-net timer, sets retry=3, new post-IVR timer
-		t.NotifyManager.MarkIVRSent(pending.Phone)
-
-		if t.Tracker != nil {
-			t.Tracker.LogEvent(ctx, "", pending.Phone, "notification_ivr_sent",
-				map[string]interface{}{"appointment_id": pending.AppointmentID})
-		}
-		observability.Emit(observability.TraceNotif(pending.AppointmentID), "notif_recordatorio", "ivr_placed",
-			observability.EmitOpts{Phone: pending.Phone, RefID: callID})
-
-		slog.Info("ivr call initiated", "phone", utils.MaskPhone(pending.Phone), "appointment_id", pending.AppointmentID)
+		t.trackReminderCall(ctx, callID, pending.Phone, pending.AppointmentID)
 
 		sent++
 		// Rate limit for calls (respeta cancelación)

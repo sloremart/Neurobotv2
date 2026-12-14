@@ -168,6 +168,7 @@ type InternalHandler struct {
 	eventRepo       EventKPIReader
 	birdClient      *bird.Client
 	voiceCaller     notifications.VoiceCaller
+	apptCaller      AppointmentCaller // optional: llamada real del IVR a una cita puntual
 	notifyManager   *notifications.NotificationManager
 	notifyCounter   NotificationCounter
 	workerStats     WorkerPoolStats
@@ -214,6 +215,7 @@ func (h *InternalHandler) SetUrgentReporter(r UrgentReporter) { h.urgent = r }
 // PatientReader resuelve datos del paciente (teléfono/nombre) por su id (autoid), para las
 // notificaciones individuales del módulo Agenda. Lo inyecta SetPatientReader.
 type PatientReader interface {
+	FindByDocument(ctx context.Context, docType, doc string) (*domain.Patient, error)
 	FindByID(ctx context.Context, id string) (*domain.Patient, error)
 }
 

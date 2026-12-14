@@ -604,6 +604,7 @@ func main() {
 		)
 		if schedulerTasks != nil {
 			internalHandler.SetReminderRunner(schedulerTasks)
+			internalHandler.SetAppointmentCaller(schedulerTasks)
 		}
 		internalHandler.SetVoiceCaller(voiceCaller)
 		// Agentes en Néctar solo con puente real Y AGENTS_SOURCE=nectar: en la transición el puente
@@ -681,6 +682,7 @@ func main() {
 		internalMux.HandleFunc("POST /api/internal/send-reminders", internalHandler.HandleSendReminders)
 		internalMux.HandleFunc("POST /api/internal/send-agenda-confirmations", internalHandler.HandleSendAgendaConfirmations)
 		internalMux.HandleFunc("POST /api/internal/test-voice-call", internalHandler.HandleTestVoiceCall)
+		internalMux.HandleFunc("POST /api/internal/ivr/call-appointment", internalHandler.HandleIVRCallAppointment)
 		internalMux.HandleFunc("GET /api/internal/logs", internalHandler.HandleLogs)
 		internalMux.HandleFunc("GET /api/internal/events", internalHandler.HandleEvents)
 		internalMux.HandleFunc("GET /api/internal/sessions", internalHandler.HandleSessions)

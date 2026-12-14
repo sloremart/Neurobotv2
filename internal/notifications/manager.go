@@ -672,15 +672,45 @@ func (m *NotificationManager) HasPending(phone string) bool {
 // HasPendingForContact reporta si hay un pending cuya clave o cuyo teléfono del paciente es phone.
 // Con Néctar la clave es "nectar:<id>" y el teléfono vive en ContactPhone; en Bird equivale a HasPending.
 func (m *NotificationManager) HasPendingForContact(phone string) bool {
+	_, ok := m.pendingKeyForContact(phone)
+	return ok
+}
+
+// pendingKeyForContact es la clave del pending cuya clave o cuyo teléfono del paciente es phone.
+func (m *NotificationManager) pendingKeyForContact(phone string) (string, bool) {
 	if m.HasPending(phone) {
-		return true
+		return phone, true
 	}
 	key, ok := m.contactIndex.Load(phone)
 	if !ok {
-		return false
+		return "", false
 	}
 	val, ok := m.pending.Load(key)
-	return ok && val.(*PendingNotification).ContactPhone == phone
+	if !ok || val.(*PendingNotification).ContactPhone != phone {
+		return "", false
+	}
+	return key.(string), true
+}
+
+// PendingForContact devuelve una COPIA del pending de ese teléfono (por clave o por contacto), leída
+// con su candado. Si el candado no se consigue devuelve el pending sin cita: el llamador lo trata
+// como ocupado.
+func (m *NotificationManager) PendingForContact(phone string) (PendingNotification, bool) {
+	key, ok := m.pendingKeyForContact(phone)
+	if !ok {
+		return PendingNotification{}, false
+	}
+	if !m.lockPhone(key) {
+		return PendingNotification{Phone: key}, true
+	}
+	defer m.unlockPhone(key)
+	val, ok := m.pending.Load(key)
+	if !ok {
+		return PendingNotification{}, false
+	}
+	cp := *val.(*PendingNotification)
+	cp.Timer = nil
+	return cp, true
 }
 
 // AdoptPhonePending mueve a sessionKey ("nectar:<id>") el pending de confirmación/reprogramación

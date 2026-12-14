@@ -14,6 +14,10 @@ import (
 // ni teléfono, y los avisos del módulo Agenda los resuelven aquí.
 type fakePatientReader struct{}
 
+func (fakePatientReader) FindByDocument(context.Context, string, string) (*domain.Patient, error) {
+	return nil, nil
+}
+
 func (fakePatientReader) FindByID(context.Context, string) (*domain.Patient, error) {
 	return &domain.Patient{ID: "P1", FullName: "Ana Ficha", Phone: "3001112233"}, nil
 }

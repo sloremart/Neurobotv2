@@ -65,3 +65,9 @@ Aplicar con `docker compose up -d bot` (el volumen `ivr-recordings` se crea solo
   Telnyx). Cada acceso queda en el log.
 - Traza de la cita (`/api/internal/flow-trace?trace_id=notif:<appointment_id>`): `ivr_placed`, `ivr_answered`,
   `ivr_no_key`, `ivr_recording_saved` / `ivr_recording_failed`, y `confirmed` / `cancelled`.
+
+## Llamar a una sola cita (flujo real)
+
+`POST /api/internal/ivr/call-appointment` con `{"appointment_id":"…"}`, o `{"document":"…","document_type":"CC"}` para la próxima
+cita sin confirmar del paciente. **Es real:** 1 confirma y 2 (dos veces) cancela en SIESA todas las citas de ese paciente en ese día. Se graba y queda
+en `GET /api/internal/ivr/calls`. Necesita `IVR_NOTIFICATIONS_ENABLED=true`; con ella encendida la tarea de las 13:00 también llama.
