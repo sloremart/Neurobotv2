@@ -49,6 +49,7 @@ func VerifyWebhook(body []byte, h http.Header, publicKeyB64 string, now time.Tim
 type Event struct {
 	ID, Type, CallControlID, ClientState string
 	Digits, Status, HangupCause          string
+	Result                               string // veredicto de la detección de buzón
 	RecordingID, RecordingMP3URL         string
 	DurationMillis                       int64
 	OccurredAt                           time.Time
@@ -66,6 +67,7 @@ func ParseEvent(body []byte) (Event, error) {
 				ClientState   string `json:"client_state"`
 				Digits        string `json:"digits"`
 				Status        string `json:"status"`
+				Result        string `json:"result"`
 				HangupCause   string `json:"hangup_cause"`
 				RecordingID   string `json:"recording_id"`
 				RecordingURLs struct {
@@ -82,7 +84,7 @@ func ParseEvent(body []byte) (Event, error) {
 	p := env.Data.Payload
 	ev := Event{
 		ID: env.Data.ID, Type: env.Data.EventType, OccurredAt: env.Data.OccurredAt,
-		CallControlID: p.CallControlID, ClientState: p.ClientState, Digits: p.Digits, Status: p.Status,
+		CallControlID: p.CallControlID, ClientState: p.ClientState, Digits: p.Digits, Status: p.Status, Result: p.Result,
 		HangupCause: p.HangupCause, RecordingID: p.RecordingID, RecordingMP3URL: p.RecordingURLs.MP3,
 	}
 	if !p.RecordingStartedAt.IsZero() && p.RecordingEndedAt.After(p.RecordingStartedAt) {

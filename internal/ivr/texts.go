@@ -24,6 +24,12 @@ func greeting(params map[string]string) string {
 		params["patient_name"], params["clinic_name"], params["appointment_date"], params["appointment_time"])
 }
 
+// voicemailText es el mensaje para el buzón: sin el nombre, la hora ni la dirección, que podría oír otra persona.
+func voicemailText(params map[string]string) string {
+	return fmt.Sprintf("Hola, te hablamos desde %s para recordarte tu cita del día %s. Por favor confírmala por WhatsApp. Gracias.",
+		params["clinic_name"], params["appointment_date"])
+}
+
 // openingText es lo primero que oye el paciente: aviso de grabación, recordatorio y menú.
 func openingText(greet string) string {
 	return NoticeText + " " + greet + " " + MenuText

@@ -128,6 +128,7 @@ var catalog = map[string]stepSpec{
 	// en el servidor (ivr_recording_failed = se agotaron los intentos; sigue en Telnyx).
 	"notif_recordatorio/ivr_answered":         {LvMilestone, "ok", "call"},
 	"notif_recordatorio/ivr_no_key":           {LvMilestone, "info", "call"},
+	"notif_recordatorio/ivr_voicemail":        {LvMilestone, "info", "call"}, // contestó el buzón: mensaje corto
 	"notif_recordatorio/ivr_recording_saved":  {LvFull, "ok", "call"},
 	"notif_recordatorio/ivr_recording_failed": {LvError, "error", "call"},
 	"notif_recordatorio/confirmed":            {LvOutcome, "ok", ""},

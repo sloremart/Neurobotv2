@@ -681,6 +681,11 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   contestada» y el registro del colgado esperan 8 s de gracia: una tecla que llega DESPUÉS del colgado (Telnyx no ordena) se aplica
   igual si es 1 o el segundo 2 (nunca un primer 2); cubre también el colgado que llega antes de `RegisterCallID`. La llamada de
   prueba oye el texto de su tecla. Con Bird la semántica de teclas no cambia (≠1 cancela).
+- Buzón de voz (`internal/ivr/voicemail.go`, `TELNYX_VOICEMAIL_DETECTION`, por defecto true; Premium AMD, se cobra por llamada): al
+  contestar solo se dice el aviso de grabación (sin datos) mientras llega el veredicto (5 s, `DetectWait`); persona, duda o sin veredicto → el
+  recordatorio de siempre. Buzón → espera el tono (25 s, `BeepWait`), deja `voicemailText` (sin nombre, hora ni dirección) y cuelga; la cita
+  queda como «no contestada» (`HandleVoiceCallCompleted`) con el paso `ivr_voicemail`. Un veredicto tardío corta el menú (`gather_stop`)
+  salvo que ya haya tecla; un tono con el menú en curso no cuenta.
 - `POST /api/internal/ivr/call-appointment` (`{"appointment_id"}` o `{"document","document_type"}`, por defecto CC = su próxima cita sin confirmar) llama YA a esa
   sola cita con el flujo REAL (`Tasks.CallAppointment`, mismas funciones que la tarea de las 13:00): la tecla confirma o cancela en SIESA, se graba y
   queda en el registro. 409 si la cita no se puede llamar, si el teléfono tiene pendiente el aviso de otra cita o con

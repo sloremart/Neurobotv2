@@ -26,6 +26,7 @@ type CallAPI interface {
 	Dial(ctx context.Context, r telnyx.DialRequest) (string, error)
 	GatherUsingSpeak(ctx context.Context, callControlID string, g telnyx.GatherRequest) error
 	Speak(ctx context.Context, callControlID, payload, voice, clientState, commandID string) error
+	GatherStop(ctx context.Context, callControlID, commandID string) error
 	Hangup(ctx context.Context, callControlID, commandID string) error
 }
 
@@ -71,6 +72,13 @@ type Config struct {
 	// cancelación (no cabría repetir, esperar la tecla y decir el resultado antes del corte de 57 s);
 	// se aplica «sin tecla» (36 s).
 	RepeatCutoff time.Duration
+	// DetectVoicemail detecta el buzón de voz (voicemail.go).
+	DetectVoicemail bool
+	// DetectWait: cuánto espera el veredicto antes de atender como a una persona (5 s).
+	DetectWait time.Duration
+	// BeepWait: cuánto espera el tono del buzón antes de dejar el mensaje igual (25 s: el mensaje aún
+	// cabe en el corte de 57 s).
+	BeepWait time.Duration
 }
 
 const (
@@ -89,10 +97,13 @@ type stage int
 
 const (
 	stageRinging stage = iota
+	stageDetecting
 	stageMenu
 	stageConfirmCancel
 	stageApplying
 	stageFinal
+	stageVoicemail     // buzón: esperando el tono
+	stageVoicemailDone // buzón: dejando el mensaje
 )
 
 // call es una llamada en curso.
@@ -101,11 +112,16 @@ type call struct {
 	id         string
 	apptID     string
 	greet      string
+	voicemail  string // mensaje corto para el buzón
 	stage      stage
 	tries      int
 	answeredAt time.Time
 	slotOnce   *sync.Once // libera el cupo una sola vez (colgado o SlotHold)
 	holdTimer  *time.Timer
+
+	// Detección de buzón (voicemail.go).
+	human, machine, noticeDone bool
+	waitTimer                  *time.Timer // espera del veredicto o del tono
 }
 
 // Engine marca las llamadas y conduce su conversación por los eventos de Telnyx.
@@ -155,6 +171,12 @@ func NewEngine(api CallAPI, guard Guard, cfg Config) *Engine {
 	if cfg.RepeatCutoff <= 0 {
 		cfg.RepeatCutoff = 36 * time.Second
 	}
+	if cfg.DetectWait <= 0 {
+		cfg.DetectWait = 5 * time.Second
+	}
+	if cfg.BeepWait <= 0 {
+		cfg.BeepWait = 25 * time.Second
+	}
 	return &Engine{
 		api: api, guard: guard, cfg: cfg,
 		slots: make(chan struct{}, cfg.MaxConcurrent),
@@ -194,6 +216,7 @@ func (e *Engine) PlaceCall(to string, params map[string]string) (string, error) 
 		id, err = e.api.Dial(ctx, telnyx.DialRequest{
 			ConnectionID: e.cfg.ConnectionID, To: to, From: e.cfg.From, CommandID: commandID,
 			TimeoutSecs: dialTimeoutSecs, TimeLimitSecs: dialTimeLimitSecs, Record: true,
+			DetectMachine: e.cfg.DetectVoicemail,
 		})
 		cancel()
 		// Solo el rechazo por el límite de la cuenta se reintenta (con otro command_id: el anterior no
@@ -211,7 +234,10 @@ func (e *Engine) PlaceCall(to string, params map[string]string) (string, error) 
 		return "", err
 	}
 
-	c := &call{id: id, apptID: params["appointment_id"], greet: greeting(params), stage: stageRinging, slotOnce: release}
+	c := &call{
+		id: id, apptID: params["appointment_id"], greet: greeting(params), voicemail: voicemailText(params),
+		stage: stageRinging, slotOnce: release,
+	}
 	c.holdTimer = time.AfterFunc(e.cfg.SlotHold, func() { c.slotOnce.Do(func() { <-e.slots }) })
 	e.mu.Lock()
 	e.calls[id] = c
@@ -348,7 +374,7 @@ func (e *Engine) appointmentOf(id string) string {
 }
 
 // traceSteps son todos los pasos que el IVR por Telnyx deja con trace (TestTraceSteps_AreCataloged).
-var traceSteps = []string{"ivr_answered", "ivr_no_key", "ivr_recording_saved", "ivr_recording_failed"}
+var traceSteps = []string{"ivr_answered", "ivr_no_key", "ivr_voicemail", "ivr_recording_saved", "ivr_recording_failed"}
 
 // trace deja un paso en la traza de la cita (notif:<appointment_id>), si se conoce la cita.
 func trace(apptID, step, callID string) {
