@@ -243,6 +243,8 @@ func main() {
 	statemachine.RegisterInterceptors(machine)
 	// El acuse de la orden fuera de horario nombra el horario VIGENTE (el mismo de los gates).
 	machine.SetBusinessHoursText(func() string { return cfg.Hours().DescribeEmphasized() })
+	// Botón «Seguir con mi cita» del WhatsApp que envía el agente de voz (VOICE_AGENT_PROVIDER vacía = no hace nada).
+	machine.AddInterceptor(handlers.VoiceHandoffInterceptor(cfg, handlers.VoiceHandoffAccepted(localrepo.NewVoiceAgentRepo(localDB))))
 
 	// Location repo (local DB)
 	locationRepo := localrepo.NewLocationRepo(localDB)
@@ -385,6 +387,12 @@ func main() {
 		telnyxEngine.SetTracker(callRepo)
 	}
 	voiceCaller, ivrProvider := voiceCallerFor(cfg, birdClient, telnyxEngine)
+	// Llamadas entrantes de Bird sin su flujo (BIRD_INBOUND_ENABLED); nil = las atiende el flujo.
+	voiceHandoffs := localrepo.NewVoiceAgentRepo(localDB)
+	birdInbound, birdInboundHours := birdInboundFromConfig(cfg, voiceWhatsAppFromConfig(cfg, birdClient, voiceHandoffs))
+	if birdInbound != nil {
+		safeGo("bird-inbound", func() { runBirdInbound(ctx, birdInbound, birdInboundHours) })
+	}
 	var recordings *ivr.RecordingService
 	if telnyxEngine != nil {
 		recordings = ivr.NewRecordingService(telnyxClient, localrepo.NewIVRRecordingRepo(localDB),
@@ -405,6 +413,11 @@ func main() {
 			notifyManager.SetAddressMapper(addrMapper)
 		}
 		notifyManager.RestorePending(ctx)
+		if cfg.VoiceHandoffOn() && nectarBridge != nil {
+			safeGo("voice-handoffs", func() {
+				closeUnansweredVoice(ctx, voiceHandoffs, birdClient.CloseFeedItems, sessionRepo.FindCurrentByPhone, notifyManager.HasPending)
+			})
+		}
 		safeGo("notification-expiry", func() { notifyManager.StartExpirationChecker(ctx) })
 		safeGo("siesa-pending-retry", func() { notifyManager.StartSiesaPendingRetrier(ctx) })
 	}
@@ -650,12 +663,15 @@ func main() {
 	if nectarBridge != nil {
 		nectarHealthURL = cfg.NectarBaseURL
 	}
-	mux.HandleFunc("GET /health", healthHandlerWith(localDB, externalDB, nectarHealthURL, cfg.NectarLegacyArmed, ivrProvider))
+	mux.HandleFunc("GET /health", healthHandlerWith(localDB, externalDB, nectarHealthURL, cfg.NectarLegacyArmed, ivrProvider, birdInbound != nil))
 	mux.HandleFunc("POST /api/webhooks/whatsapp", webhookHandler.HandleWhatsApp)
 	mux.HandleFunc("POST /api/webhooks/whatsapp/outbound", webhookHandler.HandleWhatsAppOutbound)
 	mux.HandleFunc("POST /api/webhooks/conversations", webhookHandler.HandleConversation)
 	mux.HandleFunc("POST /api/webhooks/voice", webhookHandler.HandleVoiceWebhook)
 	mux.HandleFunc("POST /api/webhooks/voice/dtmf", webhookHandler.HandleVoiceDTMF)
+	if birdInbound != nil {
+		mux.HandleFunc("POST /api/webhooks/bird/voice-inbound", api.NewBirdInboundHandler(cfg.BirdInboundWebhookSecret, birdInbound).Handle)
+	}
 	if telnyxEngine != nil {
 		mux.HandleFunc("POST /api/webhooks/telnyx/voice", api.NewTelnyxHandler(cfg.TelnyxPublicKey, telnyxEngine, nil).HandleVoice)
 	}
@@ -786,6 +802,10 @@ func main() {
 		}
 		ivrCancel()
 	}
+	// Las llamadas en espera no se cuelgan: siguen con música y el bot las retoma al volver.
+	if birdInbound != nil {
+		birdInbound.Wait(time.Second)
+	}
 	<-schedDone
 
 	// 4. #33: esperar a las auditorías SIESA fire-and-forget en vuelo ANTES de que los defer cierren
@@ -904,11 +924,12 @@ func mountProtected(mux *http.ServeMux, guard func(http.Handler) http.Handler, d
 //
 //nolint:unparam // nectarBaseURL: las pruebas la pasan vacía; main usa healthHandlerWith.
 func healthHandler(localDB, externalDB *sql.DB, nectarBaseURL string, legacyArmed ...bool) http.HandlerFunc {
-	return healthHandlerWith(localDB, externalDB, nectarBaseURL, len(legacyArmed) > 0 && legacyArmed[0], "")
+	return healthHandlerWith(localDB, externalDB, nectarBaseURL, len(legacyArmed) > 0 && legacyArmed[0], "", false)
 }
 
-// healthHandlerWith es healthHandler con ivr_provider (bird, telnyx u off; vacío = no se publica).
-func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy bool, ivrProvider string) http.HandlerFunc {
+// healthHandlerWith es healthHandler con ivr_provider (bird, telnyx u off; vacío = no se publica) e
+// inbound_voice=bot cuando el bot atiende las llamadas entrantes de Bird.
+func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy bool, ivrProvider string, inboundVoice bool) http.HandlerFunc {
 	cache := &healthCache{}
 
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -956,6 +977,9 @@ func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy
 			}
 			if ivrProvider != "" {
 				health["ivr_provider"] = ivrProvider
+			}
+			if inboundVoice {
+				health["inbound_voice"] = "bot"
 			}
 
 			cache.health = health

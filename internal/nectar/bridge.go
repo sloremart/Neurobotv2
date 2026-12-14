@@ -96,7 +96,7 @@ var metaParamNames = map[string]string{
 func (b *Bridge) templateBody(tmpl bird.TemplateConfig) (TemplateBody, error) {
 	name, ok := b.TemplateNames[tmpl.ProjectID]
 	if !ok || name == "" {
-		return TemplateBody{}, fmt.Errorf("nectar: plantilla sin nombre de Meta configurado para project_id %q (NECTAR_TEMPLATE_NAMES)", tmpl.ProjectID)
+		return TemplateBody{}, fmt.Errorf("%w para project_id %q (NECTAR_TEMPLATE_NAMES)", ErrTemplateNotMapped, tmpl.ProjectID)
 	}
 	params := make(map[string]string, len(tmpl.Params))
 	for _, p := range tmpl.Params {

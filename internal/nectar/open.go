@@ -41,6 +41,14 @@ var (
 	// ErrChannelUnusable es el 409 channel_inactive / channel_unsendable: el canal de apertura está
 	// de baja o no puede enviar. Es de la cuenta, no del paciente: falla igual con cualquiera.
 	ErrChannelUnusable = fmt.Errorf("nectar: canal de apertura inutilizable: %w", bird.ErrProactiveConfig)
+	// ErrTemplateNotMapped dice que la plantilla no está en NECTAR_TEMPLATE_NAMES: no se llamó a Néctar, nada salió.
+	// A propósito no envuelve bird.ErrProactiveConfig ni bird.ErrPermanentSend: cambiaría cómo reaccionan las tandas
+	// de recordatorios. Quien lo necesite lo reconoce con errors.Is.
+	ErrTemplateNotMapped = errors.New("nectar: plantilla sin nombre de Meta configurado")
+	// ErrRecipientRejected es el 4xx con reason phone_invalid: Néctar rechaza ESE destinatario (no es un
+	// número que pueda recibir WhatsApp). Sigue siendo permanente (envuelve bird.ErrPermanentSend), pero
+	// quien necesita distinguir «el número no sirve» de cualquier otro 4xx lo reconoce con errors.Is.
+	ErrRecipientRejected = fmt.Errorf("nectar: destinatario rechazado en la apertura: %w", bird.ErrPermanentSend)
 )
 
 // Los errores de CONFIGURACIÓN de la apertura (ErrUnauthorized, ErrIdempotencyReused,
@@ -102,7 +110,7 @@ func (c *Client) OpenConversation(ctx context.Context, channelID int64, to OpenR
 	for attempt := 0; ; attempt++ {
 		resp, err := c.exchange(ctx, http.MethodPost, openPath, req)
 		var transport *transportError
-		if errors.As(err, &transport) && !notSent(err) {
+		if errors.As(err, &transport) && !NotSent(err) {
 			// La petición salió y no hubo respuesta: Néctar pudo abrir y mandar la plantilla. En
 			// duda — no se reintenta aquí ni, con otra clave, en quien llama (costo primero).
 			return Opened{}, fmt.Errorf("%w (%w)", ErrOpenInDoubt, err)
@@ -123,10 +131,10 @@ func (c *Client) OpenConversation(ctx context.Context, channelID int64, to OpenR
 	}
 }
 
-// notSent dice si un fallo de transporte ocurrió ANTES de que la petición llegara a Néctar: no se
+// NotSent dice si un fallo de transporte ocurrió ANTES de que la petición llegara a Néctar: no se
 // pudo conectar (dial: conexión rechazada, sin ruta) o no se resolvió el nombre (DNS). Un fallo con
 // la conexión ya hecha (reset, EOF, timeout tras escribir) NO entra: ahí la plantilla pudo salir.
-func notSent(err error) bool {
+func NotSent(err error) bool {
 	var op *net.OpError
 	if errors.As(err, &op) && op.Op == "dial" {
 		return true
@@ -207,7 +215,11 @@ func decodeOpen(resp reply) (Opened, error) {
 		// El 504 de un proxy delante de Néctar: la petición pudo llegar y la plantilla salir.
 		return Opened{}, fmt.Errorf("%w (504)", ErrOpenInDoubt)
 	}
-	// 4xx con otro motivo (phone_invalid…) es un defecto del cuerpo o del destinatario: permanente. 5xx sin motivo conocido (503 agotado incluido) se deja transitorio.
+	// phone_invalid: Néctar rechaza ESE destinatario (permanente, y distinguible de cualquier otro 4xx).
+	if resp.status >= 400 && resp.status < 500 && reason == "phone_invalid" {
+		return Opened{}, fmt.Errorf("nectar: POST %s: status %d reason %q: %w", openPath, resp.status, reason, ErrRecipientRejected)
+	}
+	// 4xx con otro motivo es un defecto del cuerpo o del destinatario: permanente. 5xx sin motivo conocido (503 agotado incluido) se deja transitorio.
 	// El 429 tampoco es permanente: es «ahora no» (la lista de espera la reintenta en su próximo chequeo).
 	if resp.status >= 400 && resp.status < 500 && resp.status != http.StatusTooManyRequests {
 		return Opened{}, fmt.Errorf("nectar: POST %s: status %d reason %q: %w", openPath, resp.status, reason, bird.ErrPermanentSend)

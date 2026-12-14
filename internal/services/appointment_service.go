@@ -99,7 +99,7 @@ func (s *AppointmentService) ConfirmBlock(ctx context.Context, block []domain.Ap
 }
 
 // confirmationLogChannel lleva el canal de la confirmación al enum de confirmation_log
-// ('whatsapp','ivr'): «whatsapp_bot» (aviso y flujo) es WhatsApp. Sin esto MySQL rechazaba la
+// ('whatsapp','ivr','voz'): «whatsapp_bot» (aviso y flujo) es WhatsApp. Sin esto MySQL rechazaba la
 // fila y esas confirmaciones nunca quedaban en el log (T4 de las plantillas, 2026-11-30).
 func confirmationLogChannel(channel string) string {
 	if strings.HasPrefix(channel, "whatsapp") {

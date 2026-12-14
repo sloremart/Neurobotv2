@@ -18,6 +18,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/statemachine/handlers"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
 	"github.com/neuro-bot/neuro-bot/internal/worker"
 )
@@ -51,6 +52,9 @@ type nectarNotifier interface {
 	HandleInvalidInput(phone, conversationID string) bool
 	AdoptPhonePending(contactPhone, sessionKey, conversationID, payload string) bool
 	AcceptsPostback(phone, payload string) bool
+	// LetMessagesThrough y PassesPostback: el paso desde una llamada con un aviso en espera.
+	LetMessagesThrough(phone string)
+	PassesPostback(phone, id string) bool
 }
 
 // nectarSeen es la memoria local de event_id vistos: segunda línea detrás del WAL (y la
@@ -714,10 +718,23 @@ func enqueueNectarCommand(sink nectarDispatcher, n nectar.Notice, cmd worker.Age
 // de conversación con agente vive en AdoptPhonePending. Con un pending de recordatorio fallido bajo
 // la conversación, ni un botón de otra plantilla (AcceptsPostback) ni HandleInvalidInput consumen el
 // mensaje (false = al worker).
+//
+// El botón de la plantilla de una llamada (handlers.IsVoiceHandoff, solo con config.VoiceHandoffOn) va
+// siempre al worker. Si hay un aviso en espera no lo resuelve: lo marca para que los mensajes siguientes pasen y
+// el paciente pueda agendar; desde ahí solo lo resuelven sus propios botones (PassesPostback).
 func (h *WebhookHandler) routeNectarInbound(msg bird.InboundMessage, contact bird.NectarContact) bool {
 	notify := h.nectarNotifierOrNil()
 	if notify == nil {
 		return false
+	}
+	if h.cfg.VoiceHandoffOn() {
+		if handlers.IsVoiceHandoff(msg) {
+			notify.LetMessagesThrough(msg.Phone)
+			return false
+		}
+		if msg.IsPostback && notify.HasPending(msg.Phone) && notify.PassesPostback(msg.Phone, msg.PostbackPayload) {
+			return false
+		}
 	}
 	payload, notifPostback := "", false
 	if msg.IsPostback {

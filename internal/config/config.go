@@ -302,6 +302,17 @@ type Config struct {
 	// está encendido y la mayoría de agentes sigue en Bird. Se lee con AgentsInNectar().
 	AgentsSource string
 
+	// Llamadas entrantes de Bird sin su flujo (docs/superpowers/specs/2026-12-14-voz-bird-sin-flujo-design.md).
+	BirdInboundEnabled         bool     // BIRD_INBOUND_ENABLED (default false: atiende el flujo de Bird)
+	BirdInboundChannelIDs      []string // BIRD_INBOUND_CHANNEL_IDS: canales de voz que atiende el bot
+	BirdInboundQueueID         string   // BIRD_INBOUND_QUEUE_ID: cola de asesores que timbra
+	BirdInboundHoursID         string   // BIRD_INBOUND_HOURS_ID: horario de atención de Bird
+	BirdInboundWebhookSecret   string   // BIRD_INBOUND_WEBHOOK_SECRET: firma del aviso voice.inbound
+	BirdInboundMaxQueue        int      // BIRD_INBOUND_MAX_QUEUE: esperando a la vez (default 10)
+	BirdInboundMaxWaitMin      int      // BIRD_INBOUND_MAX_WAIT_MIN: espera máxima (default 10)
+	BirdInboundAnnounceSec     int      // BIRD_INBOUND_ANNOUNCE_SEC: mensaje en la espera (default 120)
+	BirdInboundHoursRefreshMin int      // BIRD_INBOUND_HOURS_REFRESH_MIN: releer el horario (default 5)
+
 	// IVR por Telnyx (2026-12-02, docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md).
 	// IVRProvider (IVR_PROVIDER): "bird" (default) o "telnyx"; otro valor tumba el arranque.
 	IVRProvider         string
@@ -318,6 +329,23 @@ type Config struct {
 	IVRRecordingsDir         string // IVR_RECORDINGS_DIR: carpeta de las grabaciones (default /data/ivr-recordings)
 	IVRRecordingTelnyxDays   int    // IVR_RECORDING_TELNYX_DAYS: días de la copia en Telnyx (default 30)
 	IVRRecordingLocalDays    int    // IVR_RECORDING_LOCAL_DAYS: días de la copia local (default 365)
+
+	// Agente de voz con IA (2026-12-14, docs/superpowers/specs/2026-12-14-agente-voz-design.md).
+	// VoiceAgentProvider (VOICE_AGENT_PROVIDER): vacía = apagado (default) o "telnyx"; otro valor tumba el arranque.
+	VoiceAgentProvider          string
+	VoiceAgentBooking           bool     // VOICE_AGENT_BOOKING_ENABLED: enciende la etapa 2 (agendar), default false
+	VoiceAgentMaxConcurrent     int      // VOICE_AGENT_MAX_CONCURRENT: llamadas a la vez (default 5)
+	VoiceAgentMaxMinutes        int      // VOICE_AGENT_MAX_MINUTES: corte duro de la llamada (default 10)
+	VoiceAgentFallbackPhone     string   // VOICE_AGENT_FALLBACK_PHONE: teléfono alterno que dicta el agente
+	VoiceAgentWhatsAppNumber    string   // VOICE_AGENT_WHATSAPP_NUMBER: WhatsApp que dicta el agente
+	VoiceAgentTemplateProjectID string   // VOICE_AGENT_TEMPLATE_PROJECT_ID: clave de la plantilla en NECTAR_TEMPLATE_NAMES
+	VoiceAgentTemplateLocale    string   // VOICE_AGENT_TEMPLATE_LOCALE: idioma exacto con que Meta la aprobó
+	VoiceAgentForwardedNumbers  []string // VOICE_AGENT_FORWARDED_NUMBERS: desvíos que no son el paciente (coma)
+	TelnyxAgentConnectionID     string   // TELNYX_AGENT_CONNECTION_ID
+	TelnyxAgentAssistantID      string   // TELNYX_AGENT_ASSISTANT_ID
+	TelnyxAgentToolSecret       string   // TELNYX_AGENT_TOOL_SECRET: secreto de las herramientas del asistente
+	TelnyxAgentVoice            string   // TELNYX_AGENT_VOICE
+	TelnyxAgentModel            string   // TELNYX_AGENT_MODEL
 
 	// Scaling — configurable pool sizes and DB connections for load profiles
 	ScalingProfile    string // "normal" or "high-load" (informational, for monitoring alerts)
@@ -541,6 +569,15 @@ func Load() *Config {
 		log.Fatalf("IVR_PROVIDER inválida: %v", err)
 	}
 	cfg.IVRProvider = ivrProvider
+	cfg.BirdInboundEnabled = getEnvBool("BIRD_INBOUND_ENABLED", false)
+	cfg.BirdInboundChannelIDs = parseCSVList(os.Getenv("BIRD_INBOUND_CHANNEL_IDS"))
+	cfg.BirdInboundQueueID = os.Getenv("BIRD_INBOUND_QUEUE_ID")
+	cfg.BirdInboundHoursID = os.Getenv("BIRD_INBOUND_HOURS_ID")
+	cfg.BirdInboundWebhookSecret = os.Getenv("BIRD_INBOUND_WEBHOOK_SECRET")
+	cfg.BirdInboundMaxQueue = getEnvInt("BIRD_INBOUND_MAX_QUEUE", 10)
+	cfg.BirdInboundMaxWaitMin = getEnvInt("BIRD_INBOUND_MAX_WAIT_MIN", 10)
+	cfg.BirdInboundAnnounceSec = getEnvInt("BIRD_INBOUND_ANNOUNCE_SEC", 120)
+	cfg.BirdInboundHoursRefreshMin = getEnvInt("BIRD_INBOUND_HOURS_REFRESH_MIN", 5)
 	cfg.TelnyxAPIKey = os.Getenv("TELNYX_API_KEY")
 	cfg.TelnyxPublicKey = os.Getenv("TELNYX_PUBLIC_KEY")
 	cfg.TelnyxConnectionID = os.Getenv("TELNYX_CONNECTION_ID")
@@ -553,6 +590,25 @@ func Load() *Config {
 	cfg.IVRRecordingsDir = getEnv("IVR_RECORDINGS_DIR", "/data/ivr-recordings")
 	cfg.IVRRecordingTelnyxDays = getEnvInt("IVR_RECORDING_TELNYX_DAYS", 30)
 	cfg.IVRRecordingLocalDays = getEnvInt("IVR_RECORDING_LOCAL_DAYS", 365)
+
+	voiceProvider, err := parseVoiceAgentProvider(os.Getenv("VOICE_AGENT_PROVIDER"))
+	if err != nil {
+		log.Fatalf("VOICE_AGENT_PROVIDER inválida: %v", err)
+	}
+	cfg.VoiceAgentProvider = voiceProvider
+	cfg.VoiceAgentBooking = getEnvBool("VOICE_AGENT_BOOKING_ENABLED", false)
+	cfg.VoiceAgentMaxConcurrent = getEnvInt("VOICE_AGENT_MAX_CONCURRENT", 5)
+	cfg.VoiceAgentMaxMinutes = getEnvInt("VOICE_AGENT_MAX_MINUTES", 10)
+	cfg.VoiceAgentFallbackPhone = strings.TrimSpace(os.Getenv("VOICE_AGENT_FALLBACK_PHONE"))
+	cfg.VoiceAgentWhatsAppNumber = strings.TrimSpace(os.Getenv("VOICE_AGENT_WHATSAPP_NUMBER"))
+	cfg.VoiceAgentTemplateProjectID = strings.TrimSpace(os.Getenv("VOICE_AGENT_TEMPLATE_PROJECT_ID"))
+	cfg.VoiceAgentTemplateLocale = getEnv("VOICE_AGENT_TEMPLATE_LOCALE", "es-CO")
+	cfg.VoiceAgentForwardedNumbers = parseCSVList(os.Getenv("VOICE_AGENT_FORWARDED_NUMBERS"))
+	cfg.TelnyxAgentConnectionID = os.Getenv("TELNYX_AGENT_CONNECTION_ID")
+	cfg.TelnyxAgentAssistantID = os.Getenv("TELNYX_AGENT_ASSISTANT_ID")
+	cfg.TelnyxAgentToolSecret = os.Getenv("TELNYX_AGENT_TOOL_SECRET")
+	cfg.TelnyxAgentVoice = os.Getenv("TELNYX_AGENT_VOICE")
+	cfg.TelnyxAgentModel = os.Getenv("TELNYX_AGENT_MODEL")
 
 	teams, err := parseNectarTeamByGroup(os.Getenv("NECTAR_TEAM_BY_GROUP"))
 	if err != nil {
@@ -956,6 +1012,82 @@ func parseIVRProvider(raw string) (string, error) {
 	default:
 		return "", fmt.Errorf("proveedor %q desconocido (valores: bird, telnyx)", raw)
 	}
+}
+
+// BirdInboundMissing nombra las variables que faltan para atender las llamadas entrantes de Bird.
+func (c *Config) BirdInboundMissing() []string {
+	var missing []string
+	for _, v := range []struct {
+		name  string
+		empty bool
+	}{
+		{"BIRD_WORKSPACE_ID", c.BirdWorkspaceID == ""},
+		{"BIRD_API_KEY_VOICE", c.BirdAPIKeyVoice == ""},
+		{"BIRD_INBOUND_CHANNEL_IDS", len(c.BirdInboundChannelIDs) == 0},
+		{"BIRD_INBOUND_QUEUE_ID", c.BirdInboundQueueID == ""},
+		{"BIRD_INBOUND_HOURS_ID", c.BirdInboundHoursID == ""},
+		{"BIRD_INBOUND_WEBHOOK_SECRET", c.BirdInboundWebhookSecret == ""},
+	} {
+		if v.empty {
+			missing = append(missing, v.name)
+		}
+	}
+	return missing
+}
+
+// VoiceAgentTelnyx es el único proveedor del agente de voz (VOICE_AGENT_PROVIDER).
+const VoiceAgentTelnyx = "telnyx"
+
+// parseVoiceAgentProvider lee VOICE_AGENT_PROVIDER: vacía = agente apagado, sin distinguir mayúsculas;
+// cualquier otro valor tumba el arranque (un typo no puede dejar el agente sin proveedor en silencio).
+func parseVoiceAgentProvider(raw string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "":
+		return "", nil
+	case VoiceAgentTelnyx:
+		return v, nil
+	default:
+		return "", fmt.Errorf("proveedor %q desconocido (valor: telnyx; vacía = apagado)", raw)
+	}
+}
+
+// VoiceHandoffOn dice si el bot atiende el botón «Seguir con mi cita» de la plantilla que envía una llamada: la
+// del agente de voz o la de las llamadas de Bird (quien oprime 1). Basta la plantilla configurada: si se apaga la
+// atención de llamadas, los mensajes ya enviados siguen sirviendo.
+func (c *Config) VoiceHandoffOn() bool {
+	return c.VoiceAgentProvider != "" || c.VoiceAgentTemplateProjectID != ""
+}
+
+// VoiceAgentMissing devuelve los NOMBRES de las variables que faltan para correr el agente de voz
+// (nunca sus valores); nil si el proveedor está vacío (agente apagado) o si no falta ninguna.
+func (c *Config) VoiceAgentMissing() []string {
+	if c.VoiceAgentProvider == "" {
+		return nil
+	}
+	var missing []string
+	for _, v := range []struct {
+		name  string
+		empty bool
+	}{
+		{"TELNYX_API_KEY", c.TelnyxAPIKey == ""},
+		{"TELNYX_PUBLIC_KEY", c.TelnyxPublicKey == ""},
+		{"TELNYX_AGENT_CONNECTION_ID", c.TelnyxAgentConnectionID == ""},
+		{"TELNYX_AGENT_ASSISTANT_ID", c.TelnyxAgentAssistantID == ""},
+		{"TELNYX_AGENT_TOOL_SECRET", c.TelnyxAgentToolSecret == ""},
+		{"TELNYX_AGENT_VOICE", c.TelnyxAgentVoice == ""},
+		{"TELNYX_AGENT_MODEL", c.TelnyxAgentModel == ""},
+		{"VOICE_AGENT_FALLBACK_PHONE", c.VoiceAgentFallbackPhone == ""},
+		{"VOICE_AGENT_WHATSAPP_NUMBER", c.VoiceAgentWhatsAppNumber == ""},
+		{"VOICE_AGENT_TEMPLATE_PROJECT_ID", c.VoiceAgentTemplateProjectID == ""},
+		{"VOICE_AGENT_FORWARDED_NUMBERS", len(c.VoiceAgentForwardedNumbers) == 0},
+		// La etapa 2 verifica al paciente con el mismo hash del documento que el flujo de resultados.
+		{"RESULTS_HASH_SECRET", c.VoiceAgentBooking && c.ResultsHashSecret == ""},
+	} {
+		if v.empty {
+			missing = append(missing, v.name)
+		}
+	}
+	return missing
 }
 
 // TelnyxConfigured dice si están las cuatro variables sin las que no se puede llamar por Telnyx.
