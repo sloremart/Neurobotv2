@@ -3,11 +3,13 @@ package api
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
+	"github.com/neuro-bot/neuro-bot/internal/testutil/fakenectar"
 	"github.com/neuro-bot/neuro-bot/internal/worker"
 )
 
@@ -120,5 +122,34 @@ func TestHandleWhatsApp_UnsentPendingOtherTemplatePostbackGoesToWorker(t *testin
 	}
 	if ivr := nm.GetPendingForIVR(); len(ivr) != 1 || ivr[0].Phone != phone {
 		t.Fatalf("el pending sigue para el IVR: %+v", ivr)
+	}
+}
+
+// Lo mismo por Néctar: quien escribe por la línea nueva tiene WhatsApp. El contador guarda el
+// teléfono con «+» y Néctar lo entrega sin él.
+func TestNectarInbound_ResetsDeliveryFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		contact bird.NectarContact
+		want    []string
+	}{
+		{"con número", bird.NectarContact{Identifier: "573001112233"}, []string{"+573001112233"}},
+		{"número oculto", bird.NectarContact{BSUID: "CO.ABC123"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &sinkRecorder{}
+			h := newNectarContactHandler(newMemInbox(), sink, &fakenectar.Bridge{ContactValue: tc.contact})
+			tracker := &mockDeliveryTracker{}
+			h.SetDeliveryTracker(tracker)
+
+			postNotice(h, signedNotice(nectarTestSecret, inboundBody("e-reset")))
+
+			if !slices.Equal(tracker.successes, tc.want) {
+				t.Errorf("reinicios = %v, quiero %v", tracker.successes, tc.want)
+			}
+			if m, _ := sink.counts(); m != 1 {
+				t.Errorf("el mensaje sigue al worker, got %d", m)
+			}
+		})
 	}
 }

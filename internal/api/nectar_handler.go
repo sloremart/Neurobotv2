@@ -603,6 +603,9 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 			break // la fila del WAL se cierra abajo: el replay no debe volver a despacharlo
 		}
 		msg.ContactIdentifier = nectarContactIdentifier(contact)
+		if contact.Identifier != "" {
+			h.recordInboundDeliveryProof(ctx, "+"+contact.Identifier)
+		}
 		if h.routeNectarInbound(msg, contact) {
 			// Lo consumió el NotificationManager: el worker no va a cerrar la fila, se cierra
 			// aquí (como el replay de Bird) o el replay de arranque la volvería a despachar.
