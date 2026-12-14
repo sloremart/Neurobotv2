@@ -681,6 +681,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   contestada» y el registro del colgado esperan 8 s de gracia: una tecla que llega DESPUÉS del colgado (Telnyx no ordena) se aplica
   igual si es 1 o el segundo 2 (nunca un primer 2); cubre también el colgado que llega antes de `RegisterCallID`. La llamada de
   prueba oye el texto de su tecla. Con Bird la semántica de teclas no cambia (≠1 cancela).
+- `POST /api/internal/ivr/call-appointment` (`{"appointment_id"}` o `{"document","document_type"}`, por defecto CC = su próxima cita sin confirmar) llama YA a esa
+  sola cita con el flujo REAL (`Tasks.CallAppointment`, mismas funciones que la tarea de las 13:00): la tecla confirma o cancela en SIESA, se graba y
+  queda en el registro. 409 si la cita no se puede llamar, si el teléfono tiene pendiente el aviso de otra cita o con
+  `IVR_NOTIFICATIONS_ENABLED=false`. No mira la ventana de avisos. `test-voice-call` sigue siendo la prueba que no toca citas.
 - Webhook `POST /api/webhooks/telnyx/voice` (solo registrado con Telnyx armado): firma mala → 401; cuerpo ilegible firmado → 200.
 - Migración 053: `communication_calls` (`bird_call_id` VARCHAR(255) para el `call_control_id`; `provider`, `dtmf_keys`,
   `hangup_cause`, `answered_at`) y `ivr_recordings`. Grabaciones (`ivr.RecordingService`): al llegar `call.recording.saved` se
