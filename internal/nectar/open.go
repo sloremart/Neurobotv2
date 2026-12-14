@@ -41,6 +41,10 @@ var (
 	// ErrChannelUnusable es el 409 channel_inactive / channel_unsendable: el canal de apertura está
 	// de baja o no puede enviar. Es de la cuenta, no del paciente: falla igual con cualquiera.
 	ErrChannelUnusable = fmt.Errorf("nectar: canal de apertura inutilizable: %w", bird.ErrProactiveConfig)
+	// ErrTemplateNotMapped dice que la plantilla no está en NECTAR_TEMPLATE_NAMES: no se llamó a Néctar, nada salió.
+	// A propósito no envuelve bird.ErrProactiveConfig ni bird.ErrPermanentSend: cambiaría cómo reaccionan las tandas
+	// de recordatorios. Quien lo necesite lo reconoce con errors.Is.
+	ErrTemplateNotMapped = errors.New("nectar: plantilla sin nombre de Meta configurado")
 	// ErrRecipientRejected es el 4xx con reason phone_invalid: Néctar rechaza ESE destinatario (no es un
 	// número que pueda recibir WhatsApp). Sigue siendo permanente (envuelve bird.ErrPermanentSend), pero
 	// quien necesita distinguir «el número no sirve» de cualquier otro 4xx lo reconoce con errors.Is.

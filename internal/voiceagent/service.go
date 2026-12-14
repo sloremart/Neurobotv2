@@ -21,9 +21,11 @@ import (
 )
 
 const (
-	replyDeadline    = 18 * time.Second // lo que Do espera en total: menos que actionTimeout
-	defaultWorkLimit = 60 * time.Second // tope de una acción, que sigue en segundo plano
-	maxReasonRunes   = 100              // ancho de voice_agent_calls.reason
+	replyDeadline     = 18 * time.Second // lo que Do espera en total: menos que actionTimeout
+	defaultWorkLimit  = 60 * time.Second // tope de una acción, que sigue en segundo plano
+	maxReasonRunes    = 100              // ancho de voice_agent_calls.reason
+	maxConversation   = 100              // ancho de voice_agent_calls.conversation_id
+	defaultEndedGrace = 5 * time.Minute  // cuánto sigue en memoria una llamada terminada, para LinkConversation
 )
 
 // Lo que el servicio responde por su cuenta.
@@ -76,14 +78,16 @@ type Options struct {
 
 // Service lleva las llamadas vivas y cumple Agent.
 type Service struct {
-	store     Store
-	o         Options
-	newWait   func(context.Context) (context.Context, context.CancelFunc) // plazo de un Do
-	workLimit time.Duration
+	store      Store
+	o          Options
+	newWait    func(context.Context) (context.Context, context.CancelFunc) // plazo de un Do
+	workLimit  time.Duration
+	endedGrace time.Duration // ver defaultEndedGrace
 
 	mu       sync.Mutex // se puede tomar con liveCall.mu tomado, nunca al revés
 	handlers map[string]HandlerFunc
 	calls    map[string]*liveCall // por CallID
+	ended    map[string]*liveCall // terminadas hace menos de endedGrace, por CallID
 	tokens   map[string]string    // token → CallID
 	closing  bool
 	inFlight sync.WaitGroup
@@ -95,11 +99,12 @@ func NewService(store Store, o Options) *Service {
 		o.Now = time.Now
 	}
 	return &Service{
-		store: store, o: o, workLimit: defaultWorkLimit,
+		store: store, o: o, workLimit: defaultWorkLimit, endedGrace: defaultEndedGrace,
 		newWait: func(ctx context.Context) (context.Context, context.CancelFunc) {
 			return context.WithTimeout(ctx, replyDeadline) //nolint:gosec // G118: el cancel se devuelve; lo llama Do.
 		},
-		handlers: map[string]HandlerFunc{}, calls: map[string]*liveCall{}, tokens: map[string]string{},
+		handlers: map[string]HandlerFunc{}, calls: map[string]*liveCall{}, ended: map[string]*liveCall{},
+		tokens: map[string]string{},
 	}
 }
 
@@ -134,6 +139,9 @@ type liveCall struct {
 	answers  map[string]remembered // lo contestado, por StepID
 	record   local.VoiceCall       // última foto de call.Record, la que se guarda
 	end      *CallEnd              // no nil = terminada
+	// conversation es la conversación en el proveedor (LinkConversation). Va aparte de record, que la acción en
+	// vuelo reemplaza al terminar; finalRecord la pone en cada guardado.
+	conversation string
 
 	saveMu sync.Mutex // un guardado a la vez, siempre con la foto más nueva
 }
@@ -173,9 +181,7 @@ func (s *Service) Start(ctx context.Context, c CallStart) (Briefing, error) {
 	if c.StartedAt.IsZero() {
 		c.StartedAt = s.o.Now()
 	}
-	if slices.ContainsFunc(s.o.Forwarded, func(n string) bool { return utils.SamePhone(n, c.CallerPhone) }) {
-		c.CallerPhone = ""
-	}
+	c.CallerPhone = MobilePhone(c.CallerPhone, s.o.Forwarded) // un fijo, un oculto o un desviado cuenta como que no llegó
 	sess := &session.Session{
 		ID: "voz-" + randomHex(16), PhoneNumber: c.CallerPhone, Status: session.StatusActive,
 		CreatedAt: c.StartedAt, LastActivity: c.StartedAt, Context: map[string]string{},
@@ -195,7 +201,7 @@ func (s *Service) Start(ctx context.Context, c CallStart) (Briefing, error) {
 	open := s.o.Open()
 	lc.briefing = Briefing{
 		Greeting:     Greeting,
-		Instructions: Instructions(s.o.Booking, open, s.o.HoursText(), s.o.FallbackPhone, s.o.WhatsAppNumber),
+		Instructions: Instructions(s.o.Booking, open, s.o.HoursText(), s.o.FallbackPhone, s.o.WhatsAppNumber, c.CallerPhone),
 		Actions:      Catalog(s.o.Booking, open),
 		MaxDuration:  s.o.MaxDuration,
 		Token:        randomHex(32),
@@ -223,7 +229,13 @@ func (s *Service) End(ctx context.Context, callID string, e CallEnd) error {
 	s.mu.Lock()
 	delete(s.calls, callID)
 	delete(s.tokens, lc.briefing.Token)
+	s.ended[callID] = lc
 	s.mu.Unlock()
+	time.AfterFunc(s.endedGrace, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.ended, callID)
+	})
 
 	if e.EndedAt.IsZero() {
 		e.EndedAt = s.o.Now()
@@ -239,6 +251,32 @@ func (s *Service) End(ctx context.Context, callID string, e CallEnd) error {
 	if idle { // con una acción en vuelo lo emite ella, que conoce el desenlace
 		lc.emitEnded()
 	}
+	return s.save(ctx, lc)
+}
+
+// LinkConversation guarda en el registro de la llamada el id de su conversación en el proveedor, que el adaptador
+// solo conoce al encender la IA; hace falta para borrar allá la transcripción. No espera a la acción en vuelo, sirve
+// también si la llamada acaba de terminar (endedGrace) y repetido no estorba: vale el último. Si falla el
+// guardado, devuelve el error y el id queda para el guardado siguiente de la llamada.
+func (s *Service) LinkConversation(ctx context.Context, callID, conversationID string) error {
+	if n := len([]rune(conversationID)); n == 0 || n > maxConversation { // uno que no cabe haría fallar todos los guardados
+		return fmt.Errorf("voiceagent: id de conversación de %d caracteres", n)
+	}
+	s.mu.Lock()
+	lc := s.calls[callID]
+	if lc == nil {
+		lc = s.ended[callID]
+	}
+	s.mu.Unlock()
+	if lc == nil {
+		return errors.New("voiceagent: conversación de una llamada desconocida")
+	}
+	if err := lc.waitReady(ctx); err != nil {
+		return err
+	}
+	lc.mu.Lock()
+	lc.conversation = conversationID
+	lc.mu.Unlock()
 	return s.save(ctx, lc)
 }
 
@@ -520,9 +558,12 @@ func (lc *liveCall) release(req request, reply Reply) (ended bool) {
 	return lc.end != nil
 }
 
-// finalRecord es la foto, con el fin de la llamada si ya terminó. Con mu tomado.
+// finalRecord es la foto, con la conversación del proveedor y el fin de la llamada si ya se conocen. Con mu tomado.
 func (lc *liveCall) finalRecord() local.VoiceCall {
 	rec := lc.record
+	if lc.conversation != "" {
+		rec.ConversationID = lc.conversation
+	}
 	if lc.end == nil {
 		return rec
 	}

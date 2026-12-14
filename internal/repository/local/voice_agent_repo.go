@@ -132,11 +132,15 @@ func (r *VoiceAgentRepo) AcceptHandoff(ctx context.Context, key string, now time
 	return n > 0, err
 }
 
-// UnansweredHandoffs devuelve los WhatsApp enviados antes de before que nadie aceptó ni cerró.
+// UnansweredHandoffs devuelve los WhatsApp enviados antes de before que nadie aceptó ni cerró. Omite los de una
+// clave con otro enviado desde before: es la misma conversación y cerrarla se llevaría el nuevo; salen todos
+// juntos cuando ese también sea viejo.
 func (r *VoiceAgentRepo) UnansweredHandoffs(ctx context.Context, before time.Time) ([]VoiceHandoff, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, call_id, handoff_key, sent_at, accepted_at, closed_at FROM voice_agent_handoffs
-		 WHERE accepted_at IS NULL AND closed_at IS NULL AND sent_at < ? ORDER BY sent_at, id`, before)
+		`SELECT id, call_id, handoff_key, sent_at, accepted_at, closed_at FROM voice_agent_handoffs h
+		 WHERE accepted_at IS NULL AND closed_at IS NULL AND sent_at < ?
+			AND NOT EXISTS (SELECT 1 FROM voice_agent_handoffs n WHERE n.handoff_key = h.handoff_key AND n.sent_at >= ?)
+		 ORDER BY sent_at, id`, before, before)
 	if err != nil {
 		return nil, err
 	}

@@ -7,7 +7,9 @@ const Greeting = "Hola, soy el asistente virtual con inteligencia artificial de 
 
 // Instructions arma las instrucciones del modelo para la etapa y el horario dados. Solo nombra acciones que
 // Catalog ofrece con los mismos argumentos. hoursText vacío = sin horario que nombrar (cerrado toda la semana).
-func Instructions(booking, open bool, hoursText, fallbackPhone, whatsAppNumber string) string {
+// callerMobile es el celular desde el que llaman (MobilePhone) o "" si no llegó; al texto solo van sus cuatro
+// últimas cifras.
+func Instructions(booking, open bool, hoursText, fallbackPhone, whatsAppNumber, callerMobile string) string {
 	lines := []string{
 		"Eres el asistente telefónico de Neurodx, un centro médico. Atiendes llamadas en español de Colombia, con trato amable y frases cortas.",
 		"Ya te presentaste con esta frase; no la repitas: «" + Greeting + "» Si te preguntan, di que eres una inteligencia artificial, no una persona.",
@@ -25,8 +27,8 @@ func Instructions(booking, open bool, hoursText, fallbackPhone, whatsAppNumber s
 		lines = append(lines,
 			"Seguir por WhatsApp:",
 			"- Por WhatsApp se agenda enviando la foto de la orden médica; también se atienden resultados, quejas y reclamos.",
-			"- Ofrécelo y, si la persona acepta, confirma a qué celular le escribes: el número desde el que llama u otro que te dicte. Luego usa "+ActionHandoff+".",
 		)
+		lines = append(lines, mobileInstructions(callerMobile)...)
 		if whatsAppNumber != "" {
 			lines = append(lines, "- Si piden el WhatsApp de Neurodx, es "+whatsAppNumber+".")
 		}
@@ -48,6 +50,22 @@ func Instructions(booking, open bool, hoursText, fallbackPhone, whatsAppNumber s
 		lines = append(lines, "En esta llamada no puedes agendar, confirmar ni cancelar citas.")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// mobileInstructions dice a qué celular escribir: el que llama, solo tras confirmarlo, u otro dictado.
+func mobileInstructions(callerMobile string) []string {
+	if callerMobile == "" {
+		return []string{
+			"- Ofrécelo y, si la persona acepta, confirma a qué celular le escribes. Luego usa " + ActionHandoff + ".",
+			"- No llegó ningún celular desde el que llama: no se lo ofrezcas. Pídele un celular con WhatsApp, repítelo y, cuando lo confirme, pásalo en `telefono`; nunca lo dejes vacío.",
+		}
+	}
+	last := callerMobile[len(callerMobile)-4:]
+	return []string{
+		"- Ofrécelo y, si la persona acepta, confirma a qué celular le escribes: el número desde el que llama u otro que te dicte. Luego usa " + ActionHandoff + ".",
+		"- El celular desde el que llama termina en " + last[:2] + " " + last[2:] + ". Antes de usar " + ActionHandoff +
+			" con `telefono` vacío, pregunta «¿te escribo al WhatsApp que termina en " + last[:2] + " " + last[2:] + "?» y espera el sí.",
+	}
 }
 
 // bookingInstructions son las reglas de la etapa 2: identificar, agendar (solo en horario) y ver las citas.

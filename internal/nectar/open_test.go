@@ -733,3 +733,28 @@ func TestNotSent_RawErrors(t *testing.T) {
 		t.Error("un reset sí pudo salir")
 	}
 }
+
+// La plantilla sin nombre de Meta se reconoce con errors.Is, con el texto de siempre, y no cuenta como error de
+// configuración ni permanente: las tandas de recordatorios siguen reaccionando igual.
+func TestBridge_TemplateNotMappedIsRecognizable(t *testing.T) {
+	f := newFakeOpen(t)
+	c, _ := newOpenClient(f)
+	b := NewBridge(c, nil)
+	b.ChannelID = 7
+	_, _, openErr := b.OpenWithTemplate(context.Background(), "573001112233", bird.TemplateConfig{ProjectID: "p"})
+	_, sendErr := b.SendTemplate(context.Background(), 1, bird.TemplateConfig{ProjectID: "p"})
+	for _, err := range []error{openErr, sendErr} {
+		if !errors.Is(err, ErrTemplateNotMapped) {
+			t.Fatalf("err = %v", err)
+		}
+		if want := `nectar: plantilla sin nombre de Meta configurado para project_id "p" (NECTAR_TEMPLATE_NAMES)`; err.Error() != want {
+			t.Errorf("texto = %q, quería %q", err, want)
+		}
+		if bird.IsProactiveConfigError(err) || errors.Is(err, bird.ErrPermanentSend) {
+			t.Errorf("no debe cambiar cómo reaccionan los demás: %v", err)
+		}
+	}
+	if f.calls() != 0 {
+		t.Errorf("nada sale a Néctar: %d llamadas", f.calls())
+	}
+}

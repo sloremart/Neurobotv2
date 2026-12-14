@@ -113,7 +113,7 @@ func TestVoiceAgentRepo_Handoffs(t *testing.T) {
 	if err := repo.AddHandoff(ctx, VoiceHandoff{CallID: callID, Key: key, SentAt: now.Add(-2 * time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	pending, err := repo.UnansweredHandoffs(ctx, now.Add(-time.Hour))
+	pending, err := repo.UnansweredHandoffs(ctx, now.Add(-30*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,6 +140,48 @@ func TestVoiceAgentRepo_Handoffs(t *testing.T) {
 		if h.CallID == callID {
 			t.Fatalf("cerrado no debe listarse: %+v", h)
 		}
+	}
+}
+
+// Un WhatsApp viejo sin respuesta no se lista mientras la misma conversación tenga otro reciente: cerrarla se
+// llevaría también el nuevo.
+func TestVoiceAgentRepo_UnansweredHandoffs_NewerOneProtectsTheConversation(t *testing.T) {
+	db := openLocalTestDB(t)
+	ctx := context.Background()
+	repo := NewVoiceAgentRepo(db)
+	n := time.Now().UnixNano()
+	callID := fmt.Sprintf("v3:itest-voz-n-%d", n)
+	shared, alone := fmt.Sprintf("nectar:itest-a-%d", n), fmt.Sprintf("nectar:itest-b-%d", n)
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM voice_agent_handoffs WHERE call_id = ?", callID) })
+
+	monday := time.Now().Truncate(time.Second).Add(-72 * time.Hour)
+	tuesday := monday.Add(23*time.Hour + 30*time.Minute)
+	for _, h := range []VoiceHandoff{{Key: shared, SentAt: monday}, {Key: alone, SentAt: monday}, {Key: shared, SentAt: tuesday}} {
+		h.CallID = callID
+		if err := repo.AddHandoff(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys := func(before time.Time) (out []string) {
+		rows, err := repo.UnansweredHandoffs(ctx, before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range rows {
+			if h.CallID == callID {
+				out = append(out, h.Key)
+			}
+		}
+		return out
+	}
+	if got := keys(monday.Add(time.Hour)); !reflect.DeepEqual(got, []string{alone}) {
+		t.Errorf("con uno reciente en la misma conversación: %v", got)
+	}
+	if got := keys(tuesday); !reflect.DeepEqual(got, []string{alone}) { // justo en el corte aún es reciente
+		t.Errorf("en el corte: %v", got)
+	}
+	if got := keys(tuesday.Add(time.Second)); !reflect.DeepEqual(got, []string{shared, alone, shared}) {
+		t.Errorf("cuando los dos son viejos salen los dos: %v", got)
 	}
 }
 

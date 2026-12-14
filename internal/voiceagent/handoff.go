@@ -208,10 +208,13 @@ func (h *Handoff) record(ctx context.Context, c *Call, sent bird.ProactiveSend) 
 //   - nectar.NotSent (no se pudo conectar o resolver Néctar): nada salió y fallaría igual con otro número → alterno;
 //   - ErrOpenInDoubt, y todo error que no se reconoce (plazo, corte de transporte, 5xx sin motivo, 503 agotado): la
 //     plantilla pudo haber salido, así que no se dice que falló ni se reenvía;
+//   - nectar.ErrTemplateNotMapped (falta en NECTAR_TEMPLATE_NAMES): nada salió → alterno, con un Error;
 //   - configuración de la cuenta, kill switch, lista de salida, tope de envíos, puente apagado, límite de la línea:
 //     no dependen del número, y pedir otro lo gastaría en vano → teléfono alterno (la configuración además deja un Error);
 //   - SOLO el número es culpable si es ErrNonContactable (no E.164) o nectar.ErrRecipientRejected (phone_invalid) →
 //     pedir otro; cualquier otro permanente (un 4xx de otra causa) no depende del número → alterno.
+//
+// Lo que cae en los dos casos genéricos (otro permanente y lo que no se reconoce) deja su causa en el log (logCause).
 func (h *Handoff) classify(c *Call, err error) string {
 	switch {
 	case err == nil:
@@ -220,6 +223,9 @@ func (h *Handoff) classify(c *Call, err error) string {
 		return outcomeAgent
 	case errors.Is(err, nectar.ErrOpenInDoubt):
 		return outcomeDoubt
+	case errors.Is(err, nectar.ErrTemplateNotMapped):
+		slog.Error("voice agent: la plantilla del paso a WhatsApp no tiene nombre de Meta", "session", c.Session.ID, "error", err)
+		return outcomeFallback
 	case bird.IsProactiveConfigError(err):
 		slog.Error("voice agent: configuración de Néctar para el paso a WhatsApp", "session", c.Session.ID,
 			"error_type", fmt.Sprintf("%T", err), "error", err)
@@ -231,10 +237,45 @@ func (h *Handoff) classify(c *Call, err error) string {
 	case errors.Is(err, bird.ErrNonContactable), errors.Is(err, nectar.ErrRecipientRejected):
 		return outcomeRejected
 	case errors.Is(err, bird.ErrPermanentSend), nectar.NotSent(err):
+		logCause(c, "voice agent: el paso a WhatsApp no salió", err)
 		return outcomeFallback
 	default:
+		logCause(c, "voice agent: no se sabe si salió el paso a WhatsApp", err)
 		return outcomeDoubt
 	}
+}
+
+// logCause registra un fallo del envío sin datos del paciente: siempre los tipos de la cadena; el texto, solo si toda
+// ella son errores de errors y fmt, y con los números tapados. Cualquier otro tipo puede traer una URL
+// (*url.Error) o el cuerpo de una respuesta (nectar.statusError, bird.APIError).
+func logCause(c *Call, msg string, err error) {
+	types, plain := errorTypes(err)
+	attrs := []any{"session", c.Session.ID, "error_types", strings.Join(types, " > ")}
+	if plain {
+		attrs = append(attrs, "error", utils.MaskDigitRuns(err.Error()))
+	}
+	slog.Error(msg, attrs...)
+}
+
+// errorTypes da los tipos de err y de todo lo que envuelve; plain = solo los de errors.New y fmt.Errorf.
+func errorTypes(err error) (types []string, plain bool) {
+	name := fmt.Sprintf("%T", err)
+	types, plain = []string{name}, name == "*errors.errorString" || name == "*fmt.wrapError" || name == "*fmt.wrapErrors"
+	var wrapped []error
+	switch e := err.(type) { //nolint:errorlint // recorre la cadena eslabón por eslabón
+	case interface{ Unwrap() error }:
+		wrapped = []error{e.Unwrap()}
+	case interface{ Unwrap() []error }:
+		wrapped = e.Unwrap()
+	}
+	for _, w := range wrapped {
+		if w == nil {
+			continue
+		}
+		t, p := errorTypes(w)
+		types, plain = append(types, t...), plain && p
+	}
+	return types, plain
 }
 
 // reply es lo que se le dice a la persona por cada desenlace.

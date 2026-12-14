@@ -126,6 +126,8 @@ type Reply struct {
 type CallEnd struct { EndedAt time.Time; Cause string }
 ```
 
+Aparte de `Agent`, `Service.LinkConversation(ctx, callID, conversationID)` guarda el id de la conversación del proveedor (para borrar su transcripción); solo lo llama el adaptador que la tenga, al encender la IA o hasta 5 minutos después de colgar.
+
 El núcleo no tiene dependencia de salida hacia el proveedor: colgar, grabar y hablar son del adaptador. Por eso cambiar de
 proveedor es escribir un paquete en `providers/` y una línea en `voice_wiring.go`:
 

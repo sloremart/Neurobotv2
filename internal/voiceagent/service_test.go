@@ -292,6 +292,7 @@ func TestStart_CallerPhone(t *testing.T) {
 	cases := map[string]string{
 		testPhone: testPhone, "": "",
 		"+576010000000": "", "6010000000": "", "+57 601 000 0000": "", // el número desviado, en otros formatos
+		"+576011234567": "", "anonymous": "", "300 000 0000": testPhone, // fijo, oculto y celular sin prefijo
 	}
 	for raw, want := range cases {
 		f := newFixture(t)
@@ -300,8 +301,12 @@ func TestStart_CallerPhone(t *testing.T) {
 			seen = c.Start.CallerPhone + "|" + c.Session.PhoneNumber + "|" + c.Record.Phone
 			return Reply{Status: StatusOK}, nil
 		})
-		if _, err := f.Start(context.Background(), CallStart{CallID: "c", CallerPhone: raw}); err != nil {
+		brief, err := f.Start(context.Background(), CallStart{CallID: "c", CallerPhone: raw})
+		if err != nil {
 			t.Fatal(err)
+		}
+		if told := strings.Contains(brief.Instructions, "termina en 00 00"); told != (want != "") {
+			t.Errorf("CallerPhone %q: instrucciones con el final del celular = %v", raw, told)
 		}
 		if _, err := f.Do(context.Background(), "c", Action{Name: ActionAppointments}); err != nil {
 			t.Fatal(err)
@@ -390,6 +395,140 @@ func TestEnd_WithActionInFlightPersistsItsResult(t *testing.T) {
 	if got := f.store.logged(); !slices.Equal(got, []loggedAction{{testCall, ActionAppointments, StatusFinished}}) {
 		t.Errorf("auditoría = %v", got)
 	}
+}
+
+// ── Conversación del proveedor ──────────────────────────────────────────────────────────────
+
+func (f *fixture) link(t *testing.T, conversationID string) {
+	t.Helper()
+	if err := f.LinkConversation(context.Background(), testCall, conversationID); err != nil {
+		t.Fatalf("LinkConversation: %v", err)
+	}
+}
+
+func (f *fixture) wantConversation(t *testing.T, when, want string) {
+	t.Helper()
+	if got := f.store.call(t, testCall).ConversationID; got != want {
+		t.Errorf("%s: conversation_id = %q, quería %q", when, got, want)
+	}
+}
+
+func TestLinkConversation_SurvivesActionsRepetitionAndEnd(t *testing.T) {
+	f := newFixture(t)
+	f.Handle(ActionAppointments, func(context.Context, *Call, json.RawMessage) (Reply, error) {
+		return Reply{Status: StatusOK}, nil
+	})
+	f.link(t, "conv-1")
+	f.wantConversation(t, "al vincular", "conv-1")
+	f.link(t, "conv-1")
+	f.do(t, ActionAppointments, `{}`)
+	f.wantConversation(t, "tras una acción", "conv-1")
+	if err := f.End(context.Background(), testCall, CallEnd{Cause: "colgó"}); err != nil {
+		t.Fatal(err)
+	}
+	f.wantConversation(t, "tras el fin", "conv-1")
+}
+
+// Con una acción lenta en vuelo se guarda de inmediato, y el guardado de la acción no lo borra.
+func TestLinkConversation_DoesNotWaitForTheActionInFlight(t *testing.T) {
+	f := newFixture(t)
+	b := newBlocking()
+	f.Handle(ActionAppointments, b.handler(Reply{Status: StatusOK}))
+	out, _ := f.goDo(t, ActionAppointments, `{}`)
+	<-b.entered
+	f.link(t, "conv-1")
+	f.wantConversation(t, "con la acción en vuelo", "conv-1")
+	close(b.release)
+	<-out
+	f.wantConversation(t, "al terminar la acción", "conv-1")
+}
+
+// La llamada colgó antes de saberse el id, con una acción todavía en vuelo: no se pierde.
+func TestLinkConversation_JustEndedCall(t *testing.T) {
+	f := newFixture(t)
+	b := newBlocking()
+	f.Handle(ActionAppointments, b.handler(Reply{Status: StatusOK}))
+	out, _ := f.goDo(t, ActionAppointments, `{}`)
+	<-b.entered
+	if err := f.End(context.Background(), testCall, CallEnd{Cause: "colgó"}); err != nil {
+		t.Fatal(err)
+	}
+	f.link(t, "conv-1")
+	close(b.release)
+	<-out
+	f.drain(t)
+	f.wantConversation(t, "tras el fin", "conv-1")
+	if row := f.store.call(t, testCall); row.EndedAt == nil || row.Reason != "colgó" {
+		t.Errorf("el fin se perdió: %+v", row)
+	}
+}
+
+func TestLinkConversation_SimultaneousWithEndAndAction(t *testing.T) {
+	for range 50 {
+		f := newFixture(t)
+		var runs atomic.Int32
+		f.Handle(ActionAppointments, counting(&runs, Reply{Status: StatusOK}))
+		var wg sync.WaitGroup
+		for _, work := range []func() error{
+			func() error { return f.LinkConversation(context.Background(), testCall, "conv-1") },
+			func() error { return f.End(context.Background(), testCall, CallEnd{}) },
+			func() error {
+				_, err := f.Do(context.Background(), testCall, Action{Name: ActionAppointments})
+				return err
+			},
+		} {
+			wg.Go(func() {
+				if err := work(); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		f.drain(t)
+		f.wantConversation(t, "a la vez que el fin", "conv-1")
+		if f.store.call(t, testCall).EndedAt == nil {
+			t.Error("el fin se perdió")
+		}
+	}
+}
+
+func TestLinkConversation_Rejected(t *testing.T) {
+	f := newFixture(t)
+	f.link(t, "conv-1")
+	for name, args := range map[string][2]string{
+		"llamada desconocida": {"otra", "conv-2"},
+		"id vacío":            {testCall, ""},
+		"id que no cabe":      {testCall, strings.Repeat("x", 101)},
+	} {
+		if err := f.LinkConversation(context.Background(), args[0], args[1]); err == nil {
+			t.Errorf("%s: debía fallar", name)
+		}
+	}
+	f.wantConversation(t, "tras los rechazos", "conv-1")
+
+	// Un guardado fallido se devuelve y la repetición lo completa.
+	f.store.saveErr = errors.New("bd caída")
+	if err := f.LinkConversation(context.Background(), testCall, "conv-3"); !errors.Is(err, f.store.saveErr) {
+		t.Errorf("err = %v", err)
+	}
+	f.store.saveErr = nil
+	f.link(t, "conv-3")
+	f.wantConversation(t, "tras repetir", "conv-3")
+}
+
+// Pasado endedGrace la llamada terminada se suelta: ya no es conocida.
+func TestLinkConversation_EndedCallIsReleased(t *testing.T) {
+	f := newFixture(t)
+	f.endedGrace = time.Millisecond
+	if err := f.End(context.Background(), testCall, CallEnd{}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if f.LinkConversation(context.Background(), testCall, "conv-1") != nil {
+			return
+		}
+	}
+	t.Error("la llamada terminada sigue en memoria")
 }
 
 // Un proceso nuevo no conoce la llamada que dejó viva el anterior: rechaza y no ejecuta nada.

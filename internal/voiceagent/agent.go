@@ -19,7 +19,7 @@ type Agent interface {
 // CallStart es una llamada que entra.
 type CallStart struct {
 	Provider, CallID string
-	CallerPhone      string // E.164; "" si no llegó o es el número desviado
+	CallerPhone      string // como llegó; Start lo deja en el celular «+573…», o "" si no lo es o es el número desviado
 	StartedAt        time.Time
 }
 

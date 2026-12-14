@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -314,16 +315,67 @@ func TestHandoff_NotTheNumbersFaultGoesToTheFallbackPhone(t *testing.T) {
 	}
 }
 
-func TestHandoff_ConfigErrorLogsAnError(t *testing.T) {
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
 
+func TestHandoff_ConfigErrorLogsAnError(t *testing.T) {
+	buf := captureLog(t)
 	f := newHandoffFixture(callerPhone, failSend(nectar.ErrUnauthorized))
 	f.do(t, "", "agendar")
 	if out := buf.String(); !strings.Contains(out, "level=ERROR") || strings.Contains(out, "3001112233") {
 		t.Errorf("log = %q", out)
+	}
+}
+
+// Una plantilla que falta en NECTAR_TEMPLATE_NAMES: nada salió, así que no se promete que llegará. Con el puente
+// de verdad, para que el error sea el que él devuelve.
+func TestHandoff_TemplateNotMappedGoesToTheFallbackPhoneAndLogs(t *testing.T) {
+	buf := captureLog(t)
+	b := nectar.NewBridge(nil, nil)
+	b.ChannelID = 7
+	_, _, cause := b.OpenWithTemplate(context.Background(), callerPhone, bird.TemplateConfig{ProjectID: "p"})
+	f := newHandoffFixture(callerPhone, failSend(cause))
+	assertReply(t, f.do(t, "", "agendar"), StatusOK, "No pude enviarte el mensaje por WhatsApp. Puedes llamar al "+fallbackTel+".")
+	if f.call.Record.Outcome != "whatsapp_fallo" {
+		t.Errorf("desenlace %q", f.call.Record.Outcome)
+	}
+	if out := buf.String(); !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "NECTAR_TEMPLATE_NAMES") {
+		t.Errorf("log = %q", out)
+	}
+}
+
+// Los fallos sin causa conocida dejan rastro: el texto si lo armó el bot (con los números tapados), y solo el tipo
+// si puede traer una URL o el cuerpo de una respuesta.
+func TestHandoff_UnrecognizedErrorsLogTheirCauseWithoutThePhone(t *testing.T) {
+	transport := &url.Error{Op: "Post", URL: "https://nectar.invalid/x?to=3001112233", Err: errors.New("EOF")}
+	cases := map[string]struct {
+		cause     error
+		want, not string
+	}{
+		"permanente": {fmt.Errorf("nectar: status 400 reason %q: %w", "otra_cosa", bird.ErrPermanentSend), "otra_cosa", ""},
+		"5xx":        {errors.New("nectar: status 503"), "status 503", ""},
+		"con número": {errors.New("rechazado +57 300 111 2233"), "rechazado", "111 2233"},
+		"transporte": {fmt.Errorf("nectar: POST: %w", transport), "*url.Error", "nectar.invalid"},
+		"dos causas": {fmt.Errorf("%w (%w)", errors.New("a"), transport), "*url.Error", "nectar.invalid"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			buf := captureLog(t)
+			newHandoffFixture(callerPhone, failSend(tc.cause)).do(t, "", "agendar")
+			out := buf.String()
+			if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, tc.want) || !strings.Contains(out, "voz-abc") {
+				t.Errorf("log sin la causa: %q", out)
+			}
+			if strings.Contains(out, "3001112233") || (tc.not != "" && strings.Contains(out, tc.not)) {
+				t.Errorf("log con datos de más: %q", out)
+			}
+		})
 	}
 }
 
