@@ -42,7 +42,8 @@ func voiceWhatsAppFromConfig(cfg *config.Config, sender voiceagent.TemplateSende
 		return nil
 	}
 	return &voiceWhatsApp{
-		sender: sender, store: store, tmpl: bird.TemplateConfig{ProjectID: cfg.VoiceAgentTemplateProjectID},
+		sender: sender, store: store,
+		tmpl:      bird.TemplateConfig{ProjectID: cfg.VoiceAgentTemplateProjectID, Locale: cfg.VoiceAgentTemplateLocale},
 		forwarded: cfg.VoiceAgentForwardedNumbers, now: time.Now, last: map[string]time.Time{},
 	}
 }

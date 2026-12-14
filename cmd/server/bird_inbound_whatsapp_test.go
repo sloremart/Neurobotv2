@@ -40,7 +40,7 @@ func (s *fakeVoiceStore) MarkHandoffClosed(context.Context, int64, time.Time) er
 
 func voiceWhatsAppConfig() config.Config {
 	return config.Config{
-		VoiceAgentTemplateProjectID: "voz", NectarBridgeArmed: true, WhatsAppNotificationsEnabled: true,
+		VoiceAgentTemplateProjectID: "voz", VoiceAgentTemplateLocale: "es-CO", NectarBridgeArmed: true, WhatsAppNotificationsEnabled: true,
 		NectarTemplateNames: map[string]string{"voz": "seguir_cita_llamada"},
 	}
 }
@@ -71,7 +71,7 @@ func TestVoiceWhatsApp_SendsOncePerPhone(t *testing.T) {
 	w.now = func() time.Time { return now }
 	w.send(context.Background(), "c1", "+573000000000")
 	w.send(context.Background(), "c2", "+573000000000")
-	if len(s.phones) != 1 || s.tmpl.ProjectID != "voz" || len(st.rows) != 1 || st.rows[0].Key != "nectar:7" || st.rows[0].CallID != "c1" {
+	if len(s.phones) != 1 || s.tmpl.ProjectID != "voz" || s.tmpl.Locale != "es-CO" || len(st.rows) != 1 || st.rows[0].Key != "nectar:7" || st.rows[0].CallID != "c1" {
 		t.Fatalf("envíos %d, filas %+v", len(s.phones), st.rows)
 	}
 	now = now.Add(voiceWhatsAppGap)

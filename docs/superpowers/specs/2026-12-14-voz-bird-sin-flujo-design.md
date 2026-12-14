@@ -62,3 +62,6 @@ voz de Bird. La voz sale de Bird en unos meses: esto es un puente, no una plataf
 - Comprobado en vivo con el 608 (2026-12-14): tecla 1, espera con música y segundo aviso, reinicio con una llamada en
   espera y contestar después, dos llamadas a la vez en orden. `gather` con `retries: 0` no dice el texto: va en 1. La
   música se pone una vez y vuelve sola tras cada mensaje; pedirla otra vez da 500.
+- WhatsApp comprobado en vivo (2026-12-14): 608 → tecla 1 → Néctar (canal 7) → plantilla aceptada en 1 segundo. Néctar
+  busca la plantilla por idioma exacto (`VOICE_AGENT_TEMPLATE_LOCALE`, `es-CO`). Si el paciente ya tiene un chat con un
+  asesor no se le escribe.

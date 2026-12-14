@@ -339,6 +339,7 @@ type Config struct {
 	VoiceAgentFallbackPhone     string   // VOICE_AGENT_FALLBACK_PHONE: teléfono alterno que dicta el agente
 	VoiceAgentWhatsAppNumber    string   // VOICE_AGENT_WHATSAPP_NUMBER: WhatsApp que dicta el agente
 	VoiceAgentTemplateProjectID string   // VOICE_AGENT_TEMPLATE_PROJECT_ID: clave de la plantilla en NECTAR_TEMPLATE_NAMES
+	VoiceAgentTemplateLocale    string   // VOICE_AGENT_TEMPLATE_LOCALE: idioma exacto con que Meta la aprobó
 	VoiceAgentForwardedNumbers  []string // VOICE_AGENT_FORWARDED_NUMBERS: desvíos que no son el paciente (coma)
 	TelnyxAgentConnectionID     string   // TELNYX_AGENT_CONNECTION_ID
 	TelnyxAgentAssistantID      string   // TELNYX_AGENT_ASSISTANT_ID
@@ -601,6 +602,7 @@ func Load() *Config {
 	cfg.VoiceAgentFallbackPhone = strings.TrimSpace(os.Getenv("VOICE_AGENT_FALLBACK_PHONE"))
 	cfg.VoiceAgentWhatsAppNumber = strings.TrimSpace(os.Getenv("VOICE_AGENT_WHATSAPP_NUMBER"))
 	cfg.VoiceAgentTemplateProjectID = strings.TrimSpace(os.Getenv("VOICE_AGENT_TEMPLATE_PROJECT_ID"))
+	cfg.VoiceAgentTemplateLocale = getEnv("VOICE_AGENT_TEMPLATE_LOCALE", "es-CO")
 	cfg.VoiceAgentForwardedNumbers = parseCSVList(os.Getenv("VOICE_AGENT_FORWARDED_NUMBERS"))
 	cfg.TelnyxAgentConnectionID = os.Getenv("TELNYX_AGENT_CONNECTION_ID")
 	cfg.TelnyxAgentAssistantID = os.Getenv("TELNYX_AGENT_ASSISTANT_ID")
