@@ -1049,6 +1049,13 @@ func parseVoiceAgentProvider(raw string) (string, error) {
 	}
 }
 
+// VoiceHandoffOn dice si el bot atiende el botón «Seguir con mi cita» de la plantilla que envía una llamada: la
+// del agente de voz o la de las llamadas de Bird (quien oprime 1). Basta la plantilla configurada: si se apaga la
+// atención de llamadas, los mensajes ya enviados siguen sirviendo.
+func (c *Config) VoiceHandoffOn() bool {
+	return c.VoiceAgentProvider != "" || c.VoiceAgentTemplateProjectID != ""
+}
+
 // VoiceAgentMissing devuelve los NOMBRES de las variables que faltan para correr el agente de voz
 // (nunca sus valores); nil si el proveedor está vacío (agente apagado) o si no falta ninguna.
 func (c *Config) VoiceAgentMissing() []string {

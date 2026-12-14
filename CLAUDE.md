@@ -709,6 +709,9 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - `BIRD_INBOUND_ENABLED` (por defecto false = atiende el flujo de Bird); a medias = apagada + error. Con ella, `internal/birdvoice` contesta los canales
   de `BIRD_INBOUND_CHANNEL_IDS`, lleva la fila (orden de llegada, una llamada timbra a la vez a toda la cola `BIRD_INBOUND_QUEUE_ID`; 10 esperando, 10 min,
   mensaje cada 2) y despide con invitación a WhatsApp. Sin menú: la API de Bird no entrega la tecla. `/health` añade `"inbound_voice":"bot"`.
+- Tecla 1 = seguir por WhatsApp (`VOICE_AGENT_TEMPLATE_PROJECT_ID`, con Néctar; vacía = no se ofrece; `cfg.VoiceHandoffOn` enciende el botón «Seguir con mi cita»). Bird
+  no informa la tecla: `Offer` deja `gather`+`say`+`hangup` condicionados y `checkKey` la deduce de `hangupSource: api` sin `hungByBot`. Toda llamada a `Hangup` del motor
+  debe marcar `hungByBot`, o se le escribiría a quien no eligió. La plantilla sale una vez, máx. una cada 10 min por celular (`cmd/server/bird_inbound_whatsapp.go`).
 - Horario: el de Bird (`BIRD_INBOUND_HOURS_ID`), en memoria y releído cada 5 min; falla → último bueno, y antes del primero el del bot. `TESTING_ALWAYS_OPEN` lo salta.
 - Webhook firmado `POST /api/webhooks/bird/voice-inbound`; además repasa cada 10 s las llamadas abiertas (avisos perdidos, reinicios). Si el flujo atiende la
   llamada (`flowRun`/`callFlow`), el bot no la toca. Asesor «in-call» sin llamada abierta = trabado: no cuenta y un ERROR a Telegram.

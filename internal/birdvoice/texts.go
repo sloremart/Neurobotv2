@@ -13,6 +13,23 @@ const (
 	MaxWaitText  = "Lamentamos no haber podido atenderte todavía. Escríbenos por WhatsApp a este mismo número y te atendemos por allí. Hasta pronto."
 )
 
+// message es un texto con sus dos formas: offer ofrece la tecla 1 (hay celular al que escribirle) y plain no.
+type message struct{ plain, offer string }
+
+// AcceptedText lo dice Bird a quien oprime 1, justo antes de colgar.
+const AcceptedText = "Listo. Te escribiremos por WhatsApp a este número. Hasta pronto."
+
+const pressOne = " Oprime uno y te escribimos por WhatsApp para que agendes tu cita por allí."
+
+var (
+	greetingText = message{GreetingText, "Bienvenido a Neuro de equis. Si prefieres seguir por WhatsApp, oprime uno y te escribimos. Si no, espera en línea y te comunico con un asesor."}
+	busyText     = message{BusyText, "Nuestros asesores siguen ocupados. Puedes esperar en línea, u oprimir uno y te escribimos por WhatsApp."}
+	closedText   = message{ClosedText, "Gracias por llamar a Neuro de equis. En este momento estamos fuera del horario de atención." + pressOne}
+	fullText     = message{FullText, "Gracias por llamar a Neuro de equis. En este momento tenemos muchas llamadas." + pressOne}
+	noAgentsText = message{NoAgentsText, "Gracias por llamar a Neuro de equis. En este momento no hay asesores disponibles." + pressOne}
+	maxWaitText  = message{MaxWaitText, "Lamentamos no haber podido atenderte todavía." + pressOne}
+)
+
 // positionText dice cuántas personas van antes; vacío si es el siguiente.
 func positionText(ahead int) string {
 	switch {

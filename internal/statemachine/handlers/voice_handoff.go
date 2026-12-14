@@ -49,12 +49,12 @@ func IsVoiceHandoff(msg bird.InboundMessage) bool {
 //   - en mitad de otro paso → no lo corta: repite la última pregunta, sin gastar reintento;
 //   - escalada, terminada o cortada por el tope → no interviene.
 //
-// accepted recibe la clave de la sesión cada vez que el toque se atiende. Con el agente de voz apagado no hace
+// accepted recibe la clave de la sesión cada vez que el toque se atiende. Con config.VoiceHandoffOn apagado no hace
 // nada. Se registra después de sm.RegisterInterceptors.
 func VoiceHandoffInterceptor(cfg *config.Config, accepted func(ctx context.Context, key string)) sm.Interceptor {
 	check := checkBusinessHoursHandler(cfg)
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, bool) {
-		if cfg.VoiceAgentProvider == "" || !IsVoiceHandoff(msg) ||
+		if !cfg.VoiceHandoffOn() || !IsVoiceHandoff(msg) ||
 			sess.Status == session.StatusEscalated || sm.IgnoredByEscalationCap(sess, msg) {
 			return nil, false
 		}

@@ -16,6 +16,7 @@ type fakeBird struct {
 	confs    map[string]*Conference
 	agents   []Agent
 	said     map[string][]string
+	offered  map[string][]string
 	hung     map[string]bool
 	rings    []string
 	answered []string
@@ -37,7 +38,7 @@ func (f *fakeBird) failing(op string) error {
 }
 
 func newFake(agents ...Agent) *fakeBird {
-	return &fakeBird{calls: map[string]*Call{}, confs: map[string]*Conference{}, said: map[string][]string{}, hung: map[string]bool{}, fail: map[string]int{}, agents: agents}
+	return &fakeBird{calls: map[string]*Call{}, confs: map[string]*Conference{}, said: map[string][]string{}, offered: map[string][]string{}, hung: map[string]bool{}, fail: map[string]int{}, agents: agents}
 }
 
 func agent(id, activity string, since time.Duration) Agent {
@@ -72,8 +73,20 @@ func (f *fakeBird) Hangup(_ context.Context, _, id string) error {
 	return nil
 }
 
+func (f *fakeBird) Offer(_ context.Context, _, id, text, _ string, _ time.Duration) error {
+	defer f.lock()()
+	if err := f.failing("offer"); err != nil {
+		return err
+	}
+	f.offered[id] = append(f.offered[id], text)
+	return nil
+}
+
 func (f *fakeBird) GetCall(_ context.Context, _, id string) (Call, error) {
 	defer f.lock()()
+	if err := f.failing("call"); err != nil {
+		return Call{}, err
+	}
 	return *f.calls[id], nil
 }
 
@@ -493,4 +506,167 @@ func TestEngine_ShutdownDuringFarewellDoesNotHangUp(t *testing.T) {
 	if f.isHung("c1") {
 		t.Error("cortó el mensaje")
 	}
+}
+
+// handoffs apunta a quién se le escribió.
+type handoffs struct {
+	mu  sync.Mutex
+	got []string
+}
+
+func (h *handoffs) list() string { h.mu.Lock(); defer h.mu.Unlock(); return strings.Join(h.got, ",") }
+
+func (h *handoffs) on(o *Options) {
+	o.KeyWait = 10 * time.Millisecond
+	o.Mobile = func(s string) string {
+		if strings.HasPrefix(s, "+573") {
+			return s
+		}
+		return ""
+	}
+	o.WhatsApp = func(_ context.Context, id, phone string) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.got = append(h.got, id+" "+phone)
+	}
+}
+
+const testMobile = "+573000000000"
+
+func (f *fakeBird) from(id, phone string) { defer f.lock()(); f.calls[id].From = phone }
+
+// finish termina la llamada como lo hace Bird y avisa.
+func (f *fakeBird) finish(e *Engine, ev Event, source string) {
+	f.mu.Lock()
+	now := time.Now()
+	f.calls[ev.CallID].EndedAt, f.calls[ev.CallID].Status, f.calls[ev.CallID].HangupSource = &now, "completed", source
+	f.mu.Unlock()
+	ev.Status = "completed"
+	e.HandleEvent(ev)
+}
+
+func (f *fakeBird) offeredTo(id string) string {
+	defer f.lock()()
+	return strings.Join(f.offered[id], "|")
+}
+
+func TestEngine_KeyOneWritesOnWhatsApp(t *testing.T) {
+	for source, want := range map[string]string{"api": "c1 " + testMobile, "caller": ""} {
+		t.Run(source, func(t *testing.T) {
+			f, h := newFake(agent("a1", "in-call", 0)), &handoffs{}
+			e := startEngine(t, f, h.on)
+			ev := f.incoming("c1", "ringing", 0)
+			f.from("c1", testMobile)
+			e.HandleEvent(ev)
+			eventually(t, "oferta", func() bool { return f.offeredTo("c1") != "" })
+			f.mu.Lock()
+			f.fail["call"] = 2 // Bird tarda en decir quién colgó
+			f.mu.Unlock()
+			f.finish(e, ev, source)
+			eventually(t, "sale de la fila", func() bool { e.mu.Lock(); defer e.mu.Unlock(); return len(e.waiting) == 0 })
+			if want != "" {
+				eventually(t, "WhatsApp", func() bool { return h.list() != "" })
+			}
+			time.Sleep(30 * time.Millisecond)
+			if h.list() != want || f.saidTo("c1") != "" {
+				t.Errorf("escritos %q; dicho %q", h.list(), f.saidTo("c1"))
+			}
+		})
+	}
+}
+
+func TestEngine_NoKeyKeepsThePlaceAndRingsAfterTheOffer(t *testing.T) {
+	f, h := newFake(agent("a1", "available", 0)), &handoffs{}
+	var rangAt time.Time
+	f.onRing = func(f *fakeBird, conf string) { rangAt = time.Now(); connect(f, conf) }
+	e := startEngine(t, f, func(o *Options) { h.on(o); o.KeyWait = 60 * time.Millisecond })
+	ev := f.incoming("c1", "ringing", 0)
+	f.from("c1", testMobile)
+	start := time.Now()
+	e.HandleEvent(ev)
+	eventually(t, "timbre", func() bool { return len(f.ringsOf()) == 1 })
+	f.mu.Lock()
+	waited := rangAt.Sub(start)
+	f.mu.Unlock()
+	if waited < 60*time.Millisecond {
+		t.Errorf("timbró a los %s, encima de la oferta", waited)
+	}
+	eventually(t, "sale de la fila", func() bool { e.mu.Lock(); defer e.mu.Unlock(); return len(e.waiting) == 0 })
+	time.Sleep(20 * time.Millisecond)
+	f.finish(e, ev, "callee")
+	time.Sleep(20 * time.Millisecond)
+	if h.list() != "" || f.isHung("c1") {
+		t.Errorf("escritos %q, colgada %v", h.list(), f.isHung("c1"))
+	}
+}
+
+// El asesor contesta mientras Bird despide a quien oprimió 1 en el último segundo.
+func TestEngine_KeyOneAtTheLastSecondWithAgentAnswering(t *testing.T) {
+	f, h := newFake(agent("a1", "available", 0)), &handoffs{}
+	f.onRing = connect
+	e := startEngine(t, f, func(o *Options) {
+		h.on(o)
+		o.TalkTime = func(s string) time.Duration {
+			if s == AcceptedText {
+				return 300 * time.Millisecond
+			}
+			return 3 * time.Millisecond
+		}
+	})
+	ev := f.incoming("c1", "ringing", 0)
+	f.from("c1", testMobile)
+	e.HandleEvent(ev)
+	eventually(t, "sale de la fila", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return len(f.ringsOf()) == 1 && len(e.waiting) == 0
+	})
+	f.finish(e, ev, "api")
+	eventually(t, "WhatsApp", func() bool { return h.list() != "" })
+}
+
+func TestEngine_OfferOnlyToMobilesAndWhenBirdAccepts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		phone string
+		fails int
+	}{"fijo": {"+576010000000", 0}, "oculto": {"", 0}, "Bird falla": {testMobile, 1}} {
+		t.Run(name, func(t *testing.T) {
+			f, h := newFake(agent("a1", "in-call", 0)), &handoffs{}
+			f.fail["offer"] = tc.fails
+			e := startEngine(t, f, h.on)
+			ev := f.incoming("c1", "ringing", 0)
+			f.from("c1", tc.phone)
+			e.HandleEvent(ev)
+			eventually(t, "saludo simple", func() bool { return f.saidTo("c1") == GreetingText })
+			f.finish(e, ev, "api")
+			time.Sleep(20 * time.Millisecond)
+			if h.list() != "" || f.offeredTo("c1") != "" {
+				t.Errorf("escritos %q, ofrecido %q", h.list(), f.offeredTo("c1"))
+			}
+		})
+	}
+}
+
+// Las despedidas también ofrecen la tecla; si nadie la oprime cuelga el motor, y eso no es haber elegido.
+func TestEngine_FarewellOffersTheKey(t *testing.T) {
+	f, h := newFake(agent("a1", "available", 0)), &handoffs{}
+	e := startEngine(t, f, func(o *Options) { h.on(o); o.Open = func(time.Time) bool { return false } })
+	ev := f.incoming("c1", "ringing", 0)
+	f.from("c1", testMobile)
+	e.HandleEvent(ev)
+	eventually(t, "cuelga", func() bool { return f.isHung("c1") })
+	f.finish(e, ev, "api")
+	time.Sleep(20 * time.Millisecond)
+	if h.list() != "" || f.offeredTo("c1") != closedText.offer || f.saidTo("c1") != "" {
+		t.Errorf("escritos %q, ofrecido %q, dicho %q", h.list(), f.offeredTo("c1"), f.saidTo("c1"))
+	}
+}
+
+func TestEngine_OffersAgainWhileWaiting(t *testing.T) {
+	f, h := newFake(agent("a1", "in-call", 0)), &handoffs{}
+	e := startEngine(t, f, func(o *Options) { h.on(o); o.Announce = 20 * time.Millisecond })
+	ev := f.incoming("c1", "ringing", 0)
+	f.from("c1", testMobile)
+	e.HandleEvent(ev)
+	eventually(t, "segunda oferta", func() bool { return strings.Contains(f.offeredTo("c1"), busyText.offer) })
 }

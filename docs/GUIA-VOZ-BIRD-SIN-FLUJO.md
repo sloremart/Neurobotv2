@@ -16,6 +16,15 @@ Fuera del horario de atención:
 
 Si el paso 3 falta, el bot igual atiende, pero tarda hasta 10 segundos más en contestar.
 
+## La opción de WhatsApp (tecla 1)
+
+1. La plantilla `seguir_cita_llamada` (`es_CO`) debe estar APROBADA en Meta. Antes de eso, dejar vacía la variable del paso 2.
+2. En el `.env`: `VOICE_AGENT_TEMPLATE_PROJECT_ID=seguir_cita_llamada` y añadir
+   `,seguir_cita_llamada=seguir_cita_llamada` al final de `NECTAR_TEMPLATE_NAMES`. `docker compose up -d bot`.
+3. Llamar, oprimir 1, recibir el WhatsApp y tocar «Seguir con mi cita».
+
+Para quitarla: dejar vacía `VOICE_AGENT_TEMPLATE_PROJECT_ID`. Los textos vuelven solos a los de antes.
+
 ## Volver al flujo
 
 1. Encender el flujo del número en Bird.

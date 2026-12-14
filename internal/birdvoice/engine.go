@@ -24,6 +24,11 @@ type Options struct {
 	Reconcile  time.Duration              // repaso de llamadas cuyo aviso se perdió (10 s)
 	StuckAfter time.Duration              // «en llamada» sin llamada abierta (3 min)
 	TalkTime   func(string) time.Duration // cuánto tarda en decirse un texto
+	KeyWait    time.Duration              // espera de la tecla tras ofrecer WhatsApp (5 s)
+	// Mobile deja el teléfono de quien llama listo para WhatsApp, o "" si no puede recibirlo (un fijo).
+	Mobile func(string) string
+	// WhatsApp escribe a quien oprimió 1. nil = no se ofrece la tecla.
+	WhatsApp func(ctx context.Context, callID, phone string)
 }
 
 func (o *Options) defaults() {
@@ -46,6 +51,7 @@ func (o *Options) defaults() {
 	setDur(&o.Tick, time.Second)
 	setDur(&o.Reconcile, 10*time.Second)
 	setDur(&o.StuckAfter, 3*time.Minute)
+	setDur(&o.KeyWait, 5*time.Second)
 	if o.Open == nil {
 		o.Open = func(time.Time) bool { return true }
 	}
@@ -71,11 +77,15 @@ type Event struct {
 type call struct {
 	id, channel, conf string
 	created           time.Time
-	resumed           bool // ya estaba contestada al conocerla (reinicio del bot)
-	full              bool // llegó con la fila llena
-	greet             bool // retomada tras un intento fallido: todavía no oyó el saludo
-	rung              bool // ya se les timbró a los asesores por ella
-	ringFailed        bool // ya se avisó de un timbre fallido
+	resumed           bool      // ya estaba contestada al conocerla (reinicio del bot)
+	full              bool      // llegó con la fila llena
+	greet             bool      // retomada tras un intento fallido: todavía no oyó el saludo
+	rung              bool      // ya se les timbró a los asesores por ella
+	ringFailed        bool      // ya se avisó de un timbre fallido
+	phone             string    // celular al que se le puede escribir; "" = no se le ofrece WhatsApp
+	quietUntil        time.Time // Bird aún dice la oferta o espera la tecla: no se timbra ni se habla encima
+	offerUntil        time.Time // hasta aquí Bird puede despedir y colgar por la tecla
+	hungByBot         bool      // la colgó el motor, no la tecla
 	ended             chan struct{}
 	endOnce           sync.Once
 }
@@ -209,8 +219,11 @@ func (e *Engine) admit(ctx context.Context, ev Event, resumed bool) {
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
-		defer e.leave(c)
-		e.run(ctx, c)
+		func() {
+			defer e.leave(c)
+			e.run(ctx, c)
+		}()
+		e.checkKey(ctx, c)
 	}()
 }
 
@@ -316,20 +329,18 @@ func (e *Engine) run(ctx context.Context, c *call) {
 	var musicAt time.Time
 	switch {
 	case !e.opt.Open(time.Now()):
-		e.farewell(ctx, c, log, "closed", ClosedText)
+		e.farewell(ctx, c, log, "closed", closedText)
 		return
 	case c.full:
-		e.farewell(ctx, c, log, "queue_full", FullText)
+		e.farewell(ctx, c, log, "queue_full", fullText)
 		return
 	case !c.resumed && e.agents.state(ctx) == nobody:
-		e.farewell(ctx, c, log, "no_agents", NoAgentsText)
+		e.farewell(ctx, c, log, "no_agents", noAgentsText)
 		return
 	case c.resumed && !c.greet:
 		log.Info("voz entrante: llamada retomada", "ahead", e.ahead(c))
 	default:
-		text := GreetingText + positionText(e.ahead(c))
-		e.say(ctx, c, log, text)
-		musicAt = time.Now().Add(e.opt.TalkTime(text))
+		musicAt = e.talk(ctx, c, log, greetingText)
 	}
 
 	announceAt := time.Now().Add(e.opt.Announce)
@@ -338,45 +349,44 @@ func (e *Engine) run(ctx context.Context, c *call) {
 		now := time.Now()
 		st := e.agents.state(ctx)
 		musicDue := !musicAt.IsZero() && now.After(musicAt)
-		sayDue := now.After(announceAt)
-		tooLong := now.Sub(c.created) >= e.opt.MaxWait
+		quiet := now.Before(c.quietUntil)
+		sayDue := !quiet && now.After(announceAt)
+		tooLong := !quiet && now.Sub(c.created) >= e.opt.MaxWait
 		if st != nobody {
 			nobodySince = time.Time{}
 		} else if nobodySince.IsZero() {
 			nobodySince = now
 		}
-		alone := st == nobody && now.Sub(nobodySince) >= e.opt.NoAgents
-		myTurn := st == free && now.After(ringAfter) && e.takeTurn(c)
+		alone := !quiet && st == nobody && now.Sub(nobodySince) >= e.opt.NoAgents
+		myTurn := !quiet && st == free && now.After(ringAfter) && e.takeTurn(c)
 
 		if musicDue || sayDue || tooLong || alone || myTurn || now.Sub(lookedAt) >= 5*e.opt.Tick {
 			lookedAt = now
 			v, conf := e.look(ctx, c)
 			switch {
 			case v == connected:
-				e.logConnected(c, log)
+				e.connected(ctx, c, log)
 				return
 			case v == gone:
 			case v == unknown: // sin saber cómo está no se le habla ni se le cuelga
 				e.releaseTurn(c)
 			case tooLong:
-				e.farewell(ctx, c, log, "max_wait", MaxWaitText)
+				e.farewell(ctx, c, log, "max_wait", maxWaitText)
 				return
 			case alone:
-				e.farewell(ctx, c, log, "no_agents", NoAgentsText)
+				e.farewell(ctx, c, log, "no_agents", noAgentsText)
 				return
 			case myTurn:
 				if e.ring(ctx, c, log, conf, &musicAt) {
-					e.logConnected(c, log)
+					e.connected(ctx, c, log)
 					return
 				}
 				e.releaseTurn(c)
 				e.agents.invalidate()
 				ringAfter = time.Now().Add(e.opt.RingGap)
 			case sayDue:
-				text := BusyText + positionText(e.ahead(c))
-				e.say(ctx, c, log, text)
+				musicAt = e.talk(ctx, c, log, busyText)
 				announceAt = time.Now().Add(e.opt.Announce)
-				musicAt = time.Now().Add(e.opt.TalkTime(text))
 			case musicDue:
 				musicAt = e.music(ctx, c, log)
 			}
@@ -390,18 +400,77 @@ func (e *Engine) run(ctx context.Context, c *call) {
 	}
 }
 
-func (e *Engine) logConnected(c *call, log *slog.Logger) {
+func (e *Engine) connected(ctx context.Context, c *call, log *slog.Logger) {
 	log.Info("voz entrante: contestó un asesor", "waited_sec", int(time.Since(c.created).Seconds()))
+	// Contestó mientras Bird despedía a quien oprimió 1 en el último segundo: la llamada se cortará sola y hay que
+	// verlo para escribirle.
+	if left := time.Until(c.offerUntil); left > 0 {
+		e.leave(c)
+		e.sleep(ctx, c, left)
+	}
+}
+
+// talk le habla a quien espera, ofreciéndole WhatsApp si se le puede escribir, y dice cuándo poner la música.
+func (e *Engine) talk(ctx context.Context, c *call, log *slog.Logger, t message) time.Time {
+	pos := positionText(e.ahead(c))
+	if e.offer(ctx, c, log, t.offer+pos) {
+		return c.quietUntil
+	}
+	e.say(ctx, c, log, t.plain+pos)
+	return time.Now().Add(e.opt.TalkTime(t.plain + pos))
+}
+
+// offer dice el texto y deja la tecla 1 armada. false = no se puede ofrecer o Bird falló (se dice el texto simple).
+func (e *Engine) offer(ctx context.Context, c *call, log *slog.Logger, text string) bool {
+	if e.opt.WhatsApp == nil || c.phone == "" {
+		return false
+	}
+	err := e.api.Offer(ctx, c.channel, c.id, text, AcceptedText, e.opt.KeyWait)
+	var se *StatusError
+	if errors.As(err, &se) {
+		if !c.isEnded() {
+			log.Warn("voz entrante: no se pudo ofrecer WhatsApp", "error", err)
+		}
+		return false
+	}
+	// Un corte de red no dice si la orden llegó: se trata como ofrecida, sin hablar encima.
+	c.quietUntil = time.Now().Add(e.opt.TalkTime(text) + e.opt.KeyWait)
+	c.offerUntil = c.quietUntil.Add(e.opt.TalkTime(AcceptedText))
+	return true
+}
+
+// checkKey escribe por WhatsApp si la llamada terminó por la tecla: la colgó una orden que no fue del motor.
+func (e *Engine) checkKey(ctx context.Context, c *call) {
+	if c.offerUntil.IsZero() || c.hungByBot || !c.isEnded() {
+		return
+	}
+	log := slog.With("call_id", c.id)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+	defer cancel()
+	for i := 0; i < 5; i++ {
+		cur, err := e.api.GetCall(ctx, c.channel, c.id)
+		if err == nil && cur.EndedAt != nil {
+			if cur.HangupSource == "api" {
+				log.Info("voz entrante: eligió seguir por WhatsApp")
+				e.opt.WhatsApp(ctx, c.id, c.phone)
+			}
+			return
+		}
+		time.Sleep(e.opt.Tick)
+	}
+	log.Error("voz entrante: no se supo si eligió WhatsApp; no se le escribe")
 }
 
 // pickUp contesta y encuentra la conferencia. false = no la atiende el bot (la lleva el flujo, ya terminó, ya
 // está hablando con un asesor) o Bird falló y se reintentará.
 func (e *Engine) pickUp(ctx context.Context, c *call, log *slog.Logger) bool {
 	if !c.resumed {
-		if cur, err := e.api.GetCall(ctx, c.channel, c.id); err == nil && (cur.EndedAt != nil || cur.HasCallFlow()) {
+		cur, err := e.api.GetCall(ctx, c.channel, c.id)
+		if err == nil && (cur.EndedAt != nil || cur.HasCallFlow()) {
 			log.Info("voz entrante: ya la atiende otro; no se toca")
 			return false
 		}
+		c.setPhone(e.opt.Mobile, cur.From)
 		if err := e.api.Answer(ctx, c.channel, c.id); err != nil {
 			if !c.isEnded() && ctx.Err() == nil {
 				log.Error("voz entrante: no se pudo contestar una llamada de un paciente; se reintenta", "error", err)
@@ -412,6 +481,9 @@ func (e *Engine) pickUp(ctx context.Context, c *call, log *slog.Logger) bool {
 	}
 	attempts, failed := 8, false
 	if c.resumed {
+		if cur, err := e.api.GetCall(ctx, c.channel, c.id); err == nil {
+			c.setPhone(e.opt.Mobile, cur.From)
+		}
 		attempts = 2 // su conferencia ya existe; insistir solo frenaría a los de atrás
 	}
 	for i := 0; i < attempts; i++ {
@@ -445,8 +517,15 @@ func (e *Engine) pickUp(ctx context.Context, c *call, log *slog.Logger) bool {
 		return false
 	}
 	log.Error("voz entrante: llamada contestada sin conferencia; se cuelga")
+	c.hungByBot = true
 	_ = e.api.Hangup(ctx, c.channel, c.id)
 	return false
+}
+
+func (c *call) setPhone(mobile func(string) string, from string) {
+	if mobile != nil && from != "" {
+		c.phone = mobile(from)
+	}
 }
 
 func hasParticipant(conf Conference, id string) bool {
@@ -539,11 +618,16 @@ func (e *Engine) music(ctx context.Context, c *call, log *slog.Logger) time.Time
 
 // farewell despide y cuelga. La llamada sale de la fila antes de hablar: no le quita el puesto a nadie. Si el
 // bot se apaga a mitad no cuelga: la retoma al volver.
-func (e *Engine) farewell(ctx context.Context, c *call, log *slog.Logger, reason, text string) {
+func (e *Engine) farewell(ctx context.Context, c *call, log *slog.Logger, reason string, t message) {
 	e.leave(c)
 	log.Info("voz entrante: despedida", "reason", reason, "waited_sec", int(time.Since(c.created).Seconds()))
-	e.say(ctx, c, log, text)
-	if !e.sleep(ctx, c, e.opt.TalkTime(text)) {
+	wait := e.opt.TalkTime(t.plain)
+	if e.offer(ctx, c, log, t.offer) {
+		wait = time.Until(c.offerUntil) // colgar antes cortaría la despedida de quien oprimió 1
+	} else {
+		e.say(ctx, c, log, t.plain)
+	}
+	if !e.sleep(ctx, c, wait) {
 		return
 	}
 	// Si ya se les había timbrado, un asesor pudo contestar durante la despedida.
@@ -561,6 +645,7 @@ func (e *Engine) farewell(ctx context.Context, c *call, log *slog.Logger, reason
 	}
 	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	c.hungByBot = true
 	if err := e.api.Hangup(hctx, c.channel, c.id); err != nil && !c.isEnded() {
 		log.Error("voz entrante: no se pudo colgar tras despedir; se reintenta", "error", err)
 		e.retryLater(c, log)

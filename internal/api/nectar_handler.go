@@ -719,7 +719,7 @@ func enqueueNectarCommand(sink nectarDispatcher, n nectar.Notice, cmd worker.Age
 // la conversación, ni un botón de otra plantilla (AcceptsPostback) ni HandleInvalidInput consumen el
 // mensaje (false = al worker).
 //
-// El botón de la plantilla de una llamada (handlers.IsVoiceHandoff, solo con el agente de voz encendido) va
+// El botón de la plantilla de una llamada (handlers.IsVoiceHandoff, solo con config.VoiceHandoffOn) va
 // siempre al worker. Si hay un aviso en espera no lo resuelve: lo marca para que los mensajes siguientes pasen y
 // el paciente pueda agendar; desde ahí solo lo resuelven sus propios botones (PassesPostback).
 func (h *WebhookHandler) routeNectarInbound(msg bird.InboundMessage, contact bird.NectarContact) bool {
@@ -727,7 +727,7 @@ func (h *WebhookHandler) routeNectarInbound(msg bird.InboundMessage, contact bir
 	if notify == nil {
 		return false
 	}
-	if h.cfg.VoiceAgentProvider != "" {
+	if h.cfg.VoiceHandoffOn() {
 		if handlers.IsVoiceHandoff(msg) {
 			notify.LetMessagesThrough(msg.Phone)
 			return false

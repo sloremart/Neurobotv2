@@ -12,7 +12,7 @@ import (
 
 // birdInboundFromConfig arma la atención de llamadas entrantes de Bird sin flujo. nil = apagada (el flujo de
 // Bird sigue atendiendo): BIRD_INBOUND_ENABLED apagada o configuración a medias (con un error en el log).
-func birdInboundFromConfig(cfg *config.Config) (*birdvoice.Engine, *birdvoice.Schedule) {
+func birdInboundFromConfig(cfg *config.Config, wa *voiceWhatsApp) (*birdvoice.Engine, *birdvoice.Schedule) {
 	if !cfg.BirdInboundEnabled {
 		return nil, nil
 	}
@@ -27,13 +27,18 @@ func birdInboundFromConfig(cfg *config.Config) (*birdvoice.Engine, *birdvoice.Sc
 	if cfg.TestingAlwaysOpen {
 		open = func(time.Time) bool { return true }
 	}
-	return birdvoice.NewEngine(client, birdvoice.Options{
+	opt := birdvoice.Options{
 		Channels: cfg.BirdInboundChannelIDs,
 		Open:     open,
 		MaxQueue: cfg.BirdInboundMaxQueue,
 		MaxWait:  time.Duration(cfg.BirdInboundMaxWaitMin) * time.Minute,
 		Announce: time.Duration(cfg.BirdInboundAnnounceSec) * time.Second,
-	}), schedule
+	}
+	if wa != nil {
+		opt.Mobile = wa.mobile
+		opt.WhatsApp = wa.send
+	}
+	return birdvoice.NewEngine(client, opt), schedule
 }
 
 // runBirdInbound lee el horario antes de atender y lo mantiene al día.

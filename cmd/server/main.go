@@ -388,7 +388,8 @@ func main() {
 	}
 	voiceCaller, ivrProvider := voiceCallerFor(cfg, birdClient, telnyxEngine)
 	// Llamadas entrantes de Bird sin su flujo (BIRD_INBOUND_ENABLED); nil = las atiende el flujo.
-	birdInbound, birdInboundHours := birdInboundFromConfig(cfg)
+	voiceHandoffs := localrepo.NewVoiceAgentRepo(localDB)
+	birdInbound, birdInboundHours := birdInboundFromConfig(cfg, voiceWhatsAppFromConfig(cfg, birdClient, voiceHandoffs))
 	if birdInbound != nil {
 		safeGo("bird-inbound", func() { runBirdInbound(ctx, birdInbound, birdInboundHours) })
 	}
@@ -412,6 +413,11 @@ func main() {
 			notifyManager.SetAddressMapper(addrMapper)
 		}
 		notifyManager.RestorePending(ctx)
+		if cfg.VoiceHandoffOn() && nectarBridge != nil {
+			safeGo("voice-handoffs", func() {
+				closeUnansweredVoice(ctx, voiceHandoffs, birdClient.CloseFeedItems, sessionRepo.FindCurrentByPhone, notifyManager.HasPending)
+			})
+		}
 		safeGo("notification-expiry", func() { notifyManager.StartExpirationChecker(ctx) })
 		safeGo("siesa-pending-retry", func() { notifyManager.StartSiesaPendingRetrier(ctx) })
 	}

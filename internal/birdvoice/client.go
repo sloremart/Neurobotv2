@@ -21,11 +21,14 @@ type Call struct {
 	Type      string          `json:"type"`      // pstn (paciente) | webrtc (asesor)
 	Direction string          `json:"direction"` // incoming | outgoing
 	Status    string          `json:"status"`
+	From      string          `json:"from"` // el teléfono de quien llama: nunca a un log
 	To        string          `json:"to"`
 	CreatedAt time.Time       `json:"createdAt"`
 	RingingAt *time.Time      `json:"ringingAt"`
 	EndedAt   *time.Time      `json:"endedAt"`
 	CallFlow  json.RawMessage `json:"callFlow"`
+	// HangupSource: "caller" = colgó el paciente; "api" = la colgó una orden (Hangup u Offer).
+	HangupSource string `json:"hangupSource"`
 }
 
 // HasCallFlow dice si alguien (el flujo de Bird o este bot) ya le dio órdenes a la llamada.
@@ -76,6 +79,7 @@ type Agent struct {
 type API interface {
 	Answer(ctx context.Context, channelID, callID string) error
 	Hangup(ctx context.Context, channelID, callID string) error
+	Offer(ctx context.Context, channelID, callID, text, accepted string, keyWait time.Duration) error
 	GetCall(ctx context.Context, channelID, callID string) (Call, error)
 	ListCalls(ctx context.Context, channelID string) ([]Call, error)
 	ListConferences(ctx context.Context) ([]Conference, error)
@@ -163,6 +167,24 @@ func (c *Client) Answer(ctx context.Context, channelID, callID string) error {
 // Hangup cuelga la pata del paciente.
 func (c *Client) Hangup(ctx context.Context, channelID, callID string) error {
 	return c.do(ctx, "hangup", http.MethodPost, callPath(channelID, callID)+"/hangup", struct{}{}, nil)
+}
+
+// Offer dice text y espera la tecla 1 durante keyWait; si la oprimen, Bird dice accepted y cuelga. Bird no
+// informa la tecla: se sabe porque la llamada termina con HangupSource "api" sin que el bot la haya colgado.
+// Otra tecla o ninguna no cambia nada: la llamada sigue en la fila.
+func (c *Client) Offer(ctx context.Context, channelID, callID, text, accepted string, keyWait time.Duration) error {
+	say := func(t string) map[string]string {
+		return map[string]string{"locale": "es-MX", "voice": "female", "text": t}
+	}
+	pressed := []map[string]string{{"variable": "keys", "operator": "eq", "value": "1"}}
+	in := map[string]any{"callFlow": []map[string]any{
+		{"command": "gather", "options": map[string]any{
+			"input": "dtmf", "maxNumKeys": 1, "timeout": int(keyWait.Seconds()), "retries": 0, "say": say(text),
+		}},
+		{"command": "say", "options": say(accepted), "conditions": pressed},
+		{"command": "hangup", "conditions": pressed}, // sin options: Bird lo rechaza
+	}}
+	return c.do(ctx, "offer", http.MethodPatch, callPath(channelID, callID), in, nil)
 }
 
 // GetCall lee una llamada.
