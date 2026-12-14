@@ -66,7 +66,18 @@ Aplicar con `docker compose up -d bot` (el volumen `ivr-recordings` se crea solo
 - `GET /api/internal/ivr/recordings/{call_id}`: el audio (copia del servidor o, si aún no está, enlace temporal de
   Telnyx). Cada acceso queda en el log.
 - Traza de la cita (`/api/internal/flow-trace?trace_id=notif:<appointment_id>`): `ivr_placed`, `ivr_answered`,
-  `ivr_no_key`, `ivr_voicemail` (contestó el buzón), `ivr_recording_saved` / `ivr_recording_failed`, y `confirmed` / `cancelled`.
+  `ivr_no_key`, `ivr_voicemail` (contestó el buzón), `ivr_hangup` (diagnóstico, abajo), `ivr_recording_saved` / `ivr_recording_failed`, y `confirmed` / `cancelled`.
+
+### Una llamada contestada en la que nadie marcó
+
+`ivr_hangup` trae lo que informó Telnyx (también en el log, «telnyx: llamada terminada»); un dato ausente es que no lo informó:
+
+- `hangup_source`: `callee` colgó el paciente (o su operador), `caller` colgamos nosotros.
+- `audio_packets`: paquetes de audio que llegaron del paciente. Cero o muy pocos (lo normal son unos 50 por segundo) = la ruta no
+  trajo su voz. Muchos NO prueban que alguien hablara: el silencio también viaja.
+- `detection`: `silence` = contestó algo que no dijo nada; con los 55 s completos suele ser un buzón sin saludo.
+- `keys_heard`: teclas que oyó Telnyx. Mayor que cero sin respuesta aplicada = la falla está en el bot, no en la ruta.
+- `sip_code`, `hangup_cause`, `audio_mos`: código del operador, causa y calidad (1 a 5).
 
 ## Llamar a una sola cita (flujo real)
 

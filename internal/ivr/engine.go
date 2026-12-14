@@ -122,6 +122,10 @@ type call struct {
 	// Detección de buzón (voicemail.go).
 	human, machine, noticeDone bool
 	waitTimer                  *time.Timer // espera del veredicto o del tono
+
+	// Diagnóstico para ivr_hangup.
+	verdict   string // último veredicto de Telnyx
+	keysHeard int
 }
 
 // Engine marca las llamadas y conduce su conversación por los eventos de Telnyx.
@@ -374,15 +378,19 @@ func (e *Engine) appointmentOf(id string) string {
 }
 
 // traceSteps son todos los pasos que el IVR por Telnyx deja con trace (TestTraceSteps_AreCataloged).
-var traceSteps = []string{"ivr_answered", "ivr_no_key", "ivr_voicemail", "ivr_recording_saved", "ivr_recording_failed"}
+var traceSteps = []string{"ivr_answered", "ivr_no_key", "ivr_voicemail", "ivr_hangup", "ivr_recording_saved", "ivr_recording_failed"}
 
 // trace deja un paso en la traza de la cita (notif:<appointment_id>), si se conoce la cita.
 func trace(apptID, step, callID string) {
+	traceAttrs(apptID, step, callID, nil)
+}
+
+func traceAttrs(apptID, step, callID string, attrs map[string]interface{}) {
 	if apptID == "" {
 		return
 	}
 	observability.Emit(observability.TraceNotif(apptID), "notif_recordatorio", step,
-		observability.EmitOpts{RefType: "call", RefID: callID})
+		observability.EmitOpts{RefType: "call", RefID: callID, Attrs: attrs})
 }
 
 func (e *Engine) track(callID string, d notifications.CallDetails) {

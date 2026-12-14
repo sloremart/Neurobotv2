@@ -219,7 +219,7 @@ clasificar también suma). Los que dispara el bot NO suman ni cortan: `ocr_sin_c
 ### 3.10 IVR por Telnyx (2026-12-02)
 
 - Traza de la cita (`trace=notif:<appointment_id>`, flujo `notif_recordatorio`): además de `ivr_placed` y
-  `confirmed`/`cancelled`, `ivr_answered` (contestó), `ivr_no_key` (no marcó tras repetir), `ivr_voicemail` (contestó el buzón), `ivr_recording_saved` (detalle)
+  `confirmed`/`cancelled`, `ivr_answered` (contestó), `ivr_no_key` (no marcó tras repetir), `ivr_voicemail` (contestó el buzón), `ivr_hangup` (quién colgó, audio y teclas oídas), `ivr_recording_saved` (detalle)
   e `ivr_recording_failed` (error: sin copia local tras 20 intentos; sigue en Telnyx). Los emite `internal/ivr` con el paso
   en variable (lo cubre `TestTraceSteps_AreCataloged`).
 - Constancia: `GET /api/internal/ivr/calls`, `/ivr/calls/summary` y `/ivr/recordings/{call_id}` (`docs/GUIA-TELNYX.md`);

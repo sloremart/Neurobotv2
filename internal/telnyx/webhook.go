@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -50,9 +51,12 @@ type Event struct {
 	ID, Type, CallControlID, ClientState string
 	Digits, Status, HangupCause          string
 	Result                               string // veredicto de la detección de buzón
-	RecordingID, RecordingMP3URL         string
-	DurationMillis                       int64
-	OccurredAt                           time.Time
+	// Diagnóstico del colgado ("" = Telnyx no lo informó): quién colgó (caller = nosotros, callee = el paciente), código
+	// del operador, y paquetes y calidad del audio que llegó del paciente (también llegan paquetes en silencio).
+	HangupSource, SIPCode, AudioPackets, AudioMOS string
+	RecordingID, RecordingMP3URL                  string
+	DurationMillis                                int64
+	OccurredAt                                    time.Time
 }
 
 // ParseEvent lee el sobre {data:{event_type,id,occurred_at,payload}}.
@@ -69,7 +73,11 @@ func ParseEvent(body []byte) (Event, error) {
 				Status        string `json:"status"`
 				Result        string `json:"result"`
 				HangupCause   string `json:"hangup_cause"`
-				RecordingID   string `json:"recording_id"`
+				HangupSource  string `json:"hangup_source"`
+				// Solo diagnóstico: sin tipo fijo, para que un cambio de Telnyx no tumbe el aviso del colgado.
+				SIPCode       json.RawMessage `json:"sip_hangup_cause"`
+				Quality       json.RawMessage `json:"call_quality_stats"`
+				RecordingID   string          `json:"recording_id"`
 				RecordingURLs struct {
 					MP3 string `json:"mp3"`
 				} `json:"recording_urls"`
@@ -87,8 +95,26 @@ func ParseEvent(body []byte) (Event, error) {
 		CallControlID: p.CallControlID, ClientState: p.ClientState, Digits: p.Digits, Status: p.Status, Result: p.Result,
 		HangupCause: p.HangupCause, RecordingID: p.RecordingID, RecordingMP3URL: p.RecordingURLs.MP3,
 	}
+	var q struct {
+		Inbound struct {
+			MOS     json.RawMessage `json:"mos"`
+			Packets json.RawMessage `json:"packet_count"`
+		} `json:"inbound"`
+	}
+	_ = json.Unmarshal(p.Quality, &q) // ilegible o ausente = sin datos
+	ev.HangupSource, ev.SIPCode = p.HangupSource, scalar(p.SIPCode)
+	ev.AudioPackets, ev.AudioMOS = scalar(q.Inbound.Packets), scalar(q.Inbound.MOS)
 	if !p.RecordingStartedAt.IsZero() && p.RecordingEndedAt.After(p.RecordingStartedAt) {
 		ev.DurationMillis = p.RecordingEndedAt.Sub(p.RecordingStartedAt).Milliseconds()
 	}
 	return ev, nil
+}
+
+// scalar devuelve como texto un número o una cadena JSON corta; "" para lo demás.
+func scalar(raw json.RawMessage) string {
+	s := strings.Trim(string(raw), `"`)
+	if s == "null" || len(s) > 20 || strings.ContainsAny(s, "{[") {
+		return ""
+	}
+	return s
 }

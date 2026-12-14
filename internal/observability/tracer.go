@@ -129,6 +129,7 @@ var catalog = map[string]stepSpec{
 	"notif_recordatorio/ivr_answered":         {LvMilestone, "ok", "call"},
 	"notif_recordatorio/ivr_no_key":           {LvMilestone, "info", "call"},
 	"notif_recordatorio/ivr_voicemail":        {LvMilestone, "info", "call"}, // contestó el buzón: mensaje corto
+	"notif_recordatorio/ivr_hangup":           {LvMilestone, "info", "call"}, // quién colgó y si llegó audio del paciente
 	"notif_recordatorio/ivr_recording_saved":  {LvFull, "ok", "call"},
 	"notif_recordatorio/ivr_recording_failed": {LvError, "error", "call"},
 	"notif_recordatorio/confirmed":            {LvOutcome, "ok", ""},
@@ -435,6 +436,10 @@ var allowedAttrKeys = map[string]bool{
 	"attempt": true, "retryable": true, "retries_exhausted": true,
 	// agendar/cups_modificador_quitado: el código CUPS leído y su base de 6 dígitos (códigos, no PII). Estas claves solo pueden llevar códigos CUPS, nunca texto libre.
 	"leido": true, "base": true,
+	// notif_recordatorio/ivr_hangup: diagnóstico de la llamada por Telnyx. Enums, códigos y conteos; keys_heard es
+	// cuántas teclas oyó Telnyx, no cuáles.
+	"hangup_source": true, "hangup_cause": true, "sip_code": true, "audio_packets": true, "audio_mos": true,
+	"detection": true, "keys_heard": true,
 }
 
 func sanitizeAttrs(in map[string]interface{}) map[string]interface{} {

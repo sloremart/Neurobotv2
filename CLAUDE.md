@@ -701,7 +701,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   del disco a los `IVR_RECORDING_LOCAL_DAYS` (365).
 - Constancia (API interna): `GET /api/internal/ivr/calls?from&to[&phone|&appointment_id]` (teléfono enmascarado, máx. 92 días),
   `/ivr/calls/summary`, `/ivr/recordings/{call_id}` (mp3 local, o 302 a enlace fresco de Telnyx, o 404; cada acceso al log).
-  Traza `notif:<appointment_id>` con `ivr_answered`, `ivr_no_key`, `ivr_recording_saved`, `ivr_recording_failed` (la tarea pasa
+  Traza `notif:<appointment_id>` con `ivr_answered`, `ivr_no_key`, `ivr_hangup` (quién colgó, audio del paciente, teclas oídas), `ivr_recording_saved`, `ivr_recording_failed` (la tarea pasa
   `appointment_id` en los params de la llamada; Bird lo ignora).
 
 ## LLAMADAS ENTRANTES DE BIRD SIN FLUJO (2026-12-14; spec `docs/superpowers/specs/2026-12-14-voz-bird-sin-flujo-design.md`, guía `docs/GUIA-VOZ-BIRD-SIN-FLUJO.md`)
