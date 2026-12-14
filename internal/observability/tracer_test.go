@@ -180,6 +180,10 @@ func TestCatalog_AllEmittedStepsRegistered(t *testing.T) {
 			"agenda_cancelled", "agenda_rescheduled", "patients_notified",
 		},
 		"infra": {"session_abandoned", "phone_lock_timeout"},
+		"voz": {
+			"call_started", "handoff_sent", "handoff_accepted", "handoff_failed", "identified", "identification_failed",
+			"order_mismatch", "booking_success", "appt_confirmed", "appt_cancelled", "call_ended",
+		},
 	}
 	for flow, steps := range emitted {
 		for _, s := range steps {
