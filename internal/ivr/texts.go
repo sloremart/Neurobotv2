@@ -11,7 +11,7 @@ const (
 	ConfirmedText     = "¡Gracias! Tu cita quedó confirmada. Hasta pronto."
 	CancelledText     = "Listo, tu cita fue cancelada. Para agendar de nuevo, escríbenos por WhatsApp."
 	ErrorText         = "No pudimos registrar tu respuesta en este momento. Te contactaremos por WhatsApp. Hasta pronto."
-	NoKeyText         = "No recibimos tu respuesta. Te escribiremos por WhatsApp. Hasta pronto."
+	NoKeyText         = "No recibimos tu respuesta. Puedes confirmar o cancelar tu cita escribiéndonos por WhatsApp. Hasta pronto."
 )
 
 // greeting arma el recordatorio con los mismos datos y la misma frase que la llamada de Bird.
