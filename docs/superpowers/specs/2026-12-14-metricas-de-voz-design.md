@@ -76,6 +76,14 @@ un asesor), `recent` (se le escribió hace menos de 10 min), `failed`, `no_mobil
 - `GET /api/internal/voice/recordings/{call_id}` entrega el audio. Cada escucha queda en el log.
 - **Aviso al paciente:** el saludo pasa a incluir «Esta llamada será grabada».
 
+### Fuera de horario (decisión del dueño, 2026-12-14)
+
+El mensaje de cerrado deja de ofrecer la tecla 1 y de nombrar WhatsApp, que a esa hora tampoco agenda. Dice las horas
+que tenga el horario de Bird: «Gracias por llamar a Neuro de equis. En este momento estamos fuera del horario de
+atención. Atendemos de lunes a viernes, de 7 de la mañana a 6 de la tarde, y los sábados, de 7 de la mañana a 12 del
+día. Por favor, llámanos en ese horario. Hasta pronto.» Si no hay horario leído, el mensaje omite las horas. La
+tecla 1 sigue en los demás mensajes.
+
 ### Trazas y alertas
 
 - Flujo `voz`, traza `call:<call_id>`: `call_received`, `agent_ring`, `agent_answered`, `call_ended` (con el motivo).
