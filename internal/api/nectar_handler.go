@@ -18,6 +18,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/statemachine/handlers"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
 	"github.com/neuro-bot/neuro-bot/internal/worker"
 )
@@ -714,7 +715,13 @@ func enqueueNectarCommand(sink nectarDispatcher, n nectar.Notice, cmd worker.Age
 // de conversación con agente vive en AdoptPhonePending. Con un pending de recordatorio fallido bajo
 // la conversación, ni un botón de otra plantilla (AcceptsPostback) ni HandleInvalidInput consumen el
 // mensaje (false = al worker).
+//
+// El botón de la plantilla de una llamada (handlers.IsVoiceHandoff, solo con el agente de voz encendido) va
+// siempre al worker y no toca ningún pending: el recordatorio en espera sigue con sus botones.
 func (h *WebhookHandler) routeNectarInbound(msg bird.InboundMessage, contact bird.NectarContact) bool {
+	if h.cfg.VoiceAgentProvider != "" && handlers.IsVoiceHandoff(msg) {
+		return false
+	}
 	notify := h.nectarNotifierOrNil()
 	if notify == nil {
 		return false

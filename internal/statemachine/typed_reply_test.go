@@ -182,8 +182,8 @@ func TestNormalizeButtonTitle_KeycapAndLeadingMarks(t *testing.T) {
 		"¡Listo!":       "listo",
 	}
 	for in, want := range cases {
-		if got := normalizeButtonTitle(in); got != want {
-			t.Errorf("normalizeButtonTitle(%q) = %q, quiero %q", in, got, want)
+		if got := NormalizeButtonTitle(in); got != want {
+			t.Errorf("NormalizeButtonTitle(%q) = %q, quiero %q", in, got, want)
 		}
 	}
 }
