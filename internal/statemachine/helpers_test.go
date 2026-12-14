@@ -1,11 +1,13 @@
 package statemachine
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/session"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 func helperSess(state string) *session.Session {
@@ -80,6 +82,32 @@ func TestValidateWithRetry_MaxRetriesEscalates(t *testing.T) {
 	}
 	if sess.RetryCount != 0 {
 		t.Error("expected RetryCount reset after escalation")
+	}
+}
+
+func TestValidateWithRetry_ExhaustedKeepsMaskedLastInput(t *testing.T) {
+	sess := helperSess(StateAskDocument)
+	sess.RetryCount = 2
+
+	result := ValidateWithRetry(sess, "1020304050", func(string) bool { return false }, "Invalid input")
+	if result == nil || result.NextState != StateEscalateToAgent {
+		t.Fatalf("quería escalación, obtuve %+v", result)
+	}
+	if got, want := result.UpdateCtx[CtxEscalationLastInput], utils.MaskDocument("1020304050"); got != want {
+		t.Errorf("último mensaje = %q, quería el enmascarado %q", got, want)
+	}
+	if strings.Contains(result.UpdateCtx[CtxEscalationLastInput], "1020304050") {
+		t.Error("el documento viajó en claro")
+	}
+}
+
+func TestValidateWithRetry_ExhaustedTruncatesLastInput(t *testing.T) {
+	sess := helperSess(StateAskDocument + "_X")
+	sess.RetryCount = 2
+
+	result := ValidateWithRetry(sess, strings.Repeat("ñ", 300), func(string) bool { return false }, "Invalid input")
+	if n := len([]rune(result.UpdateCtx[CtxEscalationLastInput])); n != 120 {
+		t.Errorf("el último mensaje debía recortarse a 120 runas, tiene %d", n)
 	}
 }
 
@@ -363,5 +391,111 @@ func TestValidateButtonResponse_LogsInput(t *testing.T) {
 	res2, _ := ValidateButtonResponse(sess2, bird.InboundMessage{MessageType: "text", IsPostback: true, PostbackPayload: "regimen_2"}, "opt_a")
 	if res2.Events[0].Data["input"] != "regimen_2" {
 		t.Errorf("invalid_input sin payload: %v", res2.Events[0].Data)
+	}
+}
+
+// ==================== Turno de retorno del agente (Néctar) ====================
+
+func TestValidateButtonResponse_AgentResumeTurnDoesNotCountRetry(t *testing.T) {
+	sess := helperSess(StateAskDocument)
+	sess.RetryCount = 1
+	sess.SetContext(CtxAgentResumeTurn, "1")
+
+	result, payload := ValidateButtonResponse(sess, bird.InboundMessage{Text: "__resume__"}, "a", "b")
+	if result == nil || payload != "" {
+		t.Fatalf("quería re-pregunta, obtuve result=%v payload=%q", result, payload)
+	}
+	if result.NextState != StateAskDocument {
+		t.Errorf("NextState = %s, quería el paso actual", result.NextState)
+	}
+	if sess.RetryCount != 1 {
+		t.Errorf("RetryCount = %d, no debe gastarse el reintento", sess.RetryCount)
+	}
+	if len(result.Events) == 0 || result.Events[0].Type != "agent_resume_reprompt" {
+		t.Errorf("faltó el evento agent_resume_reprompt: %+v", result.Events)
+	}
+}
+
+func TestValidateButtonResponse_NoMarkerStillCountsRetry(t *testing.T) {
+	sess := helperSess(StateAskDocument)
+	result, _ := ValidateButtonResponse(sess, bird.InboundMessage{Text: "__resume__"}, "a", "b")
+	if result == nil || sess.RetryCount != 1 {
+		t.Fatalf("sin marca (Bird) el comportamiento no cambia: retry=%d", sess.RetryCount)
+	}
+}
+
+func TestValidateWithRetry_AgentResumeTurnDoesNotEscalate(t *testing.T) {
+	sess := helperSess(StateAskDocument)
+	sess.RetryCount = 2
+	sess.SetContext(CtxAgentResumeTurn, "1")
+
+	result := ValidateWithRetry(sess, "", func(string) bool { return false }, "Invalid input")
+	if result == nil || result.NextState != StateAskDocument {
+		t.Fatalf("no debe escalar: %+v", result)
+	}
+	if sess.RetryCount != 2 {
+		t.Errorf("RetryCount = %d, quería 2", sess.RetryCount)
+	}
+}
+
+func TestRetryOrEscalate_AgentResumeTurnDoesNotCountRetry(t *testing.T) {
+	sess := helperSess(StateAskDocument)
+	sess.RetryCount = 2
+	sess.SetContext(CtxAgentResumeTurn, "1")
+
+	result := RetryOrEscalate(sess, "otra vez")
+	if result.NextState != StateAskDocument || sess.RetryCount != 2 {
+		t.Fatalf("next=%s retry=%d", result.NextState, sess.RetryCount)
+	}
+}
+
+// Con la pregunta del paso declarada en su campo (ReturnInput.Prompt), el retorno sin dato del
+// agente le repite al paciente esa pregunta y no el aviso de error; sin la marca (Bird) sale el
+// aviso de error de siempre.
+func TestValidateWithRetry_AgentResumeTurnUsesTheStepPrompt(t *testing.T) {
+	const step = "T_RESUME_PROMPT"
+	registerTestInput(t, step, ReturnInput{Label: "Dato", Prompt: "¿Cuál es el dato?"})
+	invalid := func(string) bool { return false }
+
+	sess := helperSess(step)
+	sess.SetContext(CtxAgentResumeTurn, "1")
+	r := ValidateWithRetry(sess, "", invalid, "Dato no válido.")
+	if len(r.Messages) != 1 || r.Messages[0].(*TextMessage).Text != "¿Cuál es el dato?" {
+		t.Fatalf("Néctar: quería solo la pregunta, obtuve %+v", r.Messages)
+	}
+	r = RetryOrEscalate(sess, "Dato no válido.")
+	if len(r.Messages) != 1 || r.Messages[0].(*TextMessage).Text != "¿Cuál es el dato?" {
+		t.Fatalf("RetryOrEscalate en Néctar: quería solo la pregunta, obtuve %+v", r.Messages)
+	}
+	if sess.RetryCount != 0 {
+		t.Errorf("RetryCount = %d, el retorno no gasta reintentos", sess.RetryCount)
+	}
+
+	bird := helperSess(step)
+	r = ValidateWithRetry(bird, "", invalid, "Dato no válido.")
+	if r.Messages[0].(*TextMessage).Text != "Dato no válido." || bird.RetryCount != 1 {
+		t.Fatalf("Bird no cambia: %+v retry=%d", r.Messages, bird.RetryCount)
+	}
+}
+
+// R4.7 de las pruebas del flujo completo (2026-11-30): un paso con su propio texto de escalación
+// («…área de seguros. Te voy a comunicar con uno de nuestros agentes…») que el gate desvía dejaba la
+// promesa junto a «no hay asesores». El texto marca su promesa (WithEscalationText) y el desvío
+// quita SOLO esa frase: la explicación del paso sigue llegando.
+func TestWithoutConnectionNotice_StripsMarkedPromiseKeepsContext(t *testing.T) {
+	r := NewResult(StateEscalateToAgent).
+		WithEscalationText("Las citas con póliza requieren coordinación especial.", "Te voy a comunicar con uno de nuestros agentes.").
+		WithEscalationText("", "Te comunicaremos con un agente.")
+	out := WithoutConnectionNotice(r.Messages)
+	if len(out) != 1 {
+		t.Fatalf("la promesa sola desaparece y queda la explicación: %d mensajes", len(out))
+	}
+	tm, ok := out[0].(*TextMessage)
+	if !ok || tm.Text != "Las citas con póliza requieren coordinación especial." {
+		t.Fatalf("queda solo la explicación: %+v", out[0])
+	}
+	// Sin desvío, el paciente lee el texto completo.
+	if full := r.Messages[0].(*TextMessage).Text; full != "Las citas con póliza requieren coordinación especial. Te voy a comunicar con uno de nuestros agentes." {
+		t.Fatalf("texto completo: %q", full)
 	}
 }

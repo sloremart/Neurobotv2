@@ -53,6 +53,8 @@ curl -s -H "X-API-Key: $KEY" "$BASE/api/internal/flow-stats?flow=agendar" | jq
 
 | Endpoint | Parámetros | Para qué |
 |----------|-----------|----------|
+| `GET /sessions/timeline` | `id` (sesión, **obligatorio**) | TODO lo de una sesión en orden: eventos del chat, traza (`sess:<id>`) y escalaciones. El punto de entrada cuando un paciente reclama: `/sessions?phone=` da el `id`. |
+| `GET /ivr/calls/summary`, `/ivr/calls`, `/ivr/recordings/{call_id}` | `from`, `to` (máx. 92 días), `phone` o `appointment_id` | IVR por Telnyx (`docs/GUIA-TELNYX.md`): llamadas por día, cada llamada con tecla, resultado y causa del colgado, y su grabación (mp3 local o enlace temporal de Telnyx). La constancia de que se notifica a diario y el respaldo ante un reclamo. |
 | `GET /flow-trace` | `trace_id` (**obligatorio**) | Recorrido completo de UN caso correlacionado, en orden. El punto de entrada cuando ya tienes un `trace_id` (p.ej. de una alerta de Telegram). |
 | `GET /flow-events` | `flow`, `outcome`, `reason`, `from=YYYY-MM-DD`, `to=YYYY-MM-DD`, `limit` (def 200; ventana def últimas 24h) | Buscar eventos por **tipo**: todos los `booking_failed`, todos los `outcome=error`, todos los `reason=gfr_low`, etc. |
 | `GET /flow-stats` | `flow`, `from`, `to` (def últimos 7d) | **Funnel** (conteo por step) + distribución por **outcome** + conteo por **reason**. Para ver dónde se caen los pacientes y la tasa de éxito de un flujo. |
@@ -86,6 +88,10 @@ curl -s -H "X-API-Key: $KEY" "$BASE/api/internal/flow-stats?flow=agendar" | jq
 |----------|------|----------|
 | `GET /health` | no | Liveness + ping a ambas BD (MySQL local y SIESA). |
 | `GET /health/debug` | sí | Estado detallado: **`build_commit`** (qué código corre), `build_time`, cola del worker, conexiones DB, etc. |
+
+Con Néctar: `GET /health` publica `nectar_host` (solo el host; `none` = puente apagado, todo por Bird) y
+`/health/debug` suma `config.nectar_enabled` y `config.protocol_escalado_version`. El webhook de avisos es
+`POST /api/webhooks/nectar` y el registro de capacidades `GET /api/nectar/capabilities` (ver TROUBLESHOOTING §18).
 
 ### 2.5 Acciones (no auditoría, pero útiles al investigar)
 `POST /test-alert` (probar Telegram), `POST /send-reminders` (disparar recordatorios sin esperar 07:00),
@@ -180,7 +186,7 @@ Mirar primero `outcome` (¿bien, bloqueado, error, escalado?) y luego `reason` (
 3. Si `consulta_valor_cero` o `orphan_slot` crecen → revisar el flujo de creación de cita (`flow=agendar`, steps `booking_*`).
 
 ### P6 — "El bot no responde a NADIE / responde a unos sí y a otros no"
-1. `GET /logs?search=invalid webhook signature&lines=500` → si hay firmas fallando, es config de webhooks en Bird (suscripción duplicada / secreto que no coincide). Mira la URL y `outbound` del log.
+1. `GET /logs?search=invalid webhook signature&lines=500` → si hay firmas fallando, es config de webhooks en Bird (suscripción duplicada / secreto que no coincide). Mira la URL y `outbound` del log. Ojo: ese WARN va muestreado; cuenta también los `suppressed=N`.
 2. `GET /health` → ¿BD arriba? `GET /health/debug` → ¿cola del worker saturada?
 
 > **¿Está desplegado un fix?** No se infiere: se lee. `GET /health/debug` devuelve `build_commit`, el
@@ -281,13 +287,15 @@ curl -s "${H[@]}" "$BASE/api/internal/health/debug" | jq   # nota: ruta real es 
 
 Cuando un paciente escribe, el bot deja esta huella, en orden. Sirve para saber **exactamente dónde muere** un mensaje. Filtra con `GET /logs?phone=+57...` o `?search=<msg>`.
 
+> **El texto del paciente nunca sale en claro** (C-04/C-22): la clave `text` se registra como `[redactado: N caracteres]`, así que `?search=` por lo que escribió el paciente no encuentra nada; busca por teléfono, estado o tipo de evento. Al anotar hallazgos, copia ese formato y no pegues texto, documentos ni teléfonos completos. (Nota para la skill del auditor, `.claude/skills/auditor-neurobot`: sus ejemplos con `text:"..."` deben usar este formato; la skill no se edita desde aquí.)
+
 ```
 1.  request  POST /api/webhooks/whatsapp            ← Bird entregó un evento al bot
-2.  webhook_parsed  direction:"incoming" body_type:"text" text_text:"hola"   [DEBUG]
+2.  webhook_parsed  direction:"incoming" body_type:"text" has_text_actions:false   [DEBUG]  (el texto NO se registra)
         ↳ direction:"outgoing" → es un ECO de un saliente; se descarta (normal, 0ms)
 3.  phone not whitelisted, ignoring                 [DEBUG]  ← STOP si la whitelist filtra (§13.2)
 4.  (si pasa) → se inserta en el WAL (message_inbox) y se encola al worker
-5.  processing message  state:"..." type:"text|postback" text:"hola"  [INFO]  ← LLEGÓ al motor
+5.  processing message  state:"..." type:"text|postback" text:"[redactado: 4 caracteres]"  [INFO]  ← LLEGÓ al motor
 6.  conversation_lookup_success / conversation_id_refreshed   ← consiguió a quién responder
 7.  event  type:"greeting_sent" (o invalid_input, out_of_hours, escalated_to_agent…)  [INFO]
 8.  sending_message  type:"interactive_list" conversation_id:"..."   [DEBUG]  ← el bot ENVÍA
@@ -367,7 +375,7 @@ Casos reales y cómo confirmarlos. **Primero siempre:** `GET /health` (¿`extern
 ### 13.8 — Firma de webhook inválida
 - **Síntoma:** `invalid webhook signature` (WARN) con `has_signature`/`url`/`body_preview`; el webhook se rechaza (401).
 - **Por qué:** `BIRD_WEBHOOK_SECRET*` no coincide con Bird, o la URL reconstruida (host/proto) no es la que Bird firmó.
-- **Confirmar:** `/logs?search=invalid webhook signature`.
+- **Confirmar:** `/logs?search=invalid webhook signature`. El WARN va muestreado (máx. 10 líneas por mensaje y minuto, más un resumen): el volumen real es la suma de las líneas y de los `suppressed=N`, así que 10 líneas no son «pocas».
 - **Fix:** alinear el signing key en Bird, o revisar `X-Forwarded-Host/Proto` del proxy/ngrok.
 
 ---
@@ -473,6 +481,27 @@ Imagen durante CONFIRM_OCR_RESULT = página extra: fusión de CUPS (dedupe) y re
 agente NO ha respondido; fail-quiet ante cualquier duda).
 - CAZAR: [BUG] más de un `ack_sent` por escalación · [BUG] un `ack_sent` DESPUÉS de actividad del
   agente (first_agent_msg_at anterior al ack) — el bot se metió en una conversación humana.
+
+### E2) Escalaciones de Néctar (flujo escalacion, oct-2026)
+Eventos nuevos: `escalacion/equipo_sugerido` (equipo de Néctar por grupo de CUPS al escalar),
+`escalacion/encolada_proximo_dia` (fuera de horario o sin tiempo antes del cierre; solo sesiones de Néctar),
+`escalacion/agent_input_rejected` (el protocolo rechazó la entrada del agente), `escalacion/cola_vencida`
+(el caso encolado venció; con la ventana cerrada sin plantilla `cola_vencida` se cierra sin avisar).
+- SANO: `escalated` → [`equipo_sugerido`] → [`encolada_proximo_dia`] → `agent_resumed`/`agent_closed`.
+  Las sesiones de Néctar NO emiten `agent_no_show` ni `agent_reminder_sent`.
+- CAZAR: [BUG] `agent_no_show`/`agent_reminder_sent` en una sesión `nectar:*` · [BUG] `escalation_expired`
+  de un caso encolado dentro de horario (no debe vencer) · `cola_vencida` frecuente sin plantilla mapeada.
+- Eventos de esta tanda: `escalacion/retorno_estado_inexistente` (ERROR: el agente devolvió a un estado sin
+  handler; la sesión cae a GREETING; CAZAR: cualquier ocurrencia), `escalacion/siguiente_procedimiento` (el agente
+  dio por gestionado el procedimiento y el bot siguió con el siguiente grupo) y `escalacion/escalation_disabled`
+  (Néctar 403: escalado apagado para la entidad; un intento, sin promesa de asesor; CAZAR: ráfagas = entidad mal
+  configurada en Néctar). Cada `escalated` trae `reason_detail` (literales de `EscalationReasons()`, forma
+  `^[a-z_]{1,64}$`): un `escalated` sin detalle o con literal fuera de esa lista es [BUG]. El equipo sugerido sale
+  del CUPS de la sesión o, antes de agrupar, del primero de la orden leída.
+- `agent_resume_reprompt` (evento de sesión, solo `nectar:*`): el agente devolvió el caso sin dato
+  (`__resume__`) y el paso re-preguntó SIN gastar reintento ni escalar (no es `invalid_input`). Marca
+  `_agent_resume_turn` solo viva durante ese turno. CAZAR: [BUG] `agent_resume_reprompt` en una sesión
+  de Bird · `max_retries_reached` justo después de un retorno del agente en Néctar.
 
 ### F) 3ª tanda jul-2026 (variantes de entrada + proactivos nuevos)
 - `entidad/greeting_midflow_redirected` y tipo-doc: saludo/intención a mitad de flujo re-muestra la

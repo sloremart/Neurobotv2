@@ -24,7 +24,7 @@ func TestHandleSiesaConciliacion_MemoizesCupsLookups(t *testing.T) {
 		{CitaID: 6, CodMedi: 99, Cups: "879101", Fecha: "2026-08-03"},
 	}
 	analytics := &mockSiesaAnalyticsReader{
-		botAppointmentsFn: func(_ context.Context, _ string, _ int) ([]domain.BotAppointmentCup, error) {
+		botAppointmentsFn: func(_ context.Context, _, _, _ string) ([]domain.BotAppointmentCup, error) {
 			return rows, nil
 		},
 	}

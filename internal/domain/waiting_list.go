@@ -28,11 +28,14 @@ type WaitingListEntry struct {
 	IsPregnant         bool
 	BabyWeightCat      string
 	PreferredDoctorDoc string
-	Status             string // waiting, notified, scheduled, declined, expired, duplicate_found
-	NotifiedAt         *time.Time
-	ResolvedAt         *time.Time
-	CreatedAt          time.Time
-	ExpiresAt          time.Time
+	// ExcludedSlots son las claves de slot (services.SlotKey) que el paciente vio y descartó con
+	// «Ninguno me sirve»: el aviso de lista de espera no las cuenta. Vacío = sin exclusiones.
+	ExcludedSlots []string
+	Status        string // waiting, notified, scheduled, declined, expired, duplicate_found
+	NotifiedAt    *time.Time
+	ResolvedAt    *time.Time
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
 }
 
 // WaitingListFilters for querying the waiting list.

@@ -2,8 +2,10 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -171,9 +173,10 @@ func TestRegisterAll_RegistersFourTasks(t *testing.T) {
 	s := NewScheduler(time.UTC)
 	tasks.RegisterAll(s)
 	// 4 originales (data_cleanup, whatsapp_reminders, waiting_list_check_06, voice_reminders)
-	// + 11 corridas horarias del recordatorio de corta antelación (06:00–16:00).
-	if len(s.tasks) != 16 {
-		t.Fatalf("expected 16 tasks (4 + 11 same-day + reengage), got %d", len(s.tasks))
+	// + 11 corridas horarias del recordatorio de corta antelación (06:00–16:00) + la retención de
+	// PII de chat_events.
+	if len(s.tasks) != 17 {
+		t.Fatalf("expected 17 tasks (4 + 11 same-day + reengage + pii retention), got %d", len(s.tasks))
 	}
 }
 
@@ -192,6 +195,7 @@ func TestRegisterAll_TaskNames(t *testing.T) {
 		expected[fmt.Sprintf("same_day_reminders_%02d", h)] = false
 	}
 	expected["morning_reengage"] = false
+	expected["chat_events_pii_retention"] = false
 
 	for _, task := range s.tasks {
 		if _, ok := expected[task.Name]; !ok {
@@ -448,6 +452,10 @@ func TestSendWhatsAppReminders_RepoError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from repo, got nil")
 	}
+	// Falló antes de enviar: el scheduler puede reintentarla (D-03).
+	if !errors.Is(err, ErrNothingSent) {
+		t.Errorf("error = %v, want wrapping ErrNothingSent", err)
+	}
 }
 
 func TestSendWhatsAppReminders_InvalidPhone_Skipped(t *testing.T) {
@@ -539,9 +547,19 @@ func TestSendWhatsAppReminders_BirdError_Continues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error (errors logged, not returned), got %v", err)
 	}
-	// No pending notifications should be registered since all sends failed
-	if nm.PendingCount() != 0 {
-		t.Errorf("expected 0 pending notifications after all fails, got %d", nm.PendingCount())
+	// Ningún envío salió, pero cada paciente queda con pending bajo su teléfono (sin mensaje) para
+	// que el IVR de las 13:00 lo llame.
+	targets := nm.GetPendingForIVR()
+	for _, p := range targets {
+		if lp, ok := nm.LoadPendingForTest(p.Phone); ok && lp.Timer != nil {
+			lp.Timer.Stop()
+		}
+		if p.BirdMessageID != "" || p.Type != "confirmation" {
+			t.Errorf("pending sin mensaje esperado: %+v", p)
+		}
+	}
+	if nm.PendingCount() != 2 || len(targets) != 2 {
+		t.Errorf("expected 2 pending IVR targets after all fails, got %d (ivr %d)", nm.PendingCount(), len(targets))
 	}
 }
 
@@ -764,6 +782,10 @@ func TestSendVoiceReminders_RepoError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from repo, got nil")
 	}
+	// Falló antes de enviar: el scheduler puede reintentarla (D-03).
+	if !errors.Is(err, ErrNothingSent) {
+		t.Errorf("error = %v, want wrapping ErrNothingSent", err)
+	}
 }
 
 func TestSendVoiceReminders_InvalidPhone_Skipped(t *testing.T) {
@@ -880,6 +902,74 @@ func TestSendVoiceReminders_ConfirmedPatient_Excluded(t *testing.T) {
 	err := tasks.sendVoiceReminders(context.Background())
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
+	}
+}
+
+// TestVoiceReminders_DialsContactPhone: un pending con clave de sesión Néctar se empareja con la
+// cita y se llama por el teléfono del paciente (ContactPhone); el registro de la llamada y la marca
+// de IVR enviado siguen yendo a la clave del pending.
+func TestVoiceReminders_DialsContactPhone(t *testing.T) {
+	var dialed atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/calls") {
+			var body struct {
+				To string `json:"to"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			dialed.Store(body.To)
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"call-77"}`))
+			return
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"id":"msg-123"}`))
+	}))
+	defer srv.Close()
+
+	birdClient := bird.NewVoiceClientForTest(srv.URL)
+	cfg := testConfig()
+	// El whitelist lista el teléfono del paciente, no la clave: prueba que se evalúa sobre DialPhone.
+	cfg.TestingWhitelistPhones = []string{"+573001112233"}
+	nm := notifications.NewNotificationManager(birdClient, nil, cfg)
+	nm.RegisterPending(notifications.PendingNotification{
+		Type:          "confirmation",
+		Phone:         "nectar:77",
+		ContactPhone:  "+573001112233",
+		AppointmentID: "apt-77",
+	})
+	defer func() {
+		if p, ok := nm.LoadPendingForTest("nectar:77"); ok && p.Timer != nil {
+			p.Timer.Stop()
+		}
+	}()
+
+	tomorrow := time.Now().AddDate(0, 0, 1)
+	mockRepo := &testutil.MockAppointmentRepo{
+		FindPendingByDateFn: func(_ context.Context, _ string) ([]domain.Appointment, error) {
+			return []domain.Appointment{{
+				ID: "apt-77", PatientID: "P077", PatientName: "Ana",
+				PatientPhone: "300 111 2233", Date: tomorrow, TimeSlot: tomorrow.Format("200601021504"),
+			}}, nil
+		},
+	}
+	tasks := &Tasks{AppointmentRepo: mockRepo, BirdClient: birdClient, NotifyManager: nm, Cfg: cfg}
+
+	if err := tasks.sendVoiceReminders(context.Background()); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+
+	if got, _ := dialed.Load().(string); got != "+573001112233" {
+		t.Fatalf("PlaceCall debe marcar al teléfono del paciente, marcó %q", got)
+	}
+	p, ok := nm.LoadPendingForTest("nectar:77")
+	if !ok {
+		t.Fatal("el pending debe seguir bajo su clave tras el IVR")
+	}
+	if p.CallID != "call-77" {
+		t.Errorf("RegisterCallID debe usar la clave del pending: CallID = %q", p.CallID)
+	}
+	if p.RetryCount != 3 {
+		t.Errorf("MarkIVRSent debe usar la clave del pending: RetryCount = %d, want 3", p.RetryCount)
 	}
 }
 
@@ -1292,6 +1382,10 @@ func TestCheckWaitingList_GetDistinctCupsError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from GetDistinctWaitingCups, got nil")
 	}
+	// Falló antes de enviar: el scheduler puede reintentarla (D-03).
+	if !errors.Is(err, ErrNothingSent) {
+		t.Errorf("error = %v, want wrapping ErrNothingSent", err)
+	}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1404,6 +1498,8 @@ func TestCatchupAllowed(t *testing.T) {
 		{CatchupDaytime, 6, false}, {CatchupDaytime, 20, false}, {CatchupDaytime, 23, false}, // fuera de ventana
 		{CatchupDaytime, 7, true}, {CatchupDaytime, 14, true}, {CatchupDaytime, 19, true}, // dentro
 		{CatchupAlways, 2, true}, {CatchupAlways, 23, true}, // interno: siempre
+		{CatchupNighttime, 2, true}, {CatchupNighttime, 6, true}, {CatchupNighttime, 20, true}, // de noche
+		{CatchupNighttime, 7, false}, {CatchupNighttime, 13, false}, {CatchupNighttime, 19, false}, // de día no
 	}
 	for _, c := range cases {
 		if got := catchupAllowed(c.mode, c.hour); got != c.want {
@@ -1603,6 +1699,472 @@ func TestSendSameDayReminders_SendsAndDedups(t *testing.T) {
 			}
 			if history.calls.Load() != 1 {
 				t.Errorf("el dedup debe consultarse exactamente 1 vez, got %d", history.calls.Load())
+			}
+		})
+	}
+}
+
+// D-03: el corte de SIESA al leer las citas de hoy ocurre antes de cualquier envío, así que el
+// error queda marcado como reintentable.
+func TestSendSameDayReminders_RepoError_MarkedNothingSent(t *testing.T) {
+	mockRepo := &testutil.MockAppointmentRepo{
+		FindPendingByDateFn: func(_ context.Context, _ string) ([]domain.Appointment, error) {
+			return nil, errors.New("db error")
+		},
+	}
+	cfg := testConfig()
+	cfg.SameDayRemindersEnabled = true
+
+	tasks := &Tasks{AppointmentRepo: mockRepo, Cfg: cfg, NotifHistory: &mockNotifHistory{}}
+	if err := tasks.sendSameDayReminders(context.Background()); !errors.Is(err, ErrNothingSent) {
+		t.Errorf("error = %v, want wrapping ErrNothingSent", err)
+	}
+}
+
+// La franja sale de la hora programada de la corrida (M-7), pero si la lectura de SIESA se colgó más de
+// una hora, esa franja ya incluye citas que empezaron. Una cita cuya hora pasó al terminar la lectura no
+// recibe aviso; una de la misma franja que todavía no empieza, sí.
+func TestSendSameDayReminders_SkipsAppointmentAlreadyStarted(t *testing.T) {
+	var sendCount atomic.Int32
+	countSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			sendCount.Add(1)
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"id":"msg-sd-late"}`))
+	}))
+	defer countSrv.Close()
+
+	birdClient := bird.NewClientForTest(countSrv.URL)
+	cfg := testConfig()
+	cfg.SameDayRemindersEnabled = true
+
+	// La corrida es de hace 100 min y su franja es [hace 40 min, dentro de 20 min).
+	scheduledAt := time.Now().Truncate(time.Minute).Add(-100 * time.Minute)
+	started := domain.Appointment{
+		ID: "apt-started", PatientID: "P012", PatientName: "Ana Ruiz",
+		PatientPhone: "3001112233", DoctorName: "Dr. Garcia",
+		Date: scheduledAt, TimeSlot: scheduledAt.Add(70 * time.Minute).Format("200601021504"),
+		Procedures: []domain.AppointmentProcedure{{CupCode: "890274", CupName: "Consulta Neurologia", Quantity: 1}},
+	}
+	upcoming := started
+	upcoming.ID, upcoming.PatientID, upcoming.PatientPhone = "apt-upcoming", "P013", "3004445566"
+	upcoming.TimeSlot = scheduledAt.Add(115 * time.Minute).Format("200601021504")
+
+	tasks := &Tasks{
+		AppointmentRepo: &testutil.MockAppointmentRepo{
+			FindPendingByDateFn: func(_ context.Context, _ string) ([]domain.Appointment, error) {
+				return []domain.Appointment{started, upcoming}, nil
+			},
+		},
+		BirdClient:    birdClient,
+		NotifyManager: notifications.NewNotificationManager(birdClient, nil, cfg),
+		Cfg:           cfg,
+		NotifHistory:  &mockNotifHistory{},
+	}
+	ctx := context.WithValue(context.Background(), runAtKey{}, scheduledAt)
+	if err := tasks.sendSameDayReminders(ctx); err != nil {
+		t.Fatalf("no esperaba error, got %v", err)
+	}
+	if got := sendCount.Load(); got != 1 {
+		t.Errorf("envíos = %d, esperaba 1 (solo la cita que no ha empezado)", got)
+	}
+}
+
+// M-7: el reintento calcula la franja desde la hora programada de su corrida, no desde la suya.
+// Una corrida de «las 10:00» que falla y sale bien en el reintento de «las 10:30» avisa a la cita
+// de «las 11:15» (su franja es [11:00, 12:00)); antes la franja salía desde las 10:30 y la perdía.
+// La deduplicación sigue mandando: una cita ya notificada no se reenvía en el reintento.
+func TestSendSameDayReminders_RetryUsesScheduledWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		alreadySent   bool
+		expectedSends int32
+	}{
+		{"cita en la franja de la corrida → avisa", false, 1},
+		{"ya notificada → dedup, no reenvía", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sendCount atomic.Int32
+			countSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					sendCount.Add(1)
+				}
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{"id":"msg-sd-retry"}`))
+			}))
+			defer countSrv.Close()
+
+			birdClient := bird.NewClientForTest(countSrv.URL)
+			cfg := testConfig()
+			cfg.SameDayRemindersEnabled = true
+
+			// La corrida es de hace 30 min («las 10:00») y el reintento corre ahora («las 10:30»).
+			scheduledAt := time.Now().Truncate(time.Minute).Add(-taskRetryWindow)
+			appt := domain.Appointment{
+				ID: "apt-retry", PatientID: "P011", PatientName: "Ana Ruiz",
+				PatientPhone: "3001112233", DoctorName: "Dr. Garcia",
+				Date: scheduledAt, TimeSlot: scheduledAt.Add(75 * time.Minute).Format("200601021504"),
+				Procedures: []domain.AppointmentProcedure{{CupCode: "890274", CupName: "Consulta Neurologia", Quantity: 1}},
+			}
+			var fetches atomic.Int32
+			mockRepo := &testutil.MockAppointmentRepo{
+				FindPendingByDateFn: func(_ context.Context, _ string) ([]domain.Appointment, error) {
+					if fetches.Add(1) == 1 {
+						return nil, errors.New("siesa down") // la corrida de su hora no envía nada
+					}
+					return []domain.Appointment{appt}, nil
+				},
+			}
+			history := &mockNotifHistory{notified: tc.alreadySent}
+			tasks := &Tasks{
+				AppointmentRepo: mockRepo,
+				BirdClient:      birdClient,
+				NotifyManager:   notifications.NewNotificationManager(birdClient, nil, cfg),
+				Cfg:             cfg,
+				NotifHistory:    history,
+			}
+
+			s := NewScheduler(time.Local)
+			task := ScheduledTask{
+				Name: "same_day_reminders_test", Hour: scheduledAt.Hour(), Minute: scheduledAt.Minute(),
+				Fn: tasks.sendSameDayReminders,
+			}
+			s.AddTask(task)
+			lastRun := map[string]time.Time{}
+			s.evaluateTasks(context.Background(), scheduledAt, lastRun)
+			if !s.Wait(5 * time.Second) {
+				t.Fatal("la corrida de su hora no terminó")
+			}
+			if got := s.evaluateTasks(context.Background(), scheduledAt.Add(taskRetryWindow), lastRun); len(got) != 1 {
+				t.Fatalf("el reintento debía lanzarse al final de su ventana, got %v", got)
+			}
+			if !s.Wait(10 * time.Second) {
+				t.Fatal("el reintento no terminó")
+			}
+			if fetches.Load() != 2 {
+				t.Fatalf("esperaba la corrida y un reintento, got %d lecturas", fetches.Load())
+			}
+			// La cita llegó a la deduplicación: con la franja corrida quedaría fuera y el «no reenvía» del
+			// segundo caso pasaría por otra razón.
+			if got := history.calls.Load(); got != 1 {
+				t.Errorf("consultas de deduplicación = %d, esperaba 1", got)
+			}
+			if sendCount.Load() != tc.expectedSends {
+				t.Errorf("envíos = %d, esperaba %d", sendCount.Load(), tc.expectedSends)
+			}
+		})
+	}
+}
+
+// A-08: un segundo disparo de los recordatorios (doble clic en el dashboard, o el cron más uno manual)
+// mientras otro está en curso no recorre ni envía nada; al terminar, el siguiente corre normal.
+func TestSendReminders_ConcurrentRunsSendOnce(t *testing.T) {
+	var sends atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			sends.Add(1)
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"id":"msg-once"}`))
+	}))
+	defer srv.Close()
+
+	birdClient := bird.NewClientForTest(srv.URL)
+	cfg := testConfig()
+	nm := notifications.NewNotificationManager(birdClient, nil, cfg)
+	tomorrow := time.Now().AddDate(0, 0, 1)
+	appt := domain.Appointment{
+		ID: "apt-once", PatientID: "P100", PatientName: "Ana Ruiz",
+		PatientPhone: "3001112233", DoctorName: "Dr. Garcia",
+		Date: tomorrow, TimeSlot: tomorrow.Format("200601021504"),
+		Procedures: []domain.AppointmentProcedure{{CupCode: "890274", CupName: "Consulta Neurologia", Quantity: 1}},
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var reads atomic.Int32
+	mockRepo := &testutil.MockAppointmentRepo{
+		FindPendingByDateFn: func(_ context.Context, _ string) ([]domain.Appointment, error) {
+			if reads.Add(1) == 1 {
+				close(entered)
+				<-release
+				return []domain.Appointment{appt}, nil
+			}
+			return nil, nil
+		},
+	}
+	tasks := &Tasks{AppointmentRepo: mockRepo, BirdClient: birdClient, NotifyManager: nm, Cfg: cfg}
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- tasks.SendWhatsAppReminders(context.Background()) }()
+	<-entered
+
+	if err := tasks.sendWhatsAppReminders(context.Background()); !errors.Is(err, ErrNothingSent) {
+		t.Fatalf("el segundo disparo falla como reintentable (el cron lo reintenta): %v", err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("el segundo disparo no debe leer citas: lecturas = %d", got)
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("primer disparo: %v", err)
+	}
+	if got := sends.Load(); got != 1 {
+		t.Errorf("envíos = %d, want 1", got)
+	}
+	if p, ok := nm.LoadPendingForTest("+573001112233"); ok && p.Timer != nil {
+		p.Timer.Stop()
+	}
+
+	if err := tasks.SendWhatsAppReminders(context.Background()); err != nil {
+		t.Fatalf("tercer disparo: %v", err)
+	}
+	if got := reads.Load(); got != 2 {
+		t.Errorf("terminado el primero, el siguiente disparo corre: lecturas = %d, want 2", got)
+	}
+}
+
+// ivrHarness es un Bird de voz que anota las llamadas.
+type ivrHarness struct {
+	calls atomic.Int32
+	body  atomic.Value // cuerpo de la última llamada
+	srv   *httptest.Server
+}
+
+func newIVRHarness(t *testing.T, callStatus int) *ivrHarness {
+	t.Helper()
+	h := &ivrHarness{}
+	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/calls") {
+			raw, _ := io.ReadAll(r.Body)
+			h.body.Store(string(raw))
+			n := h.calls.Add(1)
+			w.WriteHeader(callStatus)
+			_, _ = fmt.Fprintf(w, `{"id":"call-%d"}`, n)
+			return
+		}
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"id":"msg-123"}`))
+	}))
+	t.Cleanup(h.srv.Close)
+	return h
+}
+
+// ivrFamily son dos citas de mañana de dos pacientes con el mismo teléfono; la de Mateo es la más próxima.
+func ivrFamily() (soon, late domain.Appointment) {
+	tomorrow := time.Now().AddDate(0, 0, 1)
+	day := tomorrow.Format("20060102")
+	soon = domain.Appointment{
+		ID: "apt-soon", PatientID: "P-MATEO", PatientName: "Mateo Ruiz", PatientPhone: "3001112233",
+		Date: tomorrow, TimeSlot: day + "0800",
+	}
+	late = domain.Appointment{
+		ID: "apt-late", PatientID: "P-SARA", PatientName: "Sara Ruiz", PatientPhone: "3001112233",
+		Date: tomorrow, TimeSlot: day + "1000",
+	}
+	return soon, late
+}
+
+func stopIVRTimers(t *testing.T, nm *notifications.NotificationManager, keys ...string) {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, k := range keys {
+			if p, ok := nm.LoadPendingForTest(k); ok && p.Timer != nil {
+				p.Timer.Stop()
+			}
+		}
+	})
+}
+
+// B-15: dos pendings con el mismo teléfono dan UNA llamada, que anuncia la cita más próxima. El DTMF se
+// aplica solo a esa cita; el otro pending sigue igual, sin marcarse ni resolverse.
+func TestSendVoiceReminders_OneCallPerDialPhone(t *testing.T) {
+	const keySoon, keyLate = "nectar:1", "nectar:2"
+	h := newIVRHarness(t, http.StatusAccepted)
+	birdClient := bird.NewVoiceClientForTest(h.srv.URL)
+	cfg := testConfig()
+	soon, late := ivrFamily()
+
+	var confirmed []string
+	mockRepo := &testutil.MockAppointmentRepo{
+		FindPendingByDateFn: func(_ context.Context, _ string) ([]domain.Appointment, error) {
+			return []domain.Appointment{soon, late}, nil // la última era la que quedaba en el mapa por teléfono
+		},
+		FindByIDFn: func(_ context.Context, id string) (*domain.Appointment, error) {
+			if id == soon.ID {
+				return &soon, nil
+			}
+			return &late, nil
+		},
+		ConfirmBatchFn: func(_ context.Context, ids []string, _, _ string) error {
+			confirmed = append(confirmed, ids...)
+			return nil
+		},
+	}
+	nm := notifications.NewNotificationManager(birdClient, services.NewAppointmentService(mockRepo, nil), cfg)
+	for key, apptID := range map[string]string{keySoon: soon.ID, keyLate: late.ID} {
+		nm.RegisterPending(notifications.PendingNotification{
+			Type: "confirmation", Phone: key, ContactPhone: "+573001112233", AppointmentID: apptID,
+		})
+	}
+	stopIVRTimers(t, nm, keySoon, keyLate)
+
+	tasks := &Tasks{AppointmentRepo: mockRepo, BirdClient: birdClient, NotifyManager: nm, Cfg: cfg}
+	if err := tasks.sendVoiceReminders(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.calls.Load(); got != 1 {
+		t.Fatalf("llamadas = %d, want 1", got)
+	}
+	if body, _ := h.body.Load().(string); !strings.Contains(body, soon.PatientName) || strings.Contains(body, late.PatientName) {
+		t.Errorf("la llamada debe anunciar la cita más próxima: %s", body)
+	}
+	called, ok := nm.LoadPendingForTest(keySoon)
+	if !ok || called.CallID != "call-1" || called.RetryCount != 3 {
+		t.Fatalf("pending de la cita anunciada = %+v", called)
+	}
+	other, ok := nm.LoadPendingForTest(keyLate)
+	if !ok || other.CallID != "" || other.RetryCount != 0 {
+		t.Fatalf("el otro pending no se toca: %+v", other)
+	}
+	if other.Timer == nil {
+		t.Error("el otro pending conserva su timer: sigue su flujo normal")
+	}
+
+	nm.HandleVoiceGatherResult("call-1", "1")
+	if len(confirmed) != 1 || confirmed[0] != soon.ID {
+		t.Errorf("confirmadas = %v, want solo %s", confirmed, soon.ID)
+	}
+	if _, ok := nm.LoadPendingForTest(keySoon); ok {
+		t.Error("el pending de la cita anunciada queda resuelto")
+	}
+	if _, ok := nm.LoadPendingForTest(keyLate); !ok {
+		t.Error("el DTMF no resuelve el otro pending")
+	}
+}
+
+// B-15: si la llamada falla no se intenta otra por el mismo teléfono, y ningún pending queda marcado.
+func TestSendVoiceReminders_FailedCallIsNotRetriedWithOtherPending(t *testing.T) {
+	const keySoon, keyLate = "nectar:1", "nectar:2"
+	h := newIVRHarness(t, http.StatusBadRequest)
+	birdClient := bird.NewVoiceClientForTest(h.srv.URL)
+	cfg := testConfig()
+	soon, late := ivrFamily()
+	mockRepo := &testutil.MockAppointmentRepo{
+		FindPendingByDateFn: func(_ context.Context, _ string) ([]domain.Appointment, error) {
+			return []domain.Appointment{soon, late}, nil
+		},
+	}
+	nm := notifications.NewNotificationManager(birdClient, nil, cfg)
+	for key, apptID := range map[string]string{keySoon: soon.ID, keyLate: late.ID} {
+		nm.RegisterPending(notifications.PendingNotification{
+			Type: "confirmation", Phone: key, ContactPhone: "+573001112233", AppointmentID: apptID,
+		})
+	}
+	stopIVRTimers(t, nm, keySoon, keyLate)
+
+	tasks := &Tasks{AppointmentRepo: mockRepo, BirdClient: birdClient, NotifyManager: nm, Cfg: cfg}
+	if err := tasks.sendVoiceReminders(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.calls.Load(); got != 1 {
+		t.Errorf("llamadas = %d, want 1", got)
+	}
+	for _, key := range []string{keySoon, keyLate} {
+		if p, ok := nm.LoadPendingForTest(key); !ok || p.RetryCount != 0 {
+			t.Errorf("pending %s = %+v, sigue sin marcar", key, p)
+		}
+	}
+}
+
+// B-15: cada pending solo llama por SU cita. Uno cuya cita ya no está pendiente (confirmada o cancelada
+// en SIESA) no llama aunque el teléfono tenga otra, y nunca se llama a un teléfono que no es el de la
+// cita (el contacto de Néctar distinto del de SIESA). Teléfonos distintos, una llamada cada uno.
+func TestIVRCalls_PickPerPhone(t *testing.T) {
+	soon, late := ivrFamily()
+	other := domain.Appointment{ID: "apt-other", PatientPhone: "3009998877", TimeSlot: late.TimeSlot}
+	pending := func(key, contact, apptID string) *notifications.PendingNotification {
+		return &notifications.PendingNotification{Phone: key, ContactPhone: contact, AppointmentID: apptID}
+	}
+	tasks := &Tasks{Cfg: testConfig()}
+
+	calls := tasks.ivrCalls([]*notifications.PendingNotification{
+		pending("nectar:9", "+573001112233", "apt-gone"), // su cita ya no está: no llama
+		pending("nectar:8", "+573005550000", late.ID),    // su teléfono no es el de la cita: no llama
+		pending("nectar:2", "+573001112233", late.ID),    // cita posterior del mismo teléfono
+		pending("+573001112233", "", soon.ID),            // Bird: la más próxima de ese teléfono
+		pending("nectar:4", "+573001112233", soon.ID),    // la misma cita bajo otra clave: una llamada
+		pending("nectar:3", "+573009998877", other.ID),   // otro teléfono: su propia llamada
+	}, []domain.Appointment{late, other, soon})
+
+	got := map[string]string{}
+	for _, c := range calls {
+		got[c.appt.ID] = c.pending.Phone
+	}
+	if len(calls) != 2 || got[soon.ID] != "+573001112233" || got[other.ID] != "nectar:3" {
+		t.Errorf("llamadas = %v", got)
+	}
+}
+
+// M-4: el DTMF confirma o cancela todas las citas del paciente en esa fecha, y también resuelve sus
+// otros pendings (la misma persona bajo otra clave, otra cita del día), que si no escalarían «sin
+// respuesta» una cita ya resuelta. El pending de otro paciente con el mismo teléfono no se toca.
+func TestIVRDTMF_ResolvesOtherPendingsOfSamePatient(t *testing.T) {
+	for _, tc := range []struct{ keys, outcome string }{{"1", "confirmed"}, {"2", "cancelled"}} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			const keyCalled, keySameAppt, keyOtherAppt, keyOtherPatient = "+573001112233", "nectar:1", "nectar:2", "nectar:3"
+			h := newIVRHarness(t, http.StatusAccepted)
+			birdClient := bird.NewVoiceClientForTest(h.srv.URL)
+			cfg := testConfig()
+			soon, late := ivrFamily()
+			soonB := soon
+			soonB.ID, soonB.TimeSlot = "apt-soon-2", soon.TimeSlot[:8]+"0900" // otra cita de Mateo ese día
+
+			var applied []string
+			mockRepo := &testutil.MockAppointmentRepo{
+				FindPendingByDateFn: func(_ context.Context, _ string) ([]domain.Appointment, error) {
+					return []domain.Appointment{soon, soonB, late}, nil
+				},
+				FindByIDFn: func(_ context.Context, _ string) (*domain.Appointment, error) { return &soon, nil },
+				FindUpcomingByPatientFn: func(_ context.Context, _ string) ([]domain.Appointment, error) {
+					return []domain.Appointment{soon, soonB}, nil
+				},
+				ConfirmBatchFn: func(_ context.Context, ids []string, _, _ string) error {
+					applied = append(applied, ids...)
+					return nil
+				},
+				CancelBatchFn: func(_ context.Context, ids []string, _, _, _ string) error {
+					applied = append(applied, ids...)
+					return nil
+				},
+			}
+			nm := notifications.NewNotificationManager(birdClient, services.NewAppointmentService(mockRepo, nil), cfg)
+			for key, apptID := range map[string]string{
+				keyCalled: soon.ID, keySameAppt: soon.ID, keyOtherAppt: soonB.ID, keyOtherPatient: late.ID,
+			} {
+				contact := "+573001112233"
+				if key == keyCalled {
+					contact = ""
+				}
+				nm.RegisterPending(notifications.PendingNotification{
+					Type: "confirmation", Phone: key, ContactPhone: contact, AppointmentID: apptID,
+				})
+			}
+			stopIVRTimers(t, nm, keyCalled, keySameAppt, keyOtherAppt, keyOtherPatient)
+
+			nm.RegisterCallID("call-1", keyCalled)
+			nm.HandleVoiceGatherResult("call-1", tc.keys)
+
+			if len(applied) != 2 {
+				t.Fatalf("citas aplicadas = %v, want las dos de Mateo", applied)
+			}
+			for _, key := range []string{keyCalled, keySameAppt, keyOtherAppt} {
+				if _, ok := nm.LoadPendingForTest(key); ok {
+					t.Errorf("el pending %s es de una cita ya resuelta por el DTMF", key)
+				}
+			}
+			if _, ok := nm.LoadPendingForTest(keyOtherPatient); !ok {
+				t.Error("el pending de otro paciente sigue su flujo")
 			}
 		})
 	}

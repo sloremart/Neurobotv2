@@ -6,15 +6,19 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/monitor"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
 	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
@@ -56,11 +60,26 @@ type FlowMaintainer interface {
 	PurgeOlderThan(ctx context.Context, days int) (int64, error)
 }
 
+// ChatEventsPIIMasker enmascara la PII de chat_events que pasó la retención (C-04), por lotes en
+// orden de id desde una marca persistida (local.EventRepo).
+type ChatEventsPIIMasker interface {
+	PIIMaskStart(ctx context.Context) (int64, error)
+	MaskPIIBatch(ctx context.Context, afterID int64, cutoff time.Time, limit int) (lastID, masked int64, err error)
+}
+
+// UrgentReporter es el aviso urgente de volver a Bird (monitor.UrgentAlerter): las corridas de
+// recordatorios lo disparan cuando se detienen por configuración o dejan demasiados sin enviar.
+type UrgentReporter interface {
+	Fire(ctx context.Context, trigger monitor.UrgentTrigger, detail string)
+}
+
 // Tasks holds dependencies for all scheduler tasks.
 type Tasks struct {
 	AppointmentRepo repository.AppointmentRepository
 	AppointmentSvc  *services.AppointmentService // SOAT month filter for WL check
 	BirdClient      *bird.Client
+	// VoiceCaller hace la llamada IVR (Telnyx con IVR_PROVIDER=telnyx); nil = BirdClient.
+	VoiceCaller     notifications.VoiceCaller
 	NotifyManager   *notifications.NotificationManager
 	WaitingListRepo WaitingListRepo
 	SlotService     *services.SlotService
@@ -72,6 +91,16 @@ type Tasks struct {
 	FlowMaint       FlowMaintainer            // rollup + purga de flow_events (Fase 3, optional)
 	ReengageSource  ReengageSource            // re-enganche matutino (optional; nil = tarea muda)
 	NotifHistory    NotificationHistory       // dedup del recordatorio de corta antelación (optional; sin él la tarea NO envía — fail-closed)
+	Urgent          UrgentReporter            // aviso urgente de volver a Bird (optional; nil = sin aviso)
+	ChatEventsPII   ChatEventsPIIMasker       // retención de PII de chat_events (C-04, optional)
+
+	// piiPassTimeout acota la pasada de la retención de PII (0 = chatEventsPIIPassTimeout) y
+	// piiBatchPause es la pausa entre sus lotes (0 = chatEventsPIIBatchPause); para las pruebas.
+	piiPassTimeout time.Duration
+	piiBatchPause  time.Duration
+
+	// remindersRunning: hay una corrida de recordatorios en curso, del cron o manual (single-flight).
+	remindersRunning atomic.Bool
 }
 
 // RegisterAll registers the scheduled tasks: the 4 originales (cleanup, recordatorios 07:00, lista de
@@ -82,6 +111,16 @@ func (t *Tasks) RegisterAll(s *Scheduler) {
 		Name: "data_cleanup",
 		Hour: 2, Minute: 0,
 		Fn: t.cleanup,
+	})
+
+	// 02:30 — Retención de PII de chat_events (C-04): lo que pasó 30 días queda enmascarado.
+	// CatchupNighttime: un arranque de día no la recupera (UPDATEs en horario de atención); espera
+	// a las 02:30.
+	s.AddTask(ScheduledTask{
+		Name: "chat_events_pii_retention",
+		Hour: 2, Minute: 30,
+		Fn:      t.maskOldChatEventsPII,
+		Catchup: CatchupNighttime,
 	})
 
 	// 07:00 — WhatsApp reminders for tomorrow's appointments
@@ -139,7 +178,8 @@ func (t *Tasks) RegisterAll(s *Scheduler) {
 	// 06:00–16:00 cada hora — recordatorio de CORTA ANTELACIÓN (§8.1 #2): citas de HOY agendadas
 	// después de la corrida de las 07:00 de ayer, que por diseño nunca reciben el recordatorio del
 	// día antes (25,6% de no-show medido en ese bucket). ADITIVO: no toca whatsapp_reminders.
-	// Cada corrida capta las citas cuya hora cae en [ahora+1h, ahora+2h) — una sola vez por cita.
+	// Cada corrida capta las citas cuya hora cae en [ahora+1h, ahora+2h) — una sola vez por cita; su
+	// reintento (D-03) cuenta «ahora» desde la hora de la corrida (taskNow).
 	// CatchupNever: una corrida perdida no se recupera (su ventana ya pasó); la siguiente cubre la suya.
 	// Lun–Sáb (la clínica no opera domingo).
 	for h := 6; h <= 16; h++ {
@@ -169,11 +209,20 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 		return nil
 	}
 
+	// Single-flight: la idempotencia (HasPendingForContact) se mira antes de enviar, así que dos
+	// recorridos a la vez pasarían los dos el chequeo y la plantilla saldría (y se cobraría) dos veces.
+	// El segundo disparo no envía nada y falla como reintentable: si es el cron, su reintento a los 5 min
+	// completa la lista si la corrida en curso murió a medias, y no duplica (HasPendingForContact).
+	if !t.remindersRunning.CompareAndSwap(false, true) {
+		return nothingSent(ErrRemindersRunning)
+	}
+	defer t.remindersRunning.Store(false)
+
 	tomorrow := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
 
 	appointments, err := t.AppointmentRepo.FindPendingByDate(ctx, tomorrow)
 	if err != nil {
-		return fmt.Errorf("fetch tomorrow appointments: %w", err)
+		return nothingSent(fmt.Errorf("fetch tomorrow appointments: %w", err))
 	}
 
 	// Group by patient
@@ -186,12 +235,25 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 
 	sent := 0
 	skipped := 0
+	visited := 0
+	// configStopped: un error de configuración de Néctar detuvo los ENVÍOS; el recorrido sigue
+	// solo para dejar pending (y llamada IVR) a los pacientes que faltaban, sin ninguna apertura.
+	configStopped := false
+	var inDoubt []string
+	// failed cuenta los envíos que fallaron por la línea (fuera de los en duda), para el aviso urgente;
+	// rateLimited, cuántos de ellos fueron un 429.
+	failed, rateLimited := 0, 0
+	defer func() {
+		logInDoubtSummary("confirmation", inDoubt)
+		t.reportUnsent(ctx, "confirmation", len(inDoubt)+failed, rateLimited, configStopped)
+	}()
 
 	for _, group := range patientGroups {
 		// Detener envíos si el contexto fue cancelado (apagado)
 		if ctx.Err() != nil {
 			break
 		}
+		visited++
 		firstAppt := group[0]
 
 		phone := utils.ParseColombianPhone(firstAppt.PatientPhone)
@@ -212,15 +274,22 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 		// hoy; restaurado desde BD tras un reinicio), no reenviar. Hace seguro el re-run del
 		// catch-up cuando una corrida previa quedó cortada a media lista: notifica solo a los que
 		// faltaban, sin duplicar. En la corrida normal de las 07:00 aún no hay pending para la cita
-		// de mañana, así que no altera el flujo establecido.
-		if t.NotifyManager != nil && t.NotifyManager.HasPending(phone) {
+		// de mañana, así que no altera el flujo establecido. Por CONTACTO: con Néctar el pending vive
+		// bajo "nectar:<id>" y el teléfono del paciente va en ContactPhone.
+		if t.NotifyManager != nil && t.NotifyManager.HasPendingForContact(phone) {
 			skipped++
 			slog.Debug("skip reminder - already pending (idempotent re-run)", "phone", utils.MaskPhone(phone))
 			continue
 		}
 
+		if configStopped {
+			skipped++
+			t.registerUnsentReminder(ctx, phone, firstAppt, "config_stop")
+			continue
+		}
+
 		// Supresión por fallos de entrega (>=2 consecutivos confirmados por el webhook): el
-		// template a un número sin WhatsApp se cobra y jamás llega. El call center debe llamarlo.
+		// template a un número sin WhatsApp se cobra y jamás llega. El IVR de las 13:00 lo llama.
 		if t.NotifyManager != nil && !t.NotifyManager.Deliverable(ctx, phone) {
 			skipped++
 			slog.Warn("skip reminder - entregas de WhatsApp fallando (llamar al paciente)",
@@ -231,6 +300,7 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 			}
 			observability.Emit(observability.TraceNotif(firstAppt.ID), "notif_recordatorio", "suppressed_no_whatsapp",
 				observability.EmitOpts{Phone: phone})
+			t.registerUnsentReminder(ctx, phone, firstAppt, "no_whatsapp")
 			continue
 		}
 
@@ -256,39 +326,73 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 			},
 		}
 
-		msgID, err := t.BirdClient.SendTemplate(phone, tmpl)
+		// Plantilla proactiva: con Néctar abre la conversación y proactive.Key es la clave de la
+		// sesión que contestará ("nectar:<id>"); en Bird, el teléfono de siempre.
+		// Si el envío falla, la plantilla NO se reintenta (en duda = posible doble envío): se deja el
+		// pending bajo el teléfono para que el IVR de las 13:00 llame al paciente.
+		proactive, err := t.BirdClient.SendProactiveTemplate(ctx, phone, tmpl)
 		if err != nil {
+			if errors.Is(err, bird.ErrConversationWithAgent) {
+				skipped++
+				t.skipAgentOwned(ctx, phone, "confirmation", firstAppt.ID)
+				t.registerUnsentReminder(ctx, phone, firstAppt, "agent_owned")
+				continue
+			}
+			if errors.Is(err, nectar.ErrOpenInDoubt) {
+				t.logInDoubt(ctx, phone, "confirmation", firstAppt.ID, err)
+				inDoubt = append(inDoubt, firstAppt.ID)
+				t.registerUnsentReminder(ctx, phone, firstAppt, "in_doubt")
+				continue
+			}
+			// Configuración de Néctar (clave, plantilla, canal): falla igual con todos. Se dejan de
+			// ENVIAR con UN solo error en vez de una apertura condenada por paciente; este paciente y
+			// los que faltan quedan con pending para el IVR (configStopped).
+			if bird.IsProactiveConfigError(err) {
+				t.proactiveConfigStop(ctx, "confirmation", err, len(patientGroups)-visited+1)
+				configStopped = true
+				skipped++
+				t.registerUnsentReminder(ctx, phone, firstAppt, "config_stop")
+				continue
+			}
 			// H148: contacto no alcanzable = resultado esperado del gate (no fallo del servidor).
 			// En WARN para no disparar una alerta Telegram por cada paciente username en la
 			// corrida diaria; el conteo queda en el evento suppressed_no_whatsapp/funnel.
 			if errors.Is(err, bird.ErrNonContactable) {
 				slog.Warn("recordatorio suprimido: contacto no alcanzable (sin costo)",
 					"phone", utils.MaskPhone(phone), "appointment_id", firstAppt.ID)
+				t.registerUnsentReminder(ctx, phone, firstAppt, "non_contactable")
 			} else {
 				slog.Error("send reminder failed", "phone", utils.MaskPhone(phone), "error", err)
+				if lineSendFailure(err) {
+					failed++
+					if errors.Is(err, bird.ErrLineRateLimited) {
+						rateLimited++
+					}
+				}
+				t.registerUnsentReminder(ctx, phone, firstAppt, "send_error")
 			}
 			continue
 		}
+		msgID := proactive.MessageID
 		slog.Info("reminder template sent", "phone", utils.MaskPhone(phone), "bird_msg_id", msgID)
 
-		// Try to get conversationID for Bird Inbox visibility
-		convID := t.BirdClient.GetCachedConversationID(phone)
-		if convID == "" {
-			convID, _ = t.BirdClient.LookupConversationByPhone(phone)
-		}
+		// Conversación del pending: la de Néctar, o la de Bird para el Inbox
+		convID := t.BirdClient.ProactiveConversationID(phone, proactive) //nolint:contextcheck // la consulta lleva su propio plazo a propósito; no hereda el del llamador.
 
 		// Register pending notification with 6h timer
 		t.NotifyManager.RegisterPending(notifications.PendingNotification{
-			Type:           "confirmation",
-			Phone:          phone,
-			AppointmentID:  firstAppt.ID,
-			BirdMessageID:  msgID,
-			ConversationID: convID,
+			Type:            "confirmation",
+			Phone:           proactive.Key,
+			ContactPhone:    proactive.ContactPhone(phone),
+			AppointmentID:   firstAppt.ID,
+			AppointmentSlot: firstAppt.TimeSlot,
+			BirdMessageID:   msgID,
+			ConversationID:  convID,
 		})
 
-		// Log event
+		// Log event (con la clave de la sesión que responderá)
 		if t.Tracker != nil {
-			t.Tracker.LogEvent(ctx, "", phone, "notification_sent",
+			t.Tracker.LogEvent(ctx, "", proactive.Key, "notification_sent",
 				map[string]interface{}{
 					"type":            "confirmation",
 					"appointment_id":  firstAppt.ID,
@@ -302,9 +406,10 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 		// par.8.1 #8: preparacion del examen (si el catalogo la tiene) como texto aparte.
 		// Texto libre: WhatsApp solo lo entrega con la ventana de servicio abierta (el paciente
 		// escribio hace <24h). Cerrada = Bird cobra el envio y no llega; se omite — la preparacion
-		// completa viaja en la respuesta al confirmar (handleConfirmation).
-		if t.NotifyManager == nil || t.NotifyManager.WindowOpen(ctx, phone) {
-			t.sendReminderPrep(ctx, phone, convID, firstAppt.ID, group)
+		// completa viaja en la respuesta al confirmar (handleConfirmation). Con Néctar la ventana la
+		// dice Néctar: la conversación recién abierta con la plantilla suele tenerla cerrada.
+		if t.NotifyManager == nil || t.NotifyManager.WindowOpen(ctx, proactive.Key) {
+			t.sendReminderPrep(ctx, proactive.Key, convID, firstAppt.ID, group)
 		} else {
 			slog.Info("reminder prep skipped: ventana WA cerrada", "phone", utils.MaskPhone(phone))
 		}
@@ -345,6 +450,19 @@ func sameDayWindowCandidates(now time.Time, appts []domain.Appointment) []domain
 	return out
 }
 
+// notStartedBy deja las citas cuya hora es posterior a t (las de TimeSlot no parseable ya las descartó
+// la franja).
+func notStartedBy(t time.Time, appts []domain.Appointment) []domain.Appointment {
+	var out []domain.Appointment
+	for _, a := range appts {
+		slot, err := time.ParseInLocation("200601021504", a.TimeSlot, t.Location())
+		if err == nil && slot.After(t) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // sendSameDayReminders envía el recordatorio a citas de HOY que nunca recibieron el del día antes
 // (agendadas después de la corrida de las 07:00). Es ADITIVO al flujo existente: misma plantilla,
 // mismo mecanismo de respuesta (RegisterPending), pero de un solo disparo (SameDay=true → al vencer
@@ -360,15 +478,19 @@ func (t *Tasks) sendSameDayReminders(ctx context.Context) error {
 		return nil
 	}
 
-	now := time.Now()
+	// Un reintento calcula la franja desde la hora de su corrida: si no, las citas entre HH+1 y la
+	// hora del reintento + 1h no las capta ninguna corrida (M-7).
+	now := taskNow(ctx)
 	today := now.Format("2006-01-02")
 
 	appointments, err := t.AppointmentRepo.FindPendingByDate(ctx, today)
 	if err != nil {
-		return fmt.Errorf("fetch today appointments: %w", err)
+		return nothingSent(fmt.Errorf("fetch today appointments: %w", err))
 	}
 
-	candidates := sameDayWindowCandidates(now, appointments)
+	// La franja sale de la hora de la corrida, pero si la lectura de SIESA se colgó más de una hora ya
+	// incluye citas que empezaron: esas se descartan contra la hora real, de fin de lectura.
+	candidates := notStartedBy(time.Now(), sameDayWindowCandidates(now, appointments))
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -377,11 +499,22 @@ func (t *Tasks) sendSameDayReminders(ctx context.Context) error {
 
 	sent := 0
 	skipped := 0
+	visited := 0
+	var inDoubt []string
+	// failed cuenta los envíos que fallaron por la línea (fuera de los en duda) y configStopped la detención por
+	// configuración: los dos van al aviso urgente de volver a Bird.
+	failed, rateLimited := 0, 0
+	configStopped := false
+	defer func() {
+		logInDoubtSummary("confirmation_same_day", inDoubt)
+		t.reportUnsent(ctx, "confirmation_same_day", len(inDoubt)+failed, rateLimited, configStopped)
+	}()
 
 	for _, group := range patientGroups {
 		if ctx.Err() != nil {
 			break
 		}
+		visited++
 		firstAppt := group[0]
 
 		phone := utils.ParseColombianPhone(firstAppt.PatientPhone)
@@ -394,7 +527,8 @@ func (t *Tasks) sendSameDayReminders(ctx context.Context) error {
 			continue
 		}
 		// Ya hay un pending vivo para este teléfono (p.ej. otro recordatorio en curso) → no duplicar.
-		if t.NotifyManager != nil && t.NotifyManager.HasPending(phone) {
+		// Por contacto, igual que el de día-antes (con Néctar la clave es "nectar:<id>").
+		if t.NotifyManager != nil && t.NotifyManager.HasPendingForContact(phone) {
 			skipped++
 			continue
 		}
@@ -438,29 +572,50 @@ func (t *Tasks) sendSameDayReminders(ctx context.Context) error {
 			},
 		}
 
-		msgID, err := t.BirdClient.SendTemplate(phone, tmpl) //nolint:contextcheck // SendTemplate no toma ctx (cliente Bird; mismo patrón que sendWhatsAppReminders)
+		proactive, err := t.BirdClient.SendProactiveTemplate(ctx, phone, tmpl)
 		if err != nil {
+			if errors.Is(err, bird.ErrConversationWithAgent) {
+				skipped++
+				t.skipAgentOwned(ctx, phone, "confirmation_same_day", firstAppt.ID)
+				continue
+			}
+			if errors.Is(err, nectar.ErrOpenInDoubt) {
+				t.logInDoubt(ctx, phone, "confirmation_same_day", firstAppt.ID, err)
+				inDoubt = append(inDoubt, firstAppt.ID)
+				continue
+			}
+			if bird.IsProactiveConfigError(err) {
+				t.proactiveConfigStop(ctx, "confirmation_same_day", err, len(patientGroups)-visited+1)
+				configStopped = true
+				break
+			}
 			slog.Error("same-day reminder send failed", "phone", utils.MaskPhone(phone), "error", err)
+			if lineSendFailure(err) {
+				failed++
+				if errors.Is(err, bird.ErrLineRateLimited) {
+					rateLimited++
+				}
+			}
 			continue
 		}
+		msgID := proactive.MessageID
 
-		convID := t.BirdClient.GetCachedConversationID(phone)
-		if convID == "" {
-			convID, _ = t.BirdClient.LookupConversationByPhone(phone)
-		}
+		convID := t.BirdClient.ProactiveConversationID(phone, proactive) //nolint:contextcheck // la consulta lleva su propio plazo a propósito; no hereda el del llamador.
 
 		//nolint:contextcheck // RegisterPending no toma ctx por diseño (crea su propio timeout acotado; mismo patrón que waiting_list_check)
 		t.NotifyManager.RegisterPending(notifications.PendingNotification{
-			Type:           "confirmation",
-			Phone:          phone,
-			AppointmentID:  firstAppt.ID,
-			BirdMessageID:  msgID,
-			ConversationID: convID,
-			SameDay:        true,
+			Type:            "confirmation",
+			Phone:           proactive.Key,
+			ContactPhone:    proactive.ContactPhone(phone),
+			AppointmentID:   firstAppt.ID,
+			AppointmentSlot: firstAppt.TimeSlot,
+			BirdMessageID:   msgID,
+			ConversationID:  convID,
+			SameDay:         true,
 		})
 
 		if t.Tracker != nil {
-			t.Tracker.LogEvent(ctx, "", phone, "notification_sent",
+			t.Tracker.LogEvent(ctx, "", proactive.Key, "notification_sent",
 				map[string]interface{}{
 					"type":            "confirmation_same_day",
 					"appointment_id":  firstAppt.ID,
@@ -472,8 +627,8 @@ func (t *Tasks) sendSameDayReminders(ctx context.Context) error {
 			observability.EmitOpts{Phone: phone, RefID: msgID})
 
 		// Mismo gate de ventana WA que el recordatorio de dia-antes (texto libre no entregable).
-		if t.NotifyManager == nil || t.NotifyManager.WindowOpen(ctx, phone) {
-			t.sendReminderPrep(ctx, phone, convID, firstAppt.ID, group)
+		if t.NotifyManager == nil || t.NotifyManager.WindowOpen(ctx, proactive.Key) {
+			t.sendReminderPrep(ctx, proactive.Key, convID, firstAppt.ID, group)
 		} else {
 			slog.Info("same-day prep skipped: ventana WA cerrada", "phone", utils.MaskPhone(phone))
 		}
@@ -520,6 +675,99 @@ func prepTextForGroup(ctx context.Context, group []domain.Appointment, procRepo 
 	return txt
 }
 
+// skipAgentOwned deja constancia de una plantilla proactiva NO enviada porque el paciente ya conversa
+// con un agente en Néctar (409 already_open, mine:false): no se le escribe encima. El pending lo
+// decide quien llama (el recordatorio de día-antes lo deja para el IVR; el del mismo día, no).
+func (t *Tasks) skipAgentOwned(ctx context.Context, phone, notifType, apptID string) {
+	slog.Info("notificación omitida: el paciente conversa con un agente en Néctar",
+		"phone", utils.MaskPhone(phone), "type", notifType, "appointment_id", apptID)
+	if t.Tracker != nil {
+		t.Tracker.LogEvent(ctx, "", phone, "notification_skipped_agent_owned",
+			map[string]interface{}{"type": notifType, "appointment_id": apptID})
+	}
+}
+
+// logInDoubt deja constancia de una apertura en Néctar EN DUDA: la plantilla pudo haber salido. No hay
+// clave de sesión y no se reintenta (otra clave = plantilla doble). El pending lo decide quien llama
+// (el recordatorio de día-antes lo deja bajo el teléfono para el IVR; el del mismo día, no).
+func (t *Tasks) logInDoubt(ctx context.Context, phone, notifType, apptID string, err error) {
+	slog.Warn("notificación en duda: la plantilla pudo haber salido, no se reintenta",
+		"phone", utils.MaskPhone(phone), "type", notifType, "appointment_id", apptID, "error", err)
+	if t.Tracker != nil {
+		t.Tracker.LogEvent(ctx, "", phone, "notification_in_doubt",
+			map[string]interface{}{"type": notifType, "appointment_id": apptID})
+	}
+}
+
+// logInDoubtSummary deja UN error por corrida de recordatorios con las aperturas en duda: la plantilla
+// pudo no haber llegado y el call center debe saber cuáles son. En el de día-antes esas citas quedan
+// con pending bajo el teléfono y el IVR de las 13:00 las llama; el del mismo día no tiene IVR. Solo
+// cuántas y qué citas: ningún teléfono.
+func logInDoubtSummary(notifType string, apptIDs []string) {
+	if len(apptIDs) == 0 {
+		return
+	}
+	slog.Error("recordatorios en duda: la plantilla pudo no haber llegado, revisar en el call center",
+		"type", notifType, "count", len(apptIDs), "appointment_ids", strings.Join(apptIDs, ","))
+}
+
+// proactiveConfigStop deja el único error de la corrida detenida por configuración de Néctar y
+// dispara el aviso urgente de volver a Bird (sin aviso cableado, solo el error de siempre).
+func (t *Tasks) proactiveConfigStop(ctx context.Context, run string, err error, unsent int) {
+	bird.ReportProactiveConfigStop(ctx, t.Urgent, run, err, unsent)
+}
+
+// lineSendFailure dice si un envío fallido es falla de la línea y cuenta para el aviso urgente. No
+// cuentan el tope local de envíos por destinatario, el contacto no alcanzable ni un rechazo
+// permanente del destinatario (p. ej. 400 phone_invalid): ninguno se arregla volviendo a Bird.
+func lineSendFailure(err error) bool {
+	return !bird.IsPermanentSendError(err) && !errors.Is(err, bird.ErrSendRateLimited) &&
+		!errors.Is(err, bird.ErrNonContactable)
+}
+
+// reportUnsent dispara el aviso urgente si la corrida dejó URGENT_UNSENT_THRESHOLD o más
+// recordatorios en duda o con falla de la línea (no los suprimidos ni los de un agente). Una
+// corrida detenida por configuración ya avisó con TriggerProactiveStopped y cuántos quedaron: no se
+// avisa dos veces por la misma causa. Sin teléfonos. Config.Load garantiza un umbral ≥ 1
+// (parsePositiveInt); el max cubre una Config armada a mano con 0, para que 0 sin enviar no avise.
+// rateLimited (cuántos fueron un 429) se nombra aparte: un proxy limitando, no Néctar caído.
+func (t *Tasks) reportUnsent(ctx context.Context, run string, unsent, rateLimited int, configStopped bool) {
+	if t.Urgent == nil || t.Cfg == nil || configStopped || unsent < max(t.Cfg.UrgentUnsentThreshold, 1) {
+		return
+	}
+	detail := fmt.Sprintf("corrida %s: %d recordatorios sin enviar o en duda (umbral %d)",
+		run, unsent, t.Cfg.UrgentUnsentThreshold)
+	if rateLimited > 0 {
+		detail += fmt.Sprintf("; %d por límite de peticiones (HTTP 429)", rateLimited)
+	}
+	t.Urgent.Fire(ctx, monitor.TriggerRemindersUnsent, detail)
+}
+
+// registerUnsentReminder deja el pending de confirmación de un recordatorio de día-antes que NO salió
+// (o quedó en duda), bajo el teléfono del paciente y sin mensaje ni conversación: así el IVR de las
+// 13:00 lo llama (el cruce con SIESA en sendVoiceReminders descarta a quien ya confirmó o canceló).
+// reason: in_doubt, agent_owned, no_whatsapp, non_contactable, config_stop o send_error.
+func (t *Tasks) registerUnsentReminder(ctx context.Context, phone string, appt domain.Appointment, reason string) {
+	if t.NotifyManager == nil {
+		return
+	}
+	//nolint:contextcheck // RegisterPending no toma ctx por diseño (crea su propio timeout acotado; mismo patrón que waiting_list_check)
+	if !t.NotifyManager.RegisterPending(notifications.PendingNotification{
+		Type:            "confirmation",
+		Phone:           phone,
+		AppointmentID:   appt.ID,
+		AppointmentSlot: appt.TimeSlot,
+		Unsent:          true, // el mensaje del paciente sigue el flujo normal; solo el botón cuenta
+	}) {
+		slog.Error("recordatorio no enviado sin pending: el IVR no llamará a esta cita",
+			"appointment_id", appt.ID, "reason", reason)
+	}
+	if t.Tracker != nil {
+		t.Tracker.LogEvent(ctx, "", phone, "notification_send_failed",
+			map[string]interface{}{"type": "confirmation", "appointment_id": appt.ID, "reason": reason})
+	}
+}
+
 // sendReminderPrep envia la preparacion como texto aparte tras la plantilla (la plantilla es fija).
 func (t *Tasks) sendReminderPrep(ctx context.Context, phone, convID, apptID string, group []domain.Appointment) {
 	prep := prepTextForGroup(ctx, group, t.ProcedureRepo)
@@ -545,16 +793,30 @@ func (t *Tasks) sendMorningReengagement(ctx context.Context) error {
 	}
 	phones, err := t.ReengageSource.PhonesForMorningReengage(ctx)
 	if err != nil {
-		return fmt.Errorf("reengage phones: %w", err)
+		return nothingSent(fmt.Errorf("reengage phones: %w", err))
 	}
 	sent := 0
 	for _, phone := range phones {
 		if ctx.Err() != nil {
 			break
 		}
-		ph := utils.ParseColombianPhone(phone)
+		// Una sesión de Néctar llega con su clave ("nectar:<id>"): el saludo es texto libre y solo se
+		// entrega con la ventana abierta, que en Néctar la publica Néctar. Los teléfonos de Bird
+		// siguen exactamente como antes (la consulta ya los filtra por ventana).
+		ph := phone
+		viaNectar := session.IsNectarSession(phone)
+		if !viaNectar {
+			ph = utils.ParseColombianPhone(phone)
+		}
 		if ph == "" || !t.Cfg.IsPhoneWhitelisted(ph) {
 			continue
+		}
+		// Solo Néctar contesta por su ventana: sin puente (ok=false) la clave no es un destino y se
+		// salta como antes, sin caer al camino de Bird.
+		if viaNectar {
+			if open, ok := t.BirdClient.NectarWindowOpen(ctx, ph); !ok || !open {
+				continue
+			}
 		}
 		convID := t.BirdClient.GetCachedConversationID(ph)
 		//nolint:contextcheck // cliente Bird sin ctx (patron existente)
@@ -581,6 +843,73 @@ func (t *Tasks) sendMorningReengagement(ctx context.Context) error {
 // Calls patients who completed WA follow-up chain (RetryCount==2),
 // then sets post-IVR timer for final agent escalation.
 
+// ivrCall es UNA llamada del IVR: el pending que recibe el DTMF y la cita que se anuncia, que es la
+// suya (el DTMF actúa sobre la cita del pending, así que anunciar otra confirmaría lo que no se dijo).
+type ivrCall struct {
+	pending *notifications.PendingNotification
+	appt    domain.Appointment
+}
+
+// ivrCalls decide las llamadas de la corrida: una por teléfono (Bird Voice cobra cada una), a la cita
+// más próxima entre las de los pendings de ese teléfono. Los demás pendings de ese teléfono no se
+// tocan: conservan su timer y su flujo normal, sin marcarse como llamados ni como respondidos. Un
+// pending llama solo si su cita sigue en la lectura y con ese teléfono: si no, puede que ya la
+// confirmaran o cancelaran.
+//
+// Se llama al teléfono del paciente (DialPhone): en Bird es la clave del pending; en Néctar la clave es
+// "nectar:<id>" y el teléfono viene en ContactPhone, con el mismo formato "+57…" que la clave de Bird.
+// Se normaliza igual por defensa (un dato viejo o a mano), sin costo si ya lo está.
+func (t *Tasks) ivrCalls(targets []*notifications.PendingNotification, appointments []domain.Appointment) []ivrCall {
+	type apptKey struct{ phone, id string }
+	appts := make(map[apptKey]domain.Appointment, len(appointments))
+	for _, appt := range appointments {
+		if phone := utils.ParseColombianPhone(appt.PatientPhone); phone != "" {
+			appts[apptKey{phone, appt.ID}] = appt
+		}
+	}
+
+	var calls []ivrCall
+	byPhone := make(map[string]int, len(targets)) // teléfono → índice en calls
+	for _, pending := range targets {
+		dialPhone := pending.DialPhone()
+		if !t.Cfg.IsPhoneWhitelisted(dialPhone) {
+			continue
+		}
+		phone := utils.ParseColombianPhone(dialPhone)
+		appt, ok := appts[apptKey{phone, pending.AppointmentID}]
+		if !ok {
+			continue
+		}
+		i, seen := byPhone[phone]
+		if !seen {
+			byPhone[phone] = len(calls)
+			calls = append(calls, ivrCall{pending, appt})
+			continue
+		}
+		if call := calls[i]; ivrCallFirst(pending, appt, call) {
+			calls[i] = ivrCall{pending, appt}
+		}
+	}
+	return calls
+}
+
+// ivrCallFirst dice si (pending, appt) va antes que call: la hora más próxima (TimeSlot es
+// YYYYMMDDHHmm, se ordena como texto) y, a igual hora, la clave, porque los pendings llegan sin orden.
+func ivrCallFirst(pending *notifications.PendingNotification, appt domain.Appointment, call ivrCall) bool {
+	if appt.TimeSlot != call.appt.TimeSlot {
+		return appt.TimeSlot < call.appt.TimeSlot
+	}
+	return pending.Phone < call.pending.Phone
+}
+
+// voiceCaller es quien hace la llamada IVR: el inyectado (Telnyx) o, si no hay, Bird.
+func (t *Tasks) voiceCaller() notifications.VoiceCaller {
+	if t.VoiceCaller != nil {
+		return t.VoiceCaller
+	}
+	return t.BirdClient
+}
+
 func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 	if t.Cfg != nil && !t.Cfg.IVRNotificationsEnabled {
 		slog.Info("voice reminders skipped — IVR notifications disabled (IVR_NOTIFICATIONS_ENABLED=false)")
@@ -598,32 +927,17 @@ func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 	tomorrow := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
 	appointments, err := t.AppointmentRepo.FindPendingByDate(ctx, tomorrow)
 	if err != nil {
-		return fmt.Errorf("fetch appointments for IVR: %w", err)
-	}
-
-	// Build phone → appointment map for quick lookup
-	apptByPhone := make(map[string]domain.Appointment)
-	for _, appt := range appointments {
-		phone := utils.ParseColombianPhone(appt.PatientPhone)
-		if phone != "" {
-			apptByPhone[phone] = appt
-		}
+		return nothingSent(fmt.Errorf("fetch appointments for IVR: %w", err))
 	}
 
 	sent := 0
-	for _, pending := range targets {
+	for _, call := range t.ivrCalls(targets, appointments) {
 		// Detener llamadas si el contexto fue cancelado (apagado)
 		if ctx.Err() != nil {
 			break
 		}
-		if !t.Cfg.IsPhoneWhitelisted(pending.Phone) {
-			continue
-		}
-
-		appt, ok := apptByPhone[pending.Phone]
-		if !ok {
-			continue // No matching appointment — may have been confirmed/cancelled meanwhile
-		}
+		pending, appt := call.pending, call.appt
+		dialPhone := pending.DialPhone()
 
 		// Resolve address from first procedure in the appointment (via center_location_id → center_locations)
 		clinicAddress := ""
@@ -639,19 +953,21 @@ func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 			}
 		}
 
-		callID, err := t.BirdClient.PlaceCall(pending.Phone, map[string]string{
+		callID, err := t.voiceCaller().PlaceCall(dialPhone, map[string]string{
 			"patient_name":     appt.PatientName,
 			"appointment_date": utils.FormatFriendlyDate(appt.Date),
 			"appointment_time": services.FormatTimeSlot(appt.TimeSlot),
 			"clinic_name":      t.Cfg.CenterName,
 			"clinic_address":   clinicAddress,
+			// Para la traza de la llamada (Telnyx); Bird no lo usa.
+			"appointment_id": pending.AppointmentID,
 		})
 		if err != nil {
-			slog.Error("voice call failed", "phone", utils.MaskPhone(pending.Phone), "error", err)
+			slog.Error("voice call failed", "phone", utils.MaskPhone(dialPhone), "error", err)
 			continue
 		}
 
-		// Register callId → phone mapping for DTMF webhook correlation
+		// Register callId → clave del pending (no el teléfono marcado) para correlacionar el DTMF
 		if callID != "" {
 			t.NotifyManager.RegisterCallID(callID, pending.Phone)
 		}
@@ -745,6 +1061,84 @@ func (t *Tasks) cleanup(ctx context.Context) error {
 	return nil
 }
 
+// === Task 02:30: retención de PII de chat_events (C-04) ===
+
+// Retención de PII de chat_events: a los 30 días el teléfono queda enmascarado y event_data sin las
+// claves de PII. No se borra (los KPIs del dashboard leen la tabla entera). Lotes cortos con una
+// pausa entre ellos para no encadenar UPDATEs; la pasada tiene más plazo que la de los bucles de
+// fondo porque la primera recorre todo el histórico (lo que no alcance sigue al día siguiente desde
+// la marca).
+const (
+	chatEventsPIIRetentionDays = 30
+	chatEventsPIIBatchSize     = 500
+	chatEventsPIIPassTimeout   = 10 * time.Minute
+	chatEventsPIIBatchTimeout  = 2 * time.Minute
+	chatEventsPIIBatchPause    = 200 * time.Millisecond
+)
+
+// maskOldChatEventsPII corre UNA pasada de la retención: lote tras lote hasta que no queda nada
+// vencido o vence el plazo de la pasada, que solo impide arrancar el lote siguiente. Cada lote tiene
+// su propio ctx, derivado del de la tarea y no del plazo de la pasada. Vencer el plazo es lo
+// esperado mientras se recorre el histórico (Info, sigue mañana) y el apagado corta sin más (Warn):
+// ninguno es un fallo de la tarea ni sube a Telegram. Solo un error de la base corta y se reporta.
+func (t *Tasks) maskOldChatEventsPII(ctx context.Context) error {
+	if t.ChatEventsPII == nil {
+		return nil
+	}
+	timeout := t.piiPassTimeout
+	if timeout <= 0 {
+		timeout = chatEventsPIIPassTimeout
+	}
+	pause := t.piiBatchPause
+	if pause <= 0 {
+		pause = chatEventsPIIBatchPause
+	}
+	deadline := time.Now().Add(timeout)
+	cutoff := time.Now().AddDate(0, 0, -chatEventsPIIRetentionDays)
+
+	var total int64
+	stopped := func(reason string) error {
+		slog.Warn("chat_events PII: pasada cortada", "reason", reason, "rows", total)
+		return nil
+	}
+	batchCtx, cancel := context.WithTimeout(ctx, chatEventsPIIBatchTimeout)
+	afterID, err := t.ChatEventsPII.PIIMaskStart(batchCtx)
+	cancel()
+	if err != nil {
+		if ctx.Err() != nil {
+			return stopped("apagado")
+		}
+		return fmt.Errorf("chat_events pii retention: %w", err)
+	}
+	for {
+		batchCtx, cancel := context.WithTimeout(ctx, chatEventsPIIBatchTimeout)
+		lastID, masked, err := t.ChatEventsPII.MaskPIIBatch(batchCtx, afterID, cutoff, chatEventsPIIBatchSize)
+		cancel()
+		total += masked
+		if err != nil {
+			if ctx.Err() != nil {
+				return stopped("apagado")
+			}
+			return fmt.Errorf("chat_events pii retention (%d filas enmascaradas): %w", total, err)
+		}
+		if lastID <= afterID {
+			slog.Info("chat_events PII: retención al día", "rows", total)
+			return nil
+		}
+		afterID = lastID
+		if time.Now().After(deadline) {
+			slog.Info("chat_events PII: venció el plazo de la pasada, sigue mañana desde la marca",
+				"rows", total, "last_id", afterID, "timeout", timeout)
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return stopped("apagado")
+		case <-time.After(pause):
+		}
+	}
+}
+
 // === Task 08:00: Waiting List Check ===
 
 func (t *Tasks) checkWaitingList(ctx context.Context) error {
@@ -765,7 +1159,7 @@ func (t *Tasks) checkWaitingList(ctx context.Context) error {
 	// 2. Obtener CUPS distintos con entries en estado "waiting"
 	cupsCodes, err := t.WaitingListRepo.GetDistinctWaitingCups(ctx)
 	if err != nil {
-		return fmt.Errorf("get waiting cups: %w", err)
+		return nothingSent(fmt.Errorf("get waiting cups: %w", err))
 	}
 
 	if len(cupsCodes) == 0 {
@@ -782,11 +1176,18 @@ func (t *Tasks) checkWaitingList(ctx context.Context) error {
 		slog.Warn("waiting list check: NotifyManager no disponible")
 		return nil
 	}
-	for _, cupsCode := range cupsCodes {
+	for i, cupsCode := range cupsCodes {
 		if ctx.Err() != nil {
 			break
 		}
-		totalNotified += t.NotifyManager.CheckWaitingListForCups(ctx, cupsCode)
+		notified, configErr := t.NotifyManager.CheckWaitingListForCupsInRun(ctx, cupsCode)
+		totalNotified += notified
+		if configErr != nil {
+			// Configuración de Néctar: el próximo CUP fallaría igual. El error ya quedó registrado.
+			slog.Warn("waiting list check detenido por configuración de Néctar",
+				"cups_checked", i+1, "cups_total", len(cupsCodes))
+			break
+		}
 		// Rate limit entre CUPS (respeta cancelación).
 		if err := sleepWithContext(ctx, 2*time.Second); err != nil {
 			return err
@@ -798,6 +1199,21 @@ func (t *Tasks) checkWaitingList(ctx context.Context) error {
 }
 
 // === Helpers ===
+
+// ErrRemindersRunning es el choque con otro disparo de los recordatorios en curso (single-flight, A-08). El
+// disparo manual lo distingue de un fallo: no es un error que avisar.
+var ErrRemindersRunning = errors.New("whatsapp reminders: ya hay una corrida en curso")
+
+// RemindersRunning dice si hay una corrida de recordatorios en curso, del cron o manual.
+func (t *Tasks) RemindersRunning() bool {
+	return t.remindersRunning.Load()
+}
+
+// nothingSent marca el error de una tarea que falló antes de su primer envío: el scheduler puede
+// reintentarla sin duplicar mensajes ni llamadas (D-03).
+func nothingSent(err error) error {
+	return fmt.Errorf("%w: %w", err, ErrNothingSent)
+}
 
 // sleepWithContext espera la duración indicada o retorna antes si el contexto se cancela.
 func sleepWithContext(ctx context.Context, d time.Duration) error {

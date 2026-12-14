@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/recovery"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -22,23 +24,57 @@ import (
 // de ahí se asume lazo (recovery↔escalación, no-show↔re-escalación, etc.) y se corta.
 const escalationSessionCap = 3
 
+// bumpEscalationCount suma una vuelta al contador del tope y devuelve el valor nuevo, que el caller
+// pone en el resultado: escrito solo en la sesión en memoria, se perdía al recargarla de la BD en el
+// mensaje siguiente y el tope nunca saltaba entre mensajes.
+func bumpEscalationCount(sess *session.Session) string {
+	n, _ := strconv.Atoi(sess.GetContext(sm.CtxEscalationCount))
+	v := strconv.Itoa(n + 1)
+	sess.SetContext(sm.CtxEscalationCount, v)
+	return v
+}
+
 // escalateMaxRetries: intentos totales para EscalateToAgent ante errores transitorios de la API.
 // Delays: 0s → 1s → 2s entre intentos; peor caso ~3s extra antes de mostrar el fallback.
 const escalateMaxRetries = 3
 
+// escalationDisabledText es lo que oye el paciente cuando Néctar tiene apagado el escalado de su
+// entidad (403 escalation_disabled): no se le promete un asesor ni se le dice que lo contactarán.
+const escalationDisabledText = "En este momento no podemos comunicarte con un asesor por este medio. " +
+	"¿Deseas volver al inicio o terminar el chat?"
+
+// resumeSuppressedNectarText es la red de seguridad residual del corte anti-bucle del `__resume__`
+// en Néctar: si aun así un retorno llega a escalar y el corte devuelve al paciente al menú, esta
+// línea lo explica (allá no hay un aviso de no-show previo). Es residual: los menús de retorno no
+// ofrecen reanudar tal cual en los pasos automáticos que re-escalarían, y los pasos con pregunta
+// re-preguntan sin escalar.
+const resumeSuppressedNectarText = "Sigamos por aquí 👍 Elige una opción del menú para continuar."
+
 // EscalationCreator registra una fila por escalación (tabla escalations). Opcional (nil = no registra).
 type EscalationCreator interface {
-	Create(ctx context.Context, sessionID, phone, fromState, teamID, agentID, agentName string) error
+	Create(ctx context.Context, sessionID, phone, fromState, reason, teamID, agentID, agentName string) error
 }
 
 // RegisterEscalationHandlers registra los handlers de escalación a agente (Fase 11).
 func RegisterEscalationHandlers(m *sm.Machine, birdClient *bird.Client, cfg *config.Config, escRepo EscalationCreator) {
 	m.Register(sm.StateEscalateToAgent, escalateHandler(m, birdClient, cfg, escRepo))
 	m.Register(sm.StateEscalated, escalatedHandler())
+
+	// BOT_DISABLED no es un estado: devolver «en el mismo paso» dejaría la sesión sin handler. La
+	// única vuelta con sentido es empezar la atención desde el saludo.
+	sm.RegisterStaticReturnMenu(sm.BotDisabledStep,
+		sm.ReturnOption{
+			Label: "Iniciar la atención del bot desde el saludo", Value: "bot_iniciar",
+			Target: sm.StateCheckBusinessHours, NoInput: true,
+		})
+	sm.HidePlainResume(sm.BotDisabledStep)
 }
 
 // ESCALATE_TO_AGENT (automático) — transfiere la conversación a un agente humano.
-// Routes to the correct Bird team based on the CUPS procedure code.
+// Routes to the correct Bird team based on the CUPS procedure code. En Néctar el equipo se
+// SUGIERE por grupo de CUPS en el sobre (escalation_nectar.go).
+//
+// Todas las salidas pasan por escalationExit.
 func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config, escRepo EscalationCreator) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		// 1. Determine team based on service (CUPS code)
@@ -46,11 +82,40 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		teamID := cfg.ResolveTeamForCups(cupsCode)
 
 		// 2. Read actual pre-escalation state (set by machine.go auto-chain)
-		preState := sess.GetContext("_pre_auto_state")
+		preState := sess.GetContext(sm.CtxPreAutoState)
 		if preState == "" || preState == sm.StateEscalateToAgent {
 			preState = sess.CurrentState
 		}
 		sess.SetContext("pre_escalation_state", preState)
+
+		nectarSession := session.IsNectarSession(msg.Phone)
+		// askedForAgent: el PACIENTE pidió la persona (palabra clave o «agente» en el menú
+		// post-acción). Decide el `reason` del sobre y, en Néctar, si se le avisa.
+		askedForAgent := sess.GetContext(sm.CtxPatientAskedForAgent) == "1"
+		// Al tope anti-bucle solo suman los ciclos del PACIENTE: pidió la persona o agotó los
+		// reintentos (sm.EscalationCountsTowardCap). Las que dispara el bot (una orden dudosa, una
+		// regla, un fallo) ni suman ni cortan, entregadas o desviadas. El kill switch
+		// (BOT_ENABLED=false) tampoco, aunque el paciente haya pedido un asesor: escala cada mensaje
+		// para mandarlo todo a los asesores.
+		detail := sess.GetContext(sm.CtxEscalationReason)
+		countsTowardCap := detail != sm.EscalationReasonBotDisabled &&
+			(askedForAgent || sm.EscalationCountsTowardCap(detail))
+
+		// COLA DEL PRÓXIMO DÍA HÁBIL, SOLO EN NÉCTAR. En los últimos minutos antes del cierre
+		// (BUSINESS_HOURS_CLOSE_MARGIN_MIN) y con el horario cerrado, lo que se escale ya no le
+		// cabe en el día a una persona: en vez de devolver al paciente al menú, el caso se encola
+		// igual en Néctar y se le dice que lo atienden el próximo día hábil. Salvo que abrir quede
+		// LEJOS (BUSINESS_HOURS_QUEUE_MAX_WAIT_MIN): la ventana de 24 h de WhatsApp se cerraría
+		// mientras espera, y ahí vuelve el desvío de siempre.
+		//
+		// Bird queda como hoy: su aviso («te voy a conectar… un momento») viaja en el resultado
+		// del caller y no puede cambiarse aquí, y su no-show devolvería el caso al bot; encolarlo
+		// le prometería al paciente una atención inmediata que no llega hasta el día siguiente.
+		var queue escalationQueue
+		if nectarSession {
+			queue = nextBusinessDayQueue(cfg)
+		}
+		queuedNextDay := queue.queue
 
 		// CORTACIRCUITO ANTI-BUCLE (incidente 11/12-ago-2026: 18 pacientes con 1 WhatsApp/min
 		// toda la noche, ~10.800 envíos). El no-show devolvía la sesión a un estado AUTOMÁTICO
@@ -70,17 +135,31 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			// AHORRO: solo el menú (1 mensaje cobrado, no 2). El aviso "No pudimos conectarte…"
 			// ya salió en handleAgentNoShow justo antes de este __resume__; repetirlo con otro
 			// texto era pagar un mensaje redundante en cada no-show (~decenas/día).
+			// En Néctar no hubo aviso de no-show: sin una línea que lo explique, el paciente recibiría
+			// el menú de golpe (P1-5(d)). Bird queda como hoy: el menú solo.
 			r := sm.NewResult(sm.StateMainMenu).
 				WithEvent("escalation_suppressed_resume", map[string]interface{}{"pre_state": preState})
-			r.Messages = append(r.Messages, buildMainMenuList())
-			return r, nil
+			if nectarSession {
+				r.Messages = append(r.Messages, &sm.TextMessage{Text: resumeSuppressedNectarText})
+			}
+			r.Messages = append(r.Messages, buildMainMenuList(cfg))
+			return escalationDiverted(preState, r), nil
 		}
 		//
-		// (2) Tope duro por sesión: a la (escalationSessionCap+1)-ésima escalación de una MISMA
-		//     sesión se corta, venga por donde venga (keyword, recovery, estado automático nuevo).
-		//     Garantiza que NINGÚN mecanismo futuro pueda cerrar un lazo de escalaciones infinitas:
-		//     el peor caso queda acotado a escalationSessionCap avisos por sesión.
-		if n, _ := strconv.Atoi(sess.GetContext("escalation_count")); n >= escalationSessionCap {
+		// (2) Tope duro por sesión: a la (escalationSessionCap+1)-ésima escalación de un ciclo del
+		//     paciente (countsTowardCap: keyword, reintentos agotados, recovery agotada, o un motivo
+		//     sin clasificar) en una MISMA sesión se corta. Un mecanismo futuro sin motivo propio queda
+		//     acotado a escalationSessionCap avisos por sesión. Las que dispara el bot no lo necesitan:
+		//     cada una exige una entrada nueva del paciente (el __resume__ ya se cortó en (1)).
+		//     EXENTO mientras la sesión tenga una escalación ENCOLADA para el próximo día hábil y
+		//     su espera siga abierta (queuedWaitStillOpen): ese caso ya está en la cola de Néctar
+		//     y desviarlo al menú de recuperación lo borraría de ella. La exención caduca con la
+		//     apertura.
+		//     EXENTA también la re-escalación por un dato del agente que no sirvió
+		//     (CtxAgentInputRejection): la causó una persona, no un lazo del bot, y cada vuelta
+		//     necesita otra acción humana; cortarla dejaría al paciente sin asesor.
+		if n, _ := strconv.Atoi(sess.GetContext(sm.CtxEscalationCount)); countsTowardCap && n >= escalationSessionCap &&
+			!queuedWaitStillOpen(cfg, sess) && sess.GetContext(sm.CtxAgentInputRejection) == "" {
 			observability.Emit(observability.TraceSession(sess.ID), "escalacion", "escalation_cap_reached",
 				observability.EmitOpts{
 					Phone: sess.PhoneNumber, Reason: preState,
@@ -88,25 +167,35 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				})
 			slog.Warn("escalation suppressed (session cap reached)",
 				"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber), "count", n, "pre_state", preState)
-			return sm.NewResult(sm.StateFallbackMenu).
+			// Desde el corte el bot deja de responder a la sesión hasta que la tome un agente o venza:
+			// la marca se persiste y la lee EscalationCapInterceptor en FALLBACK_MENU.
+			sm.DivertPendingPreEscalation(ctx)
+			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
+				WithContext(sm.CtxEscalationCapped, "1").
+				// El corte no crea escalación: el texto no promete que alguien revisará el caso.
 				WithButtons(
-					"Ya intentamos conectarte con un asesor varias veces en esta conversación. "+
-						"Un miembro de nuestro equipo revisará tu caso. ¿Deseas volver al inicio o terminar el chat?",
+					"En este momento no podemos comunicarte con un asesor. Puedes volver al inicio o escribirnos más tarde.",
 					sm.Button{Text: "Volver al inicio", Payload: "action:restart"},
 					sm.Button{Text: "Terminar chat", Payload: "action:end"},
 				).
-				WithEvent("escalation_cap_reached", map[string]interface{}{"pre_state": preState, "count": n}), nil
+				WithEvent("escalation_cap_reached", map[string]interface{}{"pre_state": preState, "count": n})), nil
 		}
 
 		// Capa de recuperación IA (§2.1): antes de escalar de verdad, darle la oportunidad de
 		// desbloquear el input. Solo si el estado es opt-in y NO estamos ya en recuperación (si ya
 		// lo estamos, llegamos aquí por presupuesto agotado o keyword del paciente → escalar).
-		if rc := m.Recovery(); rc != nil && !rc.Active(sess) {
+		// NO se recupera con IA lo que rompió una persona: si llegamos aquí porque el dato que
+		// devolvió un agente no se pudo usar, quien tiene que corregirlo es un agente. Se mira el
+		// rechazo de ESTA vuelta (CtxAgentInputRejection, que escalationExit borra en cada salida)
+		// y no el contador de la sesión, que no se borra y apagaría la IA para siempre.
+		if rc := m.Recovery(); rc != nil && !rc.Active(sess) &&
+			sess.GetContext(sm.CtxAgentInputRejection) == "" {
 			if res, ok := rc.TryStart(ctx, sess, msg, preState); ok {
-				return res, nil
+				// La IA toma el caso: no hay escalación, así que el aviso de agente no sale (N19).
+				sm.DropPendingPreEscalation(ctx)
+				return escalationExit(res), nil
 			}
 		}
-
 		// Gate de disponibilidad: si NO hay agentes disponibles O el centro está CERRADO, NO crear
 		// una escalación destinada a no-show/expiración. Se avisa el horario y se vuelve al menú (no
 		// se pierde al paciente). Cubre todas las vías de escalación (keyword, reintentos agotados,
@@ -115,24 +204,56 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// El chequeo de HORARIO existe porque HasAvailableAgents confía en la presencia de Bird, y
 		// un agente que deja su estado encendido al irse mantiene el gate abierto toda la noche —
 		// así pasó el bucle del 11/12-ago-2026 a las 4 a.m. El reloj del centro no depende de nadie.
+		// En Néctar la disponibilidad es por conversación (HasAvailableAgentsFor); en Bird cae en
+		// la presencia global de siempre.
 		gate := ""
-		if birdClient != nil && !birdClient.HasAvailableAgents() {
+		//nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+		if birdClient != nil && !birdClient.HasAvailableAgentsFor(msg.Phone, sess.ConversationID) {
 			gate = "no_agents"
 		} else if !businessHoursOpen(cfg) {
-			gate = "out_of_hours"
+			gate = gateOutOfHours
 		}
-		if gate != "" {
+		// LA APERTURA LEJANA desvía por sí sola: puede haber asesores, pero el que tome el caso ya
+		// no podrá contestarle al paciente dentro de la ventana de 24 h. Se rotula out_of_hours
+		// porque decide el horario, y el motivo lo separa del gate de disponibilidad.
+		gateReason := ""
+		if queue.farOpen() {
+			gate = gateOutOfHours
+			gateReason = queueReasonFarOpen
+		}
+		// En la ventana del próximo día hábil el gate NO desvía: «fuera de horario» o «no hay
+		// asesores» dicen que el caso no se puede atender AHORA, que es justo lo que la cola
+		// resuelve. Fuera de ella, un «no hay asesores» en plena jornada sigue desviando al menú.
+		// La re-escalación por un dato del agente que no sirvió (CtxAgentInputRejection) tampoco
+		// se desvía: la causó una persona y desviarla al menú dejaría al paciente sin asesor (igual
+		// que se exime del tope y de la IA).
+		if gate != "" && !queuedNextDay && sess.GetContext(sm.CtxAgentInputRejection) == "" {
+			attrs := map[string]interface{}{"gate": gate}
+			if gateReason != "" {
+				attrs["motivo"] = gateReason
+			}
 			observability.Emit(observability.TraceSession(sess.ID), "escalacion", "escalation_no_agents",
 				observability.EmitOpts{
 					Phone: sess.PhoneNumber, Reason: preState,
-					Attrs: map[string]interface{}{"gate": gate},
+					Attrs: attrs,
 				})
+			// El desvío también suma al tope anti-bucle (guard (2)): sin asesores, un contestador
+			// automático que re-escala sin fin recibía este aviso y el menú en cada vuelta. Al paciente
+			// que pide un asesor una o dos veces de noche le sigue llegando igual.
 			r := sm.NewResult(sm.StateMainMenu).
-				WithText("En este momento no hay asesores disponibles. 🕐\n\nTe atendemos en horario de *Lunes a Viernes de 7:00 a.m. a 6:00 p.m.* y *Sábados de 7:00 a.m. a 12:00 m.* Por favor escríbenos en ese horario y con gusto te ayudamos. 😊").
+				WithText(noAgentsDivertText(cfg, gate)).
 				WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
-			r.Messages = append(r.Messages, buildMainMenuList())
-			return r, nil
+			if countsTowardCap {
+				r.WithContext(sm.CtxEscalationCount, bumpEscalationCount(sess))
+			}
+			r.Messages = append(r.Messages, buildMainMenuList(cfg))
+			sm.DivertPendingPreEscalation(ctx)
+			return escalationDiverted(preState, r), nil
 		}
+		// Hay escalación: el aviso en espera sale ahora, antes de cualquier escalate (en Néctar,
+		// después del escalate la conversación ya no es del bot). Va DESPUÉS del gate para no
+		// prometer un agente que el gate desmiente (A1).
+		sm.FlushPendingPreEscalation(ctx, sess)
 
 		slog.Debug(
 			"escalation_start",
@@ -162,11 +283,10 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// Diagnóstico por-capa de la resolución del conversation_id (ciclo 98). Sin esto, el fallo
 		// "empty conversation ID" era una caja negra (attrs:null) y se cerraba "por ausencia". Todo
 		// booleano/enum, sin PII; se adjunta al evento y al log ERROR si el handoff falla, para saber
-		// EXACTAMENTE qué capa cayó en la próxima ocurrencia (webhook/caché/send/fetch/lookup).
+		// EXACTAMENTE qué capa cayó en la próxima ocurrencia (webhook/caché/send/lookup).
 		diagMsgConvID := msg.ConversationID != "" // capa 1: ¿el inbound traía convId?
 		diagCacheHit := false                     // capa 3/4a: ¿la caché lo tenía en algún momento?
 		diagSentOK := false                       // capa 4: ¿el pre-envío devolvió messageID?
-		diagFetchOK := false                      // capa 4b: ¿el GET del mensaje resolvió?
 		diagLookup := "skipped"                   // capa 4c/4d: found | not_found | error | skipped | created
 
 		// 4. If conversationID is still empty, send patient message first.
@@ -179,8 +299,14 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				"msg_conv_id", msg.ConversationID,
 				"sess_conv_id", sess.ConversationID,
 			)
-			sentMsgID, sendErr := birdClient.SendText(msg.Phone, "", "Te voy a conectar con un agente. Un momento por favor...")
+			//nolint:contextcheck // SendText no toma ctx (patrón existente del pre-envío)
+			sentMsgID, sendErr := birdClient.SendText(msg.Phone, "", sm.EscalationNoticeText)
 			diagSentOK = sentMsgID != ""
+			// En Néctar el aviso que sale aquí es el mismo que el paso 4b mandaría: se marca para
+			// que no se repita. Bird no se toca (su aviso viaja en el resultado del caller).
+			if nectarSession && sendErr == nil {
+				sess.SetContext(sm.CtxEscalationNoticeFlushed, "1")
+			}
 			if sendErr != nil {
 				slog.Error(
 					"escalation_pre_send_failed",
@@ -194,21 +320,21 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			if conversationID != "" {
 				diagCacheHit = true
 			}
-			// Vía FIABLE: resolver el conversationId directamente del mensaje recién enviado (GET del
-			// mensaje trae conversationId). Es más fiable que el lookup por lista (createdAt paginado),
-			// que fallaba para pacientes recurrentes cuyo hilo queda fuera de las páginas → "empty
-			// conversation ID". Esta es la causa raíz del incidente abierto en auditoría.
-			if conversationID == "" && sentMsgID != "" {
-				if resolved := birdClient.FetchMessageConversationID(ctx, sentMsgID); resolved != "" {
-					conversationID = resolved
-					diagFetchOK = true
-					birdClient.CacheConversationID(msg.Phone, resolved)
-					slog.Info("escalation_conv_id_from_message",
-						"phone", utils.MaskPhone(msg.Phone), "conversation_id", resolved)
+			// Capas restantes: lookup por lista y creación explícita de la conversación (schema validado
+			// en vivo contra Bird; un contacto recurrente cuyo hilo no aparece en la lista sale por el 409
+			// ContactAlreadyInConversation con details.conversationId). El GET del mensaje enviado
+			// (FetchMessageConversationID) ya no está en este camino: no resolvió ninguna escalación en
+			// noviembre de 2026 y solo sumaba esperas.
+			//
+			// Contacto con nombre de usuario (número oculto): la creación por su BSUID va PRIMERO —
+			// validada en vivo el 2026-11-28 (409 con la conversación activa)— y el barrido de hasta 10
+			// páginas queda de respaldo. E.164 conserva su orden: lookup → creación.
+			usernameContact := !utils.IsE164(msg.Phone) && !nectarSession
+			//nolint:contextcheck // LookupConversationByPhone no toma ctx (patrón existente del lookup)
+			lookup := func() {
+				if conversationID != "" || sendErr != nil {
+					return
 				}
-			}
-			// Último recurso: lookup por lista.
-			if conversationID == "" && sendErr == nil {
 				if looked, lookErr := birdClient.LookupConversationByPhone(msg.Phone); lookErr != nil {
 					diagLookup = "error"
 				} else if looked != "" {
@@ -218,11 +344,10 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 					diagLookup = "not_found"
 				}
 			}
-			// Capa 4d — último recurso ABSOLUTO (auditoría 2026-07-23): crear la conversación
-			// explícitamente (schema validado en vivo contra Bird). Los casos residuales son contactos
-			// recurrentes cuyo hilo no aparece en el lookup (10 páginas) y sin webhooks; el mensaje SÍ
-			// le llegó al paciente (sent_ok) pero el handoff caía a PICKUP MANUAL por no tener canal.
-			if conversationID == "" && sendErr == nil {
+			create := func() {
+				if conversationID != "" || sendErr != nil {
+					return
+				}
 				if created, cerr := birdClient.CreateConversationForPhone(ctx, msg.Phone); cerr != nil {
 					slog.Warn(
 						"escalation_create_conversation_failed",
@@ -235,14 +360,66 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 					diagLookup = "created"
 				}
 			}
+			if usernameContact {
+				create()
+				lookup()
+			} else {
+				lookup()
+				create()
+			}
 			if conversationID != "" {
 				sess.ConversationID = conversationID
 			}
 		}
 
-		// 5. Try to escalate — reintentos silenciosos ante errores transitorios de la API de Bird.
-		// El paciente ya recibió "Te voy a conectar…" (o lo recibirá del caller); no se le muestra nada
-		// hasta agotar los intentos. Delays: 0s → 1s → 2s entre intentos (≤3s total de espera extra).
+		// 4b. EL AVISO AL PACIENTE DE NÉCTAR VA ANTES DEL ESCALATE, Y ES UNO SOLO. Después del
+		// escalate la conversación ya no es del bot y todo envío muere en 404, así que no puede
+		// viajar en el resultado de este turno. En Bird no se toca: el aviso sigue viajando en el
+		// resultado del caller, como siempre.
+		//
+		// Se calla en dos casos fuera de la cola: si el pre-envío ya sacó el aviso del caller
+		// (CtxEscalationNoticeFlushed), y si el paciente NO pidió la persona — el bot se atascó y,
+		// para él, el flujo continúa cuando el agente devuelva el dato; anunciarle un agente
+		// describe mal lo que va a pasar y cuesta un mensaje. En la cola NO se calla nunca: lo único
+		// que el paciente necesita saber a las 18:30 es que la espera es hasta el próximo día hábil.
+		if nectarSession {
+			notice := escalationNoticeText(cfg, queuedNextDay)
+			if sess.GetContext(sm.CtxEscalationNoticeFlushed) == "1" && !queuedNextDay {
+				notice = ""
+			}
+			if !askedForAgent && !queuedNextDay {
+				notice = ""
+			}
+			// Los callers sin texto propio (particular liga, bot desactivado) no avisarían a nadie:
+			// el aviso estándar sale igual, salvo que el pre-envío ya lo haya sacado.
+			if !queuedNextDay && sess.GetContext(sm.CtxEscalationNoticeFlushed) != "1" &&
+				reasonNotifiesPatient(sess.GetContext(sm.CtxEscalationReason)) {
+				notice = sm.EscalationNoticeText
+			}
+			if notice != "" {
+				//nolint:contextcheck // SendText no toma ctx (patrón existente del pre-envío del paso 4)
+				if _, serr := birdClient.SendText(msg.Phone, conversationID, notice); serr != nil {
+					slog.Warn("escalation: no se pudo avisar al paciente antes de escalar",
+						"error", serr, "session_id", sess.ID)
+				}
+			}
+		}
+
+		// 5. Try to escalate — reintentos silenciosos ante errores transitorios de la API.
+		// El resumen del caso se arma ANTES y viaja con el escalate: en Néctar es el único sitio
+		// donde cabe; en Bird sale como nota interna justo después de asignar, como siempre. El
+		// texto y los grupos (`facts`) salen de la MISMA construcción (summary_groups.go).
+		// Delays: 0s → 1s → 2s entre intentos (≤3s total de espera extra).
+		summary, facts := summaryForAgent(sess, cupsCode, teamName)
+		// Motivo del vocabulario cerrado de Néctar (Bird lo ignora), de la misma marca que decide
+		// el aviso.
+		reason := nectar.ReasonBotCannotAnswer
+		if askedForAgent {
+			reason = nectar.ReasonPatientAskedForHuman
+		}
+		// Candado del botón «Resolver»: lo declara el paso que se atascó, igual que su menú.
+		resolveLock, _ := sm.ResolveGuardFor(preState)
+		envelope := escalationEnvelope(cfg, m, sess, preState, reason, summary, facts, resolveLock)
 		var assignedAgentID, assignedAgentName string
 		var err error
 		for attempt := 0; attempt < escalateMaxRetries; attempt++ {
@@ -252,10 +429,28 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 					"phone", utils.MaskPhone(msg.Phone), "session_id", sess.ID)
 				time.Sleep(time.Duration(attempt) * time.Second)
 			}
-			assignedAgentID, assignedAgentName, err = birdClient.EscalateToAgent(ctx, conversationID, msg.Phone, teamID, teamName, sess.PatientName, cfg.BirdTeamFallback)
-			if err == nil {
+			assignedAgentID, assignedAgentName, err = birdClient.EscalateToAgentWithSummary(ctx, conversationID, msg.Phone,
+				teamID, teamName, sess.PatientName, cfg.BirdTeamFallback, envelope)
+			// Sin conversación no hay nada que reintentar: la resolución ya agotó sus capas, y
+			// repetir solo suma las esperas del sondeo de caché y otro barrido de la lista.
+			if err == nil || errors.Is(err, nectar.ErrEscalationDisabled) || errors.Is(err, bird.ErrEmptyConversationID) {
 				break
 			}
+		}
+		if errors.Is(err, nectar.ErrEscalationDisabled) {
+			// El escalado está apagado para la entidad: no es un fallo de canal ni se reintenta, y
+			// el paciente no recibe la promesa de un asesor que no va a venir.
+			observability.Emit(observability.TraceSession(sess.ID), "escalacion", "escalation_disabled",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: preState})
+			slog.Warn("escalation: escalado apagado para la entidad en Néctar",
+				"session_id", sess.ID, "phone", utils.MaskPhone(msg.Phone), "pre_state", preState)
+			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
+				WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts).
+				WithButtons(escalationDisabledText,
+					sm.Button{Text: "Volver al inicio", Payload: "action:restart"},
+					sm.Button{Text: "Terminar chat", Payload: "action:end"},
+				).
+				WithEvent("escalation_disabled", map[string]interface{}{"pre_state": preState})), nil
 		}
 		if err != nil {
 			// Diagnóstico por-capa (ciclo 98) + directiva de PICKUP MANUAL. El log ERROR va a Telegram
@@ -274,7 +469,6 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				"msg_conv_id", diagMsgConvID,
 				"cache_hit", diagCacheHit,
 				"sent_ok", diagSentOK,
-				"fetch_ok", diagFetchOK,
 				"lookup", diagLookup,
 				"action_required", "PICKUP MANUAL: sin canal Bird; ubicar al paciente por session_id/trace en el dashboard y contactarlo",
 			)
@@ -290,14 +484,13 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 						"msg_conv_id": diagMsgConvID,
 						"cache_hit":   diagCacheHit,
 						"sent_ok":     diagSentOK,
-						"fetch_ok":    diagFetchOK,
 						"lookup":      diagLookup,
 					},
 				})
 			// B — No abandonar al paciente: el aviso "te voy a conectar…" viaja en los mensajes del caller, así
 			// que en vez de un menú frío de reinicio se le confirma que un asesor lo contactará (el
 			// pickup manual queda disparado por la alerta ERROR de arriba) y se le deja una salida.
-			return sm.NewResult(sm.StateFallbackMenu).
+			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
 				WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts).
 				WithButtons(
 					"Estamos teniendo un inconveniente para conectarte con un asesor en este momento. "+
@@ -305,7 +498,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 					sm.Button{Text: "Volver al inicio", Payload: "action:restart"},
 					sm.Button{Text: "Terminar chat", Payload: "action:end"},
 				).
-				WithEvent("escalation_failed", map[string]interface{}{"error": err.Error()}), nil
+				WithEvent("escalation_failed", map[string]interface{}{"error": err.Error()})), nil
 		}
 
 		// 5b. Persist conversationID in session
@@ -316,18 +509,19 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			}
 		}
 
-		// 6. El aviso al paciente YA viene en el StateResult del caller que escaló (texto contextual
-		// propio, o EscalationNoticeText en los helpers/interceptor/post-action/recovery). El envío
-		// directo que iba aquí duplicaba el aviso (~700 msgs/sem cobrados de más). El pre-envío del
-		// paso 4 (:115) se conserva solo para el caso SIN conversationID, donde además resuelve el canal.
+		// 6. En Bird, el aviso al paciente YA viene en el StateResult del caller que escaló (texto
+		// contextual propio, o EscalationNoticeText en los helpers/interceptor/post-action/recovery).
+		// El envío directo que iba aquí duplicaba el aviso (~700 msgs/sem cobrados de más). El
+		// pre-envío del paso 4 se conserva solo para el caso SIN conversationID. En Néctar el aviso
+		// salió en el paso 4b.
 
-		// 7. Send detailed context summary for the agent (Inbox only — invisible to patient)
-		summary := buildAgentSummary(sess, cupsCode, teamName)
-		birdClient.SendInternalText(conversationID, summary)
+		// 7. (el resumen para el agente ya viajó con el escalate, en el paso 5)
 
-		// 8. Send contextual commands for the agent (Inbox only — invisible to patient)
-		commands := buildAgentCommands(sess, cupsCode)
-		birdClient.SendInternalText(conversationID, commands)
+		// 8. Send contextual commands for the agent (Inbox only — invisible to patient). Néctar no
+		// tiene nota interna: lo que el agente puede devolver viaja en el sobre (menú o descriptor).
+		if !nectarSession {
+			sendAgentCommandsNote(birdClient, msg.Phone, conversationID, buildAgentCommands(sess, cupsCode))
+		}
 
 		// 8. Mark session as escalated (in-memory, persisted by worker pool).
 		// Sellar escalated_at / escalated_team aquí: el flujo real persiste vía Save() y, sin esto,
@@ -338,20 +532,54 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		sess.EscalatedTeam = teamID
 		sess.AgentID = assignedAgentID
 		sess.AgentName = assignedAgentName
-		// Contador del tope anti-bucle (guard (2) arriba): una escalación exitosa más en esta sesión.
-		prevCount, _ := strconv.Atoi(sess.GetContext("escalation_count"))
-		sess.SetContext("escalation_count", strconv.Itoa(prevCount+1))
 		// Registrar la escalación (una fila por escalación, con el paso del chat donde se escaló).
 		if escRepo != nil {
-			if err := escRepo.Create(ctx, sess.ID, msg.Phone, preState, teamID, assignedAgentID, assignedAgentName); err != nil {
+			if err := escRepo.Create(ctx, sess.ID, msg.Phone, preState, sess.GetContext(sm.CtxEscalationReason), teamID, assignedAgentID, assignedAgentName); err != nil {
 				slog.Warn("create escalation record failed", "session_id", sess.ID, "error", err)
 			}
 		}
 		observability.Emit(observability.TraceSession(sess.ID), "escalacion", "escalated",
-			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: sess.GetContext("escalation_reason")})
+			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: sess.GetContext(sm.CtxEscalationReason)})
+		// El equipo sugerido es un campo del sobre de Néctar: Bird lo descarta, así que anotarlo en
+		// una escalación de Bird contaría una sugerencia que nadie recibió.
+		if nectarSession {
+			emitSuggestedTeam(cfg, sess, envelope.SuggestedTeamID)
+		}
+		// El caso se encoló para el próximo día hábil: se ANOTA aparte de `escalated` para medir
+		// cuántos casos entran fuera del alcance del día, y por cuál de los dos motivos (el
+		// margen se puede mover con una variable; la noche no).
+		if queuedNextDay {
+			observability.Emit(observability.TraceSession(sess.ID), "escalacion", "encolada_proximo_dia",
+				observability.EmitOpts{
+					Phone: sess.PhoneNumber, Reason: preState,
+					Attrs: map[string]interface{}{"motivo": queue.reason},
+				})
+			slog.Info("escalación encolada para el próximo día hábil",
+				"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber),
+				"motivo", queue.reason, "pre_state", preState)
+		}
 
-		return sm.NewResult(sm.StateEscalated).
-			WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts).
+		// La MARCA del próximo día describe SIEMPRE la escalación en curso: se escribe si esta se
+		// encoló y se borra si no. Pegada de una anterior le regalaría a esta las exenciones de la
+		// cola (tope, cierre por silencio, no-show).
+		r := sm.NewResult(sm.StateEscalated)
+		// Contador del tope anti-bucle (guard (2) arriba): una escalación exitosa más en esta sesión.
+		if countsTowardCap {
+			r.WithContext(sm.CtxEscalationCount, bumpEscalationCount(sess))
+		}
+		if queuedNextDay {
+			// La sesión tiene que vivir hasta que vuelva una persona: con el TTL normal vence de
+			// madrugada y deja de existir para todo lo que filtra expires_at.
+			r = r.WithContext(sm.CtxEscalationNextDay, "1").
+				WithExpiryUntil(queuedExpiryUntil(cfg, nowFunc()))
+		} else {
+			r = r.WithClearCtx(sm.CtxEscalationNextDay)
+		}
+		// La NOTA es de ESTA escalación y ya viajó: se borra aquí y en las salidas desviadas
+		// (escalationDiverted), no en la de la recuperación IA. La marca del paciente la borra
+		// escalationExit en toda salida.
+		return escalationExit(r).
+			WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts, "escalation_note").
 			WithContext("pre_escalation_state", preState).
 			WithContext("escalation_team", teamID).
 			WithEvent("escalated_to_agent", map[string]interface{}{
@@ -385,8 +613,9 @@ func resolveTeamName(teamID string, cfg *config.Config) string {
 	}
 }
 
-// buildAgentSummary generates a formatted context summary for the human agent.
-func buildAgentSummary(sess *session.Session, cupsCode, teamName string) string {
+// summaryForAgent arma el resumen de contexto para el agente humano en sus dos formas a la vez:
+// el texto y los grupos (que serán `facts`). El teléfono del paciente no entra en ninguno.
+func summaryForAgent(sess *session.Session, cupsCode, teamName string) (string, []*summaryGroup) {
 	patientName := sess.GetContext("patient_name")
 	if patientName == "" {
 		patientName = sess.PatientName
@@ -410,27 +639,49 @@ func buildAgentSummary(sess *session.Session, cupsCode, teamName string) string 
 	// Include custom escalation note if present (e.g., from identity free-text)
 	note := sess.GetContext("escalation_note")
 
-	summary := fmt.Sprintf("Transferencia de chatbot\n\n"+
-		"Paciente: %s\n"+
-		"Documento: %s\n",
-		patientName, patientDoc)
+	// Un solo camino: el texto y los grupos salen de la MISMA construcción (summary_groups.go).
+	// El orden de los grupos es el orden de las líneas del texto, que fijan los dorados.
+	var doc summaryDoc
+
+	doc.untitled("encabezado").raw("Transferencia de chatbot\n\n")
+
+	patient := doc.untitled("paciente")
+	// Un dato que el bot aún no tiene no se muestra: una línea vacía hace pensar al asesor que falta.
+	patient.optional(nectar.FactPatientName.Key, nectar.FactPatientName.Label, patientName)
+	patient.optional("documento", "Documento", patientDoc)
 
 	if note != "" {
-		summary += fmt.Sprintf("Nota: %s\n", note)
+		doc.untitled("nota").line("nota", "Nota", note)
 	}
 
+	// Los datos del caso (entidad, orden, grupo, agenda, cita, búsqueda, intento): summaryDoc.render
+	// los acomoda en el orden del resumen.
+	writeCaseGroups(&doc, sess, cupsCode)
+
+	procedure := doc.untitled("procedimiento")
 	if serviceName != "" {
-		summary += fmt.Sprintf("Servicio: %s\n", serviceName)
+		procedure.line("servicio", "Servicio", serviceName)
 	}
 	if cupsCode != "" {
-		summary += fmt.Sprintf("Procedimiento: %s (%s)\n", cupsName, cupsCode)
+		// Línea fusionada: el texto la une, los campos van separados.
+		procedure.field("cups_nombre", "Nombre", cupsName)
+		procedure.field("cups_codigo", "CUPS", cupsCode)
+		procedure.raw(fmt.Sprintf("Procedimiento: %s (%s)\n", cupsName, cupsCode))
 	}
-	summary += fmt.Sprintf("Estado anterior: %s\n"+
-		"Menu: %s\n"+
-		"Equipo: %s",
-		prevState, menuOption, teamName)
 
-	return summary
+	state := doc.untitled("estado")
+	state.optional("motivo", "Motivo", sm.EscalationReasonForAgent(sess.GetContext("escalation_reason")))
+	state.line("estado_anterior", "Paso donde estaba", sm.StepForAgent(prevState))
+	state.optional("menu", "Opción del menú", menuOption)
+	state.tail("equipo", "Equipo", teamName)
+
+	return doc.render()
+}
+
+// buildAgentSummary es el texto del resumen para el agente (lo que Bird recibe hoy).
+func buildAgentSummary(sess *session.Session, cupsCode, teamName string) string {
+	text, _ := summaryForAgent(sess, cupsCode, teamName)
+	return text
 }
 
 // regFieldLabels maps registration states to human-readable field descriptions for agent commands.
@@ -799,7 +1050,7 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 			cupsName, patientName)
 		actions = "- Preguntale si confirma definitivamente y responde por el:\n" +
 			"  /bot resume RECONFIRM_BOOKING reconfirm_yes — Si, confirmar definitivamente\n" +
-			"  /bot resume RECONFIRM_BOOKING reconfirm_no — No, volver a horarios\n" +
+			"  /bot resume RECONFIRM_BOOKING reconfirm_no — No, volver (al resumen, o a la cita actual si reprogramaba)\n" +
 			"  /bot resume RECONFIRM_BOOKING — Mostrar confirmacion de nuevo"
 
 	// --- Citas Existentes ---
@@ -902,7 +1153,7 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 			"  /bot resume NOTIF_RESCHEDULE_FALLBACK cancel — Cancelar la cita"
 
 	// --- Bot desactivado (BOT_ENABLED=false) ---
-	case "BOT_DISABLED":
+	case sm.BotDisabledStep:
 		return "Situacion: Bot desactivado. El paciente aún no fue atendido.\n\n" +
 			"Acciones sugeridas:\n" +
 			"- Atiende al paciente directamente desde el inicio.\n\n" +

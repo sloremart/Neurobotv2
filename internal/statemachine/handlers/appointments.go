@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
@@ -47,13 +49,34 @@ func notifyFreedSlots(ctx context.Context, onCancel CancellationCallback, block 
 }
 
 // RegisterAppointmentHandlers registra los handlers del flujo de consulta de citas.
-func RegisterAppointmentHandlers(m *sm.Machine, apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, addrMapper *services.AddressMapper, onCancel CancellationCallback) {
+func RegisterAppointmentHandlers(m *sm.Machine, apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, addrMapper *services.AddressMapper, onCancel CancellationCallback, cfg *config.Config) {
 	m.Register(sm.StateFetchAppointments, fetchAppointmentsHandler(apptSvc, procRepo))
 	m.Register(sm.StateListAppointments, listAppointmentsHandler(apptSvc, procRepo))
-	m.Register(sm.StateAppointmentAction, appointmentActionHandler(apptSvc, procRepo, addrMapper))
+	sm.RegisterReturnMenu(sm.StateListAppointments, appointmentReturnOptions)
+	m.Register(sm.StateAppointmentAction, appointmentActionHandler(apptSvc, procRepo, addrMapper, cfg))
+	sm.RegisterStaticReturnMenu(sm.StateAppointmentAction,
+		payloadOption("Confirmar la cita", "appt_confirm"),
+		payloadOption("Cancelar la cita", "appt_cancel"),
+		payloadOption("Reagendar la cita", "appt_reschedule"),
+		payloadOption("Ver la preparación", "appt_preparation"),
+		payloadOption("Volver a la lista de citas", "appt_back"),
+		payloadOption("Ir al menú principal", "appt_menu"),
+	)
 	m.Register(sm.StateConfirmAppointment, confirmAppointmentHandler(apptSvc, procRepo, addrMapper))
+	sm.RegisterStaticReturnMenu(sm.StateConfirmAppointment,
+		payloadOption("Sí, confirmar la cita", "confirm_yes"),
+		payloadOption("No, cancelar la acción", "confirm_no"),
+	)
 	m.Register(sm.StateCancelAppointment, cancelAppointmentHandler(apptSvc, procRepo, onCancel))
-	m.Register(sm.StateNoAppointments, noAppointmentsHandler())
+	sm.RegisterStaticReturnMenu(sm.StateCancelAppointment,
+		payloadOption("Sí, cancelar la cita", "cancel_yes"),
+		payloadOption("No, mantener la cita", "cancel_no"),
+	)
+	m.Register(sm.StateNoAppointments, noAppointmentsHandler(cfg))
+	sm.RegisterStaticReturnMenu(sm.StateNoAppointments,
+		payloadOption("Volver al menú principal", "no_appt_menu"),
+		payloadOption("Terminar el chat", "no_appt_end"),
+	)
 
 	// Flujos de confirmación desde notificaciones proactivas
 	confirmReschedulePrompt := func(sess *session.Session, result *sm.StateResult) {
@@ -71,6 +94,10 @@ func RegisterAppointmentHandlers(m *sm.Machine, apptSvc *services.AppointmentSer
 			sm.Button{Text: "No, mantener", Payload: "reschedule_no"},
 		)
 	}
+	sm.RegisterStaticReturnMenu(sm.StateConfirmRescheduleNotif,
+		payloadOption("Sí, buscar nuevos horarios", "reschedule_yes"),
+		payloadOption("No, mantener la cita", "reschedule_no"),
+	)
 	m.RegisterWithConfig(sm.StateConfirmRescheduleNotif, sm.HandlerConfig{
 		InputType:   sm.InputButton,
 		Options:     []string{"reschedule_yes", "reschedule_no"},
@@ -94,6 +121,10 @@ func RegisterAppointmentHandlers(m *sm.Machine, apptSvc *services.AppointmentSer
 			sm.Button{Text: "No, mantener", Payload: "cancel_no"},
 		)
 	}
+	sm.RegisterStaticReturnMenu(sm.StateConfirmCancelNotif,
+		payloadOption("Sí, cancelar la cita", "cancel_yes"),
+		payloadOption("No, mantener la cita", "cancel_no"),
+	)
 	m.RegisterWithConfig(sm.StateConfirmCancelNotif, sm.HandlerConfig{
 		InputType:   sm.InputButton,
 		Options:     []string{"cancel_yes", "cancel_no"},
@@ -119,6 +150,16 @@ func RegisterAppointmentHandlers(m *sm.Machine, apptSvc *services.AppointmentSer
 			sm.Button{Text: "Cancelar cita", Payload: "cancel"},
 		)
 	}
+	// El agente resuelve la notificación por el paciente (`/bot resume NOTIF_PENDING <acción>`).
+	// Sin campo a propósito: el NotificationManager arma el descriptor de este paso sin máquina,
+	// con la vista de la sesión. El worker reconoce State == NOTIF_PENDING con Data = acción y la
+	// ejecuta sin reanudar el flujo.
+	sm.RegisterReturnMenu(sm.StateNotifPending, notifPendingReturnOptions)
+	// «Devolver al bot en el mismo paso» re-pide la confirmación con los 3 botones: solo se
+	// ofrece donde esos botones corresponden a la notificación.
+	sm.HidePlainResumeWhen(sm.StateNotifPending, notifPendingButtonsDontApply)
+	// La notificación deja una cita (o una acción de cita) por resolver.
+	sm.RegisterResolveGuard(sm.StateNotifPending, sm.ResolveGuardPendingAppointment)
 	m.RegisterWithConfig(sm.StateNotifPending, sm.HandlerConfig{
 		InputType:   sm.InputButton,
 		Options:     []string{"confirm", "reschedule", "cancel"},
@@ -127,12 +168,24 @@ func RegisterAppointmentHandlers(m *sm.Machine, apptSvc *services.AppointmentSer
 		Handler:     notifPendingHandler(apptSvc, procRepo, addrMapper),
 	})
 
-	// Fallback: reschedule sin slots → ofrece Confirmar/Cancelar
+	// Fallback: reschedule sin slots → ofrece Confirmar/Reprogramar/Cancelar. «Reprogramar» escala
+	// a un agente; al agente no se le ofrece (lo devolvería a la cola): confirma, cancela, reanuda
+	// o cierra.
+	sm.RegisterStaticReturnMenu(sm.StateNotifRescheduleFallback,
+		payloadOption("Confirmar la cita", "confirm"),
+		payloadOption("Cancelar la cita", "cancel"),
+	)
 	m.RegisterWithConfig(sm.StateNotifRescheduleFallback, sm.HandlerConfig{
 		InputType: sm.InputButton,
-		Options:   []string{"confirm", "cancel"},
+		Options:   []string{"confirm", "reschedule", "cancel"},
 		ErrorMsg:  "Por favor selecciona una opción.",
-		Handler:   notifRescheduleFallbackHandler(apptSvc, procRepo, addrMapper, onCancel),
+		RetryPrompt: resumeOnlyRetryPrompt(func(sess *session.Session) sm.OutboundMessage {
+			return &sm.ButtonMessage{
+				Text:    rescheduleFallbackQuestion(sess.GetContext("cups_name")),
+				Buttons: rescheduleFallbackButtons(),
+			}
+		}),
+		Handler: notifRescheduleFallbackHandler(apptSvc, procRepo, addrMapper, onCancel),
 	})
 }
 
@@ -252,7 +305,7 @@ func listAppointmentsHandler(apptSvc *services.AppointmentService, procRepo repo
 }
 
 // APPOINTMENT_ACTION (interactivo, lista) — procesa acción seleccionada sobre la cita
-func appointmentActionHandler(apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, addrMapper *services.AddressMapper) sm.StateHandler {
+func appointmentActionHandler(apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, addrMapper *services.AddressMapper, cfg *config.Config) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		selectedID := sess.GetContext("selected_appointment_id")
 
@@ -442,7 +495,7 @@ func appointmentActionHandler(apptSvc *services.AppointmentService, procRepo rep
 		case "appt_menu":
 			r := sm.NewResult(sm.StateMainMenu).
 				WithClearCtx("selected_appointment_id", "appointments_json")
-			r.Messages = append(r.Messages, buildMainMenuList())
+			r.Messages = append(r.Messages, buildMainMenuList(cfg))
 			return r.WithEvent("appointment_back_to_menu", nil), nil
 		}
 
@@ -510,7 +563,7 @@ func cancelAppointmentHandler(apptSvc *services.AppointmentService, procRepo rep
 }
 
 // NO_APPOINTMENTS (interactivo) — menú cuando no hay citas
-func noAppointmentsHandler() sm.StateHandler {
+func noAppointmentsHandler(cfg *config.Config) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "no_appt_menu", "no_appt_end")
 		if result != nil {
@@ -529,7 +582,7 @@ func noAppointmentsHandler() sm.StateHandler {
 		switch selected {
 		case "no_appt_menu":
 			r := sm.NewResult(sm.StateMainMenu)
-			r.Messages = append(r.Messages, buildMainMenuList())
+			r.Messages = append(r.Messages, buildMainMenuList(cfg))
 			return r.WithEvent("no_appt_back_to_menu", nil), nil
 
 		case "no_appt_end":
@@ -553,7 +606,7 @@ func confirmRescheduleNotifHandler(apptSvc *services.AppointmentService, procRep
 			// CUÁL reprogramar (no se pueden reagendar todas a un mismo horario).
 			apptID := sess.GetContext("reschedule_appt_id")
 			if apptID == "" {
-				apptID = sess.GetContext("notif_appt_id")
+				apptID = notifAppointmentID(sess)
 			}
 			if a, dayAppts, ferr := apptSvc.FindBlockByAppointmentID(ctx, apptID); ferr == nil && a != nil && len(dayAppts) > 1 {
 				apptJSON, _ := json.Marshal(dayAppts)
@@ -584,6 +637,10 @@ func confirmRescheduleNotifHandler(apptSvc *services.AppointmentService, procRep
 	}
 }
 
+// notifCancelledText es lo que recibe el paciente al cancelar desde una notificación
+// (CONFIRM_CANCEL_NOTIF y la reprogramación que termina en cancelar).
+const notifCancelledText = "Tu cita ha sido cancelada.\n\nSi deseas reprogramar, puedes escribirnos cuando lo necesites."
+
 // confirmCancelNotifHandler handles CONFIRM_CANCEL_NOTIF state.
 // Patient pressed "Cancelar" on the proactive confirmation template.
 // We ask them to confirm (1/2) before executing the cancellation.
@@ -592,17 +649,14 @@ func confirmCancelNotifHandler(apptSvc *services.AppointmentService, onCancel Ca
 		selected := sm.ValidatedPayload(ctx)
 		switch selected {
 		case "cancel_yes":
-			// Get all appointment IDs stored by startConfirmCancelSession
-			allIDsJSON := sess.GetContext("notif_appt_ids")
-			var allIDs []string
-			if allIDsJSON != "" {
-				json.Unmarshal([]byte(allIDsJSON), &allIDs)
-			}
+			// La cita en curso y las del día que guardó startConfirmCancelSession, si son de esta
+			// cita (la sesión escalada no las trae: se toman del bloque, abajo).
+			apptID := notifAppointmentID(sess)
+			allIDs := notifAppointmentIDs(sess, apptID)
 
 			// Cargar el bloque (citas) ANTES de cancelar: sirve (a) de fallback para los IDs y (b) para
 			// obtener los (médico, agenda) liberados que se avisan a la lista de espera por slot.
 			// FindBlockByAppointmentID acepta cualquier ID del grupo.
-			apptID := sess.GetContext("notif_appt_id")
 			if apptID == "" {
 				apptID = sess.GetContext("reschedule_appt_id")
 			}
@@ -632,7 +686,7 @@ func confirmCancelNotifHandler(apptSvc *services.AppointmentService, onCancel Ca
 			// Notify waiting list for freed slots (keyed by doctor+agenda, not by CUP).
 			notifyFreedSlots(ctx, onCancel, freedBlock)
 
-			return buildAutoCloseResult("Tu cita ha sido cancelada.\n\nSi deseas reprogramar, puedes escribirnos cuando lo necesites.").
+			return buildAutoCloseResult(notifCancelledText).
 				WithEvent("notification_cancel_confirmed", map[string]interface{}{
 					"appointment_ids": allIDs,
 					"total_cancelled": len(allIDs),
@@ -661,7 +715,7 @@ func confirmCancelNotifHandler(apptSvc *services.AppointmentService, onCancel Ca
 func notifPendingHandler(apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, addrMapper *services.AddressMapper) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		selected := sm.ValidatedPayload(ctx)
-		apptID := sess.GetContext("notif_appt_id")
+		apptID := notifAppointmentID(sess)
 		if apptID == "" {
 			apptID = sess.GetContext("reschedule_appt_id")
 		}
@@ -686,19 +740,36 @@ func notifPendingHandler(apptSvc *services.AppointmentService, procRepo reposito
 				WithEvent("notif_pending_confirmed", map[string]interface{}{"appointment_id": apptID}), nil
 
 		case "reschedule":
+			a, dayAppts, ferr := apptSvc.FindBlockByAppointmentID(ctx, apptID)
+			if ferr != nil || a == nil {
+				return buildAutoCloseResult("No pudimos encontrar tu cita. Por favor contacta a la clínica."), nil //nolint:nilerr // se cierra con aviso al paciente, no se propaga
+			}
+			// La búsqueda se arma con la cita notificada, no con lo que traiga la sesión: la escalada
+			// no trae paciente ni procedimiento, y una sesión reusada trae los de otro trámite.
+			rc := apptSvc.RescheduleContext(ctx, a, len(dayAppts))
 			// Si el paciente tiene varias citas ese día (notificadas juntas en un mismo mensaje),
 			// no se puede reagendar "todas" a un mismo horario: se le deja elegir CUÁL reprogramar
-			// (reutiliza la lista de "Mis citas"). Con una sola cita, se reagenda directo.
-			if a, dayAppts, ferr := apptSvc.FindBlockByAppointmentID(ctx, apptID); ferr == nil && a != nil && len(dayAppts) > 1 {
+			// (reutiliza la lista de "Mis citas", que arma el procedimiento de la elegida).
+			if len(dayAppts) > 1 {
 				apptJSON, _ := json.Marshal(dayAppts)
 				listMsg := buildAppointmentList(ctx, apptSvc, dayAppts, procRepo)
-				return sm.NewResult(sm.StateListAppointments).
-					WithContext("appointments_json", string(apptJSON)).
+				r := sm.NewResult(sm.StateListAppointments).
+					WithContext("appointments_json", string(apptJSON))
+				for _, k := range notifRescheduleListKeys {
+					r.WithContext(k, rc[k])
+				}
+				return r.WithClearCtx(staleRescheduleKeys(rc)...).
 					WithList("Tienes varias citas ese día. ¿Cuál deseas reprogramar?\n\n"+listMsg.body, listMsg.button, listMsg.section).
 					WithEvent("notif_reschedule_select", map[string]interface{}{"count": len(dayAppts)}), nil
 			}
-			return sm.NewResult(sm.StateSearchSlots).
-				WithContext("reschedule_appt_id", apptID).
+			if rc["cups_code"] == "" {
+				return buildAutoCloseResult("No se puede reprogramar: no se encontró el procedimiento."), nil
+			}
+			r := sm.NewResult(sm.StateSearchSlots)
+			for k, v := range rc {
+				r.WithContext(k, v)
+			}
+			return r.WithClearCtx(staleRescheduleKeys(rc)...).
 				WithEvent("notif_pending_reschedule", nil), nil
 
 		default: // cancel
@@ -718,6 +789,46 @@ func notifPendingHandler(apptSvc *services.AppointmentService, procRepo reposito
 	}
 }
 
+// rescheduleFallbackQuestion es la pregunta de NOTIF_RESCHEDULE_FALLBACK: no hubo horarios para
+// reprogramar y la cita original sigue vigente.
+func rescheduleFallbackQuestion(cupsName string) string {
+	return fmt.Sprintf("No hay horarios disponibles para *%s* en otra fecha.\n\nTu cita original sigue vigente. ¿Qué deseas hacer?", cupsName)
+}
+
+// notifRescheduleListKeys son las claves de RescheduleContext que la reprogramación fija también
+// cuando el paciente elige la cita de una lista: las del paciente de la cita notificada y la marca
+// de cancelar la original (una sesión reusada de una cancelación de la clínica la trae en "1").
+// Las del procedimiento las arma «Mis citas» con la cita elegida.
+var notifRescheduleListKeys = []string{
+	"patient_id", "patient_name", "patient_entity", "patient_contract", "patient_age",
+	"reschedule_skip_cancel",
+}
+
+// staleRescheduleKeys son las claves que la búsqueda de la reprogramación leería y que la sesión
+// pudo traer de otro trámite (las del grupo de procedimientos, más las de la preselección de lista
+// de espera), sin las que trae rc: borrar y escribir la misma clave en un turno la dejaría borrada.
+// En la búsqueda directa rc las vuelve a fijar; en la de la lista, las del procedimiento las fija
+// «Mis citas» después, con la cita elegida.
+func staleRescheduleKeys(rc map[string]string) []string {
+	keys := make([]string, 0, len(procedureGroupContextKeys)+2)
+	for _, k := range append(slices.Clone(procedureGroupContextKeys), "from_waiting_list", "procedure_type") {
+		if _, set := rc[k]; !set {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+// rescheduleFallbackButtons son los botones de NOTIF_RESCHEDULE_FALLBACK (noSlotsHandler y el
+// retorno sin dato del agente).
+func rescheduleFallbackButtons() []sm.Button {
+	return []sm.Button{
+		{Text: "Confirmar cita", Payload: "confirm"},
+		{Text: "Reprogramar", Payload: "reschedule"},
+		{Text: "Cancelar cita", Payload: "cancel"},
+	}
+}
+
 // notifRescheduleFallbackHandler handles NOTIF_RESCHEDULE_FALLBACK state.
 // When notification reschedule found no available slots, the patient can still
 // confirm or cancel the original appointment.
@@ -727,6 +838,13 @@ func notifRescheduleFallbackHandler(apptSvc *services.AppointmentService, procRe
 		apptID := sess.GetContext("reschedule_appt_id")
 
 		switch selected {
+		case "reschedule":
+			// Sin horarios para reprogramar: lo hace un agente a mano. La cita original no se toca.
+			return sm.NewResult(sm.StateEscalateToAgent).
+				WithEscalationText("", "Te comunico con un agente para reprogramar tu cita. Mientras tanto, tu cita actual sigue vigente.").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonRescheduleNoSlots).
+				WithEvent("notif_reschedule_fallback_escalated", map[string]interface{}{"appointment_id": apptID}), nil
+
 		case "confirm":
 			appt, _, err := apptSvc.FindBlockByAppointmentID(ctx, apptID)
 			if err != nil || appt == nil {
@@ -770,7 +888,7 @@ func notifRescheduleFallbackHandler(apptSvc *services.AppointmentService, procRe
 			// Notify waiting list for freed slots (keyed by doctor+agenda, not by CUP).
 			notifyFreedSlots(ctx, onCancel, block)
 
-			return buildAutoCloseResult("Tu cita ha sido cancelada.\n\nSi deseas reprogramar, puedes escribirnos cuando lo necesites.").
+			return buildAutoCloseResult(notifCancelledText).
 				WithEvent("notif_reschedule_fallback_cancelled", map[string]interface{}{
 					"appointment_id":  apptID,
 					"total_cancelled": len(allIDs),
@@ -1151,26 +1269,81 @@ type appointmentListData struct {
 	section sm.ListSection
 }
 
+// appointmentListMax es cuántas citas muestra la lista de LIST_APPOINTMENTS.
+const appointmentListMax = 10
+
+// appointmentListTitle es la fecha y hora de una fila de la lista de citas.
+func appointmentListTitle(appt domain.Appointment) string {
+	return fmt.Sprintf("%s %s", utils.FormatFriendlyDateShort(appt.Date), services.FormatTimeSlot(appt.TimeSlot))
+}
+
+// appointmentListCupName es el procedimiento de una fila de la lista de citas: el nombre de la
+// cita, o el del catálogo si la cita solo trae el código.
+func appointmentListCupName(ctx context.Context, appt domain.Appointment, procRepo repository.ProcedureRepository) string {
+	cupName := services.GetFirstCupName(appt)
+	cupCode := services.GetFirstCupCode(appt)
+	if (cupName == "" || cupName == cupCode) && procRepo != nil {
+		if p, err := procRepo.FindByCode(ctx, utils.BaseCupCode(cupCode)); err == nil && p != nil && p.Name != "" {
+			cupName = p.Name
+		}
+	}
+	return cupName
+}
+
+// appointmentReturnOptions arma las citas que el paciente ve en LIST_APPOINTMENTS (las mismas
+// appointmentListMax primeras de appointments_json), con la fecha, el médico y el procedimiento
+// de su fila. El token identifica la cita (cita_<ID>) y el Data es su ID, el payload de la fila
+// que el handler reconoce como postback: una cita que ya no esté en la sesión deja el token
+// desconocido y el paso vuelve a mostrar la lista.
+//
+// Se arma dentro del turno de escalación y sin su ctx: no consulta el catálogo de procedimientos;
+// una cita que solo trae el código se rotula con el código.
+func appointmentReturnOptions(sess *session.Session) []sm.ReturnOption {
+	reload := sm.ReturnOption{
+		Label: "Recargar citas desde el sistema", Value: "recargar_citas", Target: sm.StateFetchAppointments,
+	}
+	if sess == nil {
+		return []sm.ReturnOption{reload}
+	}
+	var appts []domain.Appointment
+	if err := json.Unmarshal([]byte(sess.GetContext("appointments_json")), &appts); err != nil {
+		return []sm.ReturnOption{reload}
+	}
+	if len(appts) > appointmentListMax {
+		appts = appts[:appointmentListMax]
+	}
+	options := make([]sm.ReturnOption, 0, len(appts)+1)
+	for _, a := range appts {
+		label := appointmentListTitle(a)
+		if a.DoctorName != "" {
+			label += " — Dr. " + a.DoctorName
+		}
+		cup := services.GetFirstCupName(a)
+		if cup == "" {
+			cup = services.GetFirstCupCode(a)
+		}
+		if cup != "" {
+			label += " — " + cup
+		}
+		options = append(options, sm.ReturnOption{Label: label, Value: "cita_" + returnTokenPart(a.ID), Data: a.ID})
+	}
+	return append(options, reload)
+}
+
 // buildAppointmentList constructs the list display for appointments.
 // Each appointment is shown as its own row (modelo 1 cita = N slots; sin agrupar citas
 // consecutivas estilo Antares). Las acciones de confirmar/cancelar actúan solo sobre la
 // cita seleccionada vía selectedAppointments.
 func buildAppointmentList(ctx context.Context, _ *services.AppointmentService, appointments []domain.Appointment, procRepo repository.ProcedureRepository) appointmentListData {
-	maxShow := 10
+	maxShow := appointmentListMax
 	// N-43: propagar el ctx del handler en lugar de context.Background() para el lookup de procRepo.
 
 	rows := make([]sm.ListRow, 0, maxShow)
 	for _, appt := range appointments {
-		cupName := services.GetFirstCupName(appt)
-		cupCode := services.GetFirstCupCode(appt)
-		if (cupName == "" || cupName == cupCode) && procRepo != nil {
-			if p, err := procRepo.FindByCode(ctx, utils.BaseCupCode(cupCode)); err == nil && p != nil && p.Name != "" {
-				cupName = p.Name
-			}
-		}
+		cupName := appointmentListCupName(ctx, appt, procRepo)
 		// DoctorName comes already resolved from SIESA (RTRIM(sis_medi.nombre)).
 		doctorName := appt.DoctorName
-		title := fmt.Sprintf("%s %s", utils.FormatFriendlyDateShort(appt.Date), services.FormatTimeSlot(appt.TimeSlot))
+		title := appointmentListTitle(appt)
 		desc := fmt.Sprintf("Dr. %s - %s", doctorName, cupName)
 
 		rows = append(rows, sm.ListRow{
@@ -1208,4 +1381,142 @@ func truncate(s string, maxLen int) string {
 		return s
 	}
 	return string(runes[:maxLen-1]) + "…"
+}
+
+// notifAppointmentID es la cita de la notificación en curso. La sesión escalada de una
+// notificación (escalateToAgent y escalateNotifToAgent en internal/notifications) la guarda como
+// notif_appointment_id; la de confirmación/cancelación desde la plantilla, como notif_appt_id.
+// Manda notif_appointment_id: si la escalación reusó una sesión que ya traía otra cita, la que
+// escribió la escalación es la de los botones que ven el agente y el paciente.
+func notifAppointmentID(sess *session.Session) string {
+	if id := sess.GetContext("notif_appointment_id"); id != "" {
+		return id
+	}
+	return sess.GetContext("notif_appt_id")
+}
+
+// notifAppointmentIDs son las citas del día que startConfirmCancelSession guardó en
+// notif_appt_ids, solo si incluyen apptID: la sesión escalada no las guarda, y unas que no
+// incluyen la cita en curso son de otra notificación. Sin ellas, quien llama usa el bloque del día.
+func notifAppointmentIDs(sess *session.Session, apptID string) []string {
+	var ids []string
+	if raw := sess.GetContext("notif_appt_ids"); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &ids)
+	}
+	if apptID != "" && !slices.Contains(ids, apptID) {
+		return nil
+	}
+	return ids
+}
+
+// notifPendingKind es la clase de notificación escalada en NOTIF_PENDING: decide las acciones del
+// agente y si los 3 botones del paso (confirmar, reprogramar, cancelar) le corresponden.
+type notifPendingKind int
+
+const (
+	// notifKindAppointment: confirmación o reprogramación de una cita (y sin sesión).
+	notifKindAppointment notifPendingKind = iota
+	// notifKindSystemFailure: el paciente YA confirmó y falló la persistencia en SIESA.
+	notifKindSystemFailure
+	notifKindWaitingList
+	// notifKindCancellation: la clínica canceló la cita.
+	notifKindCancellation
+	// notifKindNoProcedure: el paciente pidió reprogramar y la cita no tiene procedimiento en SIESA.
+	notifKindNoProcedure
+	// notifKindSiesaPending: la respuesta del paciente quedó pendiente de SIESA y no se aplicó sola.
+	notifKindSiesaPending
+)
+
+// classifyNotifPending lee la clase de notificación de la sesión (nil = la de una cita).
+func classifyNotifPending(sess *session.Session) notifPendingKind {
+	if sess == nil {
+		return notifKindAppointment
+	}
+	switch sess.GetContext(sm.CtxNotifEscalationDetail) {
+	case sm.EscalationReasonNotifSystemFailure:
+		return notifKindSystemFailure
+	case sm.EscalationReasonRescheduleNoProcedure:
+		return notifKindNoProcedure
+	case sm.EscalationReasonNotifSiesaPending:
+		return notifKindSiesaPending
+	}
+	switch sess.GetContext("notif_type") {
+	case "waiting_list":
+		return notifKindWaitingList
+	case "cancellation":
+		return notifKindCancellation
+	}
+	return notifKindAppointment
+}
+
+// notifAction es una acción del menú de NOTIF_PENDING: vuelve al paso con value como dato.
+func notifAction(label, value string) sm.ReturnOption {
+	return sm.ReturnOption{Label: label, Value: value, Target: sm.StateNotifPending, Data: value}
+}
+
+// confirmRetryOptions: el paciente YA confirmó y SIESA no lo registró. Re-pedirle confirmación no
+// sirve: el agente reintenta, o la confirma a mano y cierra.
+func confirmRetryOptions() []sm.ReturnOption {
+	return []sm.ReturnOption{
+		notifAction("Reintentar la confirmación en SIESA", "confirm"),
+		{Label: "Ya la confirmé a mano en SIESA", Value: "confirmada_manual", Close: true},
+	}
+}
+
+// appointmentOptions son las tres acciones de la cita (el menú de la confirmación de siempre).
+func appointmentOptions() []sm.ReturnOption {
+	return []sm.ReturnOption{
+		notifAction("Confirmar la cita", "confirm"),
+		notifAction("Reprogramar la cita", "reschedule"),
+		notifAction("Cancelar la cita", "cancel"),
+	}
+}
+
+// siesaPendingReturnOptions son las acciones de una respuesta pendiente de SIESA que pasó al agente,
+// según lo que quedó sin aplicar (sm.CtxNotifSiesaCase).
+func siesaPendingReturnOptions(siesaCase string) []sm.ReturnOption {
+	switch siesaCase {
+	case sm.NotifSiesaCaseConfirm:
+		return confirmRetryOptions()
+	case sm.NotifSiesaCaseCancel:
+		return []sm.ReturnOption{
+			notifAction("Pedirle confirmar la cancelación", "cancel"),
+			{Label: "Ya la cancelé a mano en SIESA", Value: "cancelada_manual", Close: true},
+		}
+	}
+	// La cita cambió: el agente la revisa con el paciente y decide.
+	return append([]sm.ReturnOption{{Label: "Ya la revisé con el paciente", Value: "revisada_manual", Close: true}},
+		appointmentOptions()...)
+}
+
+// notifPendingButtonsDontApply dice si los 3 botones de NOTIF_PENDING NO corresponden a la
+// notificación de la sesión: la lista de espera y la cancelación de la clínica tienen otras
+// acciones, y tras el fallo de SIESA el paciente ya confirmó. Ahí el agente elige la acción del
+// menú y no se le ofrece reanudar tal cual.
+func notifPendingButtonsDontApply(sess *session.Session) bool {
+	return classifyNotifPending(sess) != notifKindAppointment
+}
+
+// notifPendingReturnOptions son las acciones que el agente puede tomar sobre una notificación
+// escalada, según su clase (classifyNotifPending). Cada `Data` es una acción que el atajo de
+// NOTIF_PENDING del worker entrega a HandleNotifPendingCommand. Sin sesión sale el menú de la
+// confirmación, el de siempre.
+func notifPendingReturnOptions(sess *session.Session) []sm.ReturnOption {
+	switch classifyNotifPending(sess) {
+	case notifKindSystemFailure:
+		return confirmRetryOptions()
+	case notifKindNoProcedure:
+		// «Reprogramar» del bot no sirve sin procedimiento: el agente la reprograma en SIESA y cierra.
+		return []sm.ReturnOption{
+			{Label: "Ya la reprogramé a mano en SIESA", Value: "reprogramada_manual", Close: true},
+			notifAction("Entendido, sin reprogramar", "understood"),
+		}
+	case notifKindSiesaPending:
+		return siesaPendingReturnOptions(sess.GetContext(sm.CtxNotifSiesaCase))
+	case notifKindWaitingList:
+		return []sm.ReturnOption{notifAction("Agendar ahora", "wl_schedule"), notifAction("No le interesa", "wl_decline")}
+	case notifKindCancellation:
+		return []sm.ReturnOption{notifAction("Entendido, sin reprogramar", "understood"), notifAction("Reprogramar", "reschedule")}
+	}
+	return appointmentOptions()
 }

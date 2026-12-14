@@ -48,6 +48,20 @@ func RegisterIdentificationHandlers(m *sm.Machine, patientSvc *services.PatientS
 			return false, "", nil
 		},
 	})
+	// El agente de Néctar elige el tipo de documento del paciente entre los del catálogo; el
+	// código se inyecta como lo escribiría él (`/bot resume ASK_DOCUMENT_TYPE CC`).
+	sm.RegisterStaticReturnMenu(sm.StateAskDocumentType, documentTypeOptions()...)
+	// El agente escribe el número de documento. NO lleva Validate propio: sin él, ResolveReturnInput
+	// aplica el TextValidate del paso (validators.Document) y su ErrorMsg ANTES de inyectar, con el
+	// mismo veredicto que recibe el paciente. Un Validate aquí SUSTITUIRÍA esa regla.
+	registerAgentField(sm.StateAskDocument, sm.ReturnInput{
+		Kind:     sm.InputKindText,
+		Label:    "Número de documento",
+		Required: true,
+		Prompt:   documentNumberQuestion,
+	}, askAgainOption())
+	// Sin el documento el flujo no sigue: el candado de Resolver espera el retorno del agente.
+	sm.RegisterResolveGuard(sm.StateAskDocument, sm.ResolveGuardPendingReturn)
 	m.RegisterWithConfig(sm.StateAskDocument, sm.HandlerConfig{
 		InputType:    sm.InputText,
 		TextValidate: validators.Document,
@@ -56,15 +70,24 @@ func RegisterIdentificationHandlers(m *sm.Machine, patientSvc *services.PatientS
 	})
 	m.Register(sm.StatePatientLookup, patientLookupHandler(patientSvc))
 	m.Register(sm.StateConfirmIdentity, confirmIdentityHandler())
+	// El agente confirma o rechaza la identidad por el paciente (`/bot resume CONFIRM_IDENTITY identity_yes|identity_no`).
+	sm.RegisterStaticReturnMenu(sm.StateConfirmIdentity,
+		payloadOption("Sí, es el paciente", "identity_yes"),
+		payloadOption("No es el paciente", "identity_no"),
+	)
 
 	// Verificación de datos de contacto
 	m.Register(sm.StateShowContactInfo, showContactInfoHandler())
+	sm.RegisterStaticReturnMenu(sm.StateConfirmContactInfo,
+		payloadOption("Los datos son correctos", "contact_ok"),
+		payloadOption("Actualizar datos de contacto", "contact_update"),
+	)
 	m.RegisterWithConfig(sm.StateConfirmContactInfo, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   []string{"contact_ok", "contact_update"},
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
-			phone := utils.FormatPhoneDisplay(sess.GetContext("patient_phone"))
-			email := sess.GetContext("patient_email")
+			phone := utils.FormatPhoneDisplayMasked(sess.GetContext("patient_phone")) // P-1
+			email := utils.MaskEmail(sess.GetContext("patient_email"))
 			if email == "" {
 				email = "(no registrado)"
 			}
@@ -85,6 +108,14 @@ func RegisterIdentificationHandlers(m *sm.Machine, patientSvc *services.PatientS
 		Handler:      askUpdatePhoneHandler(),
 	})
 	m.Register(sm.StateAskUpdateEmail, askUpdateEmailHandler())
+	// Campos del agente: el celular lo juzga el TextValidate del paso (sin Validate propio); el
+	// correo, el mismo emailOr(contactEmailNoAnswers) del handler.
+	registerAgentField(sm.StateAskUpdatePhone, asking(updatePhoneQuestion, updatePhoneReturnInput()),
+		askAgainOption())
+	registerAgentField(sm.StateAskUpdateEmail, asking(contactEmailQuestion,
+		agentTextInput("Correo nuevo del paciente (o NA si no tiene)", sm.InputKindText, emailOr(contactEmailNoAnswers),
+			"Debe ser un correo válido (ejemplo@correo.com) o NA si el paciente no tiene.")),
+		askAgainOption())
 	m.Register(sm.StateUpdateContactInfo, updateContactInfoHandler(patientSvc))
 }
 
@@ -101,7 +132,7 @@ func askDocumentTypeHandler() sm.StateHandler {
 		if isGreetingOrIntent(input) {
 			return sm.NewResult(sess.CurrentState).
 				WithText("¡Hola! 👍 Vamos en eso.\n\n"+docTypeMenuText()).
-				WithEvent("greeting_midflow_redirected", map[string]interface{}{"input": input}), nil
+				WithEvent("greeting_midflow_redirected", map[string]interface{}{"input": utils.MaskDocument(input)}), nil
 		}
 		if parseDocType(input) == "" && looksLikeDocNumber(input) {
 			sess.RetryCount = 0
@@ -122,7 +153,7 @@ func askDocumentTypeHandler() sm.StateHandler {
 		return sm.NewResult(sm.StateAskDocument).
 			WithContext("patient_doc_type", code).
 			WithContext("reg_document_type", code). // reusado por el flujo de registro si el paciente no existe
-			WithText("Ahora ingresa tu *número de documento* (sin puntos ni espacios):").
+			WithText(documentNumberQuestion).
 			WithEvent("document_type_selected", map[string]interface{}{"type": code}), nil
 	}
 }
@@ -195,10 +226,7 @@ func patientLookupHandler(patientSvc *services.PatientService) sm.StateHandler {
 				sm.Button{Text: "Sí, soy yo", Payload: "identity_yes"},
 				sm.Button{Text: "No, no soy yo", Payload: "identity_no"},
 			).
-			WithEvent("patient_found", map[string]interface{}{
-				"patient_id": patient.ID,
-				"name":       fullName,
-			}), nil
+			WithEvent("patient_found", map[string]interface{}{"patient_id": patient.ID}), nil // sin el nombre (C-04)
 	}
 }
 
@@ -391,22 +419,23 @@ func showContactInfoHandler() sm.StateHandler {
 		if !hasEmail {
 			return sm.NewResult(sm.StateAskUpdateEmail).
 				WithContext("contact_new_phone", parsedPhone).
-				WithText(fmt.Sprintf("Tu celular registrado es: *%s*\n\nAhora necesitamos tu correo electrónico para enviarte información importante.\n\nIngresa tu email o responde *NA* si no tienes:", utils.FormatPhoneDisplay(rawPhone))).
+				WithText(fmt.Sprintf("Tu celular registrado es: *%s*\n\nAhora necesitamos tu correo electrónico para enviarte información importante.\n\nIngresa tu email o responde *NA* si no tienes:", utils.FormatPhoneDisplayMasked(rawPhone))).
 				WithEvent("contact_info_missing", map[string]interface{}{"missing": "email"}), nil
 		}
 
 		// Ambos datos completos → mostrar y pedir confirmación
-		phoneDisplay := utils.FormatPhoneDisplay(rawPhone)
+		// P-1: parcialmente ocultos; quien escriba el documento de otro no ve sus datos completos.
+		phoneDisplay := utils.FormatPhoneDisplayMasked(rawPhone)
 
 		return sm.NewResult(sm.StateConfirmContactInfo).
 			WithButtons(
-				fmt.Sprintf("Tus datos de contacto registrados son:\n\nCelular: *%s*\nEmail: *%s*\n\nEs importante que estén actualizados ya que los usamos para enviarte recordatorios y confirmaciones de citas por WhatsApp.\n\n¿Son correctos?", phoneDisplay, rawEmail),
+				fmt.Sprintf("Tus datos de contacto registrados son:\n\nCelular: *%s*\nEmail: *%s*\n\nEs importante que estén actualizados ya que los usamos para enviarte recordatorios y confirmaciones de citas por WhatsApp.\n\n¿Son correctos?", phoneDisplay, utils.MaskEmail(rawEmail)),
 				sm.Button{Text: "Sí, son correctos", Payload: "contact_ok"},
 				sm.Button{Text: "No, actualizar", Payload: "contact_update"},
 			).
 			WithEvent("contact_info_shown", map[string]interface{}{
-				"phone": phoneDisplay,
-				"email": rawEmail,
+				"phone": utils.MaskPhoneAlways(phoneDisplay),
+				"email": utils.MaskEmail(rawEmail),
 			}), nil
 	}
 }
@@ -418,10 +447,10 @@ func confirmContactInfoHandler(patientSvc *services.PatientService) sm.StateHand
 		if result != nil {
 			// L7: re-renderizar los botones en el reintento por input inválido (no en la escalación).
 			if result.NextState == sess.CurrentState {
-				phoneDisplay := utils.FormatPhoneDisplay(sess.GetContext("patient_phone"))
+				phoneDisplay := utils.FormatPhoneDisplayMasked(sess.GetContext("patient_phone"))
 				result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 					Text: fmt.Sprintf("Tus datos de contacto registrados son:\n\nCelular: *%s*\nEmail: *%s*\n\n¿Son correctos?",
-						phoneDisplay, sess.GetContext("patient_email")),
+						phoneDisplay, utils.MaskEmail(sess.GetContext("patient_email"))),
 					Buttons: []sm.Button{
 						{Text: "Sí, son correctos", Payload: "contact_ok"},
 						{Text: "No, actualizar", Payload: "contact_update"},
@@ -440,7 +469,7 @@ func confirmContactInfoHandler(patientSvc *services.PatientService) sm.StateHand
 
 		case "contact_update":
 			return sm.NewResult(sm.StateAskUpdatePhone).
-				WithText("Ingresa tu número de celular (debe ser un número con WhatsApp):\n\nEj: 3001234567").
+				WithText(updatePhoneQuestion).
 				WithEvent("contact_update_requested", nil), nil
 		}
 
@@ -456,29 +485,27 @@ func askUpdatePhoneHandler() sm.StateHandler {
 
 		return sm.NewResult(sm.StateAskUpdateEmail).
 			WithContext("contact_new_phone", parsed).
-			WithText("Ingresa tu correo electrónico o responde *NA* si no tienes:").
-			WithEvent("contact_phone_updated", map[string]interface{}{"phone": parsed}), nil
+			WithText(contactEmailQuestion).
+			WithEvent("contact_phone_updated", map[string]interface{}{"phone": utils.MaskPhoneAlways(parsed)}), nil
 	}
 }
 
 // ASK_UPDATE_EMAIL (interactivo) — capturar nuevo email
 func askUpdateEmailHandler() sm.StateHandler {
+	validEmail := emailOr(contactEmailNoAnswers)
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		input := strings.TrimSpace(msg.Text)
 		lower := strings.ToLower(input)
 
 		// Aceptar NA y variantes
-		naResponses := map[string]bool{
-			"no tengo": true, "no": true, "na": true, "n/a": true, "-": true, "ninguno": true,
-		}
-		if naResponses[lower] {
+		if contactEmailNoAnswers[lower] {
 			return sm.NewResult(sm.StateUpdateContactInfo).
 				WithContext("contact_new_email", "").
 				WithEvent("contact_email_skipped", nil), nil
 		}
 
 		// Validar formato de email
-		retryResult := sm.ValidateWithRetry(sess, lower, validators.Email, "Email no válido. Ingresa un correo como ejemplo@correo.com o responde *NA* si no tienes.")
+		retryResult := sm.ValidateWithRetry(sess, lower, validEmail, "Email no válido. Ingresa un correo como ejemplo@correo.com o responde *NA* si no tienes.")
 		if retryResult != nil {
 			return retryResult, nil
 		}
@@ -486,7 +513,7 @@ func askUpdateEmailHandler() sm.StateHandler {
 		sess.RetryCount = 0
 		return sm.NewResult(sm.StateUpdateContactInfo).
 			WithContext("contact_new_email", lower).
-			WithEvent("contact_email_updated", map[string]interface{}{"email": lower}), nil
+			WithEvent("contact_email_updated", map[string]interface{}{"email": utils.MaskEmail(lower)}), nil
 	}
 }
 
@@ -516,10 +543,33 @@ func updateContactInfoHandler(patientSvc *services.PatientService) sm.StateHandl
 			WithContext("patient_email", newEmail).
 			WithText("Datos de contacto actualizados correctamente.").
 			WithEvent("contact_info_updated", map[string]interface{}{
-				"phone": newPhone,
-				"email": newEmail,
+				"phone": utils.MaskPhoneAlways(newPhone),
+				"email": utils.MaskEmail(newEmail),
 			})
 		routeAfterContactInfo(ctx, sess, r, patientSvc)
 		return r, nil
 	}
+}
+
+// Preguntas de ASK_DOCUMENT, ASK_UPDATE_PHONE y ASK_UPDATE_EMAIL: las hace el paso anterior y las
+// repite el retorno sin dato del agente de Néctar (ReturnInput.Prompt).
+const (
+	documentNumberQuestion = "Ahora ingresa tu *número de documento* (sin puntos ni espacios):"
+	updatePhoneQuestion    = "Ingresa tu número de celular (debe ser un número con WhatsApp):\n\nEj: 3001234567"
+	contactEmailQuestion   = "Ingresa tu correo electrónico o responde *NA* si no tienes:"
+)
+
+// updatePhonePattern es el `patron` del celular nuevo (V23): celular colombiano de 10 dígitos que
+// empieza por 3, con +57 (o 57) y espacios o guiones opcionales. Es más estricto que
+// validators.ColombianPhone (que también lee «3107558761 / 3125920492»): el asesor escribe uno
+// solo; nunca deja pasar lo que el paso rechaza.
+const updatePhonePattern = `^\s*(\+?57)?[\s-]*3[0-9]{2}([\s-]*[0-9]){7}\s*$`
+
+// updatePhoneReturnInput es el campo del agente en ASK_UPDATE_PHONE: lo juzga el TextValidate
+// del paso (sin Validate propio); el patrón solo adelanta el rechazo a la consola de Néctar.
+func updatePhoneReturnInput() sm.ReturnInput {
+	in := agentTextInput("Celular nuevo del paciente (10 dígitos)", sm.InputKindNumber, nil, "")
+	in.Pattern = updatePhonePattern
+	in.Help = "Celular colombiano de 10 dígitos que empieza por 3 (ej: 3001234567)."
+	return in
 }

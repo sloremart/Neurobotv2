@@ -2,6 +2,7 @@ package statemachine
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,8 +58,10 @@ func TestMenuReset_Keywords(t *testing.T) {
 			if !intercepted {
 				t.Fatal("expected interception")
 			}
-			if result.NextState != StateGreeting {
-				t.Errorf("expected GREETING, got %s", result.NextState)
+			// R1.9 de las pruebas del flujo completo (2026-11-30): «menú» pasa por el horario como el
+			// primer mensaje; antes iba directo a GREETING y fuera de horario daba el menú completo.
+			if result.NextState != StateCheckBusinessHours {
+				t.Errorf("expected CHECK_BUSINESS_HOURS, got %s", result.NextState)
 			}
 			if len(result.ClearCtx) == 0 || result.ClearCtx[0] != "__all__" {
 				t.Error("expected ClearCtx __all__")
@@ -76,8 +79,8 @@ func TestMenuReset_UpperCase(t *testing.T) {
 	if !intercepted {
 		t.Fatal("expected uppercase MENU to be intercepted (lowered to menu)")
 	}
-	if result.NextState != StateGreeting {
-		t.Errorf("expected GREETING, got %s", result.NextState)
+	if result.NextState != StateCheckBusinessHours {
+		t.Errorf("expected CHECK_BUSINESS_HOURS, got %s", result.NextState)
 	}
 }
 
@@ -277,7 +280,190 @@ func TestImageOutOfContext_TextIgnored(t *testing.T) {
 func TestRegisterInterceptors_Count(t *testing.T) {
 	m := NewMachine()
 	RegisterInterceptors(m)
-	if len(m.interceptors) != 5 {
-		t.Errorf("expected 5 interceptors, got %d", len(m.interceptors))
+	if len(m.interceptors) != 7 {
+		t.Errorf("expected 7 interceptors, got %d", len(m.interceptors))
+	}
+}
+
+// === «ayuda» ya no escala ===
+
+func TestEscalationKeywords_AyudaNoLongerEscalates(t *testing.T) {
+	if IsEscalationKeyword("ayuda") {
+		t.Fatal(`IsEscalationKeyword("ayuda") debe ser false`)
+	}
+	sess := newSess(StateAskClientType)
+	for _, text := range []string{"necesito ayuda para agendar", "ayuda", "Ayuda!"} {
+		if _, handled := EscalationKeywordsInterceptor()(context.Background(), sess, bird.InboundMessage{Text: text}); handled {
+			t.Errorf("%q no debe escalar", text)
+		}
+	}
+	for _, text := range []string{"asesor", "quiero un agente", "humano", "asesora", "asesores", "agentes"} {
+		if _, handled := EscalationKeywordsInterceptor()(context.Background(), sess, bird.InboundMessage{Text: text}); !handled {
+			t.Errorf("%q debe seguir escalando", text)
+		}
+	}
+	if !IsEscalationKeyword("asesor") {
+		t.Error(`IsEscalationKeyword("asesor") debe ser true`)
+	}
+}
+
+func TestHelpWordInterceptor_MenusShowHelp(t *testing.T) {
+	for _, state := range []string{StateMainMenu, StateOutOfHoursMenu} {
+		for _, text := range []string{"ayuda", "Ayuda!", " ayuda. ", "¡AYUDA?"} {
+			res, handled := HelpWordInterceptor()(context.Background(), newSess(state), bird.InboundMessage{Text: text})
+			if !handled || res.NextState != StateShowHelp {
+				t.Fatalf("%s %q: handled=%v res=%+v", state, text, handled, res)
+			}
+			wantEvent := "menu_selected"
+			if state == StateOutOfHoursMenu {
+				wantEvent = "ooh_help_selected"
+			}
+			if len(res.Events) == 0 || res.Events[0].Type != wantEvent {
+				t.Fatalf("%s %q: evento inesperado %+v", state, text, res.Events)
+			}
+			if state == StateMainMenu && res.Events[0].Data["option"] != "ayuda" {
+				t.Fatalf("%s %q: falta option=ayuda %+v", state, text, res.Events)
+			}
+		}
+	}
+	res, _ := HelpWordInterceptor()(context.Background(), newSess(StateOutOfHoursMenu), bird.InboundMessage{Text: "ayuda"})
+	if res.UpdateCtx["help_source"] != "ooh" {
+		t.Errorf("OUT_OF_HOURS_MENU debe marcar help_source=ooh: %v", res.UpdateCtx)
+	}
+}
+
+func TestHelpWordInterceptor_RepeatsLastBotMessage(t *testing.T) {
+	sess := newSess(StateAskDocument)
+	sess.RetryCount = 2
+	sess.Context[CtxLastBotMsg] = "¿Cuál es tu número de documento?"
+	res, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "Ayuda"})
+	if !handled || res.NextState != StateAskDocument {
+		t.Fatalf("handled=%v res=%+v", handled, res)
+	}
+	tm, ok := res.Messages[0].(*TextMessage)
+	if !ok || tm.Text != "¿Cuál es tu número de documento?\n\nSi prefieres hablar con un asesor, escribe *asesor*." {
+		t.Fatalf("texto inesperado: %+v", res.Messages)
+	}
+	if sess.RetryCount != 2 {
+		t.Errorf("no debe tocar RetryCount: %d", sess.RetryCount)
+	}
+}
+
+func TestHelpWordInterceptor_NotIntercepted(t *testing.T) {
+	// Sin último mensaje del bot.
+	if _, handled := HelpWordInterceptor()(context.Background(), newSess(StateAskDocument), bird.InboundMessage{Text: "ayuda"}); handled {
+		t.Error("sin CtxLastBotMsg no debe interceptar")
+	}
+	for _, state := range []string{StateEscalated, StateEscalateToAgent, StateTerminated, StateMainMenu} {
+		sess := newSess(state)
+		sess.Context[CtxLastBotMsg] = "hola"
+		msg := bird.InboundMessage{Text: "ayuda"}
+		if state == StateMainMenu {
+			msg = bird.InboundMessage{Text: "ayuda", IsPostback: true, PostbackPayload: "ayuda"}
+		}
+		if _, handled := HelpWordInterceptor()(context.Background(), sess, msg); handled {
+			t.Errorf("%s no debe interceptar", state)
+		}
+	}
+	// Frase con más palabras: no es la palabra sola.
+	sess := newSess(StateAskDocument)
+	sess.Context[CtxLastBotMsg] = "x"
+	if _, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "necesito ayuda"}); handled {
+		t.Error("una frase no debe interceptar")
+	}
+}
+
+// El worker recorta CtxLastBotMsg a LastBotMsgMaxRunes: un texto en el tope es una pregunta a
+// medias y no se repite; el paso lo atiende como siempre. Uno más corto sí.
+func TestHelpWordInterceptor_TruncatedLastMessageNotRepeated(t *testing.T) {
+	sess := newSess(StateAskDocument)
+	sess.Context[CtxLastBotMsg] = strings.Repeat("á", LastBotMsgMaxRunes)
+	if _, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "ayuda"}); handled {
+		t.Error("texto recortado al tope: no debe interceptar")
+	}
+	sess.Context[CtxLastBotMsg] = strings.Repeat("á", LastBotMsgMaxRunes-1)
+	if _, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "ayuda"}); !handled {
+		t.Error("texto bajo el tope: debe repetirlo")
+	}
+}
+
+func TestHelpWordInterceptor_NoteDoesNotStack(t *testing.T) {
+	sess := newSess(StateAskDocument)
+	sess.Context[CtxLastBotMsg] = "¿Cuál es tu número de documento?"
+	var text string
+	for i := 0; i < 3; i++ {
+		res, handled := HelpWordInterceptor()(context.Background(), sess, bird.InboundMessage{Text: "ayuda"})
+		if !handled {
+			t.Fatal("esperaba interceptar")
+		}
+		text = res.Messages[0].(*TextMessage).Text
+		sess.Context[CtxLastBotMsg] = text // el worker guarda lo último que salió
+	}
+	if n := strings.Count(text, repeatAsesorNote); n != 1 {
+		t.Fatalf("la nota debe aparecer una vez, salió %d: %q", n, text)
+	}
+}
+
+// TestUnsupported_FileStepsAskForTheFile (N14): en los pasos que esperan una foto o PDF el aviso
+// pide ese archivo, no «tu respuesta como texto».
+func TestUnsupported_FileStepsAskForTheFile(t *testing.T) {
+	cases := map[string]string{
+		StateUploadMedicalOrder:        "orden médica",
+		StateUploadEmgOrder:            "orden médica",
+		StateMedicationReceiveHistoria: "historia clínica",
+		StateMedicationReceiveOrden:    "orden médica",
+	}
+	for state, doc := range cases {
+		result, ok := UnsupportedMessageInterceptor()(context.Background(), newSess(state), typedMsg("sticker"))
+		if !ok {
+			t.Fatalf("%s: no interceptó el sticker", state)
+		}
+		text := OutboundText(result.Messages[0])
+		if strings.Contains(text, "como texto") || !strings.Contains(text, doc) || !strings.Contains(text, "foto") {
+			t.Errorf("%s: aviso = %q", state, text)
+		}
+	}
+	result, _ := UnsupportedMessageInterceptor()(context.Background(), newSess(StateAskDocument), typedMsg("sticker"))
+	if !strings.Contains(OutboundText(result.Messages[0]), "como texto") {
+		t.Error("en un paso de texto el aviso sigue pidiendo la respuesta como texto")
+	}
+}
+
+// Revisión final C1 (2026-11-30): una sesión NUEVA nace en CHECK_BUSINESS_HOURS; si su primer
+// mensaje es «menú», el interceptor devolvía ese mismo estado, la cadena no arrancaba y el paciente
+// no recibía nada. Con la sesión en CHECK_BUSINESS_HOURS el interceptor no actúa: el paso normal
+// hace exactamente lo mismo.
+func TestMenuReset_NewSessionLetsTheHoursStepRun(t *testing.T) {
+	m := NewMachine()
+	m.AddInterceptor(MenuResetInterceptor())
+	ran := false
+	m.Register(StateCheckBusinessHours, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		ran = true
+		return NewResult(StateMainMenu).WithText("saludo"), nil
+	})
+	sess := newSess(StateCheckBusinessHours)
+	res, err := m.Process(context.Background(), sess, textMsg("Menú"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ran || res.NextState != StateMainMenu || len(res.Messages) == 0 {
+		t.Fatalf("la sesión nueva debe recibir el saludo: corrió=%v estado=%s mensajes=%d", ran, res.NextState, len(res.Messages))
+	}
+}
+
+// R14.3b (2026-11-30, canal sin interactivos): con el tope de escalaciones alcanzado, el título
+// «Volver al inicio» ESCRITO se ignoraba porque el corte miraba el texto crudo antes de traducirlo
+// al botón (M4 de la revisión final). Escrito, vale como el botón.
+func TestEscalationCap_TypedButtonTitleIsNotIgnored(t *testing.T) {
+	sess := newSess(StateFallbackMenu)
+	sess.Context[CtxEscalationCapped] = "1"
+	sess.Context[CtxShownButtons] = `{"state":"FALLBACK_MENU","buttons":{"volver al inicio":"action:restart","terminar chat":"action:end"}}`
+	for _, text := range []string{"Volver al inicio", "terminar chat"} {
+		if IgnoredByEscalationCap(sess, bird.InboundMessage{MessageType: "text", Text: text}) {
+			t.Errorf("%q escrito debe valer como el botón del corte", text)
+		}
+	}
+	if !IgnoredByEscalationCap(sess, bird.InboundMessage{MessageType: "text", Text: "asesor"}) {
+		t.Error("otro texto sigue ignorado")
 	}
 }

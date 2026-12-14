@@ -26,6 +26,10 @@ func RegisterRegistrationHandlers(
 	patientSvc *services.PatientService,
 	municipalityRepo repository.MunicipalityRepository,
 ) {
+	sm.RegisterStaticReturnMenu(sm.StateRegistrationStart,
+		payloadOption("Sí, registrarse", "register_yes"),
+		payloadOption("No registrarse", "register_no"),
+	)
 	m.RegisterWithConfig(sm.StateRegistrationStart, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   []string{"register_yes", "register_no"},
@@ -44,11 +48,16 @@ func RegisterRegistrationHandlers(
 	// excluyen AS/MS/SI "sin identificación"). WhatsApp limita las listas interactivas a 10
 	// filas, por eso se ofrece como menú de texto numerado.
 	m.Register(sm.StateRegDocumentType, withCorrectionRedirect(regDocumentTypeHandler()))
-	m.Register(sm.StateRegFirstSurname, withCorrectionRedirect(regFieldHandler("reg_first_surname", "Por favor escribe tu primer apellido (solo letras, sin números, ni símbolos ni espacios).", validateName, sm.StateRegSecondSurname, "Si tienes *segundo apellido*, escríbelo. Si no, responde *NA*:")))
+	sm.RegisterStaticReturnMenu(sm.StateRegDocumentType, documentTypeOptions()...)
+	m.Register(sm.StateRegFirstSurname, withCorrectionRedirect(regFieldHandler("reg_first_surname", "Por favor escribe tu primer apellido (solo letras, sin números ni símbolos).", validateName, sm.StateRegSecondSurname, "Si tienes *segundo apellido*, escríbelo. Si no, responde *NA*:")))
 	m.Register(sm.StateRegSecondSurname, regOptionalFieldHandler("reg_second_surname", "Si tienes segundo apellido, escríbelo. Si no, responde *NA*:", sm.StateRegFirstName, "Por favor escribe tu *primer nombre* (solo letras, sin números ni símbolos):"))
-	m.Register(sm.StateRegFirstName, withCorrectionRedirect(regFieldHandler("reg_first_name", "Por favor escribe tu primer nombre (solo letras, sin números, ni símbolos ni espacios).", validateName, sm.StateRegSecondName, "Si tienes *segundo nombre*, escríbelo. Si no, responde *NA*:")))
+	m.Register(sm.StateRegFirstName, withCorrectionRedirect(regFieldHandler("reg_first_name", "Por favor escribe tu primer nombre (solo letras, sin números ni símbolos).", validateName, sm.StateRegSecondName, "Si tienes *segundo nombre*, escríbelo. Si no, responde *NA*:")))
 	m.Register(sm.StateRegSecondName, regOptionalFieldHandler("reg_second_name", "Si tienes segundo nombre, escríbelo. Si no, responde *NA*:", sm.StateRegBirthDate, "Ingresa tu *fecha de nacimiento*, por ejemplo *17/04/1992* (día/mes/año):"))
 	m.Register(sm.StateRegBirthDate, withCorrectionRedirect(regBirthDateHandler()))
+	sm.RegisterStaticReturnMenu(sm.StateRegGender,
+		payloadOption("Masculino", "M"),
+		payloadOption("Femenino", "F"),
+	)
 	m.RegisterWithConfig(sm.StateRegGender, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   []string{"M", "F"},
@@ -60,6 +69,7 @@ func RegisterRegistrationHandlers(
 		},
 		Handler: regGenderHandler(),
 	})
+	sm.RegisterStaticReturnMenu(sm.StateRegBloodType, optionsFromRows(bloodTypeListRows())...)
 	m.RegisterWithConfig(sm.StateRegBloodType, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   bloodTypeValues(),
@@ -71,9 +81,11 @@ func RegisterRegistrationHandlers(
 		},
 		Handler: withCorrectionRedirect(regBloodTypeHandler()),
 	})
+	sm.RegisterStaticReturnMenu(sm.StateRegMaritalStatus, optionsFromRows(maritalStatusListRows())...)
 	m.RegisterWithConfig(sm.StateRegMaritalStatus, sm.HandlerConfig{
-		InputType: sm.InputButton,
-		Options:   []string{"1", "2", "3", "4", "5"},
+		InputType:    sm.InputButton,
+		Options:      []string{"1", "2", "3", "4", "5"},
+		TextToOption: rowsTextToOption(maritalStatusListRows()), // N11: el rótulo escrito vale como la fila
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
 			result.Messages = append(result.Messages, &sm.ListMessage{
 				Body: "Selecciona tu estado civil:", Title: "Seleccionar",
@@ -82,9 +94,11 @@ func RegisterRegistrationHandlers(
 		},
 		Handler: withCorrectionRedirect(regMaritalStatusHandler()),
 	})
+	sm.RegisterStaticReturnMenu(sm.StateRegEducationLevel, optionsFromRows(educationLevelListRows())...)
 	m.RegisterWithConfig(sm.StateRegEducationLevel, sm.HandlerConfig{
-		InputType: sm.InputButton,
-		Options:   educationLevelValues(),
+		InputType:    sm.InputButton,
+		Options:      educationLevelValues(),
+		TextToOption: rowsTextToOption(educationLevelListRows()), // N11: el rótulo escrito vale como la fila
 		RetryPrompt: func(_ *session.Session, result *sm.StateResult) {
 			result.Messages = append(result.Messages, &sm.ListMessage{
 				Body: "Selecciona tu *nivel educativo*:", Title: "Nivel educativo",
@@ -94,13 +108,22 @@ func RegisterRegistrationHandlers(
 		Handler: withCorrectionRedirect(regEducationLevelHandler()),
 	})
 	m.Register(sm.StateRegOccupation, withCorrectionRedirect(regOccupationHandler()))
-	m.Register(sm.StateRegAddress, withCorrectionRedirect(regFieldHandler("reg_address", "Escribe tu dirección (calle y número).", validateNotEmpty, sm.StateRegBarrio, "¿En qué *barrio* vives? Escribe el nombre (ej: La Esperanza) o responde *NA* si no lo sabes:")))
+	m.Register(sm.StateRegAddress, withCorrectionRedirect(regFieldHandler("reg_address", "Escribe tu dirección (calle y número).", freeTextAnswer, sm.StateRegBarrio, "¿En qué *barrio* vives? Escribe el nombre (ej: La Esperanza) o responde *NA* si no lo sabes:")))
 	m.Register(sm.StateRegPhone, withCorrectionRedirect(regPhoneHandler()))
 	m.Register(sm.StateRegPhone2, regOptionalPhoneHandler())
 	m.Register(sm.StateRegEmail, withCorrectionRedirect(regEmailHandler()))
 	m.Register(sm.StateRegMunicipality, regMunicipalityHandler(municipalityRepo))
 	m.Register(sm.StateRegBarrio, regBarrioHandler(municipalityRepo))
 	m.Register(sm.StateConfirmMunicipality, confirmMunicipalityHandler(municipalityRepo, patientSvc))
+	// Este handler solo acepta POSTBACK: el Data de una opción llega también como postback.
+	sm.RegisterStaticReturnMenu(sm.StateConfirmMunicipality,
+		payloadOption("El municipio es correcto", "muni_ok"),
+		payloadOption("Cambiar el municipio", "muni_change"),
+	)
+	sm.RegisterStaticReturnMenu(sm.StateRegZone,
+		payloadOption("Urbana", "U"),
+		payloadOption("Rural", "R"),
+	)
 	m.RegisterWithConfig(sm.StateRegZone, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   []string{"U", "R"},
@@ -112,9 +135,11 @@ func RegisterRegistrationHandlers(
 		},
 		Handler: regZoneHandler(),
 	})
+	sm.RegisterStaticReturnMenu(sm.StateRegUserType, optionsFromRows(userTypeListRows())...)
 	m.RegisterWithConfig(sm.StateRegUserType, sm.HandlerConfig{
-		InputType: sm.InputButton,
-		Options:   userTypePayloads(),
+		InputType:    sm.InputButton,
+		Options:      userTypePayloads(),
+		TextToOption: rowsTextToOption(userTypeListRows()), // N11: el rótulo escrito vale como la fila
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
 			result.Messages = append(result.Messages, &sm.ListMessage{
 				Body: "Selecciona tu tipo de usuario:", Title: "Tipo de usuario",
@@ -126,9 +151,11 @@ func RegisterRegistrationHandlers(
 		},
 		Handler: withCorrectionRedirect(regUserTypeHandler()),
 	})
+	sm.RegisterStaticReturnMenu(sm.StateRegAffiliationType, optionsFromRows(affiliationTypeListRows())...)
 	m.RegisterWithConfig(sm.StateRegAffiliationType, sm.HandlerConfig{
-		InputType: sm.InputButton,
-		Options:   affiliationTypeValues(),
+		InputType:    sm.InputButton,
+		Options:      affiliationTypeValues(),
+		TextToOption: rowsTextToOption(affiliationTypeListRows()), // N11: el rótulo escrito vale como la fila
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
 			result.Messages = append(result.Messages, &sm.ListMessage{
 				Body: "Selecciona tu tipo de afiliación:", Title: "Tipo de afiliación",
@@ -137,6 +164,11 @@ func RegisterRegistrationHandlers(
 		},
 		Handler: regAffiliationTypeHandler(),
 	})
+	correctionOptions := make([]sm.ReturnOption, 0, len(correctionFields()))
+	for _, f := range correctionFields() {
+		correctionOptions = append(correctionOptions, payloadOption(f.Title, f.ID))
+	}
+	sm.RegisterStaticReturnMenu(sm.StateRegSelectCorrection, correctionOptions...)
 	m.RegisterWithConfig(sm.StateRegSelectCorrection, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   correctionPayloads(),
@@ -145,6 +177,10 @@ func RegisterRegistrationHandlers(
 		},
 		Handler: regSelectCorrectionHandler(),
 	})
+	sm.RegisterStaticReturnMenu(sm.StateConfirmRegistration,
+		payloadOption("Confirmar y crear el paciente", "reg_confirm"),
+		payloadOption("Corregir algún dato", "reg_correct"),
+	)
 	m.RegisterWithConfig(sm.StateConfirmRegistration, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   []string{"reg_confirm", "reg_correct"},
@@ -162,6 +198,53 @@ func RegisterRegistrationHandlers(
 	m.Register(sm.StateCreatePatient, createPatientHandler(patientSvc))
 
 	registerRegistrationRecovery(m)
+	registerRegistrationAgentFields()
+}
+
+// registerRegistrationAgentFields declara los campos que el agente de Néctar llena en los pasos
+// de texto del registro, cada uno con el validador de su handler. «Volver a preguntar» solo va
+// donde el handler re-pregunta ante __resume__; en REG_PHONE2 no, porque su handler acepta
+// cualquier texto y seguiría al correo.
+func registerRegistrationAgentFields() {
+	const nameProblem = "Solo letras (2 a 50), sin números ni símbolos."
+	const optionalNameProblem = "Solo letras (2 a 50), sin números ni símbolos, o NA si no tiene."
+	registerAgentField(sm.StateRegFirstSurname,
+		agentTextInput("Primer apellido", sm.InputKindText, validateName, nameProblem), askAgainOption())
+	registerAgentField(sm.StateRegFirstName,
+		agentTextInput("Primer nombre", sm.InputKindText, validateName, nameProblem), askAgainOption())
+	registerAgentField(sm.StateRegSecondSurname,
+		agentTextInput("Segundo apellido (o NA si no tiene)", sm.InputKindText, optionalName, optionalNameProblem),
+		askAgainOption())
+	registerAgentField(sm.StateRegSecondName,
+		agentTextInput("Segundo nombre (o NA si no tiene)", sm.InputKindText, optionalName, optionalNameProblem),
+		askAgainOption())
+	registerAgentField(sm.StateRegBirthDate,
+		agentTextInput("Fecha de nacimiento", sm.InputKindDate, validBirthDate,
+			"Debe ser una fecha válida, no futura y desde 1900."), askAgainOption())
+	registerAgentField(sm.StateRegPhone, asking(mainPhoneQuestion,
+		agentTextInput("Celular principal (10 dígitos)", sm.InputKindNumber, validators.ColombianPhone,
+			"Debe ser un celular colombiano de 10 dígitos (ej: 3001234567).")), askAgainOption())
+	registerAgentField(sm.StateRegPhone2,
+		agentTextInput("Celular secundario (o NA si no tiene)", sm.InputKindText, optionalPhone,
+			"Debe ser un celular colombiano de 10 dígitos o NA si no tiene."))
+	registerAgentField(sm.StateRegEmail, asking(regEmailQuestion,
+		agentTextInput("Correo electrónico (o NA si no tiene)", sm.InputKindText, emailOr(noResponses),
+			"Debe ser un correo válido (ejemplo@correo.com) o NA si no tiene.")), askAgainOption())
+	// Texto libre (C12): ante una palabra reservada el handler re-pregunta sin guardarla; el plan
+	// no ofrece «volver a preguntar» en estos pasos.
+	registerAgentField(sm.StateRegAddress,
+		agentTextInput("Dirección de residencia", sm.InputKindText, freeTextAnswer,
+			"Escribe la dirección de residencia."))
+	registerAgentField(sm.StateRegOccupation,
+		agentTextInput("Ocupación u oficio (o NA)", sm.InputKindText, freeTextAnswer,
+			"Escribe la ocupación u oficio, o NA."))
+	registerAgentField(sm.StateRegBarrio,
+		agentTextInput("Barrio (o NA si no lo sabe)", sm.InputKindText, freeTextAnswer,
+			"Escribe el nombre del barrio, o NA si no lo sabe."))
+	// El municipio lo busca el handler por nombre, como si lo escribiera el paciente.
+	registerAgentField(sm.StateRegMunicipality,
+		agentTextInput("Municipio y departamento de residencia (ej: Villavicencio - Meta)", sm.InputKindText,
+			validateNotEmpty, "Escribe el municipio y el departamento de residencia."))
 }
 
 // registerRegistrationRecovery habilita la recuperación IA (opt-in) en los campos de TEXTO LIBRE del
@@ -246,7 +329,7 @@ func regFieldHandler(ctxKey, prompt string, validate func(string) bool, nextStat
 			input = ""
 		}
 
-		retryResult := sm.ValidateWithRetry(sess, input, validate, "Respuesta no válida. "+prompt)
+		retryResult := sm.ValidateWithRetry(sess, input, validate, sm.ResumeText(sess, "Respuesta no válida. "+prompt, prompt))
 		if retryResult != nil {
 			return retryResult, nil
 		}
@@ -266,24 +349,16 @@ func regOptionalFieldHandler(ctxKey, prompt, nextState, nextPrompt string) sm.St
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		input := strings.TrimSpace(msg.Text)
 
-		if noResponses[strings.ToLower(input)] {
-			r := sm.NewResult(nextState).
-				WithContext(ctxKey, "")
-			if nextPrompt != "" {
-				r.WithText(nextPrompt)
-			}
-			return r, nil
+		if !optionalName(input) {
+			return sm.ValidateWithRetry(sess, input, optionalName, sm.ResumeText(sess, "Respuesta no válida. "+prompt, prompt)), nil
 		}
 
-		if !validateName(input) {
-			retryResult := sm.ValidateWithRetry(sess, input, validateName, "Respuesta no válida. "+prompt)
-			if retryResult != nil {
-				return retryResult, nil
-			}
+		value := strings.ToUpper(input)
+		if isNoAnswer(input) {
+			value = ""
 		}
-
 		r := sm.NewResult(nextState).
-			WithContext(ctxKey, strings.ToUpper(input))
+			WithContext(ctxKey, value)
 		if nextPrompt != "" {
 			r.WithText(nextPrompt)
 		}
@@ -484,25 +559,24 @@ func parseBirthDate(input string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// birthDateHelp es la pregunta de la fecha de nacimiento; la comparten el registro y la
+// verificación de resultados.
+const birthDateHelp = "Ingresa tu *fecha de nacimiento*, por ejemplo *17/04/1992* (día/mes/año)."
+
 func regBirthDateHandler() sm.StateHandler {
-	const dateHelp = "Ingresa tu *fecha de nacimiento*, por ejemplo *17/04/1992* (día/mes/año)."
+	const dateHelp = birthDateHelp
 
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		input := strings.TrimSpace(msg.Text)
-
-		parsedDate, ok := parseBirthDate(input)
-		if !ok {
+		parsedDate, verdict := judgeBirthDate(msg.Text)
+		switch verdict {
+		case birthDateUnreadable:
 			retryResult := sm.ValidateWithRetry(sess, "", func(string) bool { return false },
-				"No entendí la fecha. "+dateHelp)
+				sm.ResumeText(sess, "No entendí la fecha. "+dateHelp, dateHelp))
 			return retryResult, nil
-		}
-
-		now := time.Now()
-		if parsedDate.After(now) {
+		case birthDateInFuture:
 			return sm.NewResult(sess.CurrentState).
 				WithText("La fecha no puede ser en el futuro. " + dateHelp), nil
-		}
-		if parsedDate.Year() < 1900 {
+		case birthDateBefore1900:
 			return sm.NewResult(sess.CurrentState).
 				WithText("Fecha no válida. " + dateHelp), nil
 		}
@@ -570,22 +644,37 @@ func regEducationLevelHandler() sm.StateHandler {
 		selected := sm.ValidatedPayload(ctx)
 		return sm.NewResult(sm.StateRegOccupation).
 			WithContext("reg_education_level", selected).
-			WithText("¿Cuál es tu *ocupación* u oficio? (ej: docente, comerciante, ama de casa, estudiante). Si prefieres, responde *NA*:"), nil
+			WithText(occupationQuestion), nil
 	}
 }
+
+// Preguntas de REG_PHONE y REG_EMAIL: las hace el paso anterior y las repite el retorno sin dato
+// del agente de Néctar (ReturnInput.Prompt).
+const (
+	mainPhoneQuestion = "Ingresa tu *celular principal* preferiblemente con WhatsApp (ej: 3001234567):"
+	regEmailQuestion  = "Indica tu correo electrónico o responde *NA*:"
+)
+
+// occupationQuestion es la pregunta de REG_OCCUPATION.
+const occupationQuestion = "¿Cuál es tu *ocupación* u oficio? (ej: docente, comerciante, ama de casa, estudiante). Si prefieres, responde *NA*:"
 
 // REG_OCCUPATION — ocupación (sis_paci.ocupacion, texto libre varchar(50)). Campo opcional: NA lo deja vacío.
 func regOccupationHandler() sm.StateHandler {
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		input := strings.TrimSpace(msg.Text)
+		// C12: una palabra reservada (__resume__ al volver del agente) no es la ocupación: se
+		// vuelve a hacer la pregunta, sin guardar nada.
+		if sm.IsReservedKeyword(input) {
+			return sm.NewResult(sess.CurrentState).WithText(occupationQuestion), nil
+		}
 		occupation := input
-		if noResponses[strings.ToLower(input)] {
+		if isNoAnswer(input) {
 			occupation = ""
 		}
 		sess.RetryCount = 0
 		return sm.NewResult(sm.StateRegPhone).
 			WithContext("reg_occupation", occupation).
-			WithText("Ingresa tu *celular principal* preferiblemente con WhatsApp (ej: 3001234567):"), nil
+			WithText(mainPhoneQuestion), nil
 	}
 }
 
@@ -594,13 +683,13 @@ func regPhoneHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		input := strings.TrimSpace(msg.Text)
 
-		parsed := utils.ParseColombianPhone(input)
-		if parsed == "" {
+		if !validators.ColombianPhone(input) {
 			retryResult := sm.ValidateWithRetry(sess, "", func(string) bool { return false },
 				"Número no válido. Ingresa tu celular principal preferiblemente con WhatsApp (ej: 3001234567).")
 			return retryResult, nil
 		}
 
+		parsed := utils.ParseColombianPhone(input)
 		sess.RetryCount = 0
 		return sm.NewResult(sm.StateRegPhone2).
 			WithContext("reg_phone", parsed).
@@ -614,28 +703,18 @@ func regOptionalPhoneHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		input := strings.TrimSpace(msg.Text)
 
-		if noResponses[strings.ToLower(input)] {
-			return sm.NewResult(sm.StateRegEmail).
-				WithContext("reg_phone2", "").
-				WithText("Indica tu correo electrónico o responde *NA*:"), nil
-		}
-
-		parsed := utils.ParseColombianPhone(input)
-		if parsed == "" {
-			// No es un teléfono válido, pero es campo opcional, guardar vacío
-			return sm.NewResult(sm.StateRegEmail).
-				WithContext("reg_phone2", "").
-				WithText("Indica tu correo electrónico o responde *NA*:"), nil
-		}
-
+		// Campo opcional: NA o un texto que no es teléfono se guardan vacíos y se sigue igual
+		// (ParseColombianPhone devuelve "" para ambos).
+		phone2 := utils.ParseColombianPhone(input)
 		return sm.NewResult(sm.StateRegEmail).
-			WithContext("reg_phone2", parsed).
-			WithText("Indica tu correo electrónico o responde *NA*:"), nil
+			WithContext("reg_phone2", phone2).
+			WithText(regEmailQuestion), nil
 	}
 }
 
 // REG_EMAIL (interactivo) — email o "no tengo"
 func regEmailHandler() sm.StateHandler {
+	validEmail := emailOr(noResponses)
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		input := strings.TrimSpace(msg.Text)
 		lower := strings.ToLower(input)
@@ -647,9 +726,9 @@ func regEmailHandler() sm.StateHandler {
 					sm.ListSection{Title: "Tipo de usuario", Rows: userTypeListRows()}), nil
 		}
 
-		if !validators.Email(lower) {
+		if !validEmail(lower) {
 			retryResult := sm.ValidateWithRetry(sess, "", func(string) bool { return false },
-				"Email no válido. Indica tu correo electrónico o responde *NA*:")
+				"Email no válido. "+regEmailQuestion)
 			return retryResult, nil
 		}
 
@@ -662,8 +741,27 @@ func regEmailHandler() sm.StateHandler {
 }
 
 // REG_MUNICIPALITY (interactivo) — búsqueda fuzzy de municipios
+// municipalityDefaultPayload es el botón del aviso de municipio no encontrado que elige
+// Villavicencio - Meta sin escribirlo.
+const municipalityDefaultPayload = "muni_default"
+
 func regMunicipalityHandler(municipalityRepo repository.MunicipalityRepository) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		// Botón «Usar Villavicencio» del aviso de municipio no encontrado (E4: antes era «0», que el
+		// interceptor de menú toma como reinicio y borraba el registro).
+		if msg.IsPostback && msg.PostbackPayload == municipalityDefaultPayload {
+			sess.RetryCount = 0
+			return sm.NewResult(sm.StateRegZone).
+				WithContext("reg_municipality", "001").
+				WithContext("reg_department", "50").
+				WithContext("reg_municipality_name", "VILLAVICENCIO - META").
+				WithButtons(
+					"Municipio seleccionado: *VILLAVICENCIO - META*\n\nSelecciona tu *zona*:",
+					sm.Button{Text: "Urbana", Payload: "U"},
+					sm.Button{Text: "Rural", Payload: "R"},
+				), nil
+		}
+
 		// Selección desde lista (postback con código de municipio)
 		if msg.IsPostback {
 			sess.RetryCount = 0
@@ -688,23 +786,13 @@ func regMunicipalityHandler(municipalityRepo repository.MunicipalityRepository) 
 		}
 
 		input := strings.TrimSpace(msg.Text)
-		if input == "" {
-			return sm.NewResult(sess.CurrentState).
-				WithText("Nombre completo de tu municipio y departamento de residencia. Ejemplo: Villavicencio - Meta:"), nil
+		const municipalityPrompt = "Nombre completo de tu municipio y departamento de residencia. Ejemplo: Villavicencio - Meta:"
+		if r := sm.ResumeRePrompt(sess, input, municipalityPrompt); r != nil {
+			return r, nil
 		}
-
-		// Atajo: si el paciente escribe "0" usa Villavicencio por defecto
-		if input == "0" {
-			sess.RetryCount = 0
-			return sm.NewResult(sm.StateRegZone).
-				WithContext("reg_municipality", "001").
-				WithContext("reg_department", "50").
-				WithContext("reg_municipality_name", "VILLAVICENCIO - META").
-				WithButtons(
-					"Municipio seleccionado: *VILLAVICENCIO - META*\n\nSelecciona tu *zona*:",
-					sm.Button{Text: "Urbana", Payload: "U"},
-					sm.Button{Text: "Rural", Payload: "R"},
-				), nil
+		if !validateNotEmpty(input) {
+			return sm.NewResult(sess.CurrentState).
+				WithText(municipalityPrompt), nil
 		}
 
 		results, err := municipalityRepo.Search(ctx, input)
@@ -714,9 +802,16 @@ func regMunicipalityHandler(municipalityRepo repository.MunicipalityRepository) 
 		}
 
 		if len(results) == 0 {
-			sess.RetryCount++
-			return sm.NewResult(sess.CurrentState).
-				WithText("No encontré ese municipio. Escribe el municipio y departamento (ej: *Villavicencio - Meta*, *Acacías - Meta*) o escribe *0* para usar Villavicencio por defecto:"), nil
+			// Mismo tope que el resto de pasos: agotados los reintentos sin resultados, agente.
+			const notFound = "No encontré ese municipio. Escribe el municipio y departamento (ej: *Villavicencio - Meta*, *Acacías - Meta*) o toca *Usar Villavicencio*:"
+			r := sm.RetryOrEscalate(sess, notFound)
+			if r.NextState == sess.CurrentState && !sm.IsAgentResumeTurn(sess) {
+				r.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
+					Text:    notFound,
+					Buttons: []sm.Button{{Text: "Usar Villavicencio", Payload: municipalityDefaultPayload}},
+				}}
+			}
+			return r, nil
 		}
 
 		outcome, errResult := sm.ValidateSearchCount(sess, len(results), 5,
@@ -852,9 +947,13 @@ func confirmMunicipalityHandler(municipalityRepo repository.MunicipalityReposito
 		}
 
 		input := strings.TrimSpace(msg.Text)
+		const municipalityPrompt = "Escribe tu municipio y departamento de residencia (ej: *Acacías - Meta*):"
+		if r := sm.ResumeRePrompt(sess, input, municipalityPrompt); r != nil {
+			return r, nil
+		}
 		if input == "" {
 			return sm.NewResult(sm.StateConfirmMunicipality).
-				WithText("Escribe tu municipio y departamento de residencia (ej: *Acacías - Meta*):"), nil
+				WithText(municipalityPrompt), nil
 		}
 
 		results, err := municipalityRepo.Search(ctx, input)
@@ -863,9 +962,8 @@ func confirmMunicipalityHandler(municipalityRepo repository.MunicipalityReposito
 				WithText("No pudimos buscar el municipio en este momento. Intenta de nuevo:"), nil
 		}
 		if len(results) == 0 {
-			sess.RetryCount++
-			return sm.NewResult(sm.StateConfirmMunicipality).
-				WithText("No encontré ese municipio. Escribe el municipio y departamento (ej: *Acacías - Meta*):"), nil
+			// Mismo tope que el resto de pasos: al tercer municipio sin resultados, agente.
+			return sm.RetryOrEscalate(sess, "No encontré ese municipio. Escribe el municipio y departamento (ej: *Acacías - Meta*):"), nil
 		}
 
 		outcome, errResult := sm.ValidateSearchCount(sess, len(results), 5,
@@ -939,7 +1037,8 @@ func regBarrioHandler(municipalityRepo repository.MunicipalityRepository) sm.Sta
 			sess.RetryCount = 0
 			return finishRegistrationWithBarrio(sess, "", ""), nil
 		}
-		if input == "" {
+		// C12: una palabra reservada (__resume__ al volver del agente) cuenta como vacía.
+		if !freeTextAnswer(input) {
 			return sm.NewResult(sm.StateRegBarrio).
 				WithText("Escribe el nombre de tu *barrio* (ej: La Esperanza) o responde *NA* si no lo sabes:"), nil
 		}
@@ -1395,13 +1494,13 @@ func correctionFields() []correctionField {
 		{
 			ID: "corr_first_name", Title: "Primer nombre", State: sm.StateRegFirstName,
 			Prompt: func() sm.OutboundMessage {
-				return &sm.TextMessage{Text: "Por favor escribe tu primer nombre (solo letras, sin números, ni símbolos ni espacios)."}
+				return &sm.TextMessage{Text: "Por favor escribe tu primer nombre (solo letras, sin números ni símbolos)."}
 			},
 		},
 		{
 			ID: "corr_first_surname", Title: "Primer apellido", State: sm.StateRegFirstSurname,
 			Prompt: func() sm.OutboundMessage {
-				return &sm.TextMessage{Text: "Por favor escribe tu primer apellido (solo letras, sin números, ni símbolos ni espacios)."}
+				return &sm.TextMessage{Text: "Por favor escribe tu primer apellido (solo letras, sin números ni símbolos)."}
 			},
 		},
 		{
@@ -1425,7 +1524,7 @@ func correctionFields() []correctionField {
 		{
 			ID: "corr_email", Title: "Email", State: sm.StateRegEmail,
 			Prompt: func() sm.OutboundMessage {
-				return &sm.TextMessage{Text: "Indica tu correo electrónico o responde *NA*:"}
+				return &sm.TextMessage{Text: regEmailQuestion}
 			},
 		},
 		{

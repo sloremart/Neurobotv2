@@ -15,6 +15,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
 // --- minimal mock repos for notification tests ---
@@ -883,7 +884,9 @@ type mockSessionCreator struct {
 	batchSessionID   string
 	batchKVs         map[string]string
 	completedPhone   string     // teléfono cuyo cupo se liberó con CompleteActiveByPhone
+	statusCalls      []string   // "sessionID=status" de cada UpdateStatus
 	lastPatientMsgAt *time.Time // ventana de servicio WA (nil = el paciente nunca escribió)
+	lastPatientAsks  int        // cuántas veces se consultó LastPatientMessageAt
 }
 
 func (m *mockSessionCreator) Create(ctx context.Context, s *session.Session) error {
@@ -918,7 +921,20 @@ func (m *mockSessionCreator) SetContextBatch(ctx context.Context, sessionID stri
 	return nil
 }
 
-func (m *mockSessionCreator) UpdateStatus(ctx context.Context, sessionID, status string) error {
+// GetContext lee del contexto que dejó el último SetContextBatch de esa sesión.
+func (m *mockSessionCreator) GetContext(_ context.Context, sessionID, key string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sessionID != m.batchSessionID {
+		return "", nil
+	}
+	return m.batchKVs[key], nil
+}
+
+func (m *mockSessionCreator) UpdateStatus(_ context.Context, sessionID, status string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.statusCalls = append(m.statusCalls, sessionID+"="+status)
 	return nil
 }
 
@@ -929,9 +945,14 @@ func (m *mockSessionCreator) CompleteActiveByPhone(ctx context.Context, phone st
 	return nil
 }
 
+func (m *mockSessionCreator) RenewExpiry(_ context.Context, _ string, _ time.Time) error {
+	return nil
+}
+
 func (m *mockSessionCreator) LastPatientMessageAt(_ context.Context, _ string) (*time.Time, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.lastPatientAsks++
 	return m.lastPatientMsgAt, nil
 }
 
@@ -1847,7 +1868,12 @@ type mockSlotSearcher struct {
 
 func (m *mockSlotSearcher) GetAvailableSlots(ctx context.Context, query services.SlotQuery) ([]services.AvailableSlot, error) {
 	if m.getSlotsFn != nil {
-		return m.getSlotsFn(ctx, query)
+		slots, err := m.getSlotsFn(ctx, query)
+		// Como el servicio real: corta en MaxSlots (los más próximos primero).
+		if query.MaxSlots > 0 && len(slots) > query.MaxSlots {
+			slots = slots[:query.MaxSlots]
+		}
+		return slots, err
 	}
 	return nil, nil
 }
@@ -2329,9 +2355,17 @@ type mockPersister struct {
 	resolvedPhone  string
 	resolvedStatus string
 	findAllRows    []PendingRow
+	upserted       []PendingRow // filas escritas por Upsert, en orden
+	rekeyCalls     [][4]string  // {old, new, convID, contactPhone} de cada Rekey
+	rekeyErr       error
 }
 
-func (m *mockPersister) Upsert(_ context.Context, _, _, _, _, _, _ string, _ int, _ time.Time) error {
+func (m *mockPersister) Upsert(_ context.Context, phone, nType, apptID, apptSlot, wlID, birdMsgID, convID, contactPhone string, unsent bool, retryCount int, expiresAt time.Time) error {
+	m.upserted = append(m.upserted, PendingRow{
+		Phone: phone, Type: nType, AppointmentID: apptID, AppointmentSlot: apptSlot, WaitingListID: wlID,
+		BirdMessageID: birdMsgID, ConversationID: convID, ContactPhone: contactPhone,
+		Unsent: unsent, RetryCount: retryCount, ExpiresAt: expiresAt,
+	})
 	return nil
 }
 func (m *mockPersister) UpdateCallID(_ context.Context, _, _ string) error { return nil }
@@ -2348,6 +2382,23 @@ func (m *mockPersister) DeleteHistoryOlderThan(_ context.Context, _ int) (int64,
 func (m *mockPersister) FindExpired(_ context.Context) ([]PendingRow, error) { return nil, nil }
 
 func (m *mockPersister) FindAll(_ context.Context) ([]PendingRow, error) { return m.findAllRows, nil }
+
+// Rekey imita el UPDATE de la clave: la fila de oldPhone pasa a newPhone con la conversación y el
+// contacto nuevos. rekeyErr simula una BD caída.
+func (m *mockPersister) Rekey(_ context.Context, oldPhone, newPhone, convID, contactPhone string) error {
+	m.rekeyCalls = append(m.rekeyCalls, [4]string{oldPhone, newPhone, convID, contactPhone})
+	if m.rekeyErr != nil {
+		return m.rekeyErr
+	}
+	for i := range m.findAllRows {
+		if m.findAllRows[i].Phone == oldPhone {
+			m.findAllRows[i].Phone = newPhone
+			m.findAllRows[i].ConversationID = convID
+			m.findAllRows[i].ContactPhone = contactPhone
+		}
+	}
+	return nil
+}
 
 // TestRestorePending_ExpiredProcessedAsync (L10): las notificaciones VENCIDAS no se procesan inline
 // (no bloquean el arranque) sino en una goroutine; las vigentes se restauran con su timer.
@@ -2446,13 +2497,15 @@ type mockEscRecorderNotif struct {
 	mu        sync.Mutex
 	created   int
 	fromState string
+	reason    string
 }
 
-func (m *mockEscRecorderNotif) Create(_ context.Context, _, _, fromState, _, _, _ string) error {
+func (m *mockEscRecorderNotif) Create(_ context.Context, _, _, fromState, reason, _, _, _ string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.created++
 	m.fromState = fromState
+	m.reason = reason
 	return nil
 }
 
@@ -2509,8 +2562,11 @@ func TestEscalateNotifToAgent_EmitsEventsAndRecordsEscalation(t *testing.T) {
 		t.Errorf("expected escalated_to_agent emitted; got %v", evs)
 	}
 	rec.mu.Lock()
-	created, fs := rec.created, rec.fromState
+	created, fs, reason := rec.created, rec.fromState, rec.reason
 	rec.mu.Unlock()
+	if reason != sm.EscalationReasonNotifFreeText {
+		t.Errorf("expected reason %q, got %q", sm.EscalationReasonNotifFreeText, reason)
+	}
 	if created != 1 {
 		t.Errorf("expected 1 escalations.Create call, got %d", created)
 	}
@@ -2635,5 +2691,156 @@ func TestWaitingListSchedule_EscalatedSessionOccupiesSlot_DoesNotHijack(t *testi
 	}
 	if len(enqueuer.calls) != 0 {
 		t.Errorf("no debe arrancar SEARCH_SLOTS por su cuenta, encoló %d", len(enqueuer.calls))
+	}
+}
+
+// TestHasPendingForContact: un pending con clave de sesión Néctar ("nectar:<id>") también se
+// encuentra por el teléfono real del paciente, y al resolverse deja de encontrarse por ambos.
+func TestHasPendingForContact(t *testing.T) {
+	birdClient, srv := newTestBirdClient()
+	defer srv.Close()
+
+	mgr := NewNotificationManager(birdClient, nil, &config.Config{})
+	mgr.RegisterPending(PendingNotification{
+		Type:           "cancellation",
+		Phone:          "nectar:77",
+		ContactPhone:   "+573001112233",
+		AppointmentID:  "APT001",
+		ConversationID: "conv-77",
+	})
+
+	if !mgr.HasPendingForContact("+573001112233") {
+		t.Error("el pending debe encontrarse por el teléfono del paciente")
+	}
+	if !mgr.HasPendingForContact("nectar:77") {
+		t.Error("HasPendingForContact también debe encontrarlo por su clave")
+	}
+	if !mgr.HasPending("nectar:77") {
+		t.Error("el pending debe seguir encontrándose por su clave")
+	}
+	if mgr.HasPendingForContact("+573009998877") {
+		t.Error("otro teléfono no debe tener pending")
+	}
+
+	mgr.HandleResponse("nectar:77", "understood", "conv-77")
+
+	if mgr.HasPendingForContact("+573001112233") {
+		t.Error("tras la respuesta el teléfono no debe tener pending")
+	}
+	if mgr.HasPending("nectar:77") {
+		t.Error("tras la respuesta la clave no debe tener pending")
+	}
+}
+
+// TestHasPendingForContact_ReRegisterDropsOldContact: re-registrar la misma clave con otro
+// teléfono no deja al teléfono anterior apuntando a ese pending.
+func TestHasPendingForContact_ReRegisterDropsOldContact(t *testing.T) {
+	mgr := NewNotificationManager(nil, nil, &config.Config{})
+	mgr.RegisterPending(PendingNotification{Type: "cancellation", Phone: "nectar:77", ContactPhone: "+573001112233"})
+	mgr.RegisterPending(PendingNotification{Type: "cancellation", Phone: "nectar:77", ContactPhone: "+573004445566"})
+	defer func() {
+		if p, ok := mgr.LoadPendingForTest("nectar:77"); ok && p.Timer != nil {
+			p.Timer.Stop()
+		}
+	}()
+
+	if mgr.HasPendingForContact("+573001112233") {
+		t.Error("el teléfono anterior no debe seguir apuntando al pending re-registrado")
+	}
+	if !mgr.HasPendingForContact("+573004445566") {
+		t.Error("el teléfono nuevo debe encontrar el pending")
+	}
+}
+
+// TestPendingNotification_DialPhone: sin ContactPhone (Bird) se marca a la clave, que ya es el
+// teléfono; con ContactPhone (Néctar) se marca al teléfono del paciente.
+func TestPendingNotification_DialPhone(t *testing.T) {
+	if got := (PendingNotification{Phone: "+573001112233"}).DialPhone(); got != "+573001112233" {
+		t.Errorf("Bird: DialPhone = %q, want la clave", got)
+	}
+	if got := (PendingNotification{Phone: "nectar:77", ContactPhone: "+573001112233"}).DialPhone(); got != "+573001112233" {
+		t.Errorf("Néctar: DialPhone = %q, want el teléfono del paciente", got)
+	}
+}
+
+// TestRestorePending_KeepsContact: lo que RegisterPending persiste incluye el teléfono del
+// paciente, y al restaurarlo tras un reinicio el pending y su índice de contacto vuelven.
+func TestRestorePending_KeepsContact(t *testing.T) {
+	saver := &mockPersister{}
+	mgr := NewNotificationManager(nil, nil, &config.Config{})
+	mgr.SetPersister(saver)
+	mgr.RegisterPending(PendingNotification{
+		Type: "cancellation", Phone: "nectar:77", ContactPhone: "+573001112233", AppointmentID: "APT001",
+	})
+	if p, ok := mgr.LoadPendingForTest("nectar:77"); ok && p.Timer != nil {
+		p.Timer.Stop()
+	}
+	if len(saver.upserted) != 1 {
+		t.Fatalf("esperaba 1 Upsert, hubo %d", len(saver.upserted))
+	}
+	row := saver.upserted[0]
+	if row.ContactPhone != "+573001112233" {
+		t.Fatalf("Upsert debe persistir el teléfono del paciente, persistió %q", row.ContactPhone)
+	}
+
+	restored := NewNotificationManager(nil, nil, &config.Config{})
+	restored.SetPersister(&mockPersister{findAllRows: []PendingRow{row}})
+	restored.RestorePending(context.Background())
+
+	p, ok := restored.LoadPendingForTest("nectar:77")
+	if !ok {
+		t.Fatal("el pending debe restaurarse bajo su clave")
+	}
+	if p.Timer != nil {
+		defer p.Timer.Stop()
+	}
+	if p.ContactPhone != "+573001112233" {
+		t.Errorf("ContactPhone restaurado = %q", p.ContactPhone)
+	}
+	if !restored.HasPendingForContact("+573001112233") {
+		t.Error("el índice de contacto debe reconstruirse al restaurar")
+	}
+}
+
+// callRecorder es un CallTracker que anota el teléfono de cada llamada registrada.
+type callRecorder struct{ phones []string }
+
+func (c *callRecorder) InsertCall(_ context.Context, _, phone, _ string) error {
+	c.phones = append(c.phones, phone)
+	return nil
+}
+func (c *callRecorder) UpdateCallResult(context.Context, string, string, string) error { return nil }
+
+// TestRegisterCallID_RecordsDialPhone: el registro de la llamada (communication_calls) guarda el
+// teléfono marcado, nunca la clave "nectar:<id>"; la correlación del DTMF sigue con la clave.
+func TestRegisterCallID_RecordsDialPhone(t *testing.T) {
+	calls := &callRecorder{}
+	mgr := NewNotificationManager(nil, nil, &config.Config{})
+	mgr.SetCallTracker(calls)
+	mgr.RegisterPending(PendingNotification{
+		Type: "confirmation", Phone: "nectar:77", ContactPhone: "+573001112233", AppointmentID: "APT001",
+	})
+	defer func() {
+		if p, ok := mgr.LoadPendingForTest("nectar:77"); ok && p.Timer != nil {
+			p.Timer.Stop()
+		}
+	}()
+
+	mgr.RegisterCallID("call-1", "nectar:77")
+
+	if len(calls.phones) != 1 || calls.phones[0] != "+573001112233" {
+		t.Fatalf("el registro de la llamada lleva el teléfono marcado: %v", calls.phones)
+	}
+	if key, _ := mgr.callIDMap.Load("call-1"); key != "nectar:77" {
+		t.Errorf("callIDMap sigue con la clave del pending: %v", key)
+	}
+	if p, _ := mgr.LoadPendingForTest("nectar:77"); p == nil || p.CallID != "call-1" {
+		t.Errorf("el pending sigue bajo su clave con el CallID")
+	}
+
+	// Bird: sin ContactPhone la clave ya es el teléfono.
+	mgr.RegisterCallID("call-2", "+573009998877")
+	if calls.phones[1] != "+573009998877" {
+		t.Errorf("Bird: %v", calls.phones)
 	}
 }

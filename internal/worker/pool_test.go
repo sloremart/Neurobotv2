@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,18 +21,33 @@ import (
 // --- Mock SessionManagement ---
 
 type mockSessionMgmt struct {
-	mutex             *session.PhoneMutex
-	findOrCreateFn    func(ctx context.Context, phone string) (*session.Session, bool, error)
-	findForAgentCmdFn func(ctx context.Context, phone string) (*session.Session, error)
-	renewFn           func(ctx context.Context, sess *session.Session) error
-	touchPatientFn    func(ctx context.Context, sess *session.Session) error
-	touchAgentFn      func(ctx context.Context, phone string) error
-	saveFn            func(ctx context.Context, sess *session.Session, state string, updateCtx map[string]string, clearCtx []string) error
-	clearAllFn        func(ctx context.Context, sess *session.Session) error
-	escalateFn        func(ctx context.Context, sess *session.Session, teamID string) error
-	resumeFn          func(ctx context.Context, sess *session.Session, targetState string) error
-	resumeNoShowFn    func(ctx context.Context, sess *session.Session, targetState string) error
-	completeFn        func(ctx context.Context, sess *session.Session) error
+	mutex               *session.PhoneMutex
+	findOrCreateFn      func(ctx context.Context, phone string) (*session.Session, bool, error)
+	findForAgentCmdFn   func(ctx context.Context, phone string) (*session.Session, error)
+	renewFn             func(ctx context.Context, sess *session.Session) error
+	touchPatientFn      func(ctx context.Context, sess *session.Session) error
+	touchAgentFn        func(ctx context.Context, phone string) error
+	saveFn              func(ctx context.Context, sess *session.Session, state string, updateCtx map[string]string, clearCtx []string) error
+	clearAllFn          func(ctx context.Context, sess *session.Session) error
+	escalateFn          func(ctx context.Context, sess *session.Session, teamID string) error
+	resumeFn            func(ctx context.Context, sess *session.Session, targetState string) error
+	resumeNoShowFn      func(ctx context.Context, sess *session.Session, targetState string) error
+	completeFn          func(ctx context.Context, sess *session.Session) error
+	completeCalls       int
+	completeNoShowCalls int
+	// calls registra el orden de SetResolution y Complete ("resolution", "complete").
+	calls           []string
+	resolutionFn    func(resolvedBy, escalatedBy string) error
+	resolutionCalls []string
+	extendExpiryFn  func(ctx context.Context, sess *session.Session, until time.Time) error
+	attachContactFn func(ctx context.Context, sess *session.Session, contact string) error
+}
+
+func (m *mockSessionMgmt) AttachContact(ctx context.Context, sess *session.Session, contact string) error {
+	if m.attachContactFn != nil {
+		return m.attachContactFn(ctx, sess, contact)
+	}
+	return nil
 }
 
 func newMockSessionMgmt() *mockSessionMgmt {
@@ -84,6 +100,13 @@ func (m *mockSessionMgmt) SaveState(ctx context.Context, sess *session.Session, 
 	return nil
 }
 
+func (m *mockSessionMgmt) ExtendExpiry(ctx context.Context, sess *session.Session, until time.Time) error {
+	if m.extendExpiryFn != nil {
+		return m.extendExpiryFn(ctx, sess, until)
+	}
+	return nil
+}
+
 func (m *mockSessionMgmt) ClearAllContext(ctx context.Context, sess *session.Session) error {
 	if m.clearAllFn != nil {
 		return m.clearAllFn(ctx, sess)
@@ -118,7 +141,30 @@ func (m *mockSessionMgmt) ResumeFromEscalationNoShow(ctx context.Context, sess *
 	return nil
 }
 
+// CompleteAsNoShow cuenta la llamada y se comporta como Complete (mismos stubs), de modo que las
+// pruebas del cierre por cola vencida que stubean completeFn siguen valiendo.
+func (m *mockSessionMgmt) CompleteAsNoShow(ctx context.Context, sess *session.Session) error {
+	m.calls = append(m.calls, "complete_no_show")
+	m.completeNoShowCalls++
+	if m.completeFn != nil {
+		return m.completeFn(ctx, sess)
+	}
+	sess.Status = session.StatusCompleted
+	return nil
+}
+
+func (m *mockSessionMgmt) SetResolution(_ context.Context, _ *session.Session, resolvedBy, escalatedBy string) error {
+	m.calls = append(m.calls, "resolution")
+	m.resolutionCalls = append(m.resolutionCalls, resolvedBy+"|"+escalatedBy)
+	if m.resolutionFn != nil {
+		return m.resolutionFn(resolvedBy, escalatedBy)
+	}
+	return nil
+}
+
 func (m *mockSessionMgmt) Complete(ctx context.Context, sess *session.Session) error {
+	m.calls = append(m.calls, "complete")
+	m.completeCalls++
 	if m.completeFn != nil {
 		return m.completeFn(ctx, sess)
 	}
@@ -138,13 +184,17 @@ func (m *mockSessionMgmt) SetContext(ctx context.Context, sess *session.Session,
 // --- Mock MessageSender ---
 
 type mockMessageSender struct {
-	mu               sync.Mutex
+	mu sync.Mutex
+	// closedConvs registra las conversaciones que se cerraron (CloseFeedItems), en el orden en
+	// que se cerraron.
+	closedConvs      []string
 	sent             []sentMsg
 	sendErr          error
 	cachedConvID     string // returned by GetCachedConversationID
 	lookupConvID     string // returned by LookupConversationByPhone
 	lookupConvErr    error
 	lookupConvCalled bool
+	unassignErr      error // returned by UnassignFeedItem
 }
 
 type sentMsg struct {
@@ -183,21 +233,24 @@ func (m *mockMessageSender) SendList(phone, conversationID, body, title string, 
 	return "msg-sent-list", nil
 }
 
-func (m *mockMessageSender) SendInternalText(conversationID, text string) (string, error) {
+func (m *mockMessageSender) SendInternalText(phone, _, text string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.sent = append(m.sent, sentMsg{phone: "", msgType: "internal", text: text})
+	m.sent = append(m.sent, sentMsg{phone: phone, msgType: "internal", text: text})
 	if m.sendErr != nil {
 		return "", m.sendErr
 	}
 	return "msg-sent-internal", nil
 }
 
-func (m *mockMessageSender) UnassignFeedItem(conversationID string, closed bool) error {
-	return nil
+func (m *mockMessageSender) UnassignFeedItem(_, _ string, _ bool) error {
+	return m.unassignErr
 }
 
-func (m *mockMessageSender) CloseFeedItems(conversationID string) error {
+func (m *mockMessageSender) CloseFeedItems(_, conversationID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closedConvs = append(m.closedConvs, conversationID)
 	return nil
 }
 
@@ -216,13 +269,31 @@ func (m *mockMessageSender) LookupConversationByPhone(phone string) (string, err
 
 type mockMessageProcessor struct {
 	processFn func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*statemachine.StateResult, error)
+	// returnInput es el veredicto sobre lo que el agente escribió al devolver la conversación.
+	// Por omisión vacío (Written=false): «no venía escrito», el camino de siempre.
+	returnInput statemachine.ReturnInputResult
+	// unregistered hace que IsRegistered diga que ningún estado tiene handler. Por omisión todos
+	// lo tienen: es lo que ocurre con la máquina real.
+	unregistered bool
 }
+
+func (m *mockMessageProcessor) IsRegistered(string) bool { return !m.unregistered }
 
 func (m *mockMessageProcessor) Process(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*statemachine.StateResult, error) {
 	if m.processFn != nil {
 		return m.processFn(ctx, sess, msg)
 	}
 	return &statemachine.StateResult{NextState: "GREETING"}, nil
+}
+
+func (m *mockMessageProcessor) ResolveReturnInput(*session.Session, string, string) statemachine.ReturnInputResult {
+	return m.returnInput
+}
+
+// El retorno v1 devuelve el mismo veredicto: para el pool los dos caminos desembocan en los
+// mismos tres desenlaces.
+func (m *mockMessageProcessor) ResolveReturnV1(*session.Session, string, json.RawMessage) statemachine.ReturnInputResult {
+	return m.returnInput
 }
 
 // --- Existing Tests ---
@@ -1449,6 +1520,10 @@ func TestHandleAgentOrder_Success(t *testing.T) {
 	for _, s := range sender.sent {
 		if s.msgType == "internal" && s.text != "" {
 			foundInternal = true
+			// (phone, conversationID) son dos strings: el compilador no atrapa un par transpuesto.
+			if s.phone != cmd.Phone {
+				t.Errorf("la nota interna debe salir con el teléfono de la sesión %q, got %q", cmd.Phone, s.phone)
+			}
 			break
 		}
 	}
@@ -1657,5 +1732,165 @@ func TestShouldSendEscalationAck(t *testing.T) {
 		if got := shouldSendEscalationAck(ctx, c.checker, c.ackSent, "+573001112233"); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// El kill switch escala sin pasar por la máquina: su motivo viaja en el mismo mapa de contexto que
+// ya escribe, porque Néctar le muestra al agente el detalle y no el `reason`.
+func TestProcessMessage_BotDisabledWritesReason(t *testing.T) {
+	sm := newMockSessionMgmt()
+	sm.findOrCreateFn = func(_ context.Context, phone string) (*session.Session, bool, error) {
+		return &session.Session{
+			ID: "sess-kill", PhoneNumber: phone, CurrentState: "GREETING",
+			Status: session.StatusActive, Context: map[string]string{},
+		}, false, nil
+	}
+	sender := &mockMessageSender{}
+	var seen string
+	processor := &mockMessageProcessor{
+		processFn: func(_ context.Context, sess *session.Session, _ bird.InboundMessage) (*statemachine.StateResult, error) {
+			seen = sess.GetContext(statemachine.CtxEscalationReason)
+			return &statemachine.StateResult{NextState: statemachine.StateEscalated}, nil
+		},
+	}
+	pool := NewMessageWorkerPool(1, 10)
+	pool.SetDependencies(sm, sender, processor)
+	pool.SetBotEnabled(false)
+
+	pool.processMessage(context.Background(), bird.InboundMessage{
+		ID: "msg-kill-1", Phone: "+573001234567", MessageType: "text", Text: "hola", ReceivedAt: time.Now(),
+	})
+
+	if seen != statemachine.EscalationReasonBotDisabled {
+		t.Fatalf("motivo = %q, quería bot_desactivado", seen)
+	}
+}
+
+// El contacto de Néctar que trae el mensaje se guarda en la sesión ANTES de procesar (y antes del
+// session_started), para que chat_events y escalations lo copien. Bird no lo trae: no se toca.
+func TestProcessMessage_AttachesNectarContact(t *testing.T) {
+	for _, tc := range []struct {
+		name, phone, contact string
+		wantCalls            int
+	}{
+		{"néctar con contacto", "nectar:77", "573001112233", 1},
+		{"bird sin contacto", "+573001234567", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := newMockSessionMgmt()
+			var calls []string
+			mgr.attachContactFn = func(_ context.Context, sess *session.Session, contact string) error {
+				calls = append(calls, contact)
+				sess.ContactIdentifier = contact
+				return nil
+			}
+			var seen string
+			processor := &mockMessageProcessor{
+				processFn: func(_ context.Context, sess *session.Session, _ bird.InboundMessage) (*statemachine.StateResult, error) {
+					seen = sess.ContactIdentifier
+					return &statemachine.StateResult{NextState: "MAIN_MENU"}, nil
+				},
+			}
+			pool := NewMessageWorkerPool(1, 10)
+			pool.SetDependencies(mgr, &mockMessageSender{}, processor)
+
+			pool.processMessage(context.Background(), bird.InboundMessage{
+				ID: "msg-contact-" + tc.name, Phone: tc.phone, ContactIdentifier: tc.contact,
+				MessageType: "text", Text: "hola", ReceivedAt: time.Now(),
+			})
+
+			if len(calls) != tc.wantCalls {
+				t.Fatalf("AttachContact llamado %d veces (%v), quería %d", len(calls), calls, tc.wantCalls)
+			}
+			if seen != tc.contact {
+				t.Fatalf("la máquina ve el contacto %q, quería %q", seen, tc.contact)
+			}
+		})
+	}
+}
+
+// D5 §5.2: la sincronización de Néctar llena first_agent_msg_at de las escalaciones nectar:*. Si un
+// mensaje del paciente llega a una sesión nectar:* escalada (Néctar solo avisa mensaje_entrante con
+// la conversación en `bot`, así que pasa en los bordes: un mensaje encolado antes del traspaso),
+// el ÚNICO efecto de esa columna es no mandar el acuse cuando el asesor ya respondió; sin respuesta
+// el acuse sale como siempre, y en ningún caso el mensaje entra a la máquina de estados.
+func TestProcessMessage_NectarEscalated_AckOnlyWhileAgentHasNotResponded(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		responded bool
+		wantAck   bool
+	}{
+		{"asesor sin responder → acuse", false, true},
+		{"asesor ya respondió (sincronización) → silencio", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sm := newMockSessionMgmt()
+			sm.findOrCreateFn = func(_ context.Context, phone string) (*session.Session, bool, error) {
+				return &session.Session{
+					ID: "sess-nectar-esc", PhoneNumber: phone, CurrentState: "ESCALATED",
+					ConversationID: "4410", Status: session.StatusEscalated, Context: map[string]string{},
+				}, false, nil
+			}
+			sender := &mockMessageSender{}
+			processed := false
+			processor := &mockMessageProcessor{
+				processFn: func(context.Context, *session.Session, bird.InboundMessage) (*statemachine.StateResult, error) {
+					processed = true
+					return &statemachine.StateResult{}, nil
+				},
+			}
+			pool := NewMessageWorkerPool(1, 10)
+			pool.SetDependencies(sm, sender, processor)
+			pool.SetAgentActivityChecker(&fakeAgentChecker{responded: tc.responded})
+
+			pool.processMessage(context.Background(), bird.InboundMessage{
+				ID: "evt-1", Phone: "nectar:4410", MessageType: "text", Text: "hola?", ReceivedAt: time.Now(),
+			})
+
+			sender.mu.Lock()
+			defer sender.mu.Unlock()
+			acks := 0
+			for _, s := range sender.sent {
+				if strings.Contains(s.text, "Seguimos aquí") {
+					acks++
+				}
+			}
+			if tc.wantAck && (acks != 1 || len(sender.sent) != 1) {
+				t.Fatalf("enviados = %+v, want solo el acuse", sender.sent)
+			}
+			if !tc.wantAck && len(sender.sent) != 0 {
+				t.Fatalf("enviados = %+v, want nada", sender.sent)
+			}
+			if processed {
+				t.Fatal("un mensaje durante la escalación no entra a la máquina de estados")
+			}
+		})
+	}
+}
+
+// Lo que un agente envía nunca vuelve a escalar por duda de nombre: una descripción con un procedimiento
+// sin código CUPS se le rechaza (pidiéndole el código) en vez de retomar con el paciente.
+func TestHandleAgentOrder_NoCodeIsRejectedAskingForTheCode(t *testing.T) {
+	sm := newMockSessionMgmt()
+	resumed := false
+	sm.resumeFn = func(context.Context, *session.Session, string) error { resumed = true; return nil }
+	sender := &mockMessageSender{}
+	pool := NewMessageWorkerPool(1, 10)
+	pool.SetDependencies(sm, sender, &mockMessageProcessor{})
+	pool.SetOCRService(&mockOCRAnalyzer{result: &services.OCRResult{Success: true, Cups: []services.CUPSEntry{
+		{Code: "883141", Name: "Resonancia cerebral simple", Quantity: 1},
+		{Code: "", Name: "Angiorresonancia cerebral", Quantity: 1},
+	}}})
+	sess := &session.Session{ID: "s", PhoneNumber: "+573001234567", ConversationID: "c", Context: map[string]string{}}
+
+	problem := pool.handleAgentOrder(context.Background(), sess, AgentCommand{Action: "orden", Data: "x", Phone: sess.PhoneNumber})
+	if problem == "" || !strings.Contains(problem, "Angiorresonancia cerebral") || !strings.Contains(problem, "CUPS") {
+		t.Fatalf("el agente recibe el rechazo con el nombre y el pedido del código: %q", problem)
+	}
+	if resumed {
+		t.Error("no se retoma con el paciente")
+	}
+	if _, ok := sess.Context["ocr_cups_json"]; ok {
+		t.Error("no se guarda la orden rechazada")
 	}
 }

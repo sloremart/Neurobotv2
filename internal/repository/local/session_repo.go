@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -41,7 +42,7 @@ func (r *SessionRepo) FindActiveByPhone(ctx context.Context, phone string) (*ses
 	query := `SELECT id, phone_number, current_state, status, menu_option,
 	          patient_id, patient_doc, patient_name, patient_age, patient_gender, patient_entity,
 	          retry_count, conversation_id, escalated_at, escalated_team, agent_id, agent_name, resumed_at,
-	          last_activity_at, expires_at, created_at
+	          last_activity_at, expires_at, created_at, COALESCE(contact_identifier,''), COALESCE(nectar_line,'')
 	          FROM sessions
 	          WHERE phone_number = ? AND status IN ('active','escalated') AND expires_at > NOW()
 	          ORDER BY last_activity_at DESC LIMIT 1`
@@ -58,7 +59,7 @@ func (r *SessionRepo) FindCurrentByPhone(ctx context.Context, phone string) (*se
 	query := `SELECT id, phone_number, current_state, status, menu_option,
 	          patient_id, patient_doc, patient_name, patient_age, patient_gender, patient_entity,
 	          retry_count, conversation_id, escalated_at, escalated_team, agent_id, agent_name, resumed_at,
-	          last_activity_at, expires_at, created_at
+	          last_activity_at, expires_at, created_at, COALESCE(contact_identifier,''), COALESCE(nectar_line,'')
 	          FROM sessions
 	          WHERE phone_number = ? AND status IN ('active','escalated')
 	          ORDER BY last_activity_at DESC LIMIT 1`
@@ -78,7 +79,7 @@ func (r *SessionRepo) scanSession(ctx context.Context, query string, args ...int
 		&s.ID, &s.PhoneNumber, &s.CurrentState, &s.Status, &menuOption,
 		&patientID, &patientDoc, &patientName, &patientAge, &patientGender, &patientEntity,
 		&s.RetryCount, &conversationID, &escalatedAt, &escalatedTeam, &agentID, &agentName, &resumedAt,
-		&s.LastActivity, &s.ExpiresAt, &s.CreatedAt,
+		&s.LastActivity, &s.ExpiresAt, &s.CreatedAt, &s.ContactIdentifier, &s.NectarLine,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -138,12 +139,14 @@ func (r *SessionRepo) ResumeSession(ctx context.Context, sessionID, newState str
 // Create inserta una nueva sesión
 func (r *SessionRepo) Create(ctx context.Context, s *session.Session) error {
 	query := `INSERT INTO sessions (id, phone_number, current_state, status, menu_option,
-	          retry_count, last_activity_at, expires_at)
-	          VALUES (?, ?, ?, ?, ?, ?, NOW(), ?)`
+	          retry_count, last_activity_at, expires_at, contact_identifier, nectar_line)
+	          VALUES (?, ?, ?, ?, ?, ?, NOW(), ?, ?,
+	          (SELECT l.line FROM nectar_conversation_line l
+	           WHERE l.conversation_id = CASE WHEN ? REGEXP '^nectar:[0-9]+$' THEN CAST(SUBSTRING(?, 8) AS UNSIGNED) END))`
 
 	_, err := r.db.ExecContext(ctx, query,
 		s.ID, s.PhoneNumber, s.CurrentState, s.Status, nullString(s.MenuOption),
-		s.RetryCount, s.ExpiresAt,
+		s.RetryCount, s.ExpiresAt, nullString(s.ContactIdentifier), s.PhoneNumber, s.PhoneNumber,
 	)
 	if err != nil {
 		// M3: el índice único uq_active_phone (migración 032) rechazó una segunda sesión activa para el
@@ -154,6 +157,15 @@ func (r *SessionRepo) Create(ctx context.Context, s *session.Session) error {
 		}
 		return fmt.Errorf("create session: %w", err)
 	}
+	// La línea la resolvió la subconsulta del INSERT: se lee de vuelta para que la sesión en memoria
+	// (la que usa el primer turno, sin releerla por ID) lleve la misma que la fila. Un fallo aquí deja
+	// la línea vacía (principal) y se avisa: la sesión ya existe y no debe fallar por esto.
+	var line sql.NullString
+	if err := r.db.QueryRowContext(ctx, `SELECT nectar_line FROM sessions WHERE id = ?`, s.ID).Scan(&line); err != nil {
+		slog.Warn("no se pudo leer la línea de la sesión recién creada", "session_id", s.ID, "error", err)
+		return nil
+	}
+	s.NectarLine = line.String
 	return nil
 }
 
@@ -177,6 +189,18 @@ func (r *SessionRepo) Save(ctx context.Context, s *session.Session) error {
 	)
 	if err != nil {
 		return fmt.Errorf("save session: %w", err)
+	}
+	return nil
+}
+
+// SetContactIdentifier guarda el contacto de la conversación de Néctar de la sesión (E.164 sin «+»
+// o BSUID, tal como lo da Néctar). chat_events y escalations lo copian de aquí al insertar.
+func (r *SessionRepo) SetContactIdentifier(ctx context.Context, sessionID, contact string) error {
+	_, err := r.db.ExecContext(ctx,
+		"UPDATE sessions SET contact_identifier = ?, updated_at = NOW() WHERE id = ?",
+		nullString(contact), sessionID)
+	if err != nil {
+		return fmt.Errorf("set contact identifier: %w", err)
 	}
 	return nil
 }
@@ -309,11 +333,15 @@ func (r *SessionRepo) TouchAgentActivity(ctx context.Context, phone string) erro
 // FindEscalatedSessions returns all escalated sessions with the activity timestamps needed
 // to decide close (patient silence) vs agent reminder.
 func (r *SessionRepo) FindEscalatedSessions(ctx context.Context) ([]session.EscalatedSession, error) {
+	// La marca de escalación encolada (escalacion_proximo_dia) sale del session_context con un
+	// LEFT JOIN propio, porque esa tabla es una fila por clave.
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, phone_number, COALESCE(conversation_id, ''),
-		 COALESCE(last_patient_msg_at, last_activity_at), last_agent_msg_at, agent_reminders_sent,
-		 escalated_at
-		 FROM sessions WHERE status = 'escalated'`)
+		`SELECT s.id, s.phone_number, COALESCE(s.conversation_id, ''),
+		 COALESCE(s.last_patient_msg_at, s.last_activity_at), s.last_agent_msg_at,
+		 s.agent_reminders_sent, s.escalated_at, COALESCE(scq.ctx_value, '')
+		 FROM sessions s
+		 LEFT JOIN session_context scq ON scq.session_id = s.id AND scq.ctx_key = ?
+		 WHERE s.status = 'escalated'`, session.EscalationQueuedForNextDayKey)
 	if err != nil {
 		return nil, fmt.Errorf("find escalated sessions: %w", err)
 	}
@@ -323,10 +351,12 @@ func (r *SessionRepo) FindEscalatedSessions(ctx context.Context) ([]session.Esca
 	for rows.Next() {
 		var s session.EscalatedSession
 		var lastAgent, escalatedAt sql.NullTime
+		var queued string
 		if err := rows.Scan(&s.ID, &s.PhoneNumber, &s.ConversationID,
-			&s.LastPatientMsg, &lastAgent, &s.RemindersSent, &escalatedAt); err != nil {
+			&s.LastPatientMsg, &lastAgent, &s.RemindersSent, &escalatedAt, &queued); err != nil {
 			return nil, fmt.Errorf("scan escalated session: %w", err)
 		}
+		s.QueuedForNextDay = queued == "1"
 		if lastAgent.Valid {
 			s.LastAgentMsg = &lastAgent.Time
 		}
@@ -363,9 +393,12 @@ func (r *SessionRepo) MarkAbandoned(ctx context.Context, sessionID string) error
 // along with how many inactivity reminders have been sent.
 func (r *SessionRepo) FindInactiveSessions(ctx context.Context, idleMinutes int) ([]session.InactiveSession, error) {
 	query := `SELECT s.id, s.phone_number, COALESCE(s.conversation_id, ''), s.current_state,
-	          s.last_activity_at, COALESCE(sc.ctx_value, '0')
+	          s.last_activity_at, COALESCE(sc.ctx_value, '0'),
+	          COALESCE(scc.ctx_value, ''), COALESCE(sco.ctx_value, '')
 	          FROM sessions s
 	          LEFT JOIN session_context sc ON sc.session_id = s.id AND sc.ctx_key = 'inactivity_reminders'
+	          LEFT JOIN session_context scc ON scc.session_id = s.id AND scc.ctx_key = 'cups_code'
+	          LEFT JOIN session_context sco ON sco.session_id = s.id AND sco.ctx_key = 'ocr_cups_json'
 	          WHERE s.status = 'active'
 	          AND s.last_activity_at < DATE_SUB(NOW(), INTERVAL ? MINUTE)
 	          ORDER BY s.last_activity_at ASC`
@@ -380,7 +413,8 @@ func (r *SessionRepo) FindInactiveSessions(ctx context.Context, idleMinutes int)
 	for rows.Next() {
 		var s session.InactiveSession
 		var remStr string
-		if err := rows.Scan(&s.ID, &s.PhoneNumber, &s.ConversationID, &s.CurrentState, &s.LastActivity, &remStr); err != nil {
+		if err := rows.Scan(&s.ID, &s.PhoneNumber, &s.ConversationID, &s.CurrentState, &s.LastActivity, &remStr,
+			&s.CupsCode, &s.OCRCupsJSON); err != nil {
 			return nil, fmt.Errorf("scan inactive session: %w", err)
 		}
 		fmt.Sscanf(remStr, "%d", &s.Reminders)
@@ -537,22 +571,33 @@ func (r *SessionRepo) FindByID(ctx context.Context, sessionID string) (*session.
 	query := `SELECT id, phone_number, current_state, status, menu_option,
 	          patient_id, patient_doc, patient_name, patient_age, patient_gender, patient_entity,
 	          retry_count, conversation_id, escalated_at, escalated_team, agent_id, agent_name, resumed_at,
-	          last_activity_at, expires_at, created_at
+	          last_activity_at, expires_at, created_at, COALESCE(contact_identifier,''), COALESCE(nectar_line,'')
 	          FROM sessions WHERE id = ?`
 	return r.scanSession(ctx, query, sessionID)
 }
 
-// FindRecentByPhone returns the last N sessions for a phone, any status.
+// contactForms devuelve las dos formas en que un teléfono puede estar en contact_identifier: Néctar
+// lo da sin «+» («573…») y quien busca suele traerlo con él («+573…»). Se casan las dos.
+func contactForms(phone string) []interface{} {
+	bare := strings.TrimPrefix(phone, "+")
+	return []interface{}{bare, "+" + bare}
+}
+
+// FindRecentByPhone returns the last N sessions for a phone, any status. Casa también las sesiones
+// de Néctar cuyo contacto es ese teléfono (contact_identifier, con o sin «+»).
 func (r *SessionRepo) FindRecentByPhone(ctx context.Context, phone string, limit int) ([]session.Session, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
+	args := append([]interface{}{phone}, contactForms(phone)...)
+	args = append(args, limit)
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT id, phone_number, current_state, status, menu_option,
 		 patient_id, patient_doc, patient_name, patient_age, patient_gender, patient_entity,
 		 retry_count, conversation_id, escalated_at, escalated_team, agent_id, agent_name, resumed_at,
-		 last_activity_at, expires_at, created_at
-		 FROM sessions WHERE phone_number = ? ORDER BY created_at DESC LIMIT ?`, phone, limit)
+		 last_activity_at, expires_at, created_at, COALESCE(contact_identifier,''), COALESCE(nectar_line,'')
+		 FROM sessions WHERE phone_number = ? OR contact_identifier IN (?, ?)
+		 ORDER BY created_at DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("find recent by phone: %w", err)
 	}
@@ -570,7 +615,7 @@ func (r *SessionRepo) FindRecentByPhone(ctx context.Context, phone string, limit
 			&s.ID, &s.PhoneNumber, &s.CurrentState, &s.Status, &menuOption,
 			&patientID, &patientDoc, &patientName, &patientAge, &patientGender, &patientEntity,
 			&s.RetryCount, &conversationID, &escalatedAt, &escalatedTeam, &agentID, &agentName, &resumedAt,
-			&s.LastActivity, &s.ExpiresAt, &s.CreatedAt,
+			&s.LastActivity, &s.ExpiresAt, &s.CreatedAt, &s.ContactIdentifier, &s.NectarLine,
 		); err != nil {
 			return nil, fmt.Errorf("scan session row: %w", err)
 		}

@@ -5,15 +5,25 @@ services:
       dockerfile: docker/Dockerfile
     container_name: neuro_bot
     restart: unless-stopped
+    # El apagado ordenado de main.go suma hasta 67 s (HTTP 10 + respuestas y workers 47, a la par del
+    # scheduler 20, + auditorías SIESA 10; cmd/server/shutdown.go); con los 10 s por defecto Docker
+    # mata el proceso a mitad de un mensaje.
+    stop_grace_period: 75s
     env_file:
       - .env
+    # Puertos solo en 127.0.0.1 (HOST_BIND_IP): la red de la IPS no llega al bot ni a su base. ngrok y el
+    # dashboard entran por la red interna `botnet`; desde el propio servidor siguen sirviendo
+    # `curl localhost:$PORT/health` y `mysql -h 127.0.0.1 -P 13308`. En un PC de desarrollo que necesite
+    # entrar desde otra máquina (o por host.docker.internal), HOST_BIND_IP=0.0.0.0 en su .env.
     ports:
-      - "${PORT:-8080}:${PORT:-8080}"
+      - "${HOST_BIND_IP:-127.0.0.1}:${PORT:-8080}:${PORT:-8080}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
       db:
         condition: service_healthy
+      bot-logs-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:${PORT:-8080}/health || exit 1"]
       interval: 15s
@@ -22,6 +32,8 @@ services:
       start_period: 10s
     volumes:
       - bot-logs:/app/logs
+      # Grabaciones del IVR por Telnyx (IVR_RECORDINGS_DIR; ver docs/GUIA-TELNYX.md).
+      - ivr-recordings:/data/ivr-recordings
     networks:
       - botnet
     logging:
@@ -31,6 +43,11 @@ services:
         max-file: "7"
     environment:
       - TZ=America/Bogota
+      # Límite blando del GC de Go, ~75 % del límite de memoria de abajo (2048M). Sin él, Go puede
+      # crecer por encima del cgroup antes de recolectar (OOM-kill). No se acerca más al 100 % porque
+      # el mismo cgroup carga los procesos de Ghostscript del OCR de PDF, que no son memoria de Go.
+      # Si cambia `memory`, cambiar esto con él.
+      - GOMEMLIMIT=1536MiB
     deploy:
       resources:
         limits:
@@ -42,8 +59,25 @@ services:
         reservations:
           memory: 256M
 
+  # Paso de arranque mínimo: el bot corre sin root (UID 10001, docker/Dockerfile) y el volumen bot-logs
+  # creado cuando corría como root quedó con dueño root. Sin esto el bot no puede escribir sus logs (sigue
+  # solo por stdout) y /api/internal/logs queda vacío. Corre en cada `up`, tarda un instante y termina; el
+  # watcher lo ignora para no avisar de su salida.
+  bot-logs-init:
+    image: alpine:3.24.4
+    container_name: neuro_bot_logs_init
+    user: "0:0"
+    command: ["chown", "-R", "10001:10001", "/app/logs", "/data/ivr-recordings"]
+    volumes:
+      - bot-logs:/app/logs
+      - ivr-recordings:/data/ivr-recordings
+    network_mode: none
+    restart: "no"
+
   db:
-    image: mysql:8.0
+    # MySQL 8.4 LTS (la 8.0 salió de soporte en abril de 2026). La subida desde 8.0 es en el sitio y SIN
+    # vuelta atrás: la 8.0 ya no abre los datos convertidos. Respaldar antes (scripts/backup-db.sh).
+    image: mysql:8.4.13
     container_name: neuro_bot_db
     restart: unless-stopped
     environment:
@@ -53,7 +87,7 @@ services:
       MYSQL_PASSWORD: ${DB_PASSWORD:-botpass}
       TZ: America/Bogota
     command: >
-      --default-authentication-plugin=mysql_native_password
+      --mysql-native-password=ON
       --tls-version=TLSv1.2
       --mysqlx=0
       --innodb-buffer-pool-size=256M
@@ -61,7 +95,7 @@ services:
       --table-open-cache=200
       --sort-buffer-size=256K
     ports:
-      - "${DB_EXTERNAL_PORT:-13308}:3306"
+      - "${HOST_BIND_IP:-127.0.0.1}:${DB_EXTERNAL_PORT:-13308}:3306"
     volumes:
       - botdbdata:/var/lib/mysql
     healthcheck:
@@ -108,7 +142,7 @@ services:
       # El healthcheck usa /api/tunnels, que sigue disponible con inspect apagado.
       - "--inspect=false"
     ports:
-      - "14041:4040"
+      - "${HOST_BIND_IP:-127.0.0.1}:14041:4040"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:4040/api/tunnels | grep -q tunnels"]
       interval: 20s
@@ -137,7 +171,7 @@ services:
     environment:
       TG_BOT_TOKEN: ${TG_BOT_TOKEN:-}
       TG_CHAT_IDS: ${TG_CHAT_IDS:-}
-      IGNORE_CONTAINERS: "neuro_bot_watcher"
+      IGNORE_CONTAINERS: "neuro_bot_watcher,neuro_bot_logs_init"
       VERBOSE: "0"
       # Solo los contenedores de ESTE proyecto. El servidor aloja varios stacks y `docker events` sin
       # filtro reporta todo el demonio: alertas de contenedores ajenos indistinguibles de las del bot.
@@ -172,6 +206,10 @@ services:
 volumes:
   botdbdata:
   bot-logs:
+  ivr-recordings:
 
 networks:
   botnet:
+    # Nombre fijo (el mismo que Docker ya le daba por el proyecto neurobotv2): el compose del dashboard
+    # se une a ella como red externa con este nombre.
+    name: neurobotv2_botnet

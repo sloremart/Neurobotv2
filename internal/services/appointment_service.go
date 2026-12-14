@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/config"
@@ -24,7 +25,17 @@ type AppointmentService struct {
 	repo       repository.AppointmentRepository
 	cfg        *config.Config
 	confirmLog ConfirmationLogger
+	// patients lee la ficha del paciente (edad real al reprogramar). nil = sin ficha.
+	patients PatientAgeReader
 }
+
+// PatientAgeReader lee la ficha del paciente en SIESA (la fecha de nacimiento).
+type PatientAgeReader interface {
+	FindByID(ctx context.Context, id string) (*domain.Patient, error)
+}
+
+// SetPatientReader conecta la ficha del paciente: RescheduleContext pone su edad real.
+func (s *AppointmentService) SetPatientReader(p PatientAgeReader) { s.patients = p }
 
 func NewAppointmentService(repo repository.AppointmentRepository, cfg *config.Config) *AppointmentService {
 	return &AppointmentService{repo: repo, cfg: cfg}
@@ -76,7 +87,7 @@ func (s *AppointmentService) ConfirmBlock(ctx context.Context, block []domain.Ap
 				AppointmentID: appt.ID,
 				PatientID:     appt.PatientID,
 				ConfirmedAt:   now,
-				Channel:       channel,
+				Channel:       confirmationLogChannel(channel),
 				ChannelID:     channelID,
 			}
 		}
@@ -85,6 +96,16 @@ func (s *AppointmentService) ConfirmBlock(ctx context.Context, block []domain.Ap
 		}
 	}
 	return nil
+}
+
+// confirmationLogChannel lleva el canal de la confirmación al enum de confirmation_log
+// ('whatsapp','ivr'): «whatsapp_bot» (aviso y flujo) es WhatsApp. Sin esto MySQL rechazaba la
+// fila y esas confirmaciones nunca quedaban en el log (T4 de las plantillas, 2026-11-30).
+func confirmationLogChannel(channel string) string {
+	if strings.HasPrefix(channel, "whatsapp") {
+		return "whatsapp"
+	}
+	return channel
 }
 
 // CancelBlock cancela todas las citas del bloque atómicamente
@@ -285,6 +306,18 @@ func IsSanitasContract(contractCode string) bool {
 func IsMedicationAllowedContract(contractCode string) bool {
 	switch contractCode {
 	case "4", "5", "6", "7", "14", "15", "21":
+		return true
+	}
+	return false
+}
+
+// IsMedicationAllowedEntity dice si la entidad (empresa) tiene contratos de medicamentos: SANITAS
+// (EPS005: 4-7), CAPITAL SALUD (EPSC34: 14, 15) y FOMAG (RES004: 21). Sirve para avisar al elegir la
+// entidad, antes de pedir documento y datos; el contrato exacto lo sigue validando
+// IsMedicationAllowedContract.
+func IsMedicationAllowedEntity(entityCode string) bool {
+	switch entityCode {
+	case "EPS005", "EPSC34", "RES004":
 		return true
 	}
 	return false

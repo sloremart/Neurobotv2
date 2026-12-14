@@ -79,6 +79,7 @@ func (m *NotificationManager) handleWaitingList(phone, action string, pending *P
 		if entry.PreferredDoctorDoc != "" {
 			sessionCtx["preferred_doctor_doc"] = entry.PreferredDoctorDoc
 		}
+		attachNewSessionContact(sess, sessionCtx, pending.sessionContact())
 
 		// Crear sesión + contexto en BD.
 		//
@@ -155,7 +156,7 @@ func (m *NotificationManager) handleWaitingList(phone, action string, pending *P
 			"Entendido. Si cambias de opinión, puedes escribirnos para agendar tu cita.")
 
 		if pending.ConversationID != "" {
-			m.birdClient.CloseFeedItems(pending.ConversationID)
+			_ = m.birdClient.CloseFeedItems(pending.Phone, pending.ConversationID)
 		}
 
 		if m.tracker != nil {
@@ -192,6 +193,7 @@ func (m *NotificationManager) handleWaitingListTimeout(pending *PendingNotificat
 	observability.Emit(observability.TraceWaitingList(pending.WaitingListID), "lista_espera",
 		"expired", observability.EmitOpts{Phone: pending.Phone, Reason: "timeout_6h"})
 	slog.Info("waiting list notification expired", "phone", utils.MaskPhone(pending.Phone), "entry_id", pending.WaitingListID)
+	m.closeIdleNectarConversation(pending)
 }
 
 func boolToStr(b bool) string {

@@ -160,7 +160,9 @@ func (c *Coordinator) Handle(ctx context.Context, sess *session.Session, msg bir
 		// los flags.
 		esc := c.human.Try(ctx, Request{BlockedState: blockedState})
 		c.emit(sess, blockedState, "ai_failed", esc.Reason, res.Usage)
-		return sm.NewResult(sm.StateEscalateToAgent).WithText(sm.EscalationNoticeText), true
+		return sm.NewResult(sm.StateEscalateToAgent).
+			WithText(sm.EscalationNoticeText).
+			WithContext(sm.CtxEscalationReason, sm.EscalationReasonAIRecoveryExhausted), true
 	}
 	// Aún hay presupuesto: segundo mensaje aclaratorio.
 	c.emit(sess, blockedState, "ai_clarified", res.Reason, res.Usage)
@@ -195,6 +197,11 @@ func (c *Coordinator) evaluate(ctx context.Context, sess *session.Session, cfg s
 		History:      history,
 		Attempt:      attempt,
 	})
+	// Un mensaje que no pasó el filtro (B-13) no escala: se reenvía el último mensaje del bot, que el
+	// paciente ya vio, y el intento cuenta como una aclaración más. Sin él, el camino de siempre.
+	if r.Reason == ReasonMessageFiltered {
+		r.Message = sess.GetContext(sm.CtxLastBotMsg)
+	}
 	// Diagnóstico sin PII: si formateó, código de razón, intento y tokens de salida.
 	slog.Debug("ai_recovery_llm", "state", blockedState, "attempt", attempt,
 		"formatted", r.Value != "", "reason", r.Reason, "tokens_out", r.Usage.CompletionTokens)

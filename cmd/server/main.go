@@ -22,14 +22,17 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/database"
+	"github.com/neuro-bot/neuro-bot/internal/ivr"
 	"github.com/neuro-bot/neuro-bot/internal/logging"
 	"github.com/neuro-bot/neuro-bot/internal/monitor"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/recovery"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
 	localrepo "github.com/neuro-bot/neuro-bot/internal/repository/local"
 	"github.com/neuro-bot/neuro-bot/internal/repository/siesa"
+	"github.com/neuro-bot/neuro-bot/internal/results"
 	"github.com/neuro-bot/neuro-bot/internal/scheduler"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -67,13 +70,24 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	ctx, cancel := context.WithCancel(context.Background())
+
+	cfg := config.Load()
+
+	// Timezone ANTES de lanzar cualquier goroutine: time.Local es una variable global sin
+	// sincronización y reasignarla con goroutines ya corriendo es una carrera de datos (D-12). La
+	// señal no se pierde mientras tanto: signal.Notify ya la encola en sigCh (buffer 1).
+	loc, err := time.LoadLocation(cfg.Timezone)
+	if err != nil {
+		log.Fatalf("invalid timezone %s: %v", cfg.Timezone, err)
+	}
+	time.Local = loc
+
 	safeGo("signal-handler", func() {
 		sig := <-sigCh
 		slog.Info("signal received", "signal", sig.String())
 		cancel()
 	})
 
-	cfg := config.Load()
 	utils.SetMaskPhones(cfg.LogMaskPhones)
 
 	// Configurar logger
@@ -84,6 +98,9 @@ func main() {
 		"pid", os.Getpid(),
 		"version", "1.0",
 	)
+	for _, w := range cfg.SecurityWarnings() {
+		slog.Warn("insecure configuration", "detail", w)
+	}
 
 	// Capture panics in the log file (otherwise only visible in docker logs)
 	defer func() {
@@ -105,13 +122,6 @@ func main() {
 		slog.SetDefault(slog.New(alertHandler))
 		slog.Info("telegram error alerts enabled")
 	}
-
-	// Configurar timezone
-	loc, err := time.LoadLocation(cfg.Timezone)
-	if err != nil {
-		log.Fatalf("invalid timezone %s: %v", cfg.Timezone, err)
-	}
-	time.Local = loc
 
 	// Conectar BD local
 	localDB, err := database.NewLocalDB(cfg)
@@ -150,38 +160,89 @@ func main() {
 
 	// Bird client
 	birdClient := bird.NewClient(cfg)
+	if cfg.TestingOutboundWhitelistOnly {
+		// Pruebas locales: plantillas, aperturas y llamadas proactivas solo a TESTING_WHITELIST_PHONES.
+		birdClient.SetOutboundAllowed(cfg.OutboundAllowed)
+		slog.Warn("lista de salida de pruebas activa: lo proactivo solo sale a TESTING_WHITELIST_PHONES",
+			"phones", len(cfg.TestingWhitelistPhones))
+	}
 	safeGo("bird-cache-cleanup", func() { birdClient.StartCacheCleanup(ctx) })
+
+	// Néctar: con NECTAR_BASE_URL puesta, las conversaciones nectar:* se desvían a las rutas
+	// /api/bot/*; lo demás sigue en Bird. Configurado a medias → se registra y el bot sigue como Bird.
+	nectarClient, nectarLegacyClient, nectarBridge, nectarLines, nectarErr := nectarBridgeFromConfig(cfg, localrepo.NewConversationLineRepo(localDB))
+	if nectarErr != nil {
+		if nectarBridge != nil {
+			slog.Error("Néctar: la línea vieja queda APAGADA (la principal sigue activa)", "error", nectarErr)
+		} else {
+			slog.Error("el desvío a Néctar queda APAGADO", "error", nectarErr)
+		}
+	}
+	// Los handlers (el anuncio de la línea nueva) preguntan por el puente a la configuración.
+	cfg.NectarBridgeArmed = nectarBridge != nil
+	// /health y el texto del aviso urgente leen esto: va ANTES de registrar las rutas y de cablear el aviso.
+	cfg.NectarLegacyArmed = nectarBridge != nil && nectarLegacyClient != nil
+	if nectarBridge != nil {
+		birdClient.SetNectar(nectarBridge)
+		slog.Info("Néctar activo", "host", nectar.HostOf(nectarClient.BaseURL()), "notice_secret", cfg.NectarNoticeSecret != "",
+			"legacy_line", cfg.NectarLegacyArmed)
+	}
+
+	// El horario de atención y los festivos: todo el bot los pregunta por cfg.Hours(). Rige el de
+	// siempre hasta que Néctar publique una lectura buena; con NECTAR_SCHEDULE_ENABLED apagada (el
+	// default) de Néctar solo se toman los festivos. Solo con el puente activo hay de dónde leer.
+	schedule := wireSchedule(cfg)
+	var scheduleClient *nectar.Client
+	if nectarBridge != nil {
+		scheduleClient = nectarClient
+	}
+
+	// Aviso urgente de volver a Bird (Telegram directo, aparte de los errores comunes): solo con
+	// Telegram y el puente encendido; scheduleClient es el cliente del puente (nil si está apagado).
+	// wireNectarRuntime lo cablea ANTES de arrancar el horario (su primera petición a Néctar).
+	urgent := wireNectarRuntime(ctx, cfg, tgClient, scheduleClient, schedule)
+	if urgent != nil {
+		safeGo("urgent-alerts", func() { urgent.Start(ctx) })
+		slog.Info("aviso urgente de volver a Bird activo", "cooldown_min", cfg.UrgentAlertCooldownMin)
+	}
+	// Informes de asesores (D5): sincroniza tramos y roster de Néctar. Solo con el puente
+	// encendido, y después de wireNectarRuntime (el aviso urgente ya cableado en el cliente).
+	var legacyReportsClient *nectar.Client
+	if cfg.NectarLegacyArmed {
+		legacyReportsClient = nectarLegacyClient
+	}
+	startNectarReports(ctx, cfg, scheduleClient, legacyReportsClient, localrepo.NewNectarReportsRepo(localDB), escalationRepo)
 
 	// Services (dependen de repos)
 	var patientSvc *services.PatientService
 	var appointmentSvc *services.AppointmentService
 
-	// Build CUPS context for OCR prompt (reference table for AI matching)
-	cupsContext := ""
-	if repos != nil && repos.Procedure != nil {
-		if allProcs, err := repos.Procedure.FindAllActive(ctx); err == nil {
-			entries := make([]struct{ Code, Name string }, len(allProcs))
-			for i, p := range allProcs {
-				entries[i] = struct{ Code, Name string }{p.Code, p.Name}
-			}
-			cupsContext = services.BuildCupsContext(entries)
-			slog.Info("cups context loaded", "procedures", len(allProcs))
-		} else {
-			slog.Warn("failed to load cups context for OCR", "error", err)
+	// El prompt del OCR no lleva el catálogo: sin código visible el código lo asigna VALIDATE_OCR por
+	// nombre (handlers/cups_name_assign.go).
+	ocrSvc := services.NewOCRService(cfg.OpenAIAPIKey, cfg.OpenAIModel, cfg.BirdAccessKeyID)
+	ocrSvc.SetDocumentModel(cfg.OpenAIDocModel)
+
+	if nectarBridge != nil {
+		ocrSvc.SetNectarCredentials(cfg.NectarBaseURL, cfg.NectarServiceKey, cfg.NectarRequestSecret)
+		// Línea vieja: su clave de canal para los adjuntos que la principal no ve (404).
+		if cfg.NectarLegacyArmed {
+			ocrSvc.SetNectarFallbackCredentials(cfg.NectarLegacyServiceKey, cfg.NectarLegacyRequestSecret)
 		}
 	}
-	ocrSvc := services.NewOCRService(cfg.OpenAIAPIKey, cfg.OpenAIModel, cupsContext, cfg.BirdAccessKeyID)
 
 	if repos != nil {
 		patientSvc = services.NewPatientService(repos.Patient)
 		appointmentSvc = services.NewAppointmentService(repos.Appointment, cfg)
 		appointmentSvc.SetConfirmationLog(localrepo.NewConfirmationLogRepo(localDB))
+		appointmentSvc.SetPatientReader(repos.Patient) // edad real al reprogramar desde un aviso
 	}
 
 	// State machine (interceptores + handlers se registran por fase)
 	machine := statemachine.NewMachine()
 	statemachine.SetMaxRetries(cfg.MaxRetries)
 	statemachine.RegisterInterceptors(machine)
+	// El acuse de la orden fuera de horario nombra el horario VIGENTE (el mismo de los gates).
+	machine.SetBusinessHoursText(func() string { return cfg.Hours().DescribeEmphasized() })
 
 	// Location repo (local DB)
 	locationRepo := localrepo.NewLocationRepo(localDB)
@@ -211,6 +272,22 @@ func main() {
 	// Fase 5: Saludo e Identificación + Results/Locations
 	handlers.RegisterGreetingHandlers(machine, cfg, locationRepo)
 	handlers.RegisterResultsAndLocationHandlers(machine, cfg, locationRepo)
+	// Resultados de estudios (verificación + PDF): los handlers se registran SIEMPRE, para que una
+	// sesión que quedó en un paso RESULTS_* no encuentre «no handler registered»; sin la API
+	// configurada (cliente nil) cada paso manda el enlace de siempre. Sin SIESA (patients nil) la
+	// verificación manda el portal.
+	var patients repository.PatientRepository
+	if repos != nil {
+		patients = repos.Patient
+	}
+	var resultsClient interface {
+		Search(ctx context.Context, documentNumber string) ([]results.Study, error)
+		DownloadPDF(ctx context.Context, file string) ([]byte, error)
+	}
+	if cfg.ResultsAPIURL != "" {
+		resultsClient = results.NewClient(cfg.ResultsAPIURL, cfg.ResultsAPIKey)
+	}
+	handlers.RegisterResultsFlowHandlers(machine, cfg, patients, resultsClient, birdClient, localrepo.NewResultsAttemptsRepo(localDB))
 	if patientSvc != nil {
 		handlers.RegisterIdentificationHandlers(machine, patientSvc)
 	}
@@ -235,7 +312,7 @@ func main() {
 		if repos != nil {
 			procRepoForAppts = repos.Procedure
 		}
-		handlers.RegisterAppointmentHandlers(machine, appointmentSvc, procRepoForAppts, addrMapper, onCancel)
+		handlers.RegisterAppointmentHandlers(machine, appointmentSvc, procRepoForAppts, addrMapper, onCancel, cfg)
 	}
 	// Fase 8: Orden Médica y OCR
 	waitingListRepo := localrepo.NewWaitingListRepo(localDB)
@@ -249,7 +326,7 @@ func main() {
 		if repos != nil {
 			procRepoForGFR = repos.Procedure
 		}
-		handlers.RegisterMedicalValidationHandlers(machine, gfrSvc, appointmentSvc, procRepoForGFR)
+		handlers.RegisterMedicalValidationHandlers(machine, gfrSvc, appointmentSvc, procRepoForGFR, cfg)
 	}
 	// Fase 10 + 13: Búsqueda de Slots y Agendamiento + Lista de Espera
 	var slotSvc *services.SlotService
@@ -265,23 +342,27 @@ func main() {
 	// registrar los handlers para que la Machine tenga los metadatos de opt-in por estado. Requiere
 	// API key de OpenAI; usa su propio modelo (distinto al del OCR). Tope mensual: Fase 3 (nil = sin).
 	if cfg.AIRecoveryEnabled && cfg.OpenAIAPIKey != "" {
-		llm := recovery.NewLLMClient(cfg.OpenAIAPIKey, recovery.DefaultModel, recovery.DefaultMaxOutputTokens)
+		llm := recovery.NewLLMClient(cfg.OpenAIAPIKey, cfg.AIRecoveryModel, recovery.DefaultMaxOutputTokens)
 		coord := recovery.NewCoordinator(machine, recovery.NewAIRecovery(llm), recovery.Config{
 			Enabled:            true,
 			MaxPatientAttempts: cfg.AIRecoveryMaxPatientAttempts,
 			Monthly:            localrepo.NewAIRecoveryCounterRepo(localDB, cfg.AIRecoveryMonthlyLimit),
 		})
 		machine.SetRecoveryCoordinator(coord)
-		slog.Info("ai_recovery_enabled", "model", recovery.DefaultModel, "max_patient_attempts", cfg.AIRecoveryMaxPatientAttempts)
+		slog.Info("ai_recovery_enabled", "model", cfg.AIRecoveryModel, "max_patient_attempts", cfg.AIRecoveryMaxPatientAttempts)
 	}
 
 	// Fase 12: Notificaciones Proactivas y Scheduler
 	if appointmentSvc != nil {
 		notifyManager = notifications.NewNotificationManager(birdClient, appointmentSvc, cfg)
+		if urgent != nil {
+			notifyManager.SetUrgentReporter(urgent)
+		}
 	}
 
 	// Fase 14: Event Tracking
 	eventRepo := localrepo.NewEventRepo(localDB)
+	eventRepo.SetProactiveLineTagging(nectarBridge != nil)
 	tracker := tracking.NewEventTracker(eventRepo)
 
 	// Observabilidad de flujos (Fase 0): traza de negocio estructurada (flow_events).
@@ -293,8 +374,27 @@ func main() {
 	// Fase 22: Notification persistence + preparations + tracking
 	notifRepo := localrepo.NewNotificationRepo(localDB)
 	callRepo := localrepo.NewCallRepo(localDB)
+
+	// IVR por Telnyx (IVR_PROVIDER=telnyx): el bot conduce la llamada; Bird Voice queda como siempre
+	// con IVR_PROVIDER=bird (docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md).
+	telnyxEngine, telnyxClient := telnyxEngineFromConfig(cfg, birdClient)
+	if telnyxEngine != nil {
+		if notifyManager != nil {
+			telnyxEngine.SetApplier(notifyManager)
+		}
+		telnyxEngine.SetTracker(callRepo)
+	}
+	voiceCaller, ivrProvider := voiceCallerFor(cfg, birdClient, telnyxEngine)
+	var recordings *ivr.RecordingService
+	if telnyxEngine != nil {
+		recordings = ivr.NewRecordingService(telnyxClient, localrepo.NewIVRRecordingRepo(localDB),
+			cfg.IVRRecordingsDir, cfg.IVRRecordingTelnyxDays, cfg.IVRRecordingLocalDays)
+		telnyxEngine.SetRecordings(recordings)
+		safeGo("ivr-recordings", func() { runRecordingJobs(ctx, recordings) })
+	}
 	if notifyManager != nil {
 		notifyManager.SetPersister(notifRepo)
+		notifyManager.SetSiesaPendingStore(notifRepo)
 		notifyManager.SetCallTracker(callRepo)
 		notifyManager.SetTracker(tracker)
 		notifyManager.SetEscalationRecorder(escalationRepo)
@@ -306,6 +406,7 @@ func main() {
 		}
 		notifyManager.RestorePending(ctx)
 		safeGo("notification-expiry", func() { notifyManager.StartExpirationChecker(ctx) })
+		safeGo("siesa-pending-retry", func() { notifyManager.StartSiesaPendingRetrier(ctx) })
 	}
 
 	// Message inbox (WAL for crash recovery)
@@ -314,11 +415,18 @@ func main() {
 	// Worker pool (configurable via WORKER_POOL_SIZE / WORKER_QUEUE_SIZE)
 	workerPool := worker.NewMessageWorkerPool(cfg.WorkerPoolSize, cfg.WorkerQueueSize)
 	workerPool.SetDependencies(sessionManager, birdClient, machine)
+	machine.SetPreEscalationFlush(workerPool.PreEscalationFlush)
 	workerPool.SetTracker(tracker)
 	workerPool.SetAgentActivityChecker(escalationRepo) // acuse durante escalación (§8.1 #6)
 	workerPool.SetOCRService(ocrSvc)
 	workerPool.SetInboxRepo(inboxRepo)
 	workerPool.SetBotEnabled(cfg.BotEnabled)
+	// El horario EN PALABRAS: lo nombra el aviso de cola vencida (Néctar devuelve el caso que
+	// nadie tomó y el bot le dice al paciente cuándo volver). Sale del mismo horario que el gate.
+	workerPool.SetBusinessHoursText(func() string { return handlers.BusinessHoursDescription(cfg) })
+	// Con la cola del próximo día, el pre-envío quita el aviso genérico de conexión (y solo él): el
+	// paciente lee lo demás del turno y el aviso del próximo día hábil, que manda el handler.
+	workerPool.SetEscalationQueuedNextDay(handlers.NextDayQueueApplies(cfg))
 	if notifyManager != nil {
 		workerPool.SetNotifyResponder(notifyManager)
 	}
@@ -329,14 +437,19 @@ func main() {
 	// (devolver al bot las escalaciones que el agente nunca atendió — necesita la state machine del worker).
 	safeGo("inactivity-checker", func() {
 		sessionManager.StartInactivityChecker(ctx, session.InactivityDeps{
-			BirdClient:         birdClient,
-			Tracker:            tracker,
-			ReminderMin:        cfg.InactivityReminderMin,
-			CloseMin:           cfg.InactivityCloseMin,
-			EscalationCloseMin: cfg.EscalationPatientCloseMin,
-			AgentReminderMin:   cfg.EscalationAgentReminderMin,
-			AgentReminderMax:   cfg.EscalationAgentReminderMax,
-			Resumer:            workerPool,
+			BirdClient:               birdClient,
+			Tracker:                  tracker,
+			ReminderMin:              cfg.InactivityReminderMin,
+			CloseMin:                 cfg.InactivityCloseMin,
+			EscalationCloseMin:       cfg.EscalationPatientCloseMin,
+			NectarEscalationCloseMin: cfg.EscalationNectarCloseMin,
+			AgentReminderMin:         cfg.EscalationAgentReminderMin,
+			AgentReminderMax:         cfg.EscalationAgentReminderMax,
+			Resumer:                  workerPool,
+			// Hasta cuándo espera una escalación encolada para el próximo día hábil: acota su
+			// exención del cierre por silencio y del no-show (sin esto no caducaría nunca).
+			NextOpen: func(t time.Time) time.Time { return handlers.QueuedWaitEnd(cfg, t) },
+			Hours:    escalationClockHours(cfg),
 		})
 	})
 
@@ -353,6 +466,19 @@ func main() {
 	})
 	if capMon != nil {
 		safeGo("capacity-monitor", func() { capMon.Start(ctx) })
+	}
+
+	// Webhook handler (con NotificationManager para postbacks proactivos + WAL inbox). Se construye
+	// ANTES del replay del WAL porque las filas de Néctar (msg_type nectar_notice) se despachan a
+	// través de él.
+	webhookHandler := api.NewWebhookHandler(birdClient, workerPool, notifyManager, cfg)
+	webhookHandler.SetInboxRepo(inboxRepo)
+	// Sin puente (vuelta a Bird), los avisos de Néctar se acusan y se descartan.
+	webhookHandler.SetNectarBridgeOn(nectarBridge != nil)
+	// Sin línea vieja no hay registro que leer ni escribir: todo es la principal (nil), sin SELECT en el
+	// camino caliente del contacto.
+	if cfg.NectarLegacyArmed {
+		webhookHandler.SetNectarLines(nectarLines)
 	}
 
 	// WAL replay: re-process messages that weren't completed before last shutdown/crash.
@@ -380,40 +506,17 @@ func main() {
 		if err := inboxRepo.MarkReplayAttempt(ctx, ids); err != nil {
 			slog.Error("inbox replay attempt counter failed", "error", err)
 		}
-		for _, row := range pending {
-			var event bird.WebhookEvent
-			if err := json.Unmarshal([]byte(row.RawBody), &event); err != nil {
-				slog.Error("inbox replay parse failed", "id", row.ID, "error", err)
-				inboxRepo.MarkDone(ctx, row.ID)
-				continue
-			}
-			msg := bird.ParseInboundMessage(event)
-
-			// Classify: notification postback vs regular message
-			if notifyManager != nil && notifyManager.HasPending(msg.Phone) {
-				if msg.IsPostback && api.IsNotificationPostback(msg.PostbackPayload) {
-					slog.Info("WAL replay: notification postback routed to handler",
-						"id", row.ID, "phone", msg.Phone, "payload", msg.PostbackPayload)
-					go notifyManager.HandleResponse(msg.Phone, msg.PostbackPayload, msg.ConversationID)
-					inboxRepo.MarkDone(ctx, row.ID)
-					continue
-				}
-				if notifyManager.HandleInvalidInput(msg.Phone, msg.ConversationID) {
-					slog.Info("WAL replay: invalid input during notification handled",
-						"id", row.ID, "phone", msg.Phone)
-					inboxRepo.MarkDone(ctx, row.ID)
-					continue
-				}
-			}
-
-			workerPool.Enqueue(msg)
+		deps := replayDeps{nectar: webhookHandler, pool: workerPool, inbox: inboxRepo}
+		if notifyManager != nil { // una interfaz con un *NotificationManager nil NO sería nil
+			deps.notify = notifyManager
 		}
+		replayPendingRows(ctx, pending, deps)
 	}
 
 	// M7: re-replay periódico de mensajes 'pending' atascados (p.ej. descartados por backpressure),
 	// para recuperarlos sin esperar al reinicio del proceso.
 	safeGo("stale-replay", func() {
-		workerPool.StartStaleReplay(ctx, inboxReplaySource{repo: inboxRepo})
+		workerPool.StartStaleReplay(ctx, inboxReplaySource{repo: inboxRepo, nectar: webhookHandler})
 	})
 
 	// Fase 13: Inyectar dependencias de lista de espera al NotificationManager
@@ -424,6 +527,12 @@ func main() {
 	// Cambio 13: Inyectar dependencias para WL check en tiempo real
 	if notifyManager != nil && slotSvc != nil && repos != nil {
 		notifyManager.SetWaitingListCheckDeps(slotSvc, repos.Appointment, waitingListRepo, repos.Schedule, repos.Procedure)
+		// Doble validación de convenio: una entrada sin convenio no se avisa nunca (se cierra).
+		notifyManager.SetWaitingListCoverage(func(ctx context.Context, contract string, cups []string) (bool, error) {
+			return services.AnyCupCoveredByContract(ctx, repos.Price, repos.Entity, contract, cups)
+		})
+		// Teléfono en SIESA de las entradas de lista de espera nacidas en Néctar (guardan "nectar:<id>").
+		notifyManager.SetPatientReader(repos.Patient)
 	}
 
 	var schedulerTasks *scheduler.Tasks
@@ -437,6 +546,7 @@ func main() {
 			AppointmentRepo: repos.Appointment,
 			AppointmentSvc:  appointmentSvc,
 			BirdClient:      birdClient,
+			VoiceCaller:     voiceCaller,
 			NotifyManager:   notifyManager,
 			WaitingListRepo: waitingListRepo,
 			SlotService:     slotSvc,
@@ -446,6 +556,7 @@ func main() {
 			InboxRepo:       inboxRepo,
 			NotifHistory:    eventRepo,
 			ReengageSource:  eventRepo, // re-enganche matutino (par.8.1 #9) // dedup del recordatorio de corta antelación (fail-closed si nil)
+			ChatEventsPII:   eventRepo, // retención de PII de chat_events (C-04)
 		}
 		// Reconciliación de invariantes (Fase 2 observabilidad): checks locales + SIESA (bot-filtered).
 		reconciler := observability.NewReconciler()
@@ -463,15 +574,16 @@ func main() {
 		}
 		schedulerTasks.Reconciler = reconciler
 		schedulerTasks.FlowMaint = flowRepo // rollup + purga de flow_events (Fase 3)
+		if urgent != nil {
+			schedulerTasks.Urgent = urgent
+		}
 
 		schedulerTasks.RegisterAll(sched)
 		sched.RunMissedTasks(ctx) // Catch-up missed tasks before starting the regular loop
 		safeGo("scheduler", func() { sched.Start(ctx) })
 	}
 
-	// Webhook handler (con NotificationManager para postbacks proactivos + WAL inbox)
-	webhookHandler := api.NewWebhookHandler(birdClient, workerPool, notifyManager, cfg)
-	webhookHandler.SetInboxRepo(inboxRepo)
+	// (webhookHandler se construye antes del replay del WAL: ver arriba)
 	// Supresión de templates a números sin WhatsApp: el webhook outbound registra los fallos de
 	// entrega y los recordatorios/lista de espera consultan el contador antes de enviar.
 	deliveryRepo := localrepo.NewDeliveryRepo(localDB)
@@ -493,7 +605,16 @@ func main() {
 		if schedulerTasks != nil {
 			internalHandler.SetReminderRunner(schedulerTasks)
 		}
+		internalHandler.SetVoiceCaller(voiceCaller)
+		// Agentes en Néctar solo con puente real Y AGENTS_SOURCE=nectar: en la transición el puente
+		// está encendido pero la mayoría de agentes sigue en Bird.
+		internalHandler.SetAgentsInNectar(nectarBridge != nil && cfg.AgentsInNectar())
+		if urgent != nil {
+			internalHandler.SetUrgentReporter(urgent)
+		}
 		internalHandler.SetSessionReader(sessionRepo)
+		internalHandler.SetTimelineReader(localrepo.NewSessionTimelineRepo(localDB))
+		internalHandler.SetReminderReader(notifRepo)
 		internalHandler.SetFlowReader(flowRepo)
 		if repos.Patient != nil {
 			internalHandler.SetPatientReader(repos.Patient) // resolver teléfono/nombre al notificar (módulo Agenda)
@@ -522,14 +643,30 @@ func main() {
 
 	// HTTP Server
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", healthHandler(localDB, externalDB))
-	mux.Handle("GET /health/debug", api.InternalAuth(cfg.InternalAPIKey)(http.HandlerFunc(debugHandler(localDB, externalDB, workerPool, cfg))))
+	// nectar_host refleja el puente REAL: con la configuración a medias el puente quedó apagado y
+	// la salud tiene que decir "none", no el host al que se quería apuntar.
+	nectarHealthURL := ""
+	if nectarBridge != nil {
+		nectarHealthURL = cfg.NectarBaseURL
+	}
+	mux.HandleFunc("GET /health", healthHandlerWith(localDB, externalDB, nectarHealthURL, cfg.NectarLegacyArmed, ivrProvider))
 	mux.HandleFunc("POST /api/webhooks/whatsapp", webhookHandler.HandleWhatsApp)
 	mux.HandleFunc("POST /api/webhooks/whatsapp/outbound", webhookHandler.HandleWhatsAppOutbound)
 	mux.HandleFunc("POST /api/webhooks/conversations", webhookHandler.HandleConversation)
 	mux.HandleFunc("POST /api/webhooks/voice", webhookHandler.HandleVoiceWebhook)
 	mux.HandleFunc("POST /api/webhooks/voice/dtmf", webhookHandler.HandleVoiceDTMF)
+	if telnyxEngine != nil {
+		mux.HandleFunc("POST /api/webhooks/telnyx/voice", api.NewTelnyxHandler(cfg.TelnyxPublicKey, telnyxEngine, nil).HandleVoice)
+	}
+	// Néctar: avisos entrantes (cuatro kinds) y registro de capacidades. Se registran siempre: con
+	// NECTAR_BASE_URL vacío nadie los invoca y el tráfico de Bird no cambia. El patrón de las
+	// capacidades (con su método) lo comparten el mux y las pruebas.
+	mux.HandleFunc("POST /api/webhooks/nectar", webhookHandler.HandleNectarNotice)
+	// Avisos de la línea vieja: 404 mientras NECTAR_LEGACY_* no esté configurada.
+	mux.HandleFunc("POST /api/webhooks/nectar/legacy", webhookHandler.HandleNectarLegacyNotice)
+	mux.HandleFunc(api.NectarCapabilitiesPattern, webhookHandler.HandleNectarCapabilities)
 
+	var internalRoutes http.Handler
 	if internalHandler != nil {
 		internalMux := http.NewServeMux()
 		internalMux.HandleFunc("POST /api/internal/cancel-agenda", internalHandler.HandleCancelAgenda)
@@ -549,6 +686,16 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/sessions", internalHandler.HandleSessions)
 		internalMux.HandleFunc("GET /api/internal/sessions/context", internalHandler.HandleSessionContext)
 		internalMux.HandleFunc("GET /api/internal/flow-trace", internalHandler.HandleFlowTrace)
+		internalMux.HandleFunc("GET /api/internal/sessions/timeline", internalHandler.HandleSessionTimeline)
+		// Constancia del IVR (llamadas por día y grabaciones de Telnyx).
+		var recReader api.IVRRecordingReader
+		if recordings != nil {
+			recReader = recordings
+		}
+		ivrHandler := api.NewIVRHandler(callRepo, recReader)
+		internalMux.HandleFunc("GET /api/internal/ivr/calls", ivrHandler.HandleCalls)
+		internalMux.HandleFunc("GET /api/internal/ivr/calls/summary", ivrHandler.HandleSummary)
+		internalMux.HandleFunc("GET /api/internal/ivr/recordings/{call_id}", ivrHandler.HandleRecording)
 		internalMux.HandleFunc("GET /api/internal/flow-events", internalHandler.HandleFlowEvents)
 		internalMux.HandleFunc("GET /api/internal/anomalies", internalHandler.HandleAnomalies)
 		internalMux.HandleFunc("GET /api/internal/flow-stats", internalHandler.HandleFlowStats)
@@ -569,15 +716,13 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/siesa/bot-share", internalHandler.HandleSiesaBotShare)
 		internalMux.HandleFunc("GET /api/internal/siesa/conciliacion", internalHandler.HandleSiesaConciliacion)
 		internalMux.HandleFunc("GET /api/internal/siesa/slot-recovery", internalHandler.HandleSiesaSlotRecovery)
-		mux.Handle(
-			"/api/internal/",
-			api.RateLimiter(30, time.Minute)(
-				api.MaxBodySize(
-					api.InternalAuth(cfg.InternalAPIKey)(internalMux),
-				),
-			),
-		)
+		internalMux.HandleFunc("GET /api/internal/siesa/oportunidad", internalHandler.HandleSiesaOportunidad)
+		internalMux.HandleFunc("GET /api/internal/siesa/direccion", internalHandler.HandleSiesaDireccion)
+		internalMux.HandleFunc("GET /api/internal/siesa/detalle", internalHandler.HandleSiesaDetalle)
+		internalRoutes = internalMux
 	}
+	mountProtected(mux, internalGuard(cfg),
+		http.HandlerFunc(debugHandler(localDB, externalDB, workerPool, cfg, nectarBridge != nil)), internalRoutes)
 
 	srv := &http.Server{
 		Addr:         ":" + cfg.Port,
@@ -611,26 +756,35 @@ func main() {
 		slog.Error("shutdown error", "error", err)
 	}
 
-	// 2. Wait for worker pool goroutines to finish (before DB close via defers)
-	stopDone := make(chan struct{})
+	// 2. Drenar tareas del scheduler en vuelo (N-37) antes de cerrar conexiones (DB se cierra en los
+	// defers al retornar). El ctx ya fue cancelado, así que las tareas paran rápido (N-38); las que
+	// terminan persisten su last-run para no re-ejecutarse en el arranque. Corre a la par del paso 3:
+	// no dependen entre sí, y así la espera de las respuestas no alarga el apagado.
+	schedDone := make(chan struct{})
 	go func() {
-		workerPool.Stop()
-		close(stopDone)
+		defer close(schedDone)
+		if sched != nil {
+			sched.Wait(20 * time.Second)
+		}
 	}()
 
-	select {
-	case <-stopDone:
+	// 3. Respuestas a plantillas en vuelo y, después, el pool de workers (stopWorkers, D-10).
+	waitResponses := func(time.Duration) {}
+	if notifyManager != nil {
+		waitResponses = notifyManager.WaitResponses
+	}
+	if stopWorkers(waitResponses, workerPool.Stop, responsesWaitTimeout, workersStopTimeout) {
 		slog.Info("shutdown complete")
-	case <-time.After(20 * time.Second):
-		slog.Error("shutdown timeout: worker pool did not stop within 20s")
 	}
-
-	// 3. Drenar tareas del scheduler en vuelo (N-37) antes de cerrar conexiones (DB se cierra en
-	// los defers al retornar). El ctx ya fue cancelado, así que las tareas paran rápido (N-38);
-	// las que terminan persisten su last-run para no re-ejecutarse en el arranque.
-	if sched != nil {
-		sched.Wait(20 * time.Second)
+	// Respuestas del IVR por Telnyx en vuelo (aplicar en SIESA y decir el resultado).
+	if telnyxEngine != nil {
+		ivrCtx, ivrCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := telnyxEngine.Shutdown(ivrCtx); err != nil {
+			slog.Warn("telnyx: respuestas del IVR en vuelo al apagar", "error", err)
+		}
+		ivrCancel()
 	}
+	<-schedDone
 
 	// 4. #33: esperar a las auditorías SIESA fire-and-forget en vuelo ANTES de que los defer cierren
 	// el pool externo (si no, una auditoría a medio camino falla con "sql: database is closed"). El
@@ -669,7 +823,8 @@ func initLogger(level, logDir string, maxFileMB int) {
 	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{
 		Level: logLevel,
 		// K3: redacción global de PII (Ley 1581) en TODOS los logs (stdout/archivo). Las claves
-		// sensibles (documento/nombre/teléfono) se enmascaran antes de escribirse. El handler de
+		// sensibles (documento/nombre/teléfono) se enmascaran antes de escribirse; el texto libre del
+		// paciente (clave `text`) queda como «[redactado: N caracteres]», nunca en claro. El handler de
 		// Telegram tiene además su propia redacción para su formato.
 		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
 			if a.Value.Kind() == slog.KindString {
@@ -721,7 +876,37 @@ type healthCache struct {
 	critical  bool
 }
 
-func healthHandler(localDB, externalDB *sql.DB) http.HandlerFunc {
+// internalGuard protege lo que pide INTERNAL_API_KEY (la API interna y /health/debug) con un solo
+// límite de intentos FALLIDOS: las dos rutas comparten el cupo de cada cliente, así que alternarlas
+// no duplica los intentos de adivinar la clave; las peticiones con la clave buena no lo gastan.
+func internalGuard(cfg *config.Config) func(http.Handler) http.Handler {
+	limit := api.AuthFailureLimiter(30, time.Minute, api.NewTrustedProxies(cfg.TrustedProxyHosts))
+	auth := api.InternalAuth(cfg.InternalAPIKey)
+	return func(next http.Handler) http.Handler {
+		return limit(api.MaxBodySize(auth(next)))
+	}
+}
+
+// mountProtected registra las rutas que piden INTERNAL_API_KEY, todas tras el mismo guard: /health/debug
+// y, si hay handler interno, /api/internal/.
+func mountProtected(mux *http.ServeMux, guard func(http.Handler) http.Handler, debug, internal http.Handler) {
+	mux.Handle("GET /health/debug", guard(debug))
+	if internal != nil {
+		mux.Handle("/api/internal/", guard(internal))
+	}
+}
+
+// healthHandler responde el estado del bot. nectarBaseURL se publica como `nectar_host` (SOLO el host:
+// ni claves ni ruta), o "none". legacyArmed (opcional) publica `nectar_legacy: armed` solo cuando la
+// línea vieja de Néctar quedó armada; sin ella el cuerpo es el de siempre.
+//
+//nolint:unparam // nectarBaseURL: las pruebas la pasan vacía; main usa healthHandlerWith.
+func healthHandler(localDB, externalDB *sql.DB, nectarBaseURL string, legacyArmed ...bool) http.HandlerFunc {
+	return healthHandlerWith(localDB, externalDB, nectarBaseURL, len(legacyArmed) > 0 && legacyArmed[0], "")
+}
+
+// healthHandlerWith es healthHandler con ivr_provider (bird, telnyx u off; vacío = no se publica).
+func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy bool, ivrProvider string) http.HandlerFunc {
 	cache := &healthCache{}
 
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -731,10 +916,17 @@ func healthHandler(localDB, externalDB *sql.DB) http.HandlerFunc {
 			health := map[string]string{"status": "ok"}
 			critical := false
 
-			pingCtx, cancelPing := context.WithTimeout(r.Context(), 2*time.Second)
-			defer cancelPing()
+			// El resultado se comparte con todos durante healthCacheTTL: el Ping no hereda la
+			// cancelación de quien pregunta (un cliente que corta no deja cacheado un «critical»),
+			// solo su propio timeout. Cada BD tiene el suyo: una colgada no deja a la otra sin plazo.
+			base := context.WithoutCancel(r.Context())
+			ping := func(ctx context.Context, db *sql.DB) error {
+				ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+				return db.PingContext(ctx)
+			}
 
-			if err := localDB.PingContext(pingCtx); err != nil {
+			if err := ping(base, localDB); err != nil {
 				health["local_db"] = "error"
 				health["status"] = "critical"
 				critical = true
@@ -747,13 +939,21 @@ func healthHandler(localDB, externalDB *sql.DB) http.HandlerFunc {
 				if health["status"] == "ok" {
 					health["status"] = "degraded"
 				}
-			} else if err := externalDB.PingContext(pingCtx); err != nil {
+			} else if err := ping(base, externalDB); err != nil {
 				health["external_db"] = "error"
 				if health["status"] == "ok" {
 					health["status"] = "degraded"
 				}
 			} else {
 				health["external_db"] = "ok"
+			}
+
+			health["nectar_host"] = nectarHealth(nectarBaseURL)
+			if legacy {
+				health["nectar_legacy"] = "armed"
+			}
+			if ivrProvider != "" {
+				health["ivr_provider"] = ivrProvider
 			}
 
 			cache.health = health
@@ -777,7 +977,18 @@ func healthHandler(localDB, externalDB *sql.DB) http.HandlerFunc {
 // viejas y parsea su raw_body a InboundMessage (M7). Las filas no parseables se marcan 'done' para
 // no reintentarlas en cada corrida (igual que el replay de arranque).
 type inboxReplaySource struct {
-	repo *localrepo.InboxRepo
+	repo staleInboxRepo
+	// nectar despacha las filas de Néctar (msg_type nectar_notice), que no son eventos de Bird.
+	// SIEMPRE asignado (main lo construye con el webhookHandler y las pruebas también): no hay un
+	// valor nulo válido, y dejarlo nulo falla ruidoso en la primera fila de Néctar en vez de
+	// dejarla 'pending' para siempre.
+	nectar nectarReplayer
+}
+
+// staleInboxRepo es lo que el replay de atascados necesita del inbox repo (*localrepo.InboxRepo).
+type staleInboxRepo interface {
+	FindPendingOlderThan(ctx context.Context, minutes int) ([]localrepo.InboxRow, error)
+	inboxCloser
 }
 
 func (s inboxReplaySource) PendingOlderThan(ctx context.Context, minutes int) ([]bird.InboundMessage, error) {
@@ -787,15 +998,33 @@ func (s inboxReplaySource) PendingOlderThan(ctx context.Context, minutes int) ([
 	}
 	msgs := make([]bird.InboundMessage, 0, len(rows))
 	for _, row := range rows {
-		var event bird.WebhookEvent
-		if err := json.Unmarshal([]byte(row.RawBody), &event); err != nil {
-			slog.Error("stale replay: parse failed", "id", row.ID, "error", err)
-			_ = s.repo.MarkDone(ctx, row.ID)
-			continue
+		if ctx.Err() != nil {
+			break // pasada vencida o apagado (D-07): las filas que faltan siguen 'pending' para la siguiente
 		}
-		msgs = append(msgs, bird.ParseInboundMessage(event))
+		if msg, ok := s.replayRow(ctx, row); ok {
+			msgs = append(msgs, msg)
+		}
 	}
 	return msgs, nil
+}
+
+// replayRow re-despacha UNA fila atascada con el ctx de la fila (utils.RowContext): el plazo de la
+// pasada no corta un despacho a Néctar ni su MarkDone a mitad, ni se confunde con Néctar sin
+// responder. Devuelve el mensaje de Bird a re-encolar, si lo hay.
+func (s inboxReplaySource) replayRow(passCtx context.Context, row localrepo.InboxRow) (bird.InboundMessage, bool) {
+	ctx, cancel := utils.RowContext(passCtx)
+	defer cancel()
+	if api.IsNectarInboxRow(row.MsgType) {
+		replayNectarRow(ctx, "stale replay", row, s.nectar, s.repo)
+		return bird.InboundMessage{}, false
+	}
+	var event bird.WebhookEvent
+	if err := json.Unmarshal([]byte(row.RawBody), &event); err != nil {
+		slog.Error("stale replay: parse failed", "id", row.ID, "error", err)
+		_ = s.repo.MarkDone(ctx, row.ID)
+		return bird.InboundMessage{}, false
+	}
+	return bird.ParseInboundMessage(event), true
 }
 
 // safeGo runs f in a new goroutine with panic recovery.
@@ -819,7 +1048,7 @@ func safeGo(name string, f func()) {
 	}()
 }
 
-func debugHandler(localDB, externalDB *sql.DB, pool *worker.MessageWorkerPool, cfg *config.Config) http.HandlerFunc {
+func debugHandler(localDB, externalDB *sql.DB, pool *worker.MessageWorkerPool, cfg *config.Config, nectarEnabled bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
@@ -853,6 +1082,8 @@ func debugHandler(localDB, externalDB *sql.DB, pool *worker.MessageWorkerPool, c
 				"testing_always_open":            cfg.TestingAlwaysOpen,
 				"scaling_profile":                cfg.ScalingProfile,
 				"log_level":                      cfg.LogLevel,
+				"nectar_enabled":                 nectarEnabled,
+				"protocol_escalado_version":      cfg.ProtocolEscaladoVersion,
 			}
 			// Tamaño del log del día: un bucle caliente lo dispara (28-jul-2026: 7,4 GB contra ~30 MB
 			// de un día normal). Es la señal más barata de "algo está girando en falso", y además avisa

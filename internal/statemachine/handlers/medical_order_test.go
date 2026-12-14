@@ -12,7 +12,9 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 	"github.com/neuro-bot/neuro-bot/internal/testutil"
 )
@@ -32,8 +34,10 @@ func newMockOCRServer(response string) *httptest.Server {
 
 // --- Mock procedure repo ---
 type mockProcedureRepo struct {
-	findByCodeFn   func(ctx context.Context, code string) (*domain.Procedure, error)
-	searchByNameFn func(ctx context.Context, name string) ([]domain.Procedure, error)
+	findByCodeFn    func(ctx context.Context, code string) (*domain.Procedure, error)
+	searchByNameFn  func(ctx context.Context, name string) ([]domain.Procedure, error)
+	findAllActiveFn func(ctx context.Context) ([]domain.Procedure, error)
+	subjectTypeFn   func(ctx context.Context, code string) (int, error)
 }
 
 func (m *mockProcedureRepo) FindByCode(ctx context.Context, code string) (*domain.Procedure, error) {
@@ -55,10 +59,16 @@ func (m *mockProcedureRepo) FindByID(ctx context.Context, id int) (*domain.Proce
 }
 
 func (m *mockProcedureRepo) FindAllActive(ctx context.Context) ([]domain.Procedure, error) {
+	if m.findAllActiveFn != nil {
+		return m.findAllActiveFn(ctx)
+	}
 	return nil, nil
 }
 
 func (m *mockProcedureRepo) FindSubjectTypeForCups(ctx context.Context, cupsCode string) (int, error) {
+	if m.subjectTypeFn != nil {
+		return m.subjectTypeFn(ctx, cupsCode)
+	}
 	return 0, nil
 }
 
@@ -645,7 +655,7 @@ func TestValidateOCR_EnrichesFromDB(t *testing.T) {
 	cupsJSON, _ := json.Marshal(cups)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo))
+	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo, nil, nil))
 
 	sess := testSess(sm.StateValidateOCR)
 	sess.Context["ocr_cups_json"] = string(cupsJSON)
@@ -682,7 +692,7 @@ func TestValidateOCR_BloqueoSanitas_Escalates(t *testing.T) {
 	cupsJSON, _ := json.Marshal(cups)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo))
+	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo, nil, nil))
 
 	sess := testSess(sm.StateValidateOCR)
 	sess.Context["ocr_cups_json"] = string(cupsJSON)
@@ -709,7 +719,7 @@ func TestValidateOCR_BloqueoNonSanitas_NoEscalate(t *testing.T) {
 	cupsJSON, _ := json.Marshal(cups)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo))
+	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo, nil, nil))
 
 	sess := testSess(sm.StateValidateOCR)
 	sess.Context["ocr_cups_json"] = string(cupsJSON)
@@ -735,7 +745,7 @@ func TestValidateOCR_DocumentMismatch_NoWarning(t *testing.T) {
 	cupsJSON, _ := json.Marshal(cups)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo))
+	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo, nil, nil))
 
 	sess := testSess(sm.StateValidateOCR)
 	sess.Context["ocr_cups_json"] = string(cupsJSON)
@@ -770,7 +780,7 @@ func TestValidateOCR_DocumentMatch(t *testing.T) {
 	cupsJSON, _ := json.Marshal(cups)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo))
+	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo, nil, nil))
 
 	sess := testSess(sm.StateValidateOCR)
 	sess.Context["ocr_cups_json"] = string(cupsJSON)
@@ -868,4 +878,413 @@ func TestConfirmOCRResult_PreservesSedation(t *testing.T) {
 	if !groups[0].Cups[0].IsSedated {
 		t.Error("expected IsSedated=true in procedures_json after GroupByService")
 	}
+}
+
+// El motivo del fallo de lectura viaja a la sesión para que el agente sepa por qué no hay CUPS, y
+// una lectura posterior exitosa lo borra.
+func TestProcessOrderMedia_FailureKeepsCauseAndSuccessClearsIt(t *testing.T) {
+	ctx := context.Background()
+	fileSrv := newMockFileServer()
+	defer fileSrv.Close()
+
+	failSrv := newMockOCRServer(`{"choices":[{"message":{"content":"{\"cups\":[],\"entity\":\"\",\"error\":\"imagen_borrosa\"}"}}]}`)
+	defer failSrv.Close()
+	res, err := processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(failSrv.URL), nil, fileSrv.URL+"/p1.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.UpdateCtx[sm.CtxOCRFailureCause]; got != "imagen_borrosa" {
+		t.Errorf("causa = %q, quería imagen_borrosa", got)
+	}
+
+	okSrv := newMockOCRServer(ocrCupsResponse("883141", "RM"))
+	defer okSrv.Close()
+	res, err = processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(okSrv.URL), nil, fileSrv.URL+"/p1.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleared := false
+	for _, k := range res.ClearCtx {
+		cleared = cleared || k == sm.CtxOCRFailureCause
+	}
+	if !cleared {
+		t.Errorf("el éxito debía borrar la causa: %v", res.ClearCtx)
+	}
+}
+
+// Un procedimiento leído sin código sigue con su nombre a VALIDATE_OCR, que le asigna el código por
+// nombre; si no puede, llega al agente con el nombre, que es lo único que hay.
+func TestProcessOrderMedia_NoCodeKeepsUnreadNames(t *testing.T) {
+	srv := newMockOCRServer(`{"choices":[{"message":{"content":"{\"cups\":[{\"cups_code\":\"\",\"cups_name\":\"RESONANCIA DE CEREBRO\",\"quantity\":1},{\"cups_code\":\"\",\"cups_name\":\"POTENCIALES\",\"quantity\":1}],\"entity\":\"\",\"error\":\"\"}"}}]}`)
+	defer srv.Close()
+	fileSrv := newMockFileServer()
+	defer fileSrv.Close()
+
+	res, err := processOrderMedia(context.Background(), testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(srv.URL), nil, fileSrv.URL+"/p1.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateValidateOCR {
+		t.Fatalf("estado = %s", res.NextState)
+	}
+	var cups []services.CUPSEntry
+	_ = json.Unmarshal([]byte(res.UpdateCtx["ocr_cups_json"]), &cups)
+	res, _, _ = runValidate(t, cups, "", nil)
+	if res.NextState != sm.StateEscalateToAgent {
+		t.Fatalf("estado = %s", res.NextState)
+	}
+	if got := res.UpdateCtx[sm.CtxOCRUnreadNames]; got != "RESONANCIA DE CEREBRO; POTENCIALES" {
+		t.Errorf("nombres sin código = %q", got)
+	}
+}
+
+// La lectura exitosa borra lo que dejó una anterior que falló o venía sin código, y un no-code sin
+// nombres no escribe la clave.
+func TestProcessOrderMedia_SuccessClearsUnreadNamesAndNoCodeWithoutNamesWritesNone(t *testing.T) {
+	ctx := context.Background()
+	fileSrv := newMockFileServer()
+	defer fileSrv.Close()
+
+	okSrv := newMockOCRServer(ocrCupsResponse("883141", "RM"))
+	defer okSrv.Close()
+	res, err := processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(okSrv.URL), nil, fileSrv.URL+"/p1.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasClear(res, sm.CtxOCRUnreadNames) {
+		t.Errorf("el éxito debía borrar los nombres sin código: %v", res.ClearCtx)
+	}
+
+	noNameSrv := newMockOCRServer(ocrCupsResponse("", ""))
+	defer noNameSrv.Close()
+	res, err = processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(noNameSrv.URL), nil, fileSrv.URL+"/p1.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, wrote := res.UpdateCtx[sm.CtxOCRUnreadNames]; wrote {
+		t.Error("sin nombres no se escribe CtxOCRUnreadNames")
+	}
+	if !hasClear(res, sm.CtxOCRUnreadNames) {
+		t.Error("sin nombres se borra lo que hubiera de una lectura anterior")
+	}
+}
+
+// has_order_no ata el id de la entrada de lista de espera al caso, solo si se creó.
+func TestAskMedicalOrder_NoOrderWritesWaitingListID(t *testing.T) {
+	ctx := context.Background()
+	run := func(createErr error) (*sm.StateResult, string) {
+		var createdID string
+		repo := &testutil.MockWaitingListCreator{CreateFn: func(_ context.Context, e *domain.WaitingListEntry) error {
+			createdID = e.ID
+			return createErr
+		}}
+		sess := testSess(sm.StateAskMedicalOrder)
+		sess.SetContext("entity_category", "PARTICULAR")
+		sess.SetContext("_prompted_has_order", "1")
+		res, err := askMedicalOrderHandler(repo, nil, nil)(ctx, sess, postbackM("has_order_no"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, createdID
+	}
+
+	res, id := run(nil)
+	if id == "" || res.UpdateCtx[sm.CtxEscalationWaitingListID] != id {
+		t.Errorf("lista_espera = %q, quería %q", res.UpdateCtx[sm.CtxEscalationWaitingListID], id)
+	}
+	res, _ = run(fmt.Errorf("db caída"))
+	if _, wrote := res.UpdateCtx[sm.CtxEscalationWaitingListID]; wrote {
+		t.Error("si la entrada no se creó no se escribe el id")
+	}
+}
+
+// buttonPayloads devuelve los payloads de los botones del primer mensaje con botones.
+func buttonPayloads(buttons []sm.Button) []string {
+	out := make([]string, 0, len(buttons))
+	for _, b := range buttons {
+		out = append(out, b.Payload)
+	}
+	return out
+}
+
+// En Néctar la presencia de Bird no decide: el botón sale si la conversación tiene asesores.
+func TestOCRRetryButtons_NectarUsesConversationAvailability(t *testing.T) {
+	client := bird.NewClientForTest("http://127.0.0.1:1") // Bird inalcanzable: su presencia diría «no hay»
+	client.SetNectar(&fakeNectarBridge{})
+
+	got := buttonPayloads(ocrRetryButtons(client, nectarSession(false)))
+	if len(got) != 2 || got[1] != "escalate_agent" {
+		t.Fatalf("con Néctar disponible el botón de agente tiene que salir: %v", got)
+	}
+
+	client.SetNectar(&fakeNectarBridge{unavailable: true})
+	got = buttonPayloads(ocrRetryButtons(client, nectarSession(false)))
+	if len(got) != 1 || got[0] != "retry_photo" {
+		t.Fatalf("con Néctar no disponible solo queda reintentar: %v", got)
+	}
+}
+
+func TestUploadNonMedia_NectarUsesConversationAvailability(t *testing.T) {
+	client := bird.NewClientForTest("http://127.0.0.1:1")
+	client.SetNectar(&fakeNectarBridge{})
+	sess := nectarSession(false)
+	sess.CurrentState = sm.StateUploadMedicalOrder
+	res, err := uploadNonMedia(sess, client, postbackM("escalate_agent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent {
+		t.Fatalf("con Néctar disponible escala; NextState = %s", res.NextState)
+	}
+}
+
+// Para un teléfono E.164 la disponibilidad sigue siendo la presencia de Bird, igual que antes.
+func TestOCRRetryButtons_BirdUnchanged(t *testing.T) {
+	agents := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if agents {
+			_, _ = w.Write([]byte(`{"results":[{"id":"agent-1"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+	client := bird.NewClientForTest(srv.URL)
+	client.SetNectar(&fakeNectarBridge{unavailable: true}) // Néctar no debe consultarse
+
+	got := buttonPayloads(ocrRetryButtons(client, testSess(sm.StateUploadMedicalOrder)))
+	if len(got) != 2 || got[1] != "escalate_agent" {
+		t.Fatalf("Bird con asesores: botón de agente; got %v", got)
+	}
+	agents = false
+	got = buttonPayloads(ocrRetryButtons(client, testSess(sm.StateUploadMedicalOrder)))
+	if len(got) != 1 {
+		t.Fatalf("Bird sin asesores: solo reintentar; got %v", got)
+	}
+}
+
+// Agotar reintentos en la pregunta «¿tienes orden?» conserva el aviso, no repite la pregunta.
+func TestAskMedicalOrderParticular_NectarExhaustedRetriesKeepsNotice(t *testing.T) {
+	sess := testSess(sm.StateAskMedicalOrder)
+	sess.PhoneNumber = "nectar:12"
+	sess.SetContext("entity_category", "PARTICULAR")
+	sess.SetContext("_prompted_has_order", "1")
+	sess.RetryCount = 2
+	res, err := askMedicalOrderHandler(&testutil.MockWaitingListCreator{}, nil, nil)(context.Background(), sess, textM("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOnlyEscalationNotice(t, res)
+}
+
+func TestAskMedicalOrderParticular_BirdExhaustedRetriesKeepsNotice(t *testing.T) {
+	sess := testSess(sm.StateAskMedicalOrder)
+	sess.SetContext("entity_category", "PARTICULAR")
+	sess.SetContext("_prompted_has_order", "1")
+	sess.RetryCount = 2
+	res, err := askMedicalOrderHandler(&testutil.MockWaitingListCreator{}, nil, nil)(context.Background(), sess, textM("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOnlyEscalationNotice(t, res)
+}
+
+// E1-M3: el evento procedure_not_found no guarda en crudo un documento o teléfono escrito en la
+// búsqueda (7 o más dígitos), pero deja a la vista un CUPS de 6 dígitos con su sufijo.
+func TestAskManualCups_NotFoundEventMasksLongDigitRuns(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"resonancia 1000000689", "resonancia ***89"},
+		{"891901-72", "891901-72"},
+		{"890274", "890274"},
+	}
+	for _, c := range cases {
+		m := sm.NewMachine()
+		m.Register(sm.StateAskManualCups, askManualCupsHandler(&mockProcedureRepo{}))
+		sess := testSess(sm.StateAskManualCups)
+		msg := bird.InboundMessage{ID: "msg-1", Phone: "+573001234567", MessageType: "text", Text: c.in}
+		result, err := m.Process(context.Background(), sess, msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got interface{}
+		for _, ev := range result.Events {
+			if ev.Type == "procedure_not_found" {
+				got = ev.Data["query"]
+			}
+		}
+		if got != c.want {
+			t.Errorf("query de %q = %v, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// runValidateOCRCaptured corre VALIDATE_OCR con un catálogo {código: activo} y captura los eventos.
+func runValidateOCRCaptured(t *testing.T, catalog map[string]bool, cups []services.CUPSEntry) (*sm.StateResult, *observability.CaptureSink) {
+	t.Helper()
+	repo := &mockProcedureRepo{findByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+		active, ok := catalog[code]
+		if !ok {
+			return nil, nil
+		}
+		return &domain.Procedure{ID: 1, Code: code, Name: "Proc " + code, IsActive: active}, nil
+	}}
+	raw, _ := json.Marshal(cups)
+	sess := testSess(sm.StateValidateOCR)
+	sess.Context["ocr_cups_json"] = string(raw)
+	sink := &observability.CaptureSink{}
+	stop := observability.StartCapture(sink)
+	res, err := validateOCRHandler(repo, nil, nil)(context.Background(), sess, textM(""))
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res, sink
+}
+
+func TestValidateOCR_ConcatenatedModifierActiveBaseIsStripped(t *testing.T) {
+	res, sink := runValidateOCRCaptured(t, map[string]bool{"890364": true},
+		[]services.CUPSEntry{{Code: "8903640100", Name: "CONSULTA", Quantity: 3}})
+	if res.NextState != sm.StateConfirmOCRResult {
+		t.Fatalf("esperaba CONFIRM_OCR_RESULT, got %s %v", res.NextState, res.UpdateCtx)
+	}
+	var out []services.CUPSEntry
+	if err := json.Unmarshal([]byte(res.UpdateCtx["ocr_cups_json"]), &out); err != nil || len(out) != 1 {
+		t.Fatalf("cups: %v %v", out, err)
+	}
+	if out[0].Code != "890364" || out[0].Quantity != 3 {
+		t.Errorf("código base y misma cantidad: %+v", out[0])
+	}
+	ev := sink.FindStep("agendar", "cups_modificador_quitado")
+	if ev == nil || ev.Attrs["leido"] != "8903640100" || ev.Attrs["base"] != "890364" {
+		t.Errorf("evento cups_modificador_quitado: %+v", ev)
+	}
+}
+
+func TestValidateOCR_ConcatenatedModifierInactiveOrMissingBaseStaysDiscarded(t *testing.T) {
+	for name, catalog := range map[string]map[string]bool{"inactivo": {"890364": false}, "inexistente": {}} {
+		res, sink := runValidateOCRCaptured(t, catalog,
+			[]services.CUPSEntry{{Code: "8903640100", Name: "CONSULTA", Quantity: 1}})
+		if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonNoValidCups {
+			t.Errorf("%s: se descarta como antes: %s / %q", name, res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+		}
+		if sink.FindStep("agendar", "cups_modificador_quitado") != nil {
+			t.Errorf("%s: no debe emitir el evento", name)
+		}
+	}
+}
+
+func TestValidateOCR_NoValidCupsNoteListsSkippedAndUnreadNames(t *testing.T) {
+	res, _ := runValidateOCRCaptured(t, map[string]bool{"890364": false},
+		[]services.CUPSEntry{{Code: "890364", Name: "CONSULTA", Quantity: 1}})
+	if res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonNoValidCups {
+		t.Fatalf("motivo: %q", res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, "Códigos omitidos: 890364") {
+		t.Errorf("nota con los códigos omitidos: %q", note)
+	}
+	if got := firstText(t, res); got != orderNoValidCupsEscalationText+" "+orderNoValidCupsPromise {
+		t.Errorf("texto: %q", got)
+	}
+}
+
+func TestValidateOCR_ConcatenatedModifierDuplicatingBaseIsDoubt(t *testing.T) {
+	res, sink := runValidateOCRCaptured(t, map[string]bool{"890364": true},
+		[]services.CUPSEntry{{Code: "890364", Name: "CONSULTA", Quantity: 1}, {Code: "8903640100", Name: "CONSULTA", Quantity: 2}})
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonCupsPossibleMisread {
+		t.Fatalf("la base repetida es duda: %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	// La base no se aplica (queda en duda): sin evento cups_modificador_quitado.
+	if ev := sink.FindStep("agendar", "cups_modificador_quitado"); ev != nil {
+		t.Errorf("no debe emitir cups_modificador_quitado si la base queda en duda: %+v", ev)
+	}
+	if got := firstText(t, res); got != orderUnprocessableEscalationText+" "+orderUnprocessablePromise {
+		t.Errorf("la duda conserva el texto neutral: %q", got)
+	}
+}
+
+// TestSelectWaitingList_TypedTextIsValidated (E5): un texto que no es una opción mostrada ya no se
+// toma como id de una entrada; el número de fila elige esa entrada y lo demás repite la lista.
+func TestSelectWaitingList_TypedTextIsValidated(t *testing.T) {
+	entries := []domain.WaitingListEntry{
+		{ID: "41", CupsName: "RADIOGRAFIA DE ORBITAS", CreatedAt: time.Now()},
+		{ID: "42", CupsName: "RESONANCIA DE CEREBRO", CreatedAt: time.Now()},
+	}
+	var looked []string
+	repo := &testutil.MockWaitingListCreator{
+		GetActiveByPatientFn: func(context.Context, string) ([]domain.WaitingListEntry, error) { return entries, nil },
+		FindByIDFn: func(_ context.Context, id string) (*domain.WaitingListEntry, error) {
+			looked = append(looked, id)
+			for i := range entries {
+				if entries[i].ID == id {
+					return &entries[i], nil
+				}
+			}
+			return nil, nil
+		},
+	}
+	shown := buildWaitingListSelection(entries).UpdateCtx[ctxWaitingListShown]
+	newSess := func() *session.Session {
+		s := testSess(sm.StateSelectWaitingList)
+		s.Context["patient_id"] = "PAT001"
+		s.Context[ctxWaitingListShown] = shown
+		return s
+	}
+	h := selectWaitingListHandler(repo)
+
+	t.Run("número de fila elige esa entrada", func(t *testing.T) {
+		res, err := h(context.Background(), newSess(), textM("2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != sm.StateSearchSlots || res.UpdateCtx["waiting_list_entry_id"] != "42" {
+			t.Errorf("NextState=%q entry=%q", res.NextState, res.UpdateCtx["waiting_list_entry_id"])
+		}
+	})
+	t.Run("la fila siguiente es la cita nueva", func(t *testing.T) {
+		res, err := h(context.Background(), newSess(), textM("3"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != sm.StateAskMedicalOrder {
+			t.Errorf("NextState=%q", res.NextState)
+		}
+	})
+	t.Run("texto inválido repite la lista y cuenta el reintento", func(t *testing.T) {
+		looked = nil
+		sess := newSess()
+		res, err := h(context.Background(), sess, textM("99"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(looked) != 0 {
+			t.Errorf("el texto se buscó como id de entrada: %v", looked)
+		}
+		if res.NextState != sm.StateSelectWaitingList || sess.RetryCount != 1 {
+			t.Fatalf("NextState=%q RetryCount=%d", res.NextState, sess.RetryCount)
+		}
+		if len(res.Messages) != 1 {
+			t.Fatalf("se esperaba solo la lista, hay %d mensajes", len(res.Messages))
+		}
+		if _, ok := res.Messages[0].(*sm.ListMessage); !ok {
+			t.Errorf("se esperaba la lista, llegó %#v", res.Messages[0])
+		}
+		sess.RetryCount = 50
+		res, err = h(context.Background(), sess, textM("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != sm.StateEscalateToAgent || !hasEscalationNotice(res) {
+			t.Errorf("al agotar reintentos se esperaba escalar con aviso; NextState=%q", res.NextState)
+		}
+	})
+	t.Run("postback que no se mostró repite la lista", func(t *testing.T) {
+		looked = nil
+		res, err := h(context.Background(), newSess(), postbackM("99"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(looked) != 0 || res.NextState != sm.StateSelectWaitingList {
+			t.Errorf("NextState=%q looked=%v", res.NextState, looked)
+		}
+	})
 }

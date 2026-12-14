@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -175,7 +176,7 @@ func TestAgentCommand_Reset(t *testing.T) {
 
 	pool.processAgentCommand(context.Background(), AgentCommand{Action: "reset", Phone: "+573001234567"})
 
-	if resumeTarget != statemachine.StateGreeting {
+	if resumeTarget != statemachine.StateCheckBusinessHours {
 		t.Errorf("expected reset to resume at GREETING, got %q", resumeTarget)
 	}
 	if countSent(sender, "text") == 0 {
@@ -261,6 +262,38 @@ func TestAgentCommand_Cups(t *testing.T) {
 	}
 }
 
+// `/bot cups` en Bird con una cantidad por encima del tope se le rechaza al agente, igual que el
+// campo de CUPS de Néctar: nota interna con el motivo, la sesión sigue escalada y no se inyecta nada.
+func TestAgentCommand_CupsQuantityAboveMaxIsRejected(t *testing.T) {
+	pool, sm, sender, sess := escalatedPool(t)
+	resumed := false
+	sm.resumeFn = func(_ context.Context, _ *session.Session, _ string) error { resumed = true; return nil }
+
+	pool.processAgentCommand(context.Background(), AgentCommand{
+		Action: "cups", Data: "883141:1 930810:150", Phone: "+573001234567",
+	})
+
+	if resumed {
+		t.Error("con la cantidad fuera de rango la sesión no se retoma")
+	}
+	if got := sess.Context["ocr_cups_json"]; got != "" {
+		t.Errorf("no se inyecta nada, got %q", got)
+	}
+	if n := countSent(sender, "text"); n != 0 {
+		t.Errorf("al paciente no le llega nada, got %d", n)
+	}
+	const want = "La cantidad máxima por CUPS es 100 (930810 tiene 150)."
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	found := false
+	for _, m := range sender.sent {
+		found = found || (m.msgType == "internal" && m.text == want)
+	}
+	if !found {
+		t.Errorf("el agente recibe %q como nota interna, got %+v", want, sender.sent)
+	}
+}
+
 func TestIsBotInterstitialMessage(t *testing.T) {
 	botMsgs := []string{
 		"Te voy a conectar con un agente. Un momento por favor...",
@@ -304,5 +337,80 @@ func TestAgentCommand_NotEscalated_NoOp(t *testing.T) {
 	}
 	if countSent(sender, "text") != 0 {
 		t.Error("expected no messages for a non-escalated session")
+	}
+}
+
+// Plan 43: el cierre por conversacion_resuelta guarda quién cerró y quién escaló ANTES de completar
+// la sesión (Complete cierra la escalación abierta y después SetResolution ya no la encontraría).
+func TestAgentCommand_CloseResolved_SavesResolutionBeforeComplete(t *testing.T) {
+	pool, sm, _, _ := escalatedPool(t)
+
+	pool.processAgentCommand(context.Background(), AgentCommand{
+		Action: "close", Phone: "+573001234567", Reason: CloseReasonResolved,
+		ResolvedBy: "agente:8", EscalatedBy: "bot",
+	})
+
+	if len(sm.resolutionCalls) != 1 || sm.resolutionCalls[0] != "agente:8|bot" {
+		t.Fatalf("SetResolution con las etiquetas, got %v", sm.resolutionCalls)
+	}
+	if len(sm.calls) != 2 || sm.calls[0] != "resolution" || sm.calls[1] != "complete" {
+		t.Fatalf("SetResolution debe ir antes de Complete, got %v", sm.calls)
+	}
+}
+
+func TestAgentCommand_CloseResolved_ResolutionFailureStillCloses(t *testing.T) {
+	pool, sm, _, _ := escalatedPool(t)
+	sm.resolutionFn = func(_, _ string) error { return errors.New("db caída") }
+
+	pool.processAgentCommand(context.Background(), AgentCommand{
+		Action: "close", Phone: "+573001234567", Reason: CloseReasonResolved, ResolvedBy: "agente:8",
+	})
+
+	if sm.completeCalls != 1 {
+		t.Fatalf("el cierre sigue aunque falle guardar la autoría, completeCalls=%d", sm.completeCalls)
+	}
+}
+
+// Los cierres que no vienen de conversacion_resuelta (menú de retornos, comando de Bird) o que no
+// traen etiquetas no escriben nada.
+func TestAgentCommand_Close_WithoutResolvedNoticeDoesNotSaveResolution(t *testing.T) {
+	pool, sm, _, _ := escalatedPool(t)
+	pool.processAgentCommand(context.Background(), AgentCommand{Action: "close", Phone: "+573001234567"})
+	pool, sm2, _, _ := escalatedPool(t)
+	pool.processAgentCommand(context.Background(), AgentCommand{
+		Action: "close", Phone: "+573001234567", Reason: CloseReasonResolved,
+	})
+	if len(sm.resolutionCalls) != 0 || len(sm2.resolutionCalls) != 0 {
+		t.Fatalf("no debe guardar autoría: %v %v", sm.resolutionCalls, sm2.resolutionCalls)
+	}
+}
+
+// I3: si algún día Néctar emite motivo=cola_vencida en conversacion_resuelta, el cierre marca
+// «el asesor no contestó» (CompleteAsNoShow) y no un cierre normal; la autoría se guarda antes.
+func TestAgentCommand_CloseResolved_QueueExpiredCompletesAsNoShow(t *testing.T) {
+	pool, sm, _, _ := escalatedPool(t)
+
+	pool.processAgentCommand(context.Background(), AgentCommand{
+		Action: "close", Phone: "+573001234567", Reason: CloseReasonQueueExpired, ResolvedBy: "sistema",
+	})
+
+	if sm.completeNoShowCalls != 1 || sm.completeCalls != 0 {
+		t.Fatalf("esperaba CompleteAsNoShow=1 y Complete=0, got %d / %d", sm.completeNoShowCalls, sm.completeCalls)
+	}
+	if len(sm.calls) != 2 || sm.calls[0] != "resolution" || sm.calls[1] != "complete_no_show" {
+		t.Fatalf("SetResolution debe ir antes de CompleteAsNoShow, got %v", sm.calls)
+	}
+}
+
+// Un «Resolver» del agente (motivo centinela) sigue siendo un cierre normal.
+func TestAgentCommand_CloseResolved_WithoutQueueExpiredUsesComplete(t *testing.T) {
+	pool, sm, _, _ := escalatedPool(t)
+
+	pool.processAgentCommand(context.Background(), AgentCommand{
+		Action: "close", Phone: "+573001234567", Reason: CloseReasonResolved,
+	})
+
+	if sm.completeCalls != 1 || sm.completeNoShowCalls != 0 {
+		t.Fatalf("esperaba Complete=1 y CompleteAsNoShow=0, got %d / %d", sm.completeCalls, sm.completeNoShowCalls)
 	}
 }

@@ -654,12 +654,12 @@ func TestEscalateToAgent_AllBusy_AssignsToTeamOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error (assign to team), got %v", err)
 	}
-	// Busy agents are used as fallback — agent should be assigned
+	// Un asesor ocupado/ausente no recibe el chat: se asigna solo al equipo
 	if assignPayload["teamId"] != "team-a" {
 		t.Errorf("expected team-a, got %v", assignPayload["teamId"])
 	}
-	if assignPayload["agentId"] != "agent-1" {
-		t.Errorf("expected agentId=agent-1 (busy fallback), got %v", assignPayload["agentId"])
+	if id, _ := assignPayload["agentId"].(string); id != "" {
+		t.Errorf("expected no agentId (team only), got %v", assignPayload["agentId"])
 	}
 }
 
@@ -1151,6 +1151,21 @@ func TestPickLeastLoadedAgent(t *testing.T) {
 	}
 }
 
+func TestPickLeastLoadedAgent_NoAvailableReturnsNil(t *testing.T) {
+	// Un asesor conectado pero ausente (busy/away) no recibe la escalación: su cola personal no la ve nadie.
+	agents := []AgentInfo{
+		{ID: "a1", Teams: []AgentTeam{{ID: "team-a"}}, Availability: AgentAvailability{Activity: "busy"}, RootItemAssignedCount: 0},
+		{ID: "a2", Teams: []AgentTeam{{ID: "team-a"}}, Availability: AgentAvailability{Activity: "away"}, RootItemAssignedCount: 1},
+		{ID: "a3", Teams: []AgentTeam{{ID: "team-b"}}, Availability: AgentAvailability{Activity: "available"}, RootItemAssignedCount: 0},
+	}
+	if best := pickLeastLoadedAgent(agents, "team-a"); best != nil {
+		t.Errorf("expected nil when nobody in team is available, got %v", best.ID)
+	}
+	if best := pickLeastLoadedAgent(agents, "team-b"); best == nil || best.ID != "a3" {
+		t.Errorf("expected a3, got %v", best)
+	}
+}
+
 func TestSendMessage_429Retries(t *testing.T) {
 	attempts := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1220,14 +1235,17 @@ func TestParseRetryAfter(t *testing.T) {
 	}
 }
 
-// TestCreateConversation_UsernameIdentifierKey (migración 040): para un contacto
-// whatsappusername (identificador no-E.164) la creación de conversación debe declarar
-// identifierKey=whatsappusername — la misma con la que Bird lo entrega en el webhook.
-// Declararlo "phonenumber" garantizaba el fallo del último recurso del handoff.
+// TestCreateConversation_UsernameIdentifierKey (migración 040, corregido 2026-11-28): para un
+// contacto con identificador no-E.164 la creación de conversación declara el BSUID del contacto
+// (`whatsapp_<portfolio>`), nunca `whatsappusername` (Bird responde 422 siempre con esa key).
 func TestCreateConversation_UsernameIdentifierKey(t *testing.T) {
 	var gotPayload map[string]interface{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		if r.Method == "PATCH" {
+			_, _ = w.Write([]byte(`{"id":"c1","featuredIdentifiers":[{"key":"whatsapp_193596046348777","value":"CO.a1b2c3d4e5f6g7h8i9j0k1l2m3n4"}]}`))
+			return
+		}
 		_ = json.Unmarshal(body, &gotPayload)
 		w.WriteHeader(201)
 		_, _ = w.Write([]byte(`{"id":"conv-user-1"}`))
@@ -1248,7 +1266,7 @@ func TestCreateConversation_UsernameIdentifierKey(t *testing.T) {
 		t.Fatalf("esperaba 1 participante, got %v", gotPayload["participants"])
 	}
 	p, _ := parts[0].(map[string]interface{})
-	if p["identifierKey"] != "whatsappusername" || p["identifierValue"] != username {
+	if p["identifierKey"] != "whatsapp_193596046348777" || p["identifierValue"] != username {
 		t.Errorf("participante inesperado para username: %v", p)
 	}
 }

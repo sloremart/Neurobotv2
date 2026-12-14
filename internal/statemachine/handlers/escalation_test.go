@@ -126,12 +126,14 @@ func TestEscalateHandler_NoAgentsGate(t *testing.T) {
 type mockEscalationCreator struct {
 	calls      int
 	fromStates []string
+	reasons    []string
 	sessions   []string
 }
 
-func (m *mockEscalationCreator) Create(_ context.Context, sessionID, _, fromState, _, _, _ string) error {
+func (m *mockEscalationCreator) Create(_ context.Context, sessionID, _, fromState, reason, _, _, _ string) error {
 	m.calls++
 	m.fromStates = append(m.fromStates, fromState)
+	m.reasons = append(m.reasons, reason)
 	m.sessions = append(m.sessions, sessionID)
 	return nil
 }
@@ -160,6 +162,7 @@ func TestEscalateHandler_RecordsEscalation(t *testing.T) {
 	sess.Context["patient_name"] = "Juan"
 	sess.Context["_pre_auto_state"] = "ASK_MANUAL_CUPS" // el paso donde se confundió
 	sess.ConversationID = "conv-test"
+	sess.Context[sm.CtxEscalationReason] = sm.EscalationReasonPolicy
 
 	_, err := m.Process(context.Background(), sess, bird.InboundMessage{Phone: "+573001234567", ConversationID: "conv-test"})
 	if err != nil {
@@ -170,6 +173,9 @@ func TestEscalateHandler_RecordsEscalation(t *testing.T) {
 	}
 	if rec.fromStates[0] != "ASK_MANUAL_CUPS" {
 		t.Errorf("expected from_state=ASK_MANUAL_CUPS, got %q", rec.fromStates[0])
+	}
+	if rec.reasons[0] != "poliza" {
+		t.Errorf("expected reason=poliza, got %q", rec.reasons[0])
 	}
 	if rec.sessions[0] != sess.ID {
 		t.Errorf("expected session_id=%s, got %q", sess.ID, rec.sessions[0])

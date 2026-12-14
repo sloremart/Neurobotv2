@@ -7,13 +7,15 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
+	"github.com/neuro-bot/neuro-bot/internal/nectarreports"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -34,8 +36,13 @@ const (
 	// estado del paciente. Ver sendAndSave (auditoría 2026-07-27).
 	persistStateTimeout = 15 * time.Second
 	processMsgTimeout   = 2 * time.Minute // BUG-004: cota por mensaje del ctx desacoplado del apagado
-	agentCmdQueueSize   = 50
-	maxDedupEntries     = 100000 // safety cap; fail-open if exceeded (allow potential dups)
+	// startedTurnTTL es cuánto se recuerda el último turno empezado: más que la vida de un reintento.
+	startedTurnTTL = nectar.MaxSendRetryLife + time.Minute
+	// defaultMinSendBudget es el plazo de un envío de un turno que ya gastó el suyo: la respuesta que
+	// decidió el turno todavía sale si Néctar contesta rápido (ver sendDeadline).
+	defaultMinSendBudget = 5 * time.Second
+	agentCmdQueueSize    = 50
+	maxDedupEntries      = 100000 // safety cap; fail-open if exceeded (allow potential dups)
 
 	// ctxNonContactable: clave de contexto de sesión — el identificador del contacto no es un
 	// teléfono E.164 y ningún envío por Channels API puede entregársele.
@@ -46,6 +53,14 @@ const (
 	// vuelo y garantiza que el claim de dedup del intento previo ya expiró.
 	staleReplayMinutes  = 10
 	staleReplayInterval = 5 * time.Minute
+
+	// maxPhoneLockWait: cuánto se sigue reencolando un mensaje que no consigue el candado de su
+	// teléfono, contado desde su primer intento fallido, antes de cerrar su fila del WAL sin procesarlo
+	// (B-01). Mismo margen que staleReplayMinutes: cubre una ráfaga de ~8 hojas con OCR de 75 s.
+	maxPhoneLockWait = staleReplayMinutes * time.Minute
+	// phoneLockRetryDelay: pausa antes de reencolar un mensaje cuyo teléfono ya tiene un worker
+	// esperando el candado; así una ráfaga de un teléfono ocupa a lo sumo un worker en espera (B-01).
+	phoneLockRetryDelay = 2 * time.Second
 )
 
 // StalePendingSource entrega mensajes inbound que quedaron 'pending' hace más de `minutes` minutos.
@@ -58,6 +73,8 @@ type StalePendingSource interface {
 type SessionManagement interface {
 	PhoneMutex() *session.PhoneMutex
 	FindOrCreate(ctx context.Context, phone string) (*session.Session, bool, error)
+	// AttachContact guarda el contacto de la conversación de Néctar (columna + contexto).
+	AttachContact(ctx context.Context, sess *session.Session, contact string) error
 	// FindForAgentCommand devuelve la sesión activa/escalada del teléfono AUNQUE esté vencida
 	// (los comandos de agente nunca crean sesión). nil sin error = no hay sesión aplicable.
 	FindForAgentCommand(ctx context.Context, phone string) (*session.Session, error)
@@ -65,11 +82,18 @@ type SessionManagement interface {
 	TouchPatientActivity(ctx context.Context, sess *session.Session) error
 	TouchAgentActivity(ctx context.Context, phone string) error
 	SaveState(ctx context.Context, sess *session.Session, state string, updateCtx map[string]string, clearCtx []string) error
+	// ExtendExpiry estira el vencimiento de la sesión hasta ese instante (nunca lo acorta). Lo
+	// pide el paso cuya escalación queda esperando a una persona más de lo que dura una sesión:
+	// StateResult.ExtendExpiryUntil.
+	ExtendExpiry(ctx context.Context, sess *session.Session, until time.Time) error
 	ClearAllContext(ctx context.Context, sess *session.Session) error
 	Escalate(ctx context.Context, sess *session.Session, teamID string) error
 	ResumeFromEscalation(ctx context.Context, sess *session.Session, targetState string) error
 	ResumeFromEscalationNoShow(ctx context.Context, sess *session.Session, targetState string) error
+	// SetResolution guarda quién resolvió y quién escaló en la escalación abierta; va antes de Complete.
+	SetResolution(ctx context.Context, sess *session.Session, resolvedBy, escalatedBy string) error
 	Complete(ctx context.Context, sess *session.Session) error
+	CompleteAsNoShow(ctx context.Context, sess *session.Session) error
 	UpdateConversationID(ctx context.Context, phone, conversationID string) error
 	SetContext(ctx context.Context, sess *session.Session, key, value string) error
 }
@@ -100,16 +124,35 @@ type MessageSender interface {
 	SendText(phone, conversationID, text string) (string, error)
 	SendButtons(phone, conversationID, text string, buttons []bird.Button) (string, error)
 	SendList(phone, conversationID, body, title string, sections []bird.ListSection) (string, error)
-	SendInternalText(conversationID, text string) (string, error)
-	UnassignFeedItem(conversationID string, closed bool) error
-	CloseFeedItems(conversationID string) error
+	SendInternalText(phone, conversationID, text string) (string, error)
+	UnassignFeedItem(phone, conversationID string, closed bool) error
+	CloseFeedItems(phone, conversationID string) error
 	GetCachedConversationID(phone string) string
 	LookupConversationByPhone(phone string) (string, error)
 }
 
+// contextSender es el envío con plazo del puente a Néctar. Va aparte de MessageSender para no ensanchar
+// esa interfaz: quien no lo implementa (los dobles de prueba) envía sin plazo.
+type contextSender interface {
+	SendTextCtx(ctx context.Context, phone, conversationID, text string) (string, error)
+	SendButtonsCtx(ctx context.Context, phone, conversationID, text string, buttons []bird.Button) (string, error)
+	SendListCtx(ctx context.Context, phone, conversationID, body, title string, sections []bird.ListSection) (string, error)
+}
+
+var _ contextSender = (*bird.Client)(nil)
+
 // MessageProcessor abstracts state machine processing for testability.
 type MessageProcessor interface {
 	Process(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*statemachine.StateResult, error)
+	// ResolveReturnInput juzga el dato que el agente ESCRIBIÓ al devolver la conversación
+	// (dialecto). Va aquí y no en una interfaz aparte para que el compilador obligue a cualquier
+	// doble de prueba a decidir qué hace con él.
+	ResolveReturnInput(sess *session.Session, step, value string) statemachine.ReturnInputResult
+	// ResolveReturnV1 es la misma traducción para el retorno del protocolo v1, donde lo escrito
+	// viaja en `valores`, aparte del token.
+	ResolveReturnV1(sess *session.Session, step string, values json.RawMessage) statemachine.ReturnInputResult
+	// IsRegistered dice si el estado tiene handler: un retorno nunca debe reanudar en uno que no.
+	IsRegistered(state string) bool
 }
 
 // OCRAnalyzer abstracts OCR text analysis for testability.
@@ -122,7 +165,56 @@ type NotificationResponder interface {
 	HandleResponse(phone, payload, conversationID string)
 	// HandleNotifPendingCommand processes a /bot resume NOTIF_PENDING command from an agent.
 	// Used when the pending notification was already removed from memory (escalated path).
-	HandleNotifPendingCommand(phone, action, convID, appointmentID, notifType string)
+	// waitingListID es el id de la entrada de lista de espera notificada ("" en los demás tipos).
+	HandleNotifPendingCommand(phone, action, convID, appointmentID, notifType, waitingListID string)
+}
+
+// notifPendingActions son las acciones que el atajo de NOTIF_PENDING entrega a
+// HandleNotifPendingCommand: las del menú de retornos del paso, para todos los tipos.
+var notifPendingActions = map[string]bool{
+	"confirm": true, "reschedule": true, "cancel": true,
+	"understood": true, "wl_schedule": true, "wl_decline": true,
+}
+
+// notifPendingActionsFor son las acciones que HandleNotifPendingCommand sabe ejecutar para un tipo
+// de notificación. Un tipo desconocido se trata como confirmación, igual que allá.
+func notifPendingActionsFor(notifType string) []string {
+	switch notifType {
+	case "cancellation":
+		return []string{"understood", "reschedule"}
+	case "waiting_list":
+		return []string{"wl_schedule", "wl_decline"}
+	default:
+		return []string{"confirm", "reschedule", "cancel"}
+	}
+}
+
+// refuseNotifPendingAction devuelve al agente una acción de NOTIF_PENDING que no corresponde al tipo
+// de la notificación. En Bird, una nota interna con los comandos válidos; en Néctar, una re-escalada
+// como dato rechazado (su nota interna no tiene dónde aterrizar).
+func (p *MessageWorkerPool) refuseNotifPendingAction(ctx context.Context, sess *session.Session,
+	cmd AgentCommand, convID, notifType, action string, valid []string,
+) {
+	slog.Warn("notif_pending: acción que no corresponde al tipo de notificación",
+		"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "action", action, "notif_type", notifType)
+	if session.IsNectarSession(sess.PhoneNumber) {
+		p.reescalateRejectedAgentInput(ctx, sess, cmd, statemachine.StateNotifPending, statemachine.ReturnInputResult{
+			Written: true,
+			Value:   action,
+			Problem: "La acción no corresponde a este tipo de notificación; elija una de las opciones del menú.",
+		})
+		return
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "La acción %q no aplica a esta notificación. Comandos disponibles:\n", action)
+	for _, a := range valid {
+		fmt.Fprintf(&b, "  /bot resume NOTIF_PENDING %s\n", a)
+	}
+	b.WriteString("  /bot cerrar")
+	if _, err := p.birdClient.SendInternalText(sess.PhoneNumber, convID, b.String()); err != nil {
+		slog.Error("notif_pending: nota de acción inválida no enviada", "error", err,
+			"phone", utils.MaskPhone(cmd.Phone), "conversation_id", convID)
+	}
 }
 
 // InboxMarker marks messages as processed in the inbox (WAL pattern).
@@ -134,6 +226,9 @@ type MessageWorkerPool struct {
 	queue          chan bird.InboundMessage
 	agentCmds      chan AgentCommand
 	recentMessages sync.Map     // messageID -> time.Time (dedup)
+	lockMisses     sync.Map     // messageID -> lockMiss: primer intento fallido por el candado del teléfono (B-01)
+	lockWaiters    sync.Map     // phone -> struct{}: ya hay un worker esperando el candado de ese teléfono (B-01)
+	agentCmdMisses sync.Map     // event_id -> time.Time: primer intento fallido por el candado de un comando de Néctar
 	dedupCount     atomic.Int64 // approximate count for safety cap
 	workers        int
 	activeOverflow atomic.Int32
@@ -151,6 +246,20 @@ type MessageWorkerPool struct {
 
 	// retryDelay: espera antes del reintento de un envío fallido (solo errores transitorios).
 	retryDelay time.Duration
+	// startedTurns: teléfono → el último turno de Néctar que empezó (ver retrySend). turnSeq los numera y
+	// la limpieza periódica purga las entradas viejas.
+	turnsMu      sync.Mutex
+	turnSeq      uint64
+	startedTurns map[string]startedTurn
+	// minSendBudget: ver defaultMinSendBudget.
+	minSendBudget time.Duration
+	// passTimeout acota cada pasada del replay de atascados (0 = utils.BackgroundPassTimeout).
+	passTimeout time.Duration
+	// lockTimeout: espera máxima por el candado del teléfono (phoneLockTimeout; los tests lo acortan).
+	lockTimeout time.Duration
+	// lockRetryDelay: pausa antes de reencolar un mensaje cuyo teléfono ya tiene un worker esperando
+	// el candado (phoneLockRetryDelay; los tests lo acortan).
+	lockRetryDelay time.Duration
 
 	// Dependencias (inyectadas después de creación)
 	sessionManager  SessionManagement
@@ -161,6 +270,12 @@ type MessageWorkerPool struct {
 	ocrService      OCRAnalyzer
 	inboxRepo       InboxMarker // WAL crash recovery (optional)
 	notifyResponder NotificationResponder
+	// businessHoursText devuelve el horario de atención EN PALABRAS. Se pregunta en cada uso
+	// (puede cambiar sin redespliegue); nil = el aviso sale sin nombrarlo. Ver queue_expired.go.
+	businessHoursText func() string
+	// escalationQueuedNextDay dice si la escalación de ESTA sesión de Néctar se va a encolar para el
+	// próximo día hábil. La consulta PreEscalationFlush; nil = nunca (el aviso del caller sale).
+	escalationQueuedNextDay func(*session.Session) bool
 }
 
 func NewMessageWorkerPool(workers, queueSize int) *MessageWorkerPool {
@@ -171,11 +286,14 @@ func NewMessageWorkerPool(workers, queueSize int) *MessageWorkerPool {
 		queueSize = defaultQueueSize
 	}
 	return &MessageWorkerPool{
-		queue:      make(chan bird.InboundMessage, queueSize),
-		agentCmds:  make(chan AgentCommand, agentCmdQueueSize),
-		workers:    workers,
-		ctx:        context.Background(),
-		retryDelay: 10 * time.Second,
+		queue:          make(chan bird.InboundMessage, queueSize),
+		agentCmds:      make(chan AgentCommand, agentCmdQueueSize),
+		workers:        workers,
+		ctx:            context.Background(),
+		retryDelay:     10 * time.Second,
+		minSendBudget:  defaultMinSendBudget,
+		lockTimeout:    phoneLockTimeout,
+		lockRetryDelay: phoneLockRetryDelay,
 	}
 }
 
@@ -241,8 +359,11 @@ func (p *MessageWorkerPool) Start(ctx context.Context) {
 	slog.Info("worker pool started", "workers", p.workers, "queue_size", cap(p.queue))
 }
 
+// StopDrainTimeout acota el drenado de Stop. El presupuesto del apagado (cmd/server) cuenta con él.
+const StopDrainTimeout = 15 * time.Second
+
 // Stop waits for all workers and overflow goroutines to finish,
-// then drains remaining queued messages (up to 15s) before returning.
+// then drains remaining queued messages (up to StopDrainTimeout) before returning.
 func (p *MessageWorkerPool) Stop() {
 	// #5: marcar el cierre ANTES de Wait, bajo Lock. tryAddOverflow toma RLock, así que cualquier
 	// enqueuer en curso termina su chequeo+Add antes de que este Lock retorne; tras esto, los nuevos
@@ -260,7 +381,7 @@ func (p *MessageWorkerPool) Stop() {
 	}
 
 	slog.Info("draining queued messages before shutdown", "count", remaining)
-	drainCtx, drainCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), StopDrainTimeout)
 	defer drainCancel()
 
 	drained := 0
@@ -359,13 +480,25 @@ func (p *MessageWorkerPool) Enqueue(msg bird.InboundMessage) bool {
 	}
 }
 
-// EnqueueAgentCommand enqueues a /bot command from a human agent.
-func (p *MessageWorkerPool) EnqueueAgentCommand(cmd AgentCommand) {
+// EnqueueAgentCommand enqueues a /bot command from a human agent. Devuelve false si no lo encoló
+// (buffer lleno o pool apagándose): quien lo trajo de una fila del WAL la deja 'pending' para el
+// replay (D-02). Encola bajo closeMu.RLock, como requeueLockMiss: tras el Stop nada entra al buffer.
+func (p *MessageWorkerPool) EnqueueAgentCommand(cmd AgentCommand) bool {
+	p.closeMu.RLock()
+	defer p.closeMu.RUnlock()
+	if p.closing || p.ctx.Err() != nil {
+		slog.Warn("agent command dropped: pool apagándose", "phone", utils.MaskPhone(cmd.Phone),
+			"action", cmd.Action, "event_id", cmd.EventID)
+		return false
+	}
 	select {
 	case p.agentCmds <- cmd:
 		slog.Info("agent command enqueued", "phone", utils.MaskPhone(cmd.Phone), "action", cmd.Action)
+		return true
 	default:
-		slog.Warn("agent command queue full, dropping", "phone", utils.MaskPhone(cmd.Phone), "action", cmd.Action)
+		slog.Warn("agent command queue full, dropping", "phone", utils.MaskPhone(cmd.Phone),
+			"action", cmd.Action, "event_id", cmd.EventID)
+		return false
 	}
 }
 
@@ -427,6 +560,196 @@ func recoverLog(name string) {
 	}
 }
 
+// startedTurn es el último turno que empezó para un paciente y cuándo.
+type startedTurn struct {
+	turn uint64
+	at   time.Time
+}
+
+// lockMiss sigue a un mensaje del WAL que no consiguió el candado de su teléfono (B-01): cuándo empezó
+// su primer intento fallido y si el paciente ya recibió el aviso de espera.
+type lockMiss struct {
+	first    time.Time
+	notified bool
+}
+
+// handleLockMiss atiende un mensaje que no consiguió el candado de su teléfono (B-01) y dice si su
+// fila del WAL debe quedar 'pending'. Un mensaje del WAL se reencola al final de la cola (sin pasar
+// por el dedup de Enqueue): de inmediato si venció su espera, o tras `delay` si no llegó a esperar
+// porque su teléfono ya tenía un worker esperando. Así se reprocesa apenas se libere el candado y en
+// el mismo estado de la sesión; no conserva su lugar en la ráfaga (el candado no es FIFO). Con la
+// cola llena o el pool apagándose no se reencola: la fila queda 'pending' para el replay de
+// atascados o el de arranque. Pasado maxPhoneLockWait desde el primer intento fallido se rinde,
+// cierra la fila y alerta, porque el mensaje se pierde. El aviso al paciente sale una sola vez, en el
+// primer intento en que el mensaje ya lleva lockTimeout sin procesarse (como antes, cuando solo lo
+// daba una espera vencida); un diferido que se procesa antes no lo recibe. Lo que no rastrea el WAL
+// (virtual-, agent-, sin id) se descarta tras el aviso, como siempre.
+//
+// attemptStart es cuándo empezó este intento: antes de esperar el candado, o al diferirse. La
+// entrada de lockMisses se borra al procesarse el mensaje o al rendirse; si se va al replay (cola
+// llena, apagado) se conserva para no reiniciar el plazo ni repetir el aviso, y la limpieza
+// periódica purga la de un mensaje que no volvió (purgeStaleLockMisses).
+func (p *MessageWorkerPool) handleLockMiss(appCtx context.Context, msg bird.InboundMessage, walTracked bool,
+	attemptStart time.Time, delay time.Duration,
+) bool {
+	if !walTracked {
+		p.sendLockBusyNotice(msg.Phone)
+		return false
+	}
+	// Sin carrera por el mismo id: el claim de dedup (renovado al reencolar) no deja dos copias en vuelo.
+	miss := lockMiss{first: attemptStart}
+	if v, retried := p.lockMisses.Load(msg.ID); retried {
+		miss = v.(lockMiss)
+	}
+	waited := time.Since(miss.first)
+	if waited >= maxPhoneLockWait {
+		p.lockMisses.Delete(msg.ID)
+		slog.Error("phone lock timeout: mensaje descartado tras agotar la espera",
+			"id", msg.ID, "phone", utils.MaskPhone(msg.Phone), "waited", waited.Round(time.Second))
+		return false
+	}
+	if !miss.notified && waited >= p.lockTimeout {
+		p.sendLockBusyNotice(msg.Phone)
+		miss.notified = true
+	}
+	p.lockMisses.Store(msg.ID, miss) // antes del reencolado: quien lo tome ya lo ve como reintento
+	if appCtx.Err() != nil {
+		slog.Warn("phone lock timeout: pool apagándose, mensaje pendiente para el replay",
+			"id", msg.ID, "phone", utils.MaskPhone(msg.Phone))
+		return true
+	}
+	if delay <= 0 {
+		p.requeueLockMiss(msg)
+	} else {
+		// Timer y no Sleep: el worker queda libre. Stop no espera por él (no entra al wg); si dispara
+		// ya en el cierre, requeueLockMiss no envía y la fila queda para el replay de arranque.
+		time.AfterFunc(delay, func() { p.requeueLockMiss(msg) })
+	}
+	return true
+}
+
+// sendLockBusyNotice avisa al paciente que su mensaje llegó pero espera al anterior.
+func (p *MessageWorkerPool) sendLockBusyNotice(phone string) {
+	if _, err := p.birdClient.SendText(phone, "",
+		"Tu mensaje anterior está siendo procesado. Por favor espera un momento antes de enviar otro mensaje."); err != nil {
+		slog.Warn("phone lock notice send failed", "phone", utils.MaskPhone(phone), "error", err)
+	}
+}
+
+// requeueLockMiss reencola, sin bloquear, un mensaje que no consiguió el candado de su teléfono.
+// Envía bajo closeMu.RLock: Stop marca el cierre con Lock, así que nada entra a la cola después de
+// que Stop empezó (lo que entró antes lo toma el drain). p.queue nunca se cierra.
+func (p *MessageWorkerPool) requeueLockMiss(msg bird.InboundMessage) {
+	p.closeMu.RLock()
+	defer p.closeMu.RUnlock()
+	if p.closing || p.ctx.Err() != nil {
+		slog.Warn("phone lock timeout: pool apagándose, mensaje pendiente para el replay",
+			"id", msg.ID, "phone", utils.MaskPhone(msg.Phone))
+		return
+	}
+	select {
+	case p.queue <- msg:
+		p.renewDedupClaim(msg.ID)
+		slog.Info("phone lock timeout: mensaje reencolado", "id", msg.ID, "phone", utils.MaskPhone(msg.Phone))
+	default:
+		slog.Warn("phone lock timeout: cola llena, mensaje pendiente para el replay",
+			"id", msg.ID, "phone", utils.MaskPhone(msg.Phone))
+	}
+}
+
+// requeueAgentCmdLockMiss reencola en memoria, como handleLockMiss a un mensaje (B-01), el comando de
+// una resuelta o devuelta de Néctar que no consiguió el candado de su teléfono: se aplica apenas se
+// libere, y no 10-15 min tarde por el replay de atascados. Su fila del WAL sigue 'pending' mientras
+// tanto (la cierra el intento que lo aplique). El reencolado es inmediato: el intento fallido ya
+// esperó lockTimeout. Pasado maxPhoneLockWait desde el primer intento fallido deja de reencolarlo y
+// la fila queda para el replay, como antes; con el pool apagándose o el buffer lleno, igual
+// (EnqueueAgentCommand). Un comando sin fila (Bird, no_show) se descarta, como siempre.
+func (p *MessageWorkerPool) requeueAgentCmdLockMiss(cmd AgentCommand, attemptStart time.Time) {
+	if p.inboxRepo == nil || cmd.EventID == "" {
+		return
+	}
+	first := attemptStart
+	if v, retried := p.agentCmdMisses.Load(cmd.EventID); retried {
+		first = v.(time.Time)
+	}
+	if waited := time.Since(first); waited >= maxPhoneLockWait {
+		p.agentCmdMisses.Delete(cmd.EventID)
+		slog.Warn("phone lock timeout (agent cmd): se deja de reencolar, la fila queda para el replay",
+			"event_id", cmd.EventID, "phone", utils.MaskPhone(cmd.Phone), "waited", waited.Round(time.Second))
+		return
+	}
+	p.agentCmdMisses.Store(cmd.EventID, first) // antes del reencolado: quien lo tome ya lo ve como reintento
+	if !p.EnqueueAgentCommand(cmd) {
+		// No quedó en memoria: el replay de atascados no debe verlo en vuelo (IsInFlight).
+		p.agentCmdMisses.Delete(cmd.EventID)
+		return
+	}
+	slog.Info("phone lock timeout (agent cmd): comando reencolado", "event_id", cmd.EventID,
+		"phone", utils.MaskPhone(cmd.Phone))
+}
+
+// IsInFlight dice si el pool tiene en memoria el mensaje o el comando de esa fila del WAL: un mensaje
+// con el claim de dedup vivo (B-01 lo renueva en cada reencolado) o un comando que se reencola por el
+// candado. El replay de atascados salta esas filas: si no, repetiría el enrutado de una fila de
+// Néctar antes del dedup y podría reenviar botones pagados.
+func (p *MessageWorkerPool) IsInFlight(id string) bool {
+	if _, ok := p.recentMessages.Load(id); ok {
+		return true
+	}
+	_, ok := p.agentCmdMisses.Load(id)
+	return ok
+}
+
+// renewDedupClaim refresca el claim de dedup de un mensaje reencolado: su reencolado puede durar más
+// que dedupTTL y, sin renovarlo, el replay de atascados metería una segunda copia en vuelo (B-01).
+// Un reenvío del webhook no llega aquí: el WAL ya lo rechaza en InsertIfNotExists.
+func (p *MessageWorkerPool) renewDedupClaim(id string) {
+	if _, loaded := p.recentMessages.Swap(id, time.Now()); !loaded {
+		p.dedupCount.Add(1) // la limpieza ya lo había borrado y descontado
+	}
+}
+
+// purgeStaleLockMisses borra las entradas de lockMisses de mensajes que se fueron al replay y nunca
+// volvieron (fila cerrada por otro camino). El margen doble de maxPhoneLockWait no toca a un mensaje
+// aún en vuelo: ese se rinde en su siguiente intento pasado maxPhoneLockWait y borra su entrada. De paso
+// purga los turnos empezados que ya ningún reintento puede consultar (startedTurnTTL).
+func (p *MessageWorkerPool) purgeStaleLockMisses(now time.Time) {
+	p.turnsMu.Lock()
+	for phone, t := range p.startedTurns {
+		if now.Sub(t.at) > startedTurnTTL {
+			delete(p.startedTurns, phone)
+		}
+	}
+	p.turnsMu.Unlock()
+	p.lockMisses.Range(func(key, value interface{}) bool {
+		if now.Sub(value.(lockMiss).first) > 2*maxPhoneLockWait {
+			p.lockMisses.Delete(key)
+		}
+		return true
+	})
+	// Defensiva: hoy todo comando reencolado borra su entrada al tomar el candado, al rendirse o al no
+	// poder encolarse. Una entrada huérfana dejaría su fila fuera del replay de atascados.
+	p.agentCmdMisses.Range(func(key, value interface{}) bool {
+		if now.Sub(value.(time.Time)) > 2*maxPhoneLockWait {
+			p.agentCmdMisses.Delete(key)
+		}
+		return true
+	})
+}
+
+// lockPhone toma el candado del teléfono. Un mensaje del WAL no espera si otro worker ya espera ese
+// teléfono: devuelve deferred sin tomarlo (B-01). La marca de espera se borra al volver Lock, salga
+// como salga, para no dejar diferidos para siempre los mensajes de ese teléfono.
+func (p *MessageWorkerPool) lockPhone(ctx context.Context, phone string, walTracked bool) (deferred bool, err error) {
+	if walTracked {
+		if _, waiting := p.lockWaiters.LoadOrStore(phone, struct{}{}); waiting {
+			return true, nil
+		}
+		defer p.lockWaiters.Delete(phone)
+	}
+	return false, p.sessionManager.PhoneMutex().Lock(ctx, phone)
+}
+
 func (p *MessageWorkerPool) processMessage(parentCtx context.Context, msg bird.InboundMessage) {
 	// BUG-004: el procesamiento NO debe abortarse si el app-ctx se cancela en pleno apagado/redeploy.
 	// Antes, un mensaje en vuelo veía sus escrituras (SaveState/MarkDone/log) abortadas con
@@ -434,33 +757,52 @@ func (p *MessageWorkerPool) processMessage(parentCtx context.Context, msg bird.I
 	// desacopla con WithoutCancel + timeout propio: el worker deja de tomar mensajes NUEVOS al apagar
 	// (worker() <-ctx.Done()), pero el que YA empezó completa su persistencia en la ventana de gracia
 	// (Stop espera al wg; main da 20s). Aplica a todas las rutas (worker, overflow y drain).
+	appCtx := parentCtx // B-01: el reencolado sí mira el apagado
 	parentCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), processMsgTimeout)
 	defer cancel()
 
 	// WAL: mark message as done after processing (crash recovery)
-	if p.inboxRepo != nil && msg.ID != "" && !strings.HasPrefix(msg.ID, "virtual-") && !strings.HasPrefix(msg.ID, "agent-") {
+	walTracked := p.inboxRepo != nil && msg.ID != "" && !strings.HasPrefix(msg.ID, "virtual-") && !strings.HasPrefix(msg.ID, "agent-")
+	// keepPending: el mensaje no se procesó (candado vencido) y su fila se deja 'pending': la cierra
+	// el intento que lo procese (B-01, ver handleLockMiss).
+	keepPending := false
+	if walTracked {
 		defer func() {
-			if err := p.inboxRepo.MarkDone(parentCtx, msg.ID); err != nil {
+			if keepPending {
+				return
+			}
+			// N-01: con ctx propio, como el comando de agente: un turno que agotó processMsgTimeout
+			// cierra igual su fila y el replay de atascados no lo reprocesa.
+			doneCtx, doneCancel := utils.MarkContext(parentCtx)
+			defer doneCancel()
+			if err := p.inboxRepo.MarkDone(doneCtx, msg.ID); err != nil {
 				slog.Error("inbox mark done failed", "id", msg.ID, "error", err)
 			}
 		}()
 	}
 
-	// 1. Crear contexto con timeout de 30s para adquisición del lock
-	lockCtx, lockCancel := context.WithTimeout(parentCtx, phoneLockTimeout)
+	// 1-2. Adquirir lock por teléfono (serializa mensajes del mismo usuario), con timeout de 30s. B-01:
+	// si otro worker ya espera ese teléfono, este mensaje del WAL no ocupa otro: se reencola tras
+	// lockRetryDelay. attemptStart va antes del timeout: una espera vencida cuenta lockTimeout entero.
+	attemptStart := time.Now()
+	lockCtx, lockCancel := context.WithTimeout(parentCtx, p.lockTimeout)
 	defer lockCancel()
-
-	// 2. Adquirir lock por teléfono (serializa mensajes del mismo usuario)
-	if err := p.sessionManager.PhoneMutex().Lock(lockCtx, msg.Phone); err != nil {
-		slog.Warn("phone lock timeout", "phone", utils.MaskPhone(msg.Phone), "error", err)
+	deferred, lockErr := p.lockPhone(lockCtx, msg.Phone, walTracked)
+	if deferred {
+		slog.Debug("phone lock busy: mensaje diferido", "id", msg.ID, "phone", utils.MaskPhone(msg.Phone))
+		keepPending = p.handleLockMiss(appCtx, msg, walTracked, attemptStart, p.lockRetryDelay)
+		return
+	}
+	if lockErr != nil {
+		slog.Warn("phone lock timeout", "phone", utils.MaskPhone(msg.Phone), "error", lockErr)
 		observability.Emit("infra:phone_lock_timeout", "infra", "phone_lock_timeout",
 			observability.EmitOpts{Phone: msg.Phone, Reason: "message"})
-		// Notify patient so they know their message was received but delayed
-		p.birdClient.SendText(msg.Phone, "",
-			"Tu mensaje anterior está siendo procesado. Por favor espera un momento antes de enviar otro mensaje.")
+		keepPending = p.handleLockMiss(appCtx, msg, walTracked, attemptStart, 0)
 		return
 	}
 	defer p.sessionManager.PhoneMutex().Unlock(msg.Phone)
+	p.beginTurn(msg.Phone)
+	p.lockMisses.Delete(msg.ID)
 
 	// 3. Cargar/crear sesión
 	sess, isNew, err := p.sessionManager.FindOrCreate(parentCtx, msg.Phone)
@@ -470,6 +812,15 @@ func (p *MessageWorkerPool) processMessage(parentCtx context.Context, msg bird.I
 		p.birdClient.SendText(msg.Phone, "",
 			"Lo sentimos, estamos experimentando dificultades técnicas. Por favor intenta nuevamente en unos minutos.")
 		return
+	}
+
+	// 3a. Contacto de la conversación de Néctar (D2): se guarda ANTES del primer evento de la sesión,
+	// porque chat_events y escalations lo copian de la sesión al insertar. Solo Néctar lo trae. Un
+	// fallo no detiene el mensaje: el contacto es un dato de apoyo, no parte del flujo.
+	if msg.ContactIdentifier != "" {
+		if err := p.sessionManager.AttachContact(parentCtx, sess, msg.ContactIdentifier); err != nil {
+			slog.Warn("attach nectar contact failed", "session_id", sess.ID, "error", err)
+		}
 	}
 
 	if isNew {
@@ -567,7 +918,8 @@ func (p *MessageWorkerPool) processMessage(parentCtx context.Context, msg bird.I
 	// Solo actúa sobre sesiones activas; sesiones ya escaladas siguen su flujo normal.
 	if !p.botEnabled && sess.Status == session.StatusActive {
 		sess.CurrentState = statemachine.StateEscalateToAgent
-		sess.Context["_pre_auto_state"] = "BOT_DISABLED"
+		sess.Context[statemachine.CtxPreAutoState] = statemachine.BotDisabledStep
+		sess.Context[statemachine.CtxEscalationReason] = statemachine.EscalationReasonBotDisabled
 		sess.Context["escalation_note"] = "Bot desactivado — atender al paciente directamente desde el inicio."
 		slog.Info("bot_disabled_escalating", "session_id", sess.ID, "phone", utils.MaskPhone(msg.Phone))
 	}
@@ -605,10 +957,21 @@ func (p *MessageWorkerPool) processMessage(parentCtx context.Context, msg bird.I
 		}
 		if p.tracker != nil {
 			p.tracker.LogEvent(parentCtx, sess.ID, msg.Phone, "msg_during_escalation", map[string]interface{}{
-				"text": msg.Text,
+				"text": utils.MaskText(msg.Text), // solo el largo (C-04): el texto lo tiene el agente
 				"type": msg.MessageType,
 			})
 		}
+		return
+	}
+
+	// 5a. Sesión cortada por el tope de escalaciones: la entrada se ignora en silencio y NO renueva
+	// la expiración ni la actividad (tampoco se guarda nada). La sesión vence como siempre, contando
+	// desde lo último que el bot sí atendió, y el mensaje siguiente abre una sesión nueva con el
+	// saludo; si se renovara, un paciente cortado que vuelve al otro día recibiría silencio siempre.
+	if statemachine.IgnoredByEscalationCap(sess, msg) {
+		statemachine.TraceEscalationCapIgnored(sess, msg)
+		slog.Info("entrada ignorada: sesión cortada por el tope de escalaciones",
+			"session_id", sess.ID, "phone", utils.MaskPhone(msg.Phone), "type", msg.MessageType)
 		return
 	}
 
@@ -660,16 +1023,7 @@ func (p *MessageWorkerPool) processMessage(parentCtx context.Context, msg bird.I
 		return
 	}
 
-	slog.Debug(
-		"state_transition",
-		"session_id", sess.ID,
-		"phone", utils.MaskPhone(msg.Phone),
-		"from", prevState,
-		"to", result.NextState,
-		"messages_count", len(result.Messages),
-		"events_count", len(result.Events),
-		"retry_count", sess.RetryCount,
-	)
+	logStateTransition(sess, msg.Phone, prevState, result)
 
 	// 8. Enviar mensajes de respuesta + persistir
 	p.sendAndSave(parentCtx, sess, msg.Phone, result)
@@ -682,17 +1036,45 @@ func (p *MessageWorkerPool) processAgentCommand(parentCtx context.Context, cmd A
 	parentCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), processMsgTimeout)
 	defer cancel()
 
+	// WAL (D-02): el comando de una resuelta o devuelta de Néctar cierra su fila al terminar, como
+	// processMessage la de un mensaje. keepPending: no se aplicó (sin candado o sin sesión legible)
+	// y la fila queda 'pending' para el replay de atascados. Re-aplicarlo es inocuo: con la sesión
+	// ya fuera de escalación el comando no hace nada (paso 2), y el aviso anterior a la escalación
+	// vigente se ignora (isStaleNectarNotice). «Procesado» no es «aplicado»: si el handler falla
+	// (p. ej. ResumeFromEscalation), la fila se cierra igual, como antes.
+	keepPending := false
+	if p.inboxRepo != nil && cmd.EventID != "" {
+		defer func() {
+			if keepPending {
+				return
+			}
+			// Con ctx propio: el presupuesto del turno, ya gastado, no decide si la fila se cierra.
+			doneCtx, doneCancel := utils.MarkContext(parentCtx)
+			defer doneCancel()
+			if err := p.inboxRepo.MarkDone(doneCtx, cmd.EventID); err != nil {
+				slog.Error("inbox mark done failed (agent cmd)", "id", cmd.EventID, "error", err)
+			}
+		}()
+	}
+
 	// 1. Acquire phone lock
-	lockCtx, lockCancel := context.WithTimeout(parentCtx, phoneLockTimeout)
+	attemptStart := time.Now()
+	lockCtx, lockCancel := context.WithTimeout(parentCtx, p.lockTimeout)
 	defer lockCancel()
 
 	if err := p.sessionManager.PhoneMutex().Lock(lockCtx, cmd.Phone); err != nil {
 		slog.Warn("phone lock timeout (agent cmd)", "phone", utils.MaskPhone(cmd.Phone), "error", err)
 		observability.Emit("infra:phone_lock_timeout", "infra", "phone_lock_timeout",
 			observability.EmitOpts{Phone: cmd.Phone, Reason: "agent_cmd"})
+		keepPending = true
+		p.requeueAgentCmdLockMiss(cmd, attemptStart)
 		return
 	}
 	defer p.sessionManager.PhoneMutex().Unlock(cmd.Phone)
+	p.beginTurn(cmd.Phone)
+	if cmd.EventID != "" {
+		p.agentCmdMisses.Delete(cmd.EventID)
+	}
 
 	// 2. Find escalated session — NUNCA FindOrCreate: un comando de agente no crea sesión, y la
 	// escalada puede estar VENCIDA (invisible para FindOrCreate pero bloqueante para el Create →
@@ -700,10 +1082,19 @@ func (p *MessageWorkerPool) processAgentCommand(parentCtx context.Context, cmd A
 	sess, err := p.sessionManager.FindForAgentCommand(parentCtx, cmd.Phone)
 	if err != nil {
 		slog.Error("session error (agent cmd)", "phone", utils.MaskPhone(cmd.Phone), "error", err)
+		keepPending = true
 		return
 	}
 	if sess == nil || sess.Status != session.StatusEscalated {
 		slog.Warn("agent command but no escalated session", "phone", utils.MaskPhone(cmd.Phone), "action", cmd.Action)
+		return
+	}
+	if isStaleNectarNotice(cmd, sess) {
+		slog.Info("nectar: aviso anterior a la escalación vigente, ignorado",
+			"event_id", cmd.EventID, "action", cmd.Action, "session_id", sess.ID,
+			"occurred_at", cmd.OccurredAt, "escalated_at", *sess.EscalatedAt)
+		observability.Emit(observability.TraceSession(sess.ID), "escalacion", "aviso_tardio_ignorado",
+			observability.EmitOpts{Phone: cmd.Phone, Attrs: map[string]interface{}{"trigger": cmd.Action}})
 		return
 	}
 
@@ -718,7 +1109,7 @@ func (p *MessageWorkerPool) processAgentCommand(parentCtx context.Context, cmd A
 		"phone", utils.MaskPhone(cmd.Phone),
 		"action", cmd.Action,
 		"state", cmd.State,
-		"data", cmd.Data,
+		"data", utils.MaskText(cmd.Data), // el dato corregido puede ser la cédula o el nombre
 	)
 
 	switch cmd.Action {
@@ -745,6 +1136,19 @@ func (p *MessageWorkerPool) processAgentCommand(parentCtx context.Context, cmd A
 	}
 }
 
+// isStaleNectarNotice dice si el comando viene de un aviso de Néctar anterior a la escalación
+// vigente (más la holgura de reloj): una copia tardía (replay) de un aviso ya aplicado, cuya
+// escalación terminó y fue reemplazada por otra. Aplicarlo cerraría o devolvería la escalación
+// nueva. Sin occurred_at o sin escalated_at no se puede saber: se aplica, como siempre (D-02).
+func isStaleNectarNotice(cmd AgentCommand, sess *session.Session) bool {
+	if cmd.EventID == "" || cmd.OccurredAt.IsZero() || sess.EscalatedAt == nil {
+		return false
+	}
+	// La holgura de reloj entre Néctar (occurred_at) y la BD del bot (escalated_at) es la misma
+	// que usan los informes al emparejar: son servidores distintos.
+	return cmd.OccurredAt.Before(sess.EscalatedAt.Add(-nectarreports.ClockTolerance))
+}
+
 // ResumeEscalationNoShow implementa session.EscalationResumer: lo invoca el checker de escalaciones
 // cuando una escalación agotó los recordatorios sin que el agente respondiera. Encola un comando
 // 'no_show' para que el worker (que tiene la state machine) reanude al bot y re-promptee el paso.
@@ -761,10 +1165,17 @@ func (p *MessageWorkerPool) handleAgentNoShow(ctx context.Context, sess *session
 	if sess.Status != session.StatusEscalated {
 		return
 	}
+	// El no-show no existe para Néctar: la cola la administra Néctar, y el caso que nadie toma
+	// vuelve por su propio camino (cola_vencida, handleQueueExpired).
+	if session.IsNectarSession(sess.PhoneNumber) {
+		slog.Info("no_show ignorado: la sesión es de Néctar",
+			"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber))
+		return
+	}
 
 	targetState := sess.GetContext("pre_escalation_state")
 	if targetState == "" {
-		targetState = statemachine.StateGreeting
+		targetState = statemachine.StateCheckBusinessHours // por el horario, como «menú»
 	}
 
 	// Reanuda la sesión marcando la escalación como 'agent_no_show' (no 'returned').
@@ -772,9 +1183,11 @@ func (p *MessageWorkerPool) handleAgentNoShow(ctx context.Context, sess *session
 		slog.Error("no_show resume failed", "error", err, "phone", utils.MaskPhone(sess.PhoneNumber), "session_id", sess.ID)
 		return
 	}
+	// El bot retoma: la espera de esta escalación se acabó, aunque sea por la mala.
+	p.clearNextDayQueueMark(ctx, sess)
 
 	// El bot retoma: liberar el feed item en Bird (mantener abierto, sin agente).
-	if err := p.birdClient.UnassignFeedItem(sess.ConversationID, false); err != nil {
+	if err := p.birdClient.UnassignFeedItem(sess.PhoneNumber, sess.ConversationID, false); err != nil {
 		slog.Warn("no_show unassign feed item failed", "error", err, "conversation_id", sess.ConversationID)
 	}
 
@@ -816,26 +1229,63 @@ func (p *MessageWorkerPool) handleAgentNoShow(ctx context.Context, sess *session
 
 // handleAgentResume resumes a session from escalation at a specific state, optionally with corrected data.
 func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session.Session, cmd AgentCommand) {
-	// Special case: NOTIF_PENDING — agent resolves a confirmation/reschedule/cancel directly.
+	// COLA VENCIDA: Néctar devuelve la conversación porque nadie la tomó a tiempo. Se reconoce
+	// SIEMPRE y ANTES de traducir el retorno contra el menú del paso: no lo eligió un agente en
+	// ningún menú —lo declaró el barredor—, así que no pertenece a ningún paso. Da igual que
+	// llegue como `return_value` a secas o como la `opcion` de un retorno v1 (ChosenOption).
+	if cmd.ChosenOption() == statemachine.ReturnValueQueueExpired {
+		p.handleQueueExpired(ctx, sess)
+		return
+	}
+
+	// Decisión del agente en Néctar: opción del menú de retornos o dato escrito. Se traduce ANTES
+	// del atajo de NOTIF_PENDING: es la traducción quien llena cmd.State y cmd.Data desde la
+	// opción elegida, y el atajo se evalúa sobre ese comando ya ajustado (así `confirm` en Néctar
+	// hace lo mismo que `/bot resume NOTIF_PENDING confirm`). Un comando de Bird no trae
+	// ReturnValue ni ReturnV1, así que para él esto no hace nada.
+	if cmd.ReturnV1 != nil || cmd.ReturnValue != "" {
+		var done bool
+		if cmd, done = p.applyAgentReturn(ctx, sess, cmd); done {
+			return
+		}
+	}
+
+	// Special case: NOTIF_PENDING — agent resolves the notification directly.
 	// The pending notification was already removed from memory when escalation happened,
 	// so we must use the session context instead of HandleResponse (which needs in-memory pending).
+	// Las acciones son las de cada tipo de notificación: confirmación/reprogramación
+	// (confirm/reschedule/cancel), cancelación (understood/reschedule) y lista de espera
+	// (wl_schedule/wl_decline).
 	if cmd.State == statemachine.StateNotifPending && cmd.Data != "" && p.notifyResponder != nil {
 		action := strings.TrimSpace(cmd.Data)
-		if action == "confirm" || action == "reschedule" || action == "cancel" {
+		if notifPendingActions[action] {
 			appointmentID := sess.GetContext("notif_appointment_id")
 			notifType := sess.GetContext("notif_type")
 			convID := sess.ConversationID
 			if convID == "" {
 				convID = sess.GetContext("notif_conv_id")
 			}
+			// Una acción de OTRO tipo (confirm sobre una lista de espera) no se ejecuta: la sesión
+			// sigue escalada, sin completar ni desasignar.
+			if valid := notifPendingActionsFor(notifType); !slices.Contains(valid, action) {
+				p.refuseNotifPendingAction(ctx, sess, cmd, convID, notifType, action, valid)
+				return
+			}
 			// N-26: loguear los errores descartados de Complete/UnassignFeedItem en lugar de tragarlos.
 			if err := p.sessionManager.Complete(ctx, sess); err != nil {
 				slog.Error("notif_pending: complete session failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", convID)
 			}
-			if err := p.birdClient.UnassignFeedItem(convID, false); err != nil {
+			// La marca de la cola no sobrevive a una sesión completada (igual que en handleAgentClose).
+			p.clearNextDayQueueMark(ctx, sess)
+			if err := p.birdClient.UnassignFeedItem(cmd.Phone, convID, false); errors.Is(err, bird.ErrNectarBridgeOff) {
+				// Vuelta a Bird: la conversación de Néctar no tiene canal. Es esperado, no una falla
+				// (un Error iría a la alerta de Telegram).
+				slog.Warn("notif_pending: unassign sin puente de Néctar", "error", err, "phone", utils.MaskPhone(cmd.Phone), "conversation_id", convID)
+			} else if err != nil {
 				slog.Error("notif_pending: unassign feed item failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "conversation_id", convID)
 			}
-			p.notifyResponder.HandleNotifPendingCommand(sess.PhoneNumber, action, convID, appointmentID, notifType)
+			p.notifyResponder.HandleNotifPendingCommand(sess.PhoneNumber, action, convID, appointmentID, notifType,
+				sess.GetContext(statemachine.CtxNotifWaitingListID))
 			slog.Info(
 				"agent resolved notif_pending",
 				"phone", utils.MaskPhone(cmd.Phone),
@@ -853,7 +1303,21 @@ func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session
 		targetState = sess.GetContext("pre_escalation_state")
 	}
 	if targetState == "" {
-		targetState = statemachine.StateGreeting
+		targetState = statemachine.StateCheckBusinessHours // por el horario, como «menú»
+	}
+	// Un destino sin handler rompería la sesión («ocurrió un error») en el siguiente turno, venga
+	// de un comando de Bird o de un paso que no es un estado (el del kill switch): al saludo.
+	if !p.machine.IsRegistered(targetState) {
+		slog.Warn("retorno a un estado sin handler, se retoma en el saludo",
+			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "target_state", targetState)
+		observability.Emit(observability.TraceSession(sess.ID), "escalacion", "retorno_estado_inexistente",
+			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: targetState})
+		targetState = statemachine.StateCheckBusinessHours // por el horario, como «menú»
+		// El dato (escrito o de la opción) era para el paso que no existe: inyectado como texto en
+		// el saludo sería una respuesta a una pregunta que no se hizo.
+		cmd.Data = ""
+		cmd.DataIsPostback = false
+		cmd.FreshTurn = false
 	}
 
 	// Resume session in DB
@@ -861,13 +1325,34 @@ func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session
 		slog.Error("resume from escalation failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
 		return
 	}
+	// Las claves que la opción elegida manda olvidar se borran ANTES del turno: el paso al que se
+	// vuelve no puede verlas. Si no se pudieran persistir, se borran igual en memoria para este
+	// turno.
+	if len(cmd.ClearCtx) > 0 {
+		if err := p.sessionManager.SaveState(ctx, sess, targetState, nil, cmd.ClearCtx); err != nil {
+			slog.Error("no se pudo borrar el contexto de la opción elegida", "error", err,
+				"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+		}
+		for _, k := range cmd.ClearCtx {
+			delete(sess.Context, k)
+		}
+	}
+	// La espera de esta escalación se acabó: una persona tomó el caso. Va ANTES del turno de
+	// abajo, para que si ese turno vuelve a escalar no herede la marca.
+	p.clearNextDayQueueMark(ctx, sess)
+	p.clearEscalationCap(ctx, sess)
 
 	// Unassign agent from Bird Inbox (bot takes over, keep item open)
-	p.birdClient.UnassignFeedItem(sess.ConversationID, false)
+	_ = p.birdClient.UnassignFeedItem(sess.PhoneNumber, sess.ConversationID, false)
 
 	if cmd.Data != "" {
-		// Agent provided corrected data — inject as virtual message
-		p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, "Hemos retomado tu atención. Procesando tu información...")
+		// Agent provided corrected data — inject as virtual message.
+		// En Néctar NO se acusa el retorno: el agente acaba de hablar con el paciente y el
+		// mensaje de verdad sale en este mismo turno; un acuse pegado a él es un mensaje cobrado
+		// que no le dice nada a nadie.
+		if !session.IsNectarSession(sess.PhoneNumber) {
+			_, _ = p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, "Hemos retomado tu atención. Procesando tu información...")
+		}
 
 		virtualMsg := bird.InboundMessage{
 			ID:          fmt.Sprintf("agent-cmd-%s-%d", cmd.Phone, time.Now().UnixNano()),
@@ -876,18 +1361,27 @@ func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session
 			MessageType: "text",
 			ReceivedAt:  time.Now(),
 		}
+		// El Data de una opción del menú es la respuesta a un botón: viaja como el postback del
+		// webhook (tipo, bandera y payload) y además como texto.
+		if cmd.DataIsPostback {
+			virtualMsg.MessageType = "postback"
+			virtualMsg.IsPostback = true
+			virtualMsg.PostbackPayload = cmd.Data
+		}
 
 		result, err := p.machine.Process(ctx, sess, virtualMsg)
 		if err != nil {
 			slog.Error("process virtual message failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
 			return
 		}
-		p.sendAndSave(ctx, sess, sess.PhoneNumber, result)
+		p.sendReturnTurn(ctx, sess, result)
 	} else {
 		// No data — notify patient and trigger the state handler.
 		// For automatic states: executes immediately (e.g., CHECK_ENTITY).
 		// For interactive states: re-displays the prompt/buttons (e.g., MAIN_MENU).
-		p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, "Hemos retomado tu atención. Continuamos con tu proceso.")
+		if !session.IsNectarSession(sess.PhoneNumber) {
+			_, _ = p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, "Hemos retomado tu atención. Continuamos con tu proceso.")
+		}
 
 		virtualMsg := bird.InboundMessage{
 			ID:          fmt.Sprintf("agent-resume-%s-%d", cmd.Phone, time.Now().UnixNano()),
@@ -896,11 +1390,21 @@ func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session
 			MessageType: "text",
 			ReceivedAt:  time.Now(),
 		}
+		// Una decisión nueva del agente no es «el bot vuelve al mismo punto»: sin `__resume__`, el
+		// corte anti-bucle no se traga la escalación que el paso de destino pueda necesitar.
+		if cmd.FreshTurn {
+			virtualMsg.Text = ""
+		}
+		// En Néctar el paciente no escribió nada: el paso re-pregunta sin gastarle un reintento
+		// (Process borra la marca al terminar). Bird sigue contando el `__resume__` como respuesta.
+		if session.IsNectarSession(sess.PhoneNumber) {
+			sess.SetContext(statemachine.CtxAgentResumeTurn, "1")
+		}
 		result, err := p.machine.Process(ctx, sess, virtualMsg)
 		if err != nil {
 			slog.Error("process virtual resume message failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
 		} else if result != nil {
-			p.sendAndSave(ctx, sess, sess.PhoneNumber, result)
+			p.sendReturnTurn(ctx, sess, result)
 		}
 	}
 
@@ -917,7 +1421,7 @@ func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session
 
 // handleAgentReset restarts the session from GREETING (like /bot without arguments).
 func (p *MessageWorkerPool) handleAgentReset(ctx context.Context, sess *session.Session, cmd AgentCommand) {
-	if err := p.sessionManager.ResumeFromEscalation(ctx, sess, statemachine.StateGreeting); err != nil {
+	if err := p.sessionManager.ResumeFromEscalation(ctx, sess, statemachine.StateCheckBusinessHours); err != nil {
 		slog.Error("agent reset failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
 		return
 	}
@@ -926,9 +1430,13 @@ func (p *MessageWorkerPool) handleAgentReset(ctx context.Context, sess *session.
 	}
 
 	// Unassign agent from Bird Inbox (bot restarts, keep item open)
-	p.birdClient.UnassignFeedItem(sess.ConversationID, false)
+	_ = p.birdClient.UnassignFeedItem(sess.PhoneNumber, sess.ConversationID, false)
 
-	p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, "Hemos retomado tu atención. Vamos a comenzar de nuevo.")
+	// En Néctar el saludo sale en este mismo turno: un acuse pegado a él es un mensaje cobrado que
+	// no le dice nada a nadie.
+	if !session.IsNectarSession(sess.PhoneNumber) {
+		_, _ = p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, "Hemos retomado tu atención. Vamos a comenzar de nuevo.")
+	}
 
 	// Trigger GREETING handler
 	virtualMsg := bird.InboundMessage{
@@ -942,12 +1450,12 @@ func (p *MessageWorkerPool) handleAgentReset(ctx context.Context, sess *session.
 		// N-26: loguear el error descartado en lugar de tragarlo silenciosamente.
 		slog.Error("process virtual reset message failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
 	} else if result != nil {
-		p.sendAndSave(ctx, sess, sess.PhoneNumber, result)
+		p.sendReturnTurn(ctx, sess, result)
 	}
 
 	if p.tracker != nil {
 		p.tracker.LogEvent(ctx, sess.ID, cmd.Phone, "escalation_ended", map[string]interface{}{
-			"resumed_at_state": statemachine.StateGreeting,
+			"resumed_at_state": statemachine.StateCheckBusinessHours,
 			"by":               "agent_reset",
 		})
 	}
@@ -957,28 +1465,49 @@ func (p *MessageWorkerPool) handleAgentReset(ctx context.Context, sess *session.
 
 // handleAgentClose closes the session (status=completed).
 func (p *MessageWorkerPool) handleAgentClose(ctx context.Context, sess *session.Session, cmd AgentCommand) {
-	if err := p.sessionManager.Complete(ctx, sess); err != nil {
+	// conversacion_resuelta (Reason no vacío) trae quién cerró y quién escaló: se guarda ANTES de
+	// completar, porque Complete cierra la escalación abierta y después SetResolution ya no la
+	// encuentra. Si falla, el cierre sigue: la autoría es un dato de informe, no del flujo.
+	if cmd.Reason != "" && (cmd.ResolvedBy != "" || cmd.EscalatedBy != "") {
+		if err := p.sessionManager.SetResolution(ctx, sess, cmd.ResolvedBy, cmd.EscalatedBy); err != nil {
+			slog.Warn("no se pudo guardar quién cerró y quién escaló",
+				"session_id", sess.ID, "phone", utils.MaskPhone(cmd.Phone), "error", err)
+		}
+	}
+	// Una resuelta con motivo cola_vencida (declarado en el contrato, hoy no se emite) es «el asesor
+	// no contestó»: misma marca que la cola vencida devuelta. Todo otro cierre es un cierre normal.
+	complete := p.sessionManager.Complete
+	if cmd.Reason == CloseReasonQueueExpired {
+		complete = p.sessionManager.CompleteAsNoShow
+	}
+	if err := complete(ctx, sess); err != nil {
 		slog.Error("agent close failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
 		return
 	}
+	// El caso se resolvió: la marca de la cola no sobrevive a una sesión completada.
+	p.clearNextDayQueueMark(ctx, sess)
 
-	p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, "Tu consulta ha sido resuelta. Gracias por comunicarte con nosotros!")
+	if session.IsNectarSession(sess.PhoneNumber) {
+		p.closeNectarConversation(sess, cmd)
+	} else {
+		_, _ = p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, agentCloseFarewell)
 
-	// Delay close so Bird finishes processing the outbound message delivery
-	closingConvID := sess.ConversationID
-	p.wg.Add(1) // L16: wg-tracked + sleep cancelable
-	go func() {
-		defer p.wg.Done()
-		defer recoverLog("close-feed-agent")
-		select {
-		case <-time.After(3 * time.Second):
-		case <-p.ctx.Done():
-			return
-		}
-		if err := p.birdClient.CloseFeedItems(closingConvID); err != nil {
-			slog.Warn("close feed items on agent close failed", "conversation_id", closingConvID, "error", err)
-		}
-	}()
+		// Delay close so Bird finishes processing the outbound message delivery
+		closingConvID := sess.ConversationID
+		p.wg.Add(1) // L16: wg-tracked + sleep cancelable
+		go func() {
+			defer p.wg.Done()
+			defer recoverLog("close-feed-agent")
+			select {
+			case <-time.After(3 * time.Second):
+			case <-p.ctx.Done():
+				return
+			}
+			if err := p.birdClient.CloseFeedItems(sess.PhoneNumber, closingConvID); err != nil {
+				slog.Warn("close feed items on agent close failed", "conversation_id", closingConvID, "error", err)
+			}
+		}()
+	}
 
 	if p.tracker != nil {
 		// session_completed además de escalation_closed: la sesión SÍ se completó (el agente la resolvió
@@ -987,8 +1516,13 @@ func (p *MessageWorkerPool) handleAgentClose(ctx context.Context, sess *session.
 		p.tracker.LogEvent(ctx, sess.ID, cmd.Phone, "session_completed", nil)
 		p.tracker.LogEvent(ctx, sess.ID, cmd.Phone, "escalation_closed", nil)
 	}
+	// El motivo de conversacion_resuelta (p. ej. cola_vencida) queda en la traza; vacío no viaja.
+	var attrs map[string]interface{}
+	if cmd.Reason != "" {
+		attrs = map[string]interface{}{"motivo": cmd.Reason}
+	}
 	observability.Emit(observability.TraceSession(sess.ID), "escalacion", "agent_closed",
-		observability.EmitOpts{Phone: cmd.Phone})
+		observability.EmitOpts{Phone: cmd.Phone, Attrs: attrs})
 }
 
 // handleAgentInfo sends a session context summary (visible to the agent in Bird Inbox).
@@ -1016,22 +1550,26 @@ func (p *MessageWorkerPool) handleAgentInfo(ctx context.Context, sess *session.S
 		sess.GetContext("escalation_team"),
 		sess.GetContext("pre_escalation_state"),
 	)
-	p.birdClient.SendInternalText(sess.ConversationID, info)
+	_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, info)
 }
 
 // handleAgentOrder processes /bot orden commands — extracts CUPS from a text description using OCR AI.
-func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.Session, cmd AgentCommand) {
+//
+// Devuelve "" si la orden se procesó, o el motivo del fallo en palabras del asesor. El aviso de
+// siempre sale igual como nota interna; el motivo existe para el retorno de Néctar, donde la nota
+// interna no tiene destino y el fallo tiene que volver al agente (applyAgentReturn).
+func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.Session, cmd AgentCommand) string {
 	if cmd.Data == "" {
-		p.birdClient.SendInternalText(sess.ConversationID,
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID,
 			"Uso: /bot orden <descripcion de la orden>\n"+
 				"Ej: /bot orden Resonancia cerebral simple codigo 883141 cantidad 1\n"+
 				"Ej: /bot orden Electromiografia 4 ext codigo 930810 cantidad 1, Resonancia columna lumbar codigo 883210 cantidad 1")
-		return
+		return "No se escribió la descripción de la orden."
 	}
 
 	if p.ocrService == nil {
-		p.birdClient.SendInternalText(sess.ConversationID, "Error: servicio OCR no disponible.")
-		return
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, "Error: servicio OCR no disponible.")
+		return "El servicio que lee la orden no está disponible; escriba los códigos CUPS o vuelva a intentarlo más tarde."
 	}
 
 	// 1. Call OCR service with text description
@@ -1043,8 +1581,18 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 		} else if result != nil && result.Error != "" {
 			errMsg += " Detalle: " + result.Error
 		}
-		p.birdClient.SendInternalText(sess.ConversationID, errMsg)
-		return
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, errMsg)
+		return "No se pudieron extraer procedimientos de la descripción; revísela o escriba los códigos CUPS."
+	}
+
+	// Un procedimiento sin código CUPS no se retoma con el paciente: la asignación por nombre de
+	// VALIDATE_OCR podría dejarlo en duda y la sesión volvería a escalar justo después de que el agente
+	// la devolvió. El agente ve la orden: se le rechaza el dato pidiéndole el código.
+	if missing := cupsWithoutCode(result.Cups); len(missing) > 0 {
+		problem := "La descripción trae procedimientos sin código CUPS (" + strings.Join(missing, "; ") +
+			"). Escriba el código CUPS de cada uno."
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, problem)
+		return problem
 	}
 
 	// 2. Serialize CUPS to JSON and store in session
@@ -1054,10 +1602,18 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 	// 3. Resume at VALIDATE_OCR (same flow as image OCR success)
 	if err := p.sessionManager.ResumeFromEscalation(ctx, sess, statemachine.StateValidateOCR); err != nil {
 		slog.Error("orden resume failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
-		p.birdClient.SendInternalText(sess.ConversationID, "Error al retomar sesion: "+err.Error())
-		return
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, "Error al retomar sesion: "+err.Error())
+		return agentCommandResumeProblem
 	}
-	p.birdClient.UnassignFeedItem(sess.ConversationID, false)
+	// Lo leído va también a la BD, como en /bot cups.
+	if err := p.sessionManager.SaveState(ctx, sess, statemachine.StateValidateOCR,
+		map[string]string{"ocr_cups_json": sess.GetContext("ocr_cups_json")}, nil); err != nil {
+		slog.Error("no se pudo guardar la orden escrita", "error", err,
+			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+	}
+	p.clearNextDayQueueMark(ctx, sess)
+	p.clearEscalationCap(ctx, sess)
+	_ = p.birdClient.UnassignFeedItem(sess.PhoneNumber, sess.ConversationID, false)
 
 	// 4. Send confirmation to agent (internal only)
 	var summary strings.Builder
@@ -1066,11 +1622,13 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 		fmt.Fprintf(&summary, "- %s: %s (x%d)\n", c.Code, c.Name, c.Quantity)
 	}
 	summary.WriteString("\nProcesando con el paciente...")
-	p.birdClient.SendInternalText(sess.ConversationID, summary.String())
+	_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, summary.String())
 
 	// 5. Notify patient and trigger VALIDATE_OCR
-	p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID,
-		"Hemos retomado tu atención. Verificando tu orden médica...")
+	if !session.IsNectarSession(sess.PhoneNumber) {
+		_, _ = p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID,
+			"Hemos retomado tu atención. Verificando tu orden médica...")
+	}
 
 	virtualMsg := bird.InboundMessage{
 		ID:          fmt.Sprintf("agent-orden-%s-%d", cmd.Phone, time.Now().UnixNano()),
@@ -1083,7 +1641,7 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 		// N-26: loguear el error descartado en lugar de tragarlo silenciosamente.
 		slog.Error("process virtual orden message failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
 	} else if r != nil {
-		p.sendAndSave(ctx, sess, sess.PhoneNumber, r)
+		p.sendReturnTurn(ctx, sess, r)
 	}
 
 	if p.tracker != nil {
@@ -1092,57 +1650,97 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 			"description": cmd.Data,
 		})
 	}
+	return ""
+}
+
+// cupsWithoutCode son los nombres de los procedimientos leídos sin código CUPS.
+func cupsWithoutCode(cups []services.CUPSEntry) []string {
+	var out []string
+	for _, c := range cups {
+		if strings.TrimSpace(c.Code) == "" {
+			out = append(out, strings.TrimSpace(c.Name))
+		}
+	}
+	return out
 }
 
 // handleAgentCups injects CUPS codes directly without AI extraction.
 // Syntax: /bot cups <code1>[:qty] <code2>[:qty] ...
 // Example: /bot cups 883141 930810:2
 // VALIDATE_OCR will automatically enrich names from the procedure DB.
-func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.Session, cmd AgentCommand) {
+//
+// Devuelve "" si los CUPS se inyectaron, o el motivo del fallo en palabras del asesor (mismo
+// contrato que handleAgentOrder).
+func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.Session, cmd AgentCommand) string {
 	if cmd.Data == "" {
-		p.birdClient.SendInternalText(sess.ConversationID,
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID,
 			"Uso: /bot cups <codigo1>[:cantidad] <codigo2>[:cantidad] ...\n"+
 				"Ej: /bot cups 883141\n"+
 				"Ej: /bot cups 883141:1 930810:2")
-		return
+		return "No se escribió ningún código CUPS."
 	}
 
-	// Parse each token: "883141" or "883141:2"
-	tokens := strings.Fields(cmd.Data)
-	var cups []services.CUPSEntry
-	for _, tok := range tokens {
-		parts := strings.SplitN(tok, ":", 2)
-		code := strings.TrimSpace(parts[0])
-		if code == "" {
-			continue
-		}
-		qty := 1
-		if len(parts) == 2 {
-			if n, err := strconv.Atoi(strings.TrimSpace(parts[1])); err == nil && n > 0 {
-				qty = n
-			}
-		}
-		cups = append(cups, services.CUPSEntry{
-			Code:     code,
-			Quantity: qty,
-			// Name is intentionally empty — VALIDATE_OCR enriches from procedure DB
-		})
-	}
+	// Cada token: "883141" o "883141:2". La gramática vive en services.ParseAgentCups, que
+	// también valida el campo de CUPS del menú de retornos. El nombre queda vacío: VALIDATE_OCR
+	// lo completa desde el catálogo de procedimientos.
+	cups := services.ParseAgentCups(cmd.Data)
 
 	if len(cups) == 0 {
-		p.birdClient.SendInternalText(sess.ConversationID, "No se encontraron codigos CUPS validos en el comando.")
-		return
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, "No se encontraron codigos CUPS validos en el comando.")
+		return services.AgentCupsNoCodesProblem
+	}
+	// Mismo tope que el campo de CUPS de Néctar: se le rechaza al asesor y la sesión sigue con él.
+	if problem := services.AgentCupsQuantityProblem(cups); problem != "" {
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, problem)
+		return problem
 	}
 
-	cupsJSON, _ := json.Marshal(cups)
-	sess.SetContext("ocr_cups_json", string(cupsJSON))
+	// En Néctar, en UPLOAD_EMG_ORDER lo escrito es la orden de EMG: se SUMA a los dependientes de
+	// la 1ª orden, como hace el handler con la foto (C5). En Bird, y fuera de ese paso, lo escrito
+	// reemplaza, como siempre.
+	depCupsJSON := sess.GetContext("emg_dep_cups_json")
+	mergeEmg := session.IsNectarSession(sess.PhoneNumber) &&
+		sess.GetContext("pre_escalation_state") == statemachine.StateUploadEmgOrder && depCupsJSON != ""
+	if mergeEmg {
+		mergedJSON, _, _ := services.MergeEmgAndDependentCups(cups, depCupsJSON)
+		sess.SetContext("ocr_cups_json", mergedJSON)
+		delete(sess.Context, "emg_dep_cups_json")
+		// El resumen al agente lista lo que de verdad se va a validar: lo escrito más los
+		// dependientes.
+		var merged []services.CUPSEntry
+		if err := json.Unmarshal([]byte(mergedJSON), &merged); err == nil {
+			cups = merged
+		}
+	} else {
+		cupsJSON, _ := json.Marshal(cups)
+		sess.SetContext("ocr_cups_json", string(cupsJSON))
+	}
 
 	if err := p.sessionManager.ResumeFromEscalation(ctx, sess, statemachine.StateValidateOCR); err != nil {
 		slog.Error("cups inject resume failed", "error", err, "phone", utils.MaskPhone(cmd.Phone))
-		p.birdClient.SendInternalText(sess.ConversationID, "Error al retomar sesion: "+err.Error())
-		return
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, "Error al retomar sesion: "+err.Error())
+		return agentCommandResumeProblem
 	}
-	p.birdClient.UnassignFeedItem(sess.ConversationID, false)
+	// Los dependientes ya fusionados se borran también en la BD, como el handler de la foto. Y lo
+	// que el campo del paso manda olvidar (ReturnInput.Clear: lo de los grupos de una orden que lo
+	// escrito reemplaza) se borra antes del turno, también en memoria si no se pudo persistir.
+	clearCtx := slices.Clone(cmd.ClearCtx)
+	if mergeEmg {
+		clearCtx = append(clearCtx, "emg_dep_cups_json")
+	}
+	// Los CUPS escritos van también a la BD (ResumeFromEscalation no guarda el contexto): si
+	// VALIDATE_OCR no los re-guarda, p. ej. porque vuelve a escalar, el turno siguiente los perdía.
+	persisted := map[string]string{"ocr_cups_json": sess.GetContext("ocr_cups_json")}
+	if err := p.sessionManager.SaveState(ctx, sess, statemachine.StateValidateOCR, persisted, clearCtx); err != nil {
+		slog.Error("no se pudo guardar el contexto antes de validar los CUPS", "error", err,
+			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+	}
+	for _, k := range cmd.ClearCtx {
+		delete(sess.Context, k)
+	}
+	p.clearNextDayQueueMark(ctx, sess)
+	p.clearEscalationCap(ctx, sess)
+	_ = p.birdClient.UnassignFeedItem(sess.PhoneNumber, sess.ConversationID, false)
 
 	// Internal summary for agent
 	var summary strings.Builder
@@ -1151,11 +1749,13 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 		fmt.Fprintf(&summary, "- %s (x%d)\n", c.Code, c.Quantity)
 	}
 	summary.WriteString("\nProcesando con el paciente...")
-	p.birdClient.SendInternalText(sess.ConversationID, summary.String())
+	_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, summary.String())
 
 	// Notify patient and trigger VALIDATE_OCR
-	p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID,
-		"Hemos retomado tu atención. Verificando tu orden médica...")
+	if !session.IsNectarSession(sess.PhoneNumber) {
+		_, _ = p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID,
+			"Hemos retomado tu atención. Verificando tu orden médica...")
+	}
 
 	virtualMsg := bird.InboundMessage{
 		ID:          fmt.Sprintf("agent-cups-%s-%d", cmd.Phone, time.Now().UnixNano()),
@@ -1168,7 +1768,7 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 		// N-26: loguear el error descartado en lugar de tragarlo silenciosamente.
 		slog.Error("process virtual cups message failed", "error", err, "phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID, "conversation_id", sess.ConversationID)
 	} else if r != nil {
-		p.sendAndSave(ctx, sess, sess.PhoneNumber, r)
+		p.sendReturnTurn(ctx, sess, r)
 	}
 
 	if p.tracker != nil {
@@ -1177,13 +1777,49 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 			"raw":        cmd.Data,
 		})
 	}
+	return ""
+}
+
+// PreEscalationFlush es el gancho de statemachine.Machine para Néctar: manda los mensajes
+// acumulados (el aviso al paciente) ANTES del escalate, porque después la conversación ya
+// es del agente. Para Bird devuelve false y el flujo sigue como siempre (envío tras el turno).
+func (p *MessageWorkerPool) PreEscalationFlush(_ context.Context, sess *session.Session, messages []statemachine.OutboundMessage) bool {
+	if !session.IsNectarSession(sess.PhoneNumber) {
+		return false
+	}
+	// Con la cola del próximo día, el aviso GENÉRICO de conexión («te voy a conectar… un momento
+	// por favor») contradice al del próximo día hábil que manda el handler: se quita, y SOLO él.
+	// Lo demás del turno (la confirmación de una cita ya agendada, el motivo del caller) sale
+	// como siempre. Se devuelve true aunque no quede nada: con false los mensajes saldrían tras
+	// el escalate y morirían en 404.
+	if p.escalationQueuedNextDay != nil && p.escalationQueuedNextDay(sess) {
+		kept := statemachine.WithoutConnectionNotice(messages)
+		if len(kept) != len(messages) {
+			slog.Info("pre-escalation: aviso de conexión omitido, la escalación se encola para el próximo día",
+				"phone", utils.MaskPhone(sess.PhoneNumber), "session_id", sess.ID)
+		}
+		messages = kept
+	}
+	for i, m := range statemachine.CoalesceMessages(messages) {
+		if i > 0 {
+			time.Sleep(300 * time.Millisecond)
+		}
+		if _, err := p.sendMessage(sess.PhoneNumber, sess.ConversationID, m); err != nil { //nolint:contextcheck // la consulta lleva su propio plazo a propósito; no hereda el del llamador.
+			slog.Error("pre-escalation send error", "phone", utils.MaskPhone(sess.PhoneNumber),
+				"session_id", sess.ID, "type", m.Type(), "error", err)
+		}
+	}
+	return true
 }
 
 // sendAndSave sends result messages and persists state (shared between processMessage and agent commands).
-func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Session, phone string, result *statemachine.StateResult) {
+// windowClosed dice si algún mensaje no salió porque la ventana de 24 h de WhatsApp estaba cerrada
+// (nectar.ErrWindowClosed): el retorno del agente lo traza (D-09).
+func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Session, phone string, result *statemachine.StateResult) (windowClosed bool) {
 	// Coalescer: los mensajes acumulados del turno (auto-chain: texto de transición + prompt del
 	// siguiente estado) se fusionan en el mínimo de envíos — Bird cobra cada uno por separado.
 	result.Messages = statemachine.CoalesceMessages(result.Messages)
+	turn := p.currentTurn(phone)
 
 	// Send messages — route via Conversations API when conversationID is available.
 	// Add a short delay between consecutive messages so WhatsApp preserves order
@@ -1201,7 +1837,9 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 			}
 		}
 		slog.Debug("sending_message", "phone", utils.MaskPhone(phone), "type", outMsg.Type(), "conversation_id", convID)
-		birdMsgID, err := p.sendMessage(phone, convID, outMsg)
+		sendCtx, sendCancel := context.WithDeadline(nectar.MarkTurnSend(context.WithoutCancel(ctx)), p.sendDeadline(ctx))
+		birdMsgID, err := p.sendMessageCtx(sendCtx, phone, convID, outMsg)
+		sendCancel()
 		if err != nil {
 			slog.Error("send message error", "phone", utils.MaskPhone(phone), "session_id", sess.ID, "conversation_id", convID, "type", outMsg.Type(), "error", err)
 			// Clear convID for remaining messages so they route via Channels API
@@ -1220,6 +1858,9 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 			if bird.IsPermanentSendError(err) {
 				slog.Warn("send retry skipped (permanent error)",
 					"phone", utils.MaskPhone(phone), "type", outMsg.Type(), "error", err)
+				if errors.Is(err, nectar.ErrWindowClosed) {
+					windowClosed = true
+				}
 				// Identificador no contactable: marcar la sesión UNA vez (contexto persistido) y
 				// emitir el flow_event para que dashboard/auditoría vean al paciente inalcanzable.
 				if errors.Is(err, bird.ErrNonContactable) && sess.GetContext(ctxNonContactable) != "1" {
@@ -1231,15 +1872,19 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 					observability.Emit(observability.TraceSession(sess.ID), "infra", "non_contactable_identifier",
 						observability.EmitOpts{Phone: phone})
 				}
+				reportUndelivered(sess.ID, phone, result.NextState, outMsg.Type(), permanentUndeliveredReason(err))
 				continue
 			}
 			// E6: async retry (retryDelay) via Channels API para errores transitorios
-			// (L16: wg-tracked → el shutdown lo espera/cancela)
+			// (L16: wg-tracked → el shutdown lo espera/cancela). Corre fuera del turno: no retiene el
+			// candado del teléfono, así que un reintento nunca alarga el turno. También tras un envío
+			// abandonado por el plazo del turno (B-07): su clave queda en duda (B-02), y el reintento no
+			// duplica aunque Néctar sí lo hubiera recibido.
 			p.wg.Add(1)
-			go func(m statemachine.OutboundMessage) {
+			go func(m statemachine.OutboundMessage, firstErr error) { //nolint:contextcheck // corre fuera del turno, ligado al app-ctx
 				defer p.wg.Done()
-				p.retrySend(phone, m)
-			}(outMsg)
+				p.retrySend(sess.ID, phone, result.NextState, m, firstErr, turn)
+			}(outMsg, err)
 			continue
 		}
 		slog.Debug("message_sent_ok", "phone", utils.MaskPhone(phone), "type", outMsg.Type(), "bird_msg_id", birdMsgID)
@@ -1268,8 +1913,8 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	// capa de recuperación IA (le permite reaccionar a lo último que se le mostró al paciente).
 	for i := len(result.Messages) - 1; i >= 0; i-- {
 		if t := statemachine.OutboundText(result.Messages[i]); t != "" {
-			if r := []rune(t); len(r) > 600 { // cap rune-safe (columna de contexto)
-				t = string(r[:600])
+			if r := []rune(t); len(r) > statemachine.LastBotMsgMaxRunes { // cap rune-safe (columna de contexto)
+				t = string(r[:statemachine.LastBotMsgMaxRunes])
 			}
 			if result.UpdateCtx == nil {
 				result.UpdateCtx = map[string]string{}
@@ -1339,6 +1984,19 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 		}
 	}
 
+	// VENCIMIENTO EXTENDIDO: el paso pidió que la sesión siga viva hasta un instante concreto —la
+	// escalación encolada para el próximo día hábil, que con el TTL normal vence de madrugada—.
+	// Va DESPUÉS del guardado y solo si la sesión NO quedó cerrada: si SaveState falló, el
+	// rescate de arriba la completó y no hay nada que mantener vivo. Un fallo aquí no cambia nada
+	// de lo que ve el paciente, así que se registra y se sigue.
+	if !result.ExtendExpiryUntil.IsZero() && sess.Status != session.StatusCompleted {
+		if err := p.sessionManager.ExtendExpiry(persistCtx, sess, result.ExtendExpiryUntil); err != nil {
+			slog.Error("extend_expiry_error",
+				"phone", utils.MaskPhone(phone), "session_id", sess.ID,
+				"until", result.ExtendExpiryUntil, "error", err)
+		}
+	}
+
 	// Close feed items in Bird Inbox when session completes (bot-driven termination).
 	// Delay 3s so Bird finishes processing the outbound message delivery before we close,
 	// otherwise the delivery confirmation can reopen the conversation.
@@ -1353,7 +2011,7 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 			case <-p.ctx.Done():
 				return
 			}
-			if err := p.birdClient.CloseFeedItems(closingConvID); err != nil {
+			if err := p.birdClient.CloseFeedItems(sess.PhoneNumber, closingConvID); err != nil {
 				slog.Warn("close feed items on completion failed", "phone", utils.MaskPhone(phone), "conversation_id", closingConvID, "error", err)
 			}
 		}()
@@ -1363,27 +2021,76 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	if p.tracker != nil && len(result.Events) > 0 {
 		p.tracker.LogBatch(ctx, sess.ID, phone, result.Events)
 	}
-	for _, event := range result.Events {
+	logResultEvents(sess.ID, phone, result.Events)
+	traceChatEvents(sess.ID, phone, result.Events)
+	return windowClosed
+}
+
+// logResultEvents deja en el log INFO cada evento con sus datos redactados (H2); los eventos
+// que van a chat_events no cambian.
+// logStateTransition deja en info el paso de cada turno, con la sesión y la conversación: con él se sigue
+// el recorrido de un paciente en /api/internal/logs (antes iba en debug y en producción no salía).
+func logStateTransition(sess *session.Session, phone, from string, result *statemachine.StateResult) {
+	slog.Info(
+		"state_transition",
+		"session_id", sess.ID,
+		"conversation_id", sess.ConversationID,
+		"phone", utils.MaskPhone(phone),
+		"from", from,
+		"to", result.NextState,
+		"messages_count", len(result.Messages),
+		"events_count", len(result.Events),
+		"retry_count", sess.RetryCount,
+	)
+}
+
+func logResultEvents(sessionID, phone string, events []statemachine.Event) {
+	for _, event := range events {
 		slog.Info(
 			"event",
-			"session_id", sess.ID,
+			"session_id", sessionID,
 			"phone", utils.MaskPhone(phone),
 			"type", event.Type,
-			"data", event.Data,
+			"data", utils.RedactLogMap(event.Data),
 		)
 	}
 }
 
-// sendMessage envía un mensaje saliente vía Bird API.
-// Routes via Conversations API when conversationID is available.
+// sendDeadline es el plazo de un envío del turno: el que le queda al mensaje, con un mínimo para que un
+// turno que ya lo gastó aún mande su respuesta.
+func (p *MessageWorkerPool) sendDeadline(ctx context.Context) time.Time {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(processMsgTimeout)
+	}
+	if floor := time.Now().Add(p.minSendBudget); deadline.Before(floor) {
+		return floor
+	}
+	return deadline
+}
+
+// sendMessage envía un mensaje saliente sin más plazo que el del cliente.
 func (p *MessageWorkerPool) sendMessage(phone, conversationID string, msg statemachine.OutboundMessage) (string, error) {
+	return p.sendMessageCtx(context.Background(), phone, conversationID, msg)
+}
+
+// sendMessageCtx envía un mensaje saliente vía Bird API.
+// Routes via Conversations API when conversationID is available.
+func (p *MessageWorkerPool) sendMessageCtx(ctx context.Context, phone, conversationID string, msg statemachine.OutboundMessage) (string, error) {
+	withCtx, hasCtx := p.birdClient.(contextSender)
 	switch m := msg.(type) {
 	case *statemachine.TextMessage:
+		if hasCtx {
+			return withCtx.SendTextCtx(ctx, phone, conversationID, m.Text)
+		}
 		return p.birdClient.SendText(phone, conversationID, m.Text)
 	case *statemachine.ButtonMessage:
 		buttons := make([]bird.Button, len(m.Buttons))
 		for i, b := range m.Buttons {
 			buttons[i] = bird.Button{Text: b.Text, Payload: b.Payload}
+		}
+		if hasCtx {
+			return withCtx.SendButtonsCtx(ctx, phone, conversationID, m.Text, buttons)
 		}
 		return p.birdClient.SendButtons(phone, conversationID, m.Text, buttons)
 	case *statemachine.ListMessage:
@@ -1395,6 +2102,9 @@ func (p *MessageWorkerPool) sendMessage(phone, conversationID string, msg statem
 			}
 			sections[i] = bird.ListSection{Title: s.Title, Rows: rows}
 		}
+		if hasCtx {
+			return withCtx.SendListCtx(ctx, phone, conversationID, m.Body, m.Title, sections)
+		}
 		return p.birdClient.SendList(phone, conversationID, m.Body, m.Title, sections)
 	default:
 		return "", fmt.Errorf("unknown message type: %T", msg)
@@ -1404,29 +2114,162 @@ func (p *MessageWorkerPool) sendMessage(phone, conversationID string, msg statem
 // retrySend retries a failed outbound message after a delay.
 // Uses Channels API directly (empty conversationID) to avoid repeating
 // a Conversations API failure. Launched as a goroutine from sendAndSave.
-func (p *MessageWorkerPool) retrySend(phone string, msg statemachine.OutboundMessage) {
-	// L16: sleep cancelable por el app-ctx para no re-entregar un mensaje tras el shutdown.
-	select {
-	case <-time.After(p.retryDelay):
-	case <-p.ctx.Done():
-		return
+//
+// Bird: un reintento a retryDelay, nada más (cobra cada POST, y sendWithRetry ya insiste). Néctar:
+// hasta nectar.MaxSendRetries (B-04, D-06), con la misma clave en duda (la pone el cliente). Corre fuera
+// del candado, así que no depende del plazo del turno.
+//
+// Regla: ante lo que se reintenta, nada queda peor que antes de haber dos reintentos. El primero a
+// retryDelay sale siempre, como entonces. Los que entonces no existían (el segundo, y el primero que un Retry-After alarga) solo salen
+// si no EMPEZÓ un turno posterior, entregado o no: si no, aparecerían botones viejos con el estado ya
+// avanzado. Los mensajes de un mismo turno no se suprimen entre sí. Se mira antes de cada intento: uno
+// ya en vuelo puede cruzarse con el turno nuevo.
+func (p *MessageWorkerPool) retrySend(sessionID, phone, state string, msg statemachine.OutboundMessage, err error, turn uint64) {
+	rateLimited := false // algún intento de este mensaje recibió un 429
+	for attempt := 1; ; attempt++ {
+		rateLimited = rateLimited || errors.Is(err, bird.ErrLineRateLimited)
+		wait, retry := p.sendRetryWait(sessionID, phone, attempt, err)
+		if !retry && attempt == 1 {
+			// sendAndSave ya dejó el ERROR de este fallo, y no hubo reintento.
+			slog.Warn("send retry skipped (not retryable)",
+				"phone", utils.MaskPhone(phone), "type", msg.Type(), "error", err)
+			reportUndelivered(sessionID, phone, state, msg.Type(), "not_retryable")
+			return
+		}
+		if !retry {
+			// Un Retry-After demasiado largo ya dejó su propio evento en sendRetryWait.
+			if rateLimited && nectar.RetryAfter(err) <= nectar.MaxSendRetryAfter {
+				reportRateLimitedLoss(sessionID, phone)
+			}
+			slog.Error(
+				"send message retry failed",
+				"phone", utils.MaskPhone(phone),
+				"type", msg.Type(),
+				"attempt", attempt,
+				"error", err,
+			)
+			reportUndelivered(sessionID, phone, state, msg.Type(), "retries_exhausted")
+			return
+		}
+		// L16: sleep cancelable por el app-ctx para no re-entregar un mensaje tras el shutdown.
+		select {
+		case <-time.After(wait):
+		case <-p.ctx.Done():
+			reportUndelivered(sessionID, phone, state, msg.Type(), "shutdown")
+			return
+		}
+		if (attempt > 1 || wait > p.retryDelay) && p.laterTurnStarted(phone, turn) {
+			slog.Warn("send message retry discarded: ya empezó un turno posterior",
+				"phone", utils.MaskPhone(phone), "type", msg.Type(), "attempt", attempt)
+			if rateLimited {
+				reportRateLimitedLoss(sessionID, phone)
+			}
+			reportUndelivered(sessionID, phone, state, msg.Type(), "later_turn")
+			return
+		}
+		// Ligado al app-ctx: el apagado corta el intento en vuelo en vez de esperarlo. El tope de cada
+		// intento es el timeout del cliente.
+		if _, err = p.sendMessageCtx(p.ctx, phone, "", msg); err == nil {
+			slog.Info(
+				"send_message_retry_succeeded",
+				"phone", utils.MaskPhone(phone),
+				"type", msg.Type(),
+				"attempt", attempt,
+			)
+			return
+		}
 	}
+}
 
-	_, err := p.sendMessage(phone, "", msg)
-	if err != nil {
-		slog.Error(
-			"send message retry failed",
-			"phone", utils.MaskPhone(phone),
-			"type", msg.Type(),
-			"error", err,
-		)
+// sendRetryWait dice si el reintento número attempt procede tras el fallo err, y cuánto esperar antes.
+// En Néctar solo se reintenta un 5xx, un transporte o un 429: a retryDelay y luego a 3 veces eso, o a
+// lo que pida el Retry-After si es más. Pedir más de nectar.MaxSendRetryAfter deja el rastro propio y no se
+// reintenta.
+func (p *MessageWorkerPool) sendRetryWait(sessionID, phone string, attempt int, err error) (time.Duration, bool) {
+	if !session.IsNectarSession(phone) {
+		return p.retryDelay, attempt == 1
+	}
+	if attempt > nectar.MaxSendRetries || !nectar.RetryableSend(err) {
+		return 0, false
+	}
+	retryAfter := nectar.RetryAfter(err)
+	if retryAfter > nectar.MaxSendRetryAfter {
+		observability.Emit(observability.TraceSession(sessionID), "infra", "send_retry_after_too_long",
+			observability.EmitOpts{Phone: phone, Attrs: map[string]interface{}{"n": int(retryAfter / time.Second)}})
+		return 0, false
+	}
+	wait := p.retryDelay
+	if attempt > 1 {
+		wait *= 3
+	}
+	return max(wait, retryAfter), true
+}
+
+// beginTurn anota que empieza un turno de ese paciente (solo Néctar; Bird no lleva la guarda). Se llama
+// con el candado del teléfono tomado: los turnos de un paciente van en orden.
+func (p *MessageWorkerPool) beginTurn(phone string) {
+	if !session.IsNectarSession(phone) {
 		return
 	}
-	slog.Info(
-		"send_message_retry_succeeded",
-		"phone", utils.MaskPhone(phone),
-		"type", msg.Type(),
-	)
+	p.turnsMu.Lock()
+	defer p.turnsMu.Unlock()
+	p.beginTurnLocked(phone)
+}
+
+func (p *MessageWorkerPool) beginTurnLocked(phone string) uint64 {
+	if p.startedTurns == nil {
+		p.startedTurns = map[string]startedTurn{}
+	}
+	p.turnSeq++
+	p.startedTurns[phone] = startedTurn{turn: p.turnSeq, at: time.Now()}
+	return p.turnSeq
+}
+
+// currentTurn es el turno en curso de ese paciente. Si la limpieza ya lo purgó, empieza otro.
+func (p *MessageWorkerPool) currentTurn(phone string) uint64 {
+	if !session.IsNectarSession(phone) {
+		return 0
+	}
+	p.turnsMu.Lock()
+	defer p.turnsMu.Unlock()
+	if t, ok := p.startedTurns[phone]; ok {
+		return t.turn
+	}
+	return p.beginTurnLocked(phone)
+}
+
+// laterTurnStarted dice si ya empezó un turno de ese paciente posterior a turn, entregado o no.
+func (p *MessageWorkerPool) laterTurnStarted(phone string, turn uint64) bool {
+	p.turnsMu.Lock()
+	defer p.turnsMu.Unlock()
+	return p.startedTurns[phone].turn > turn
+}
+
+// reportUndelivered deja en la traza de la sesión un mensaje que no le llegó al paciente: el motivo, el
+// paso del mensaje y su tipo, sin PII. Antes solo quedaba en el log (salvo el 429): el caso de soporte
+// «el bot no me respondió» no se veía en /flow-trace (observabilidad de la salida a producción).
+func reportUndelivered(sessionID, phone, state, msgType, reason string) {
+	observability.Emit(observability.TraceSession(sessionID), "infra", "send_undelivered",
+		observability.EmitOpts{Phone: phone, Reason: reason, Attrs: map[string]interface{}{"state": state, "msg_type": msgType}})
+}
+
+// permanentUndeliveredReason es el motivo de un envío con error permanente (sin reintento).
+func permanentUndeliveredReason(err error) string {
+	switch {
+	case errors.Is(err, nectar.ErrWindowClosed):
+		return "window_closed"
+	case errors.Is(err, bird.ErrNonContactable):
+		return "non_contactable"
+	default:
+		return "permanent"
+	}
+}
+
+// reportRateLimitedLoss deja el rastro de un mensaje que no sale y recibió algún 429 (con otro fallo basta
+// el log).
+func reportRateLimitedLoss(sessionID, phone string) {
+	observability.Emit(observability.TraceSession(sessionID), "infra", "send_rate_limited_undelivered",
+		observability.EmitOpts{Phone: phone})
 }
 
 // HandleAgentTakeover pausa el bot cuando un agente humano responde manualmente una conversación
@@ -1557,16 +2400,26 @@ func (p *MessageWorkerPool) StartStaleReplay(ctx context.Context, src StalePendi
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			p.replayStale(ctx, src)
+			p.runStaleReplayPass(ctx, src)
 		}
 	}
+}
+
+// runStaleReplayPass es UNA pasada del replay de atascados, con plazo propio (D-07): con MySQL
+// colgado la pasada termina y la siguiente vuelve a intentar.
+func (p *MessageWorkerPool) runStaleReplayPass(ctx context.Context, src StalePendingSource) {
+	utils.RunPass(ctx, "stale-replay", p.passTimeout, func(ctx context.Context) {
+		p.replayStale(ctx, src)
+	})
 }
 
 // replayStale recoge los mensajes 'pending' viejos y los re-encola. Separado para poder testearlo.
 func (p *MessageWorkerPool) replayStale(ctx context.Context, src StalePendingSource) {
 	msgs, err := src.PendingOlderThan(ctx, staleReplayMinutes)
 	if err != nil {
-		slog.Error("stale replay: query failed", "error", err)
+		if ctx.Err() == nil { // pasada vencida: el error ya lo deja RunPass
+			slog.Error("stale replay: query failed", "error", err)
+		}
 		return
 	}
 	if len(msgs) == 0 {
@@ -1601,6 +2454,7 @@ func (p *MessageWorkerPool) startDedupCleanup(ctx context.Context) {
 			if cleaned > 0 {
 				p.dedupCount.Add(-cleaned)
 			}
+			p.purgeStaleLockMisses(now)
 		}
 	}
 }

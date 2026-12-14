@@ -32,6 +32,14 @@ type mockRepo struct {
 	incrementRemFn       func(ctx context.Context, sessionID string) error
 	markAbandonedFn      func(ctx context.Context, sessionID string) error
 	updateConvIDFn       func(ctx context.Context, phone, conversationID string) error
+	setContactFn         func(ctx context.Context, sessionID, contact string) error
+}
+
+func (r *mockRepo) SetContactIdentifier(ctx context.Context, sessionID, contact string) error {
+	if r.setContactFn != nil {
+		return r.setContactFn(ctx, sessionID, contact)
+	}
+	return nil
 }
 
 func (r *mockRepo) FindActiveByPhone(ctx context.Context, phone string) (*Session, error) {
@@ -379,6 +387,22 @@ func TestClearAllContext(t *testing.T) {
 	}
 	if len(sess.Context) != 0 {
 		t.Error("expected empty context after ClearAll")
+	}
+}
+
+// Reiniciar la conversación (menú) olvida también al paciente identificado: si no, el siguiente
+// paciente de la misma conversación heredaba su nombre y documento en el resumen del asesor (N12).
+func TestClearAllContext_ForgetsThePatient(t *testing.T) {
+	mgr := NewSessionManager(&mockRepo{}, 120)
+	sess := newTestSession()
+	sess.PatientID, sess.PatientDoc, sess.PatientName = "77", "9990000101", "FICTICIA PRUEBAUNO"
+	sess.PatientAge, sess.PatientGender, sess.PatientEntity, sess.MenuOption = 31, "F", "EPS002", "agendar"
+	if err := mgr.ClearAllContext(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if sess.PatientID != "" || sess.PatientDoc != "" || sess.PatientName != "" || sess.PatientAge != 0 ||
+		sess.PatientGender != "" || sess.PatientEntity != "" || sess.MenuOption != "" {
+		t.Errorf("el paciente sobrevive al reinicio: %+v", sess)
 	}
 }
 
@@ -766,7 +790,7 @@ func (m *mockInactivityBird) SendText(_, _, text string) (string, error) {
 	return "", nil
 }
 
-func (m *mockInactivityBird) SendInternalText(_, text string) (string, error) {
+func (m *mockInactivityBird) SendInternalText(_, _, text string) (string, error) {
 	if m.internalSendErr != nil {
 		return "", m.internalSendErr
 	}
@@ -774,19 +798,23 @@ func (m *mockInactivityBird) SendInternalText(_, text string) (string, error) {
 	return "msg-id", nil
 }
 
-func (m *mockInactivityBird) UnassignFeedItem(_ string, _ bool) error { return nil }
+func (m *mockInactivityBird) UnassignFeedItem(_, _ string, _ bool) error { return nil }
 
-func (m *mockInactivityBird) CloseFeedItems(_ string) error {
+func (m *mockInactivityBird) CloseFeedItems(_, _ string) error {
 	m.closedFeeds++
 	return nil
 }
 
+// nectarCloseMinForTest es el umbral de cierre por silencio de las sesiones de Néctar en las pruebas.
+const nectarCloseMinForTest = 480
+
 func escalationDeps(bird *mockInactivityBird) InactivityDeps {
 	return InactivityDeps{
-		BirdClient:         bird,
-		EscalationCloseMin: 120,
-		AgentReminderMin:   15,
-		AgentReminderMax:   3,
+		BirdClient:               bird,
+		EscalationCloseMin:       120,
+		NectarEscalationCloseMin: nectarCloseMinForTest,
+		AgentReminderMin:         15,
+		AgentReminderMax:         3,
 	}
 }
 
@@ -959,6 +987,7 @@ func TestStartInactivityChecker_ContextCancellation(t *testing.T) {
 
 type mockEscalationRecorder struct {
 	touch, resume, closeN, expire, noShow int
+	resolution                            []string
 }
 
 func (m *mockEscalationRecorder) TouchAgent(_ context.Context, _ string) error { m.touch++; return nil }
@@ -970,6 +999,30 @@ func (m *mockEscalationRecorder) Close(_ context.Context, _ string) error { m.cl
 func (m *mockEscalationRecorder) Expire(_ context.Context, _ string) error { m.expire++; return nil }
 
 func (m *mockEscalationRecorder) NoShow(_ context.Context, _ string) error { m.noShow++; return nil }
+
+func (m *mockEscalationRecorder) SetResolution(_ context.Context, phone, resolvedBy, escalatedBy string) error {
+	m.resolution = append(m.resolution, phone+"|"+resolvedBy+"|"+escalatedBy)
+	return nil
+}
+
+// SetResolution delega en el registro de escalaciones con el teléfono de la sesión; sin registro
+// no hace nada.
+func TestSetResolution_DelegatesToTheRecorder(t *testing.T) {
+	mgr := NewSessionManager(&mockRepo{}, 120)
+	rec := &mockEscalationRecorder{}
+	mgr.SetEscalationRecorder(rec)
+	sess := &Session{ID: "s1", PhoneNumber: "nectar:5", Status: StatusEscalated}
+
+	if err := mgr.SetResolution(context.Background(), sess, "agente:8", "bot"); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.resolution) != 1 || rec.resolution[0] != "nectar:5|agente:8|bot" {
+		t.Fatalf("got %v", rec.resolution)
+	}
+	if err := NewSessionManager(&mockRepo{}, 120).SetResolution(context.Background(), sess, "x", "y"); err != nil {
+		t.Fatalf("sin registro no falla: %v", err)
+	}
+}
 
 type mockResumer struct{ phones []string }
 
@@ -1104,6 +1157,40 @@ func TestComplete_EscalatedRecordsClose(t *testing.T) {
 	}
 	if rec.closeN != 1 {
 		t.Errorf("expected Close called once for escalated session, got %d", rec.closeN)
+	}
+}
+
+// CompleteAsNoShow: la cola vencida de Néctar deja la escalación en agent_no_show (NoShow, no Close)
+// y completa la sesión igual que Complete.
+func TestCompleteAsNoShow_EscalatedMarksNoShowNotClose(t *testing.T) {
+	var statusSet string
+	mgr := NewSessionManager(&mockRepo{
+		updateStatusFn: func(_ context.Context, _ string, st string) error { statusSet = st; return nil },
+	}, 120)
+	rec := &mockEscalationRecorder{}
+	mgr.SetEscalationRecorder(rec)
+	sess := newTestSession()
+	sess.Status = StatusEscalated
+	if err := mgr.CompleteAsNoShow(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if rec.noShow != 1 || rec.closeN != 0 {
+		t.Errorf("esperaba NoShow=1 y Close=0, got noShow=%d close=%d", rec.noShow, rec.closeN)
+	}
+	if sess.Status != StatusCompleted || statusSet != StatusCompleted {
+		t.Errorf("la sesión debe quedar completada, got %q / %q", sess.Status, statusSet)
+	}
+}
+
+func TestCompleteAsNoShow_NonEscalatedNoMark(t *testing.T) {
+	mgr := NewSessionManager(&mockRepo{}, 120)
+	rec := &mockEscalationRecorder{}
+	mgr.SetEscalationRecorder(rec)
+	if err := mgr.CompleteAsNoShow(context.Background(), newTestSession()); err != nil {
+		t.Fatal(err)
+	}
+	if rec.noShow != 0 || rec.closeN != 0 {
+		t.Errorf("sin escalación no se marca nada, got noShow=%d close=%d", rec.noShow, rec.closeN)
 	}
 }
 
@@ -1333,5 +1420,360 @@ func TestCheckEscalatedSessions_ReminderFailureConsumesAttempt(t *testing.T) {
 
 	if incremented != 1 {
 		t.Fatalf("el fallo genérico del recordatorio debe consumir el intento (IncrementAgentReminders), got %d", incremented)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Sesiones de Néctar en el checker de escalaciones: la cola es de Néctar, así que el bot
+// no corre ni el no-show ni los recordatorios al agente; solo cierra por silencio del paciente.
+// ---------------------------------------------------------------------------
+
+// TestCheckEscalated_NectarSkipsNoShowAndReminders: una sesión de Néctar sin respuesta del
+// agente a los 400 min no dispara el Resumer ni el recordatorio interno.
+func TestCheckEscalated_NectarSkipsNoShowAndReminders(t *testing.T) {
+	repo := &mockRepo{
+		findEscalatedFn: func(_ context.Context) ([]EscalatedSession, error) {
+			return []EscalatedSession{{
+				ID: "s1", PhoneNumber: "nectar:7", ConversationID: "7",
+				LastPatientMsg: time.Now().Add(-400 * time.Minute),
+				EscalatedAt:    time.Now().Add(-400 * time.Minute),
+				LastAgentMsg:   nil,
+			}}, nil
+		},
+	}
+	mgr := NewSessionManager(repo, 120)
+	bird := &mockInactivityBird{}
+	resumer := &mockResumer{}
+	deps := escalationDeps(bird)
+	deps.NectarEscalationCloseMin = 1000 // aislar: que el cierre por silencio no actúe
+	deps.Resumer = resumer
+
+	mgr.checkEscalatedSessions(context.Background(), deps)
+
+	if len(resumer.phones) != 0 {
+		t.Errorf("Néctar no debe disparar no-show, got %v", resumer.phones)
+	}
+	if len(bird.internalTexts) != 0 || len(bird.sentTexts) != 0 {
+		t.Errorf("Néctar no debe recibir recordatorios, got internal=%d patient=%d",
+			len(bird.internalTexts), len(bird.sentTexts))
+	}
+}
+
+// TestCheckEscalated_NectarClosesByPatientSilence: el silencio del paciente sí cierra, aun
+// sin que el agente haya respondido y con Resumer cableado (en Bird eso iría al no-show).
+func TestCheckEscalated_NectarClosesByPatientSilence(t *testing.T) {
+	abandoned := ""
+	repo := &mockRepo{
+		findEscalatedFn: func(_ context.Context) ([]EscalatedSession, error) {
+			return []EscalatedSession{{
+				ID: "s1", PhoneNumber: "nectar:7", ConversationID: "7",
+				LastPatientMsg: time.Now().Add(-(nectarCloseMinForTest + 10) * time.Minute),
+				EscalatedAt:    time.Now().Add(-(nectarCloseMinForTest + 10) * time.Minute),
+			}}, nil
+		},
+		markAbandonedFn: func(_ context.Context, id string) error { abandoned = id; return nil },
+	}
+	mgr := NewSessionManager(repo, 120)
+	rec := &mockEscalationRecorder{}
+	mgr.SetEscalationRecorder(rec)
+	bird := &mockInactivityBird{}
+	resumer := &mockResumer{}
+	deps := escalationDeps(bird)
+	deps.Resumer = resumer
+
+	mgr.checkEscalatedSessions(context.Background(), deps)
+
+	if abandoned != "s1" {
+		t.Errorf("esperaba s1 abandonada, got %q", abandoned)
+	}
+	if rec.expire != 1 || bird.closedFeeds != 1 {
+		t.Errorf("esperaba 1 Expire y 1 cierre de feed, got expire=%d feeds=%d", rec.expire, bird.closedFeeds)
+	}
+	if len(resumer.phones) != 0 {
+		t.Errorf("no debe haber no-show, got %v", resumer.phones)
+	}
+}
+
+// TestCloseEscalatedBySilence_NectarNotMineIsSuccess: CloseFeedItems devuelve nil tras el 404
+// interno de Néctar (ErrNotMine absorbido): el cierre se completa igual.
+func TestCloseEscalatedBySilence_NectarNotMineIsSuccess(t *testing.T) {
+	abandoned := ""
+	repo := &mockRepo{
+		markAbandonedFn: func(_ context.Context, id string) error { abandoned = id; return nil },
+	}
+	mgr := NewSessionManager(repo, 120)
+	rec := &mockEscalationRecorder{}
+	mgr.SetEscalationRecorder(rec)
+	bird := &mockInactivityBird{}
+
+	s := EscalatedSession{ID: "s9", PhoneNumber: "nectar:9", ConversationID: "9"}
+	mgr.closeEscalatedBySilence(context.Background(), escalationDeps(bird), s, 130*time.Minute)
+
+	if abandoned != "s9" {
+		t.Errorf("esperaba s9 abandonada, got %q", abandoned)
+	}
+	if rec.expire != 1 {
+		t.Errorf("esperaba 1 Expire, got %d", rec.expire)
+	}
+}
+
+// TestCheckEscalated_QueuedExemptSkipsEverything: una escalación encolada para el próximo día
+// no se cierra por silencio ni dispara no-show mientras dure la exención.
+func TestCheckEscalated_QueuedExemptSkipsEverything(t *testing.T) {
+	abandoned := ""
+	repo := &mockRepo{
+		findEscalatedFn: func(_ context.Context) ([]EscalatedSession, error) {
+			return []EscalatedSession{{
+				ID: "s1", PhoneNumber: "nectar:7", ConversationID: "7",
+				LastPatientMsg: time.Now().Add(-600 * time.Minute),
+				EscalatedAt:    time.Now().Add(-600 * time.Minute), QueuedForNextDay: true,
+			}}, nil
+		},
+		markAbandonedFn: func(_ context.Context, id string) error { abandoned = id; return nil },
+	}
+	mgr := NewSessionManager(repo, 120)
+	bird := &mockInactivityBird{}
+	deps := escalationDeps(bird)
+	deps.NextOpen = func(time.Time) time.Time { return time.Now().Add(time.Hour) }
+
+	mgr.checkEscalatedSessions(context.Background(), deps)
+
+	if abandoned != "" || bird.closedFeeds != 0 {
+		t.Errorf("la encolada no debe cerrarse, abandoned=%q feeds=%d", abandoned, bird.closedFeeds)
+	}
+}
+
+// ExtendExpiry estira el vencimiento y NUNCA lo acorta.
+func TestExtendExpiry_ExtendsButNeverShortens(t *testing.T) {
+	var calls int
+	var persisted time.Time
+	repo := &mockRepo{renewExpiryFn: func(_ context.Context, _ string, expiresAt time.Time) error {
+		calls++
+		persisted = expiresAt
+		return nil
+	}}
+	mgr := NewSessionManager(repo, 120)
+	sess := &Session{ID: "s1", ExpiresAt: time.Now().Add(time.Hour)}
+
+	until := time.Now().Add(30 * time.Hour)
+	if err := mgr.ExtendExpiry(context.Background(), sess, until); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !persisted.Equal(until) || !sess.ExpiresAt.Equal(until) {
+		t.Fatalf("debía estirar a %s: calls=%d persisted=%s mem=%s", until, calls, persisted, sess.ExpiresAt)
+	}
+
+	if err := mgr.ExtendExpiry(context.Background(), sess, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !sess.ExpiresAt.Equal(until) {
+		t.Fatalf("no debía acortar: calls=%d mem=%s", calls, sess.ExpiresAt)
+	}
+}
+
+// RenewTimeout (el comando del agente) tampoco acorta un vencimiento extendido: una escalación
+// encolada para el próximo día hábil que el agente toca no vuelve al TTL normal.
+func TestRenewTimeout_NeverShortensExtendedExpiry(t *testing.T) {
+	var persisted time.Time
+	repo := &mockRepo{renewExpiryFn: func(_ context.Context, _ string, expiresAt time.Time) error {
+		persisted = expiresAt
+		return nil
+	}}
+	mgr := NewSessionManager(repo, 120)
+	extended := time.Now().Add(30 * time.Hour)
+	sess := &Session{ID: "s1", ExpiresAt: extended}
+
+	if err := mgr.RenewTimeout(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if !persisted.Equal(extended) || !sess.ExpiresAt.Equal(extended) {
+		t.Fatalf("no debía acortar: persisted=%s mem=%s want %s", persisted, sess.ExpiresAt, extended)
+	}
+}
+
+// TouchPatientActivity renueva el TTL pero NUNCA acorta un vencimiento extendido (la escalación
+// encolada para el próximo día hábil vive hasta la apertura + 8 h).
+func TestTouchPatientActivity_NeverShortensExtendedExpiry(t *testing.T) {
+	var persisted time.Time
+	repo := &mockRepo{touchPatientFn: func(_ context.Context, _ string, expiresAt time.Time) error {
+		persisted = expiresAt
+		return nil
+	}}
+	mgr := NewSessionManager(repo, 120)
+	extended := time.Now().Add(30 * time.Hour)
+	sess := &Session{ID: "s1", ExpiresAt: extended}
+
+	if err := mgr.TouchPatientActivity(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if !persisted.Equal(extended) || !sess.ExpiresAt.Equal(extended) {
+		t.Fatalf("no debía acortar: persisted=%s mem=%s want %s", persisted, sess.ExpiresAt, extended)
+	}
+
+	// Con un vencimiento menor (el caso normal, y siempre el de Bird) renueva como siempre.
+	sess.ExpiresAt = time.Now().Add(time.Minute)
+	before := time.Now()
+	if err := mgr.TouchPatientActivity(context.Background(), sess); err != nil {
+		t.Fatal(err)
+	}
+	if sess.ExpiresAt.Before(before.Add(119 * time.Minute)) {
+		t.Fatalf("debía renovar a now+timeout: %s", sess.ExpiresAt)
+	}
+}
+
+// TestCheckEscalated_NectarQueuedMeasuresSilenceFromOpening (C1): una escalación encolada a las
+// 18:30 trae ~12 h de "silencio" medido desde el último mensaje del paciente. Al abrir (07:00) la
+// exención caduca; en el primer tick posterior (07:05) NO debe cerrarse por abandono: el silencio
+// se cuenta desde la apertura, no desde la víspera.
+func TestCheckEscalated_NectarQueuedMeasuresSilenceFromOpening(t *testing.T) {
+	now := time.Now()
+	opening := now.Add(-5 * time.Minute)       // 07:00
+	escalatedAt := now.Add(-755 * time.Minute) // 18:30 de la víspera
+	abandoned := ""
+	repo := &mockRepo{
+		findEscalatedFn: func(_ context.Context) ([]EscalatedSession, error) {
+			return []EscalatedSession{{
+				ID: "s1", PhoneNumber: "nectar:7", ConversationID: "7",
+				LastPatientMsg: escalatedAt, EscalatedAt: escalatedAt, QueuedForNextDay: true,
+			}}, nil
+		},
+		markAbandonedFn: func(_ context.Context, id string) error { abandoned = id; return nil },
+	}
+	mgr := NewSessionManager(repo, 120)
+	mgr.SetEscalationRecorder(&mockEscalationRecorder{})
+	bird := &mockInactivityBird{}
+	deps := escalationDeps(bird)
+	deps.NextOpen = func(time.Time) time.Time { return opening }
+
+	mgr.checkEscalatedSessions(context.Background(), deps)
+
+	if abandoned != "" || bird.closedFeeds != 0 {
+		t.Fatalf("la encolada no debe cerrarse 5 min después de abrir, abandoned=%q feeds=%d", abandoned, bird.closedFeeds)
+	}
+}
+
+// TestCheckEscalated_NectarQueuedClosesLongAfterOpening (C1): si el paciente nunca vuelve, la
+// red de seguridad sí cierra una vez pasado el umbral contado DESDE la apertura.
+func TestCheckEscalated_NectarQueuedClosesLongAfterOpening(t *testing.T) {
+	now := time.Now()
+	opening := now.Add(-(nectarCloseMinForTest + 5) * time.Minute)
+	escalatedAt := opening.Add(-750 * time.Minute)
+	abandoned := ""
+	repo := &mockRepo{
+		findEscalatedFn: func(_ context.Context) ([]EscalatedSession, error) {
+			return []EscalatedSession{{
+				ID: "s1", PhoneNumber: "nectar:7", ConversationID: "7",
+				LastPatientMsg: escalatedAt, EscalatedAt: escalatedAt, QueuedForNextDay: true,
+			}}, nil
+		},
+		markAbandonedFn: func(_ context.Context, id string) error { abandoned = id; return nil },
+	}
+	mgr := NewSessionManager(repo, 120)
+	mgr.SetEscalationRecorder(&mockEscalationRecorder{})
+	bird := &mockInactivityBird{}
+	deps := escalationDeps(bird)
+	deps.NextOpen = func(time.Time) time.Time { return opening }
+
+	mgr.checkEscalatedSessions(context.Background(), deps)
+
+	if abandoned != "s1" {
+		t.Fatalf("pasado el umbral desde la apertura debe cerrarse, abandoned=%q", abandoned)
+	}
+}
+
+// TestCheckEscalated_NectarUsesOwnThreshold (I1): Néctar no manda mensaje_entrante mientras el
+// agente es dueño de la conversación, así que last_patient_msg_at no se mueve. Una atención de
+// 3 h NO debe abandonar la sesión con el umbral de Bird (120); el de Néctar es más largo.
+func TestCheckEscalated_NectarUsesOwnThreshold(t *testing.T) {
+	abandoned := ""
+	repo := &mockRepo{
+		findEscalatedFn: func(_ context.Context) ([]EscalatedSession, error) {
+			return []EscalatedSession{{
+				ID: "s1", PhoneNumber: "nectar:7", ConversationID: "7",
+				LastPatientMsg: time.Now().Add(-180 * time.Minute),
+				EscalatedAt:    time.Now().Add(-180 * time.Minute),
+			}}, nil
+		},
+		markAbandonedFn: func(_ context.Context, id string) error { abandoned = id; return nil },
+	}
+	mgr := NewSessionManager(repo, 120)
+	mgr.SetEscalationRecorder(&mockEscalationRecorder{})
+	bird := &mockInactivityBird{}
+	deps := escalationDeps(bird) // EscalationCloseMin=120 (Bird)
+
+	mgr.checkEscalatedSessions(context.Background(), deps)
+
+	if abandoned != "" {
+		t.Fatalf("una atención de Néctar de 3 h no debe cerrarse con el umbral de Bird, abandoned=%q", abandoned)
+	}
+}
+
+// TestSessionCreate_StoresContactIdentifier: el contacto de Néctar queda en la columna
+// (sessions.contact_identifier) y en el contexto; repetirlo no vuelve a escribir.
+func TestSessionCreate_StoresContactIdentifier(t *testing.T) {
+	var colWrites, ctxWrites []string
+	repo := &mockRepo{
+		setContactFn: func(_ context.Context, id, contact string) error {
+			colWrites = append(colWrites, id+"="+contact)
+			return nil
+		},
+		setContextFn: func(_ context.Context, id, key, value string) error {
+			ctxWrites = append(ctxWrites, id+":"+key+"="+value)
+			return nil
+		},
+	}
+	mgr := NewSessionManager(repo, 30)
+	s, isNew, err := mgr.FindOrCreate(context.Background(), "nectar:77")
+	if err != nil || !isNew {
+		t.Fatalf("isNew=%v err=%v", isNew, err)
+	}
+
+	if err := mgr.AttachContact(context.Background(), s, "573001112233"); err != nil {
+		t.Fatal(err)
+	}
+	if s.ContactIdentifier != "573001112233" || s.GetContext(CtxContactIdentifier) != "573001112233" {
+		t.Fatalf("en memoria: col=%q ctx=%q", s.ContactIdentifier, s.GetContext(CtxContactIdentifier))
+	}
+	if len(colWrites) != 1 || colWrites[0] != s.ID+"=573001112233" {
+		t.Fatalf("columna: %v", colWrites)
+	}
+	if len(ctxWrites) != 1 || ctxWrites[0] != s.ID+":contact_identifier=573001112233" {
+		t.Fatalf("contexto: %v", ctxWrites)
+	}
+
+	// Mismo contacto: no se reescribe. Vacío: no borra nada.
+	_ = mgr.AttachContact(context.Background(), s, "573001112233")
+	_ = mgr.AttachContact(context.Background(), s, "")
+	if len(colWrites) != 1 || len(ctxWrites) != 1 || s.ContactIdentifier != "573001112233" {
+		t.Fatalf("repetido o vacío no escribe: col=%v ctx=%v", colWrites, ctxWrites)
+	}
+
+	// El contexto se borró (ClearAllContext al reiniciar) pero la columna sigue: se repone el contexto.
+	s.Context = map[string]string{}
+	_ = mgr.AttachContact(context.Background(), s, "573001112233")
+	if len(ctxWrites) != 2 || s.GetContext(CtxContactIdentifier) != "573001112233" {
+		t.Fatalf("contexto repuesto: %v", ctxWrites)
+	}
+	if len(colWrites) != 1 {
+		t.Fatalf("la columna ya estaba: %v", colWrites)
+	}
+}
+
+func TestContactPhoneOf(t *testing.T) {
+	cases := []struct {
+		name string
+		sess *Session
+		want string
+	}{
+		{"columna E.164 sin «+»", &Session{ContactIdentifier: "573001112233"}, "+573001112233"},
+		{"solo contexto", &Session{Context: map[string]string{CtxContactIdentifier: "573001112233"}}, "+573001112233"},
+		{"BSUID", &Session{ContactIdentifier: "CO.3001112233"}, ""},
+		{"vacío", &Session{}, ""},
+		{"nil", nil, ""},
+	}
+	for _, tc := range cases {
+		if got := ContactPhoneOf(tc.sess); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

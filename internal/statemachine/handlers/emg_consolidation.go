@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 // Consolidación de órdenes EMG/NC de Fisiatría (docs/DISENO-CONSOLIDACION-EMG-CITAS.md).
@@ -47,7 +49,7 @@ func checkEmgConsolidationHandler(apptSvc *services.AppointmentService) sm.State
 		return sm.NewResult(sm.StateConfirmConsolidate).
 			WithContext("consolidate_appt_id", appt.ID).
 			WithButtons(
-				fmt.Sprintf("Ya tienes una cita el *%s* que incluye tu *electromiografía*.\n\nEstos procedimientos se realizan en esa misma sesión, así que los agregaremos a *esa cita* (no necesitas una aparte). ¿Confirmas?", appt.Date.Format("2006-01-02")),
+				fmt.Sprintf("Ya tienes una cita el *%s* que incluye tu *electromiografía*.\n\nEstos procedimientos se realizan en esa misma sesión, así que los agregaremos a *esa cita* (no necesitas una aparte). ¿Confirmas?", emgConsolidationDate(appt.Date)),
 				sm.Button{Text: "Sí, agregar", Payload: "consolidate_yes"},
 				sm.Button{Text: "No", Payload: "consolidate_no"},
 			).
@@ -60,6 +62,10 @@ func confirmConsolidateHandler(apptSvc *services.AppointmentService) sm.StateHan
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "consolidate_yes", "consolidate_no")
 		if result != nil {
+			// Reintentos agotados: el paciente recibe el aviso de la escalación, no la pregunta otra vez.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Confirmas agregar estos procedimientos a tu cita existente?",
 				Buttons: []sm.Button{
@@ -77,18 +83,18 @@ func confirmConsolidateHandler(apptSvc *services.AppointmentService) sm.StateHan
 
 		case "consolidate_yes":
 			if apptSvc == nil {
-				return escalateEmg("No pudimos agregar los procedimientos automáticamente. Te comunico con un agente."), nil
+				return escalateEmg("No pudimos agregar los procedimientos automáticamente."), nil
 			}
 			apptID := sess.GetContext("consolidate_appt_id")
 			appt, _, err := apptSvc.FindBlockByAppointmentID(ctx, apptID)
 			if err != nil || appt == nil {
 				//nolint:nilerr // se maneja escalando a agente, no se propaga el error a la FSM.
-				return escalateEmg("No pude cargar tu cita. Te comunico con un agente."), nil
+				return escalateEmg("No pude cargar tu cita."), nil
 			}
 			var newCups []services.CUPSEntry
 			if uerr := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &newCups); uerr != nil || len(newCups) == 0 {
 				//nolint:nilerr // se maneja escalando a agente, no se propaga el error a la FSM.
-				return escalateEmg("No pudimos procesar los procedimientos. Te comunico con un agente."), nil
+				return escalateEmg("No pudimos procesar los procedimientos."), nil
 			}
 			res, err := apptSvc.ConsolidateIntoAppointment(ctx, appt, newCups, sess.GetContext("patient_contract"))
 			if err != nil {
@@ -102,13 +108,13 @@ func confirmConsolidateHandler(apptSvc *services.AppointmentService) sm.StateHan
 						WithEvent("mrc_limit_blocked", map[string]interface{}{"appt_id": apptID, "source": "emg_consolidation"}), nil
 				}
 				slog.Warn("emg_consolidation: consolidate failed", "appt_id", apptID, "error", err)
-				return escalateEmg("No pudimos agregar los procedimientos a tu cita. Te comunico con un agente."), nil
+				return escalateEmg("No pudimos agregar los procedimientos a tu cita."), nil
 			}
 			if res.NeedsReschedule {
 				// Defensivo: con orden dependiente-sola el bloque no crece; si pasa, reprogramación manual.
-				return escalateEmg("Tu cita necesita reprogramarse para incluir estos procedimientos. Te comunico con un agente."), nil
+				return escalateEmg("Tu cita necesita reprogramarse para incluir estos procedimientos."), nil
 			}
-			return buildAutoCloseResult(fmt.Sprintf("Listo ✅ Agregamos estos procedimientos a tu cita del *%s*. Se realizarán en la misma sesión — no necesitas otra cita.", appt.Date.Format("2006-01-02"))).
+			return buildAutoCloseResult(fmt.Sprintf("Listo ✅ Agregamos estos procedimientos a tu cita del *%s*. Se realizarán en la misma sesión — no necesitas otra cita.", emgConsolidationDate(appt.Date))).
 				WithEvent("emg_consolidated", map[string]interface{}{"appt_id": apptID, "added": res.AddedCups}), nil
 		}
 		return sm.NewResult(sess.CurrentState), nil
@@ -120,6 +126,10 @@ func askEmgOrderHandler() sm.StateHandler {
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "emg_order_yes", "emg_order_no")
 		if result != nil {
+			// Reintentos agotados: el paciente recibe el aviso de la escalación, no la pregunta otra vez.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Tienes también la *orden de la electromiografía (EMG)*?",
 				Buttons: []sm.Button{
@@ -148,7 +158,7 @@ func askEmgOrderHandler() sm.StateHandler {
 // dependientes de la 1ª orden → vuelve a VALIDATE_OCR para agendar UNA sola cita (ya con EMG el bloque
 // es válido y sigue el flujo normal).
 func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
-	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+	return withFreshOrderURL(func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		switch msg.MessageType {
 		case "image", "document":
 			mediaURL := msg.ImageURL
@@ -161,47 +171,60 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client)
 			}
 			ocrResult, err := ocrSvc.AnalyzeDocument(ctx, mediaURL)
 			if err != nil || !ocrResult.Success || len(ocrResult.Cups) == 0 {
+				// Cuenta para el tope de lecturas fallidas de la orden (B-05), con la causa que guardaría
+				// processOrderMedia: a la maxFailedOrderReads-ésima se escala en vez de re-pedir la foto.
+				cause := sm.OCRFailureNoProcedures
+				switch {
+				case errors.Is(err, context.DeadlineExceeded):
+					cause = "ocr_timeout"
+				case err != nil:
+					cause = "ocr_error"
+				case ocrResult.Error != "":
+					cause = ocrResult.Error
+				}
 				//nolint:nilerr // el fallo de OCR se maneja re-pidiendo la foto, no se propaga a la FSM.
-				return sm.NewResult(sess.CurrentState).
-					WithButtons("No pudimos leer la orden de la EMG. ¿Qué deseas hacer?", ocrRetryButtons(birdClient)...).
-					WithEvent("emg_ocr_failed", nil), nil
+				return capFailedOrderReads(sess, sm.NewResult(sess.CurrentState).
+					WithButtons("No pudimos leer la orden de la EMG. ¿Qué deseas hacer?", ocrRetryButtons(birdClient, sess)...). //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+					WithContext(sm.CtxOCRFailureCause, cause).
+					WithEvent("emg_ocr_failed", nil)), nil
 			}
 
 			// Fusionar EMG (2ª orden) + dependientes (1ª orden).
-			mergedJSON, emgN, depN := mergeEmgAndDependentCups(ocrResult.Cups, sess.GetContext("emg_dep_cups_json"))
+			mergedJSON, emgN, depN := services.MergeEmgAndDependentCups(ocrResult.Cups, sess.GetContext("emg_dep_cups_json"))
 
 			return sm.NewResult(sm.StateValidateOCR).
 				WithContext("ocr_cups_json", mergedJSON).
-				WithClearCtx("emg_dep_cups_json").
+				// Los dependientes llegan validados: lo que no se pueda agendar sale de esta orden.
+				WithContext(ctxOCROrderURL, mediaURL).
+				WithClearCtx("emg_dep_cups_json", sm.CtxOCRFailureCause, sm.CtxOCRFailedReads).
 				WithEvent("emg_order_merged", map[string]interface{}{"emg_cups": emgN, "dep_cups": depN}), nil
 
 		default:
 			if msg.IsPostback && msg.PostbackPayload == "escalate_agent" {
 				return sm.NewResult(sm.StateEscalateToAgent).
-					WithText("En un momento un asesor se comunicará contigo."), nil
+					WithEscalationText("", "En un momento un asesor se comunicará contigo.").
+					WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmgAskedForAgent).
+					WithContext(sm.CtxPatientAskedForAgent, "1"), nil
 			}
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor envía una *foto* o *PDF* de la orden de la electromiografía."), nil
 		}
-	}
+	})
 }
 
 // escalateEmg construye una escalada a agente con mensaje.
-func escalateEmg(text string) *sm.StateResult {
-	return sm.NewResult(sm.StateEscalateToAgent).WithText(text)
+// emgAgentPromise es la promesa de agente de las escalaciones de la consolidación EMG (marcada para los
+// desvíos sin asesores).
+const emgAgentPromise = "Te comunico con un agente."
+
+func escalateEmg(context string) *sm.StateResult {
+	return sm.NewResult(sm.StateEscalateToAgent).
+		WithEscalationText(context, emgAgentPromise).
+		WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmgConsolidationFailed)
 }
 
-// mergeEmgAndDependentCups fusiona los CUPS de la orden EMG (2ª foto, ya extraídos por OCR) con los
-// dependientes guardados de la 1ª orden (emg_dep_cups_json). Devuelve el JSON combinado para
-// ocr_cups_json y los conteos (emg, dependientes). Un depCupsJSON vacío o inválido → solo los EMG.
-func mergeEmgAndDependentCups(emgCups []services.CUPSEntry, depCupsJSON string) (string, int, int) {
-	var depCups []services.CUPSEntry
-	if depCupsJSON != "" {
-		_ = json.Unmarshal([]byte(depCupsJSON), &depCups)
-	}
-	merged := make([]services.CUPSEntry, 0, len(emgCups)+len(depCups))
-	merged = append(merged, emgCups...)
-	merged = append(merged, depCups...)
-	mergedJSON, _ := json.Marshal(merged)
-	return string(mergedJSON), len(emgCups), len(depCups)
+// emgConsolidationDate es la fecha de la cita existente como la lee el paciente («Martes 1 de
+// Diciembre de 2026»), no en ISO crudo (menor de las pruebas del flujo completo, 2026-11-30).
+func emgConsolidationDate(t time.Time) string {
+	return utils.FormatFriendlyDate(t)
 }

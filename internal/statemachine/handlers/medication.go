@@ -12,6 +12,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 // RegisterMedicationHandlers registra los handlers del flujo de Aplicación de Medicamentos.
@@ -19,28 +20,66 @@ import (
 // ocrSvc puede ser nil (la orden se acepta sin validación de nombre).
 func RegisterMedicationHandlers(m *sm.Machine, medRepo *local.MedicationPendingRepo, ocrSvc *services.OCRService) {
 	m.Register(sm.StateMedicationCheckExcel, medicationCheckExcelHandler(medRepo))
+	// Paso automático sin campo que escala con la vía endovenosa: reanudarlo tal cual repetiría la
+	// misma consulta y la misma escalación (P1-5).
+	sm.HidePlainResume(sm.StateMedicationCheckExcel)
+	sm.RegisterStaticReturnMenu(sm.StateMedicationCheckExcel,
+		sm.ReturnOption{Label: "Volver al menú principal", Value: "menu_principal", Target: sm.StateMainMenu},
+	)
 	m.Register(sm.StateMedicationAskLastDate, medicationAskLastDateHandler())
 	m.Register(sm.StateMedicationAskDose, medicationAskDoseHandler())
 	m.Register(sm.StateMedicationAskFrequency, medicationAskFrequencyHandler())
+	// Texto libre (C12): ante una palabra reservada el handler re-pregunta sin guardarla; el plan
+	// no ofrece «volver a preguntar» en estos pasos.
+	registerAgentField(sm.StateMedicationAskLastDate,
+		agentTextInput("Fecha o tiempo de la última aplicación", sm.InputKindText, freeTextAnswer,
+			"Escribe cuándo fue la última aplicación."))
+	registerAgentField(sm.StateMedicationAskDose,
+		agentTextInput("Dosis que se aplica", sm.InputKindText, freeTextAnswer, "Escribe la dosis."))
+	registerAgentField(sm.StateMedicationAskFrequency,
+		agentTextInput("Frecuencia de aplicación", sm.InputKindText, freeTextAnswer, "Escribe la frecuencia."))
+	sm.RegisterStaticReturnMenu(sm.StateMedicationAskSymptoms,
+		payloadOption("Sin síntomas", "sin_sintomas"),
+		payloadOption("Con síntomas", "con_sintomas"),
+	)
 	m.RegisterWithConfig(sm.StateMedicationAskSymptoms, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   []string{"sin_sintomas", "con_sintomas"},
-		RetryPrompt: func(_ *session.Session, result *sm.StateResult) {
+		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
+			// En el retorno sin dato del agente los botones solos no dicen qué se pregunta.
+			if sm.IsAgentResumeTurn(sess) {
+				result.Messages = append(result.Messages, &sm.TextMessage{Text: medicationSymptomsQuestion})
+			}
 			result.Messages = append(result.Messages, medicationSymptomsButtons())
 		},
 		Handler: medicationAskSymptomsHandler(),
 	})
 	m.Register(sm.StateMedicationReceiveHistoria, medicationReceiveHistoriaHandler())
 	m.Register(sm.StateMedicationReceiveOrden, medicationReceiveOrdenHandler(ocrSvc))
+	sm.RegisterStaticReturnMenu(sm.StateMedicationConfirmOrden,
+		payloadOption("La orden es correcta", "med_confirm_ok"),
+		payloadOption("Enviar la orden de nuevo", "med_confirm_retry"),
+	)
 	m.RegisterWithConfig(sm.StateMedicationConfirmOrden, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   []string{"med_confirm_ok", "med_confirm_retry"},
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
+			// En el retorno sin dato del agente se repite qué no coincide: «¿Deseas continuar?» solo
+			// no lo dice.
+			if sm.IsAgentResumeTurn(sess) {
+				result.Messages = append(result.Messages, &sm.TextMessage{Text: medicationOrderMismatchText(
+					sess.GetContext("med_order_found_name"), sess.GetContext("med_medicamento"))})
+			}
 			result.Messages = append(result.Messages, medicationConfirmOrdenButtons())
 		},
 		Handler: medicationConfirmOrdenHandler(),
 	})
 	m.Register(sm.StateMedicationPrepareSchedule, medicationPrepareScheduleHandler())
+	// Paso automático sin campo: devolverlo tal cual lo re-ejecuta y vuelve a escalar (P1-5).
+	sm.HidePlainResume(sm.StateMedicationPrepareSchedule)
+	sm.RegisterStaticReturnMenu(sm.StateMedicationPrepareSchedule,
+		sm.ReturnOption{Label: "Volver al menú principal", Value: "menu_principal", Target: sm.StateMainMenu},
+	)
 }
 
 // MEDICATION_CHECK_EXCEL (automático) — busca al paciente en el listado de medicamentos pendientes.
@@ -61,71 +100,83 @@ func medicationCheckExcelHandler(medRepo *local.MedicationPendingRepo) sm.StateH
 		if rec.IsEndovenoso() {
 			medDesc := buildMedDescription(rec)
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText(fmt.Sprintf(
+				WithEscalationText(fmt.Sprintf(
 					"Encontramos tu medicamento en nuestro listado:\n\n%s\n\n"+
-						"⚠️ Este medicamento requiere *administración endovenosa*, lo que necesita atención especializada y no puede gestionarse de forma automática.\n\n"+
-						"Te voy a comunicar con uno de nuestros agentes para coordinar tu cita. 🙏",
+						"⚠️ Este medicamento requiere *administración endovenosa*, lo que necesita atención especializada y no puede gestionarse de forma automática.",
 					medDesc,
-				)).
+				), "Te voy a comunicar con uno de nuestros agentes para coordinar tu cita. 🙏").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonMedicationIntravenous).
 				WithEvent("medication_endovenosa_escalated", map[string]interface{}{
-					"doc":               sess.GetContext("patient_doc"),
-					"medicamento":       rec.Medicamento,
+					"doc":                utils.MaskDocument(sess.GetContext("patient_doc")),
+					"medicamento":        rec.Medicamento,
 					"via_administracion": rec.ViaAdministracion,
 				}), nil
 		}
 
 		// Verificar autorización antes de continuar
 		if !rec.HasAutorizacion() {
-			medDesc := buildMedDescription(rec)
-			list := &sm.ListMessage{
-				Body: fmt.Sprintf(
-					"Encontramos tu medicamento en nuestro listado:\n\n%s\n\n"+
-						"⚠️ *Tu medicamento aún no tiene autorización vigente.*\n\n"+
-						"Para poder agendar la cita de aplicación, debes dirigirte a tu EPS y solicitar la *autorización del medicamento*. "+
-						"Una vez obtenida la autorización, vuelve a contactarnos y con gusto te agendaremos. ¿En qué más puedo ayudarte?",
-					medDesc,
-				),
-				Title: "Ver opciones",
-				Sections: []sm.ListSection{{
-					Title: "Menú principal",
-					Rows: []sm.ListRow{
-						{ID: "agendar", Title: "Agendar cita", Description: "Si tienes una orden médica"},
-						{ID: "consultar", Title: "Citas Programadas", Description: "Consulta, confirma o cancela tus citas"},
-						{ID: "ubicacion", Title: "Ubicación", Description: "Conoce nuestras sedes"},
-						{ID: "ayuda", Title: "Cómo usar el bot", Description: "Guía rápida"},
-					},
-				}},
-			}
-			r := sm.NewResult(sm.StateMainMenu).
-				WithClearCtx("medication_flow").
-				WithEvent("medication_sin_autorizacion", map[string]interface{}{
-					"doc":        sess.GetContext("patient_doc"),
-					"medicamento": rec.Medicamento,
-				})
-			r.Messages = append(r.Messages, list)
-			return r, nil
+			return medicationWithoutAuthorization(sess, rec), nil
 		}
 
-		// Guardar datos del medicamento en sesión
-		sess.SetContext("med_medicamento", rec.Medicamento)
-		sess.SetContext("med_nombre_comercial", rec.NombreComercial)
-		sess.SetContext("med_concentracion", rec.Concentracion)
-		sess.SetContext("med_forma_farmaceutica", rec.FormaFarmaceutica)
-		sess.SetContext("med_saldo", fmt.Sprintf("%d", rec.SaldoActual))
-
-		// Mostrar info del medicamento y preguntar fecha de última aplicación
-		medDesc := buildMedDescription(rec)
-		msg := fmt.Sprintf(
-			"✅ Encontramos tu medicamento en nuestro listado:\n\n%s\n\n"+
-				"Para continuar con la solicitud necesito algunos datos clínicos.\n\n"+
-				"📅 ¿Cuándo fue la *última vez* que te aplicaste este medicamento?\n"+
-				"_(Escribe la fecha, ej: 15/08/2026 o \"hace 6 meses\")_",
-			medDesc,
-		)
-		return sm.NewResult(sm.StateMedicationAskLastDate).
-			WithText(msg).
-			WithEvent("medication_excel_found", map[string]interface{}{"medicamento": rec.Medicamento}), nil
+		return medicationFoundResult(rec), nil
 	}
+}
+
+// medicationFoundResult es la salida de MEDICATION_CHECK_EXCEL con el medicamento autorizado: lo
+// muestra, pregunta la última aplicación y DEVUELVE sus datos en UpdateCtx (sess.SetContext no se
+// persiste entre turnos: el nombre salía vacío en el turno de la orden, R12.2 de las pruebas del
+// flujo completo, 2026-11-30).
+func medicationFoundResult(rec *local.MedicationPendingRecord) *sm.StateResult {
+	msg := fmt.Sprintf(
+		"✅ Encontramos tu medicamento en nuestro listado:\n\n%s\n\n"+
+			"Para continuar con la solicitud necesito algunos datos clínicos.\n\n"+
+			"📅 ¿Cuándo fue la *última vez* que te aplicaste este medicamento?\n"+
+			"_(Escribe la fecha, ej: 15/08/2026 o \"hace 6 meses\")_",
+		buildMedDescription(rec),
+	)
+	return sm.NewResult(sm.StateMedicationAskLastDate).
+		WithText(msg).
+		WithContextMap(map[string]string{
+			"med_medicamento":        rec.Medicamento,
+			"med_nombre_comercial":   rec.NombreComercial,
+			"med_concentracion":      rec.Concentracion,
+			"med_forma_farmaceutica": rec.FormaFarmaceutica,
+			"med_saldo":              fmt.Sprintf("%d", rec.SaldoActual),
+		}).
+		WithEvent("medication_excel_found", map[string]interface{}{"medicamento": rec.Medicamento})
+}
+
+// medicationWithoutAuthorization es la salida de MEDICATION_CHECK_EXCEL cuando el medicamento del
+// paciente aún no tiene autorización vigente: vuelve al menú con el aviso.
+func medicationWithoutAuthorization(sess *session.Session, rec *local.MedicationPendingRecord) *sm.StateResult {
+	medDesc := buildMedDescription(rec)
+	list := &sm.ListMessage{
+		Body: fmt.Sprintf(
+			"Encontramos tu medicamento en nuestro listado:\n\n%s\n\n"+
+				"⚠️ *Tu medicamento aún no tiene autorización vigente.*\n\n"+
+				"Para poder agendar la cita de aplicación, debes dirigirte a tu EPS y solicitar la *autorización del medicamento*. "+
+				"Una vez obtenida la autorización, vuelve a contactarnos y con gusto te agendaremos. ¿En qué más puedo ayudarte?",
+			medDesc,
+		),
+		Title: "Ver opciones",
+		Sections: []sm.ListSection{{
+			Title: "Menú principal",
+			Rows: []sm.ListRow{
+				{ID: "agendar", Title: "Agendar cita", Description: "Si tienes una orden médica"},
+				{ID: "consultar", Title: "Citas Programadas", Description: "Consulta, confirma o cancela tus citas"},
+				{ID: "ubicacion", Title: "Ubicación", Description: "Conoce nuestras sedes"},
+				{ID: "ayuda", Title: "Cómo usar el bot", Description: "Guía rápida"},
+			},
+		}},
+	}
+	r := sm.NewResult(sm.StateMainMenu).
+		WithClearCtx("medication_flow").
+		WithEvent("medication_sin_autorizacion", map[string]interface{}{
+			"doc":         utils.MaskDocument(sess.GetContext("patient_doc")),
+			"medicamento": rec.Medicamento,
+		})
+	r.Messages = append(r.Messages, list)
+	return r
 }
 
 func backToMenuNoRecord(sess *session.Session) *sm.StateResult {
@@ -146,7 +197,7 @@ func backToMenuNoRecord(sess *session.Session) *sm.StateResult {
 	}
 	r := sm.NewResult(sm.StateMainMenu).
 		WithClearCtx("medication_flow").
-		WithEvent("medication_not_in_list", map[string]interface{}{"doc": sess.GetContext("patient_doc")})
+		WithEvent("medication_not_in_list", map[string]interface{}{"doc": utils.MaskDocument(sess.GetContext("patient_doc"))})
 	r.Messages = append(r.Messages, list)
 	return r
 }
@@ -173,12 +224,13 @@ func buildMedDescription(rec *local.MedicationPendingRecord) string {
 func medicationAskLastDateHandler() sm.StateHandler {
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		text := strings.TrimSpace(msg.Text)
-		if text == "" {
+		// C12: una palabra reservada (__resume__ al volver del agente) cuenta como vacía.
+		if !freeTextAnswer(text) {
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor escribe la fecha de tu última aplicación. Ejemplo: *15/08/2026* o *\"hace 6 meses\"*."), nil
 		}
-		sess.SetContext("med_last_date", text)
 		return sm.NewResult(sm.StateMedicationAskDose).
+			WithContext("med_last_date", text).
 			WithText("💉 ¿Cuál es la *dosis* que te aplicas?\n_(Ej: 1 jeringa de 40mg, 2 viales, etc.)_"), nil
 	}
 }
@@ -187,12 +239,13 @@ func medicationAskLastDateHandler() sm.StateHandler {
 func medicationAskDoseHandler() sm.StateHandler {
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		text := strings.TrimSpace(msg.Text)
-		if text == "" {
+		// C12: una palabra reservada (__resume__ al volver del agente) cuenta como vacía.
+		if !freeTextAnswer(text) {
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor escribe la dosis. Ejemplo: *1 jeringa de 40mg*."), nil
 		}
-		sess.SetContext("med_dose", text)
 		return sm.NewResult(sm.StateMedicationAskFrequency).
+			WithContext("med_dose", text).
 			WithText("🔁 ¿Con qué *frecuencia* te aplicas el medicamento?\n_(Ej: cada mes, cada 3 meses, semanal, etc.)_"), nil
 	}
 }
@@ -201,20 +254,24 @@ func medicationAskDoseHandler() sm.StateHandler {
 func medicationAskFrequencyHandler() sm.StateHandler {
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		text := strings.TrimSpace(msg.Text)
-		if text == "" {
+		// C12: una palabra reservada (__resume__ al volver del agente) cuenta como vacía.
+		if !freeTextAnswer(text) {
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor escribe la frecuencia. Ejemplo: *cada mes*."), nil
 		}
-		sess.SetContext("med_frequency", text)
 
 		r := sm.NewResult(sm.StateMedicationAskSymptoms).
-			WithText("🌡️ *Revisión de síntomas*\n\n" +
-				"En la *última semana*, ¿has presentado alguno de estos síntomas?\n\n" +
-				"• Fiebre\n• Vómito\n• Diarrea\n• Congestión nasal")
+			WithContext("med_frequency", text).
+			WithText(medicationSymptomsQuestion)
 		r.Messages = append(r.Messages, medicationSymptomsButtons())
 		return r, nil
 	}
 }
+
+// medicationSymptomsQuestion es la pregunta de MEDICATION_ASK_SYMPTOMS; sus botones van aparte.
+const medicationSymptomsQuestion = "🌡️ *Revisión de síntomas*\n\n" +
+	"En la *última semana*, ¿has presentado alguno de estos síntomas?\n\n" +
+	"• Fiebre\n• Vómito\n• Diarrea\n• Congestión nasal"
 
 func medicationSymptomsButtons() *sm.ButtonMessage {
 	return &sm.ButtonMessage{
@@ -272,8 +329,8 @@ func medicationReceiveHistoriaHandler() sm.StateHandler {
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor envía la *historia clínica* como foto o PDF."), nil
 		}
-		sess.SetContext("med_historia_url", mediaURL)
 		return sm.NewResult(sm.StateMedicationReceiveOrden).
+			WithContext("med_historia_url", mediaURL).
 			WithText("✅ Historia clínica recibida.\n\n" +
 				"2️⃣ Ahora envía la *orden médica* (foto o PDF)."), nil
 	}
@@ -332,15 +389,10 @@ func medicationReceiveOrdenHandler(ocrSvc *services.OCRService) sm.StateHandler 
 		}
 
 		// No coincide: pedir confirmación antes de continuar.
-		sess.SetContext("med_order_found_name", foundName)
-		confirmText := fmt.Sprintf(
-			"⚠️ El medicamento encontrado en la orden es:\n*%s*\n\n"+
-				"El medicamento registrado en tu autorización es:\n*%s*\n\n"+
-				"¿Deseas continuar de todas formas?",
-			foundName, pendingName,
-		)
+		// En UpdateCtx: MEDICATION_CONFIRM_ORDEN lo lee en el turno siguiente.
 		r := sm.NewResult(sm.StateMedicationConfirmOrden).
-			WithText(confirmText).
+			WithContext("med_order_found_name", foundName).
+			WithText(medicationOrderMismatchText(foundName, pendingName)).
 			WithEvent("medication_order_mismatch", map[string]interface{}{"found": foundName, "pending": pendingName})
 		r.Messages = append(r.Messages, medicationConfirmOrdenButtons())
 		return r, nil
@@ -372,6 +424,16 @@ func medicationConfirmOrdenHandler() sm.StateHandler {
 	}
 }
 
+// medicationOrderMismatchText es el aviso de MEDICATION_CONFIRM_ORDEN: el medicamento de la orden no
+// coincide con el autorizado. La pregunta «¿Deseas continuar?» va en los botones (no se repite).
+func medicationOrderMismatchText(foundName, pendingName string) string {
+	return fmt.Sprintf(
+		"⚠️ El medicamento encontrado en la orden es:\n*%s*\n\n"+
+			"El medicamento registrado en tu autorización es:\n*%s*",
+		foundName, pendingName,
+	)
+}
+
 func medicationConfirmOrdenButtons() *sm.ButtonMessage {
 	return &sm.ButtonMessage{
 		Text: "¿Deseas continuar?",
@@ -400,12 +462,14 @@ func medicationPrepareScheduleHandler() sm.StateHandler {
 		procJSON, err := json.Marshal([]services.CUPSGroup{group})
 		if err != nil {
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Ocurrió un error preparando tu solicitud. Te conecto con un agente. 😊").
-				WithContext("escalation_reason", "medicamentos_error"), nil
+				WithEscalationText("Ocurrió un error preparando tu solicitud.", "Te conecto con un agente. 😊").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonMedicationError), nil
 		}
 
 		return sm.NewResult(sm.StateCheckExisting).
 			WithContext("cups_code", cupsCode).
+			WithContext("cups_name", cupsName). // sin él, «No hay horarios disponibles para **» (R12.3)
+			WithContext("total_procedures", "1").
 			WithContext("procedures_json", string(procJSON)).
 			WithContext("current_procedure_idx", "0").
 			WithClearCtx("medication_flow").

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
@@ -50,21 +51,51 @@ func PhotoStartInterceptor(cfg *config.Config) sm.Interceptor {
 	}
 }
 
-// mergeCupsJSON fusiona los CUPS de una página adicional con los ya leídos (dedupe por código).
+// mergeCupsJSON fusiona los CUPS de una página adicional con los ya leídos: dedupe por código o, sin
+// código, por lectura (services.CompareUncodedReadings). La misma lectura con los mismos datos entra una
+// vez; parecida, o igual con otra cantidad, sedación, contraste u observaciones, entra marcada como duda
+// (ReadDoubtWith) para que VALIDATE_OCR la lleve al agente en vez de perderla (ronda 4, R4-M1).
 // Devuelve el JSON combinado y cuántos se agregaron. Función pura (testeable sin OCR).
 func mergeCupsJSON(existingJSON string, newCups []services.CUPSEntry) (string, int) {
 	var existing []services.CUPSEntry
 	_ = json.Unmarshal([]byte(existingJSON), &existing)
-	seen := map[string]bool{}
+	codes := map[string]bool{}
 	for _, c := range existing {
-		seen[c.Code] = true
+		if code := strings.TrimSpace(c.Code); code != "" {
+			codes[code] = true
+		}
 	}
 	added := 0
 	for _, c := range newCups {
-		if c.Code == "" || seen[c.Code] {
+		code := strings.TrimSpace(c.Code)
+		switch {
+		case code != "":
+			if codes[code] {
+				continue
+			}
+			codes[code] = true
+		case strings.TrimSpace(c.Name) == "":
 			continue
+		default:
+			same := false
+			for _, e := range existing {
+				if strings.TrimSpace(e.Code) != "" {
+					continue
+				}
+				switch services.CompareUncodedReadings(e, c) {
+				case services.CupsNamesEqual:
+					same = true
+				case services.CupsNamesByPrefix:
+					if c.ReadDoubtWith == "" {
+						c.ReadDoubtWith = e.Name
+					}
+				case services.CupsNamesDiffer:
+				}
+			}
+			if same {
+				continue
+			}
 		}
-		seen[c.Code] = true
 		existing = append(existing, c)
 		added++
 	}
@@ -93,7 +124,11 @@ func PhotoAppendInterceptor(ocrSvc *services.OCRService) sm.Interceptor {
 			return nil, false
 		}
 		appends, _ := strconv.Atoi(sess.GetContext("ocr_append_count"))
-		if appends >= maxOCRAppends || ocrSvc == nil {
+		// Las páginas que no se pudieron leer cuentan para el mismo tope de lecturas fallidas de la
+		// sesión que el paso de subida; aquí no se escala (lo ya leído es una orden válida): se deja
+		// de llamar al OCR y se sigue con lo leído.
+		failed := failedOrderReads(sess)
+		if appends >= maxOCRAppends || failed >= maxFailedOrderReads || ocrSvc == nil {
 			return sm.NewResult(sess.CurrentState).
 				WithButtons("Ya tengo varias imágenes de tu orden; sigamos con lo leído.\n\n¿Es correcto?",
 					ocrConfirmButtons()...), true
@@ -106,6 +141,7 @@ func PhotoAppendInterceptor(ocrSvc *services.OCRService) sm.Interceptor {
 			return sm.NewResult(sess.CurrentState).
 				WithButtons("No pude leer esta imagen adicional. Si es otra página de tu orden, envíala más nítida.\n\n¿Es correcto lo detectado hasta ahora?",
 					ocrConfirmButtons()...).
+				WithContext(sm.CtxOCRFailedReads, strconv.Itoa(failed+1)).
 				WithEvent("ocr_append_failed", nil), true
 		}
 
@@ -116,6 +152,9 @@ func PhotoAppendInterceptor(ocrSvc *services.OCRService) sm.Interceptor {
 		return sm.NewResult(sm.StateValidateOCR).
 			WithContext("ocr_cups_json", merged).
 			WithContext("ocr_append_count", strconv.Itoa(appends+1)).
+			// Lo ya leído llega validado: lo que no se pueda agendar sale de ESTA hoja.
+			WithContext(ctxOCROrderURL, url).
+			WithClearCtx(sm.CtxOCRFailedReads).
 			WithEvent("ocr_page_appended", map[string]interface{}{"added": added}), true
 	}
 }

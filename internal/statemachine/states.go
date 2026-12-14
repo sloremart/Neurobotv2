@@ -1,5 +1,7 @@
 package statemachine
 
+import "github.com/neuro-bot/neuro-bot/internal/session"
+
 // === Saludo e Identificación ===
 const (
 	StateCheckBusinessHours = "CHECK_BUSINESS_HOURS"
@@ -16,6 +18,7 @@ const (
 	StateUpdateContactInfo  = "UPDATE_CONTACT_INFO"
 	StateShowResults        = "SHOW_RESULTS"
 	StateShowLocations      = "SHOW_LOCATIONS"
+	StateShowImaging        = "SHOW_IMAGING"
 	StateShowHelp           = "SHOW_HELP"
 	// Aplicación de medicamentos: valida contrato, consulta listado, recopila datos clínicos y agenda.
 	StateMedicationCheckSanitas    = "MEDICATION_CHECK_SANITAS"
@@ -28,6 +31,17 @@ const (
 	StateMedicationReceiveOrden    = "MEDICATION_RECEIVE_ORDEN"
 	StateMedicationConfirmOrden    = "MEDICATION_CONFIRM_ORDEN"
 	StateMedicationPrepareSchedule = "MEDICATION_PREPARE_SCHEDULE"
+)
+
+// === Resultados de estudios (verificación por documento y fecha de nacimiento) ===
+const (
+	StateResultsStart        = "RESULTS_START"
+	StateResultsAskDocType   = "RESULTS_ASK_DOC_TYPE"
+	StateResultsAskDocNumber = "RESULTS_ASK_DOC_NUMBER"
+	StateResultsAskBirthDate = "RESULTS_ASK_BIRTH_DATE"
+	StateResultsLookup       = "RESULTS_LOOKUP"
+	StateResultsList         = "RESULTS_LIST"
+	StateResultsSend         = "RESULTS_SEND"
 )
 
 // === Entity Management ===
@@ -95,7 +109,7 @@ const (
 const (
 	StateConfirmRescheduleNotif  = "CONFIRM_RESCHEDULE_NOTIF"
 	StateConfirmCancelNotif      = "CONFIRM_CANCEL_NOTIF"
-	StateNotifPending            = "NOTIF_PENDING"             // Escalación por texto libre durante confirmación proactiva
+	StateNotifPending            = "NOTIF_PENDING"             // Notificación proactiva escalada al agente (texto libre, sin respuesta o fallo en SIESA)
 	StateNotifRescheduleFallback = "NOTIF_RESCHEDULE_FALLBACK" // Reprogramar sin slots → ofrece Confirmar/Cancelar
 )
 
@@ -154,6 +168,9 @@ const (
 	StateCreateAppointment  = "CREATE_APPOINTMENT"
 	StateBookingSuccess     = "BOOKING_SUCCESS"
 	StateBookingFailed      = "BOOKING_FAILED"
+	// StateAdvanceNextProcedure es la vuelta del agente de Néctar que dio por gestionado el
+	// procedimiento actual: el bot sigue con el siguiente grupo de la orden, o cierra si no queda.
+	StateAdvanceNextProcedure = "ADVANCE_NEXT_PROCEDURE"
 )
 
 // === Post-Acción y Cierre ===
@@ -178,21 +195,22 @@ const (
 // stateTypes define el tipo de cada estado
 var stateTypes = map[string]StateType{
 	// Saludo e Identificación
-	StateCheckBusinessHours:     StateTypeAutomatic,
-	StateGreeting:               StateTypeAutomatic,
-	StateMainMenu:               StateTypeInteractive,
-	StateAskDocumentType:        StateTypeInteractive,
-	StateAskDocument:            StateTypeInteractive,
-	StatePatientLookup:          StateTypeAutomatic,
-	StateConfirmIdentity:        StateTypeInteractive,
-	StateShowContactInfo:        StateTypeAutomatic,
-	StateConfirmContactInfo:     StateTypeInteractive,
-	StateAskUpdatePhone:         StateTypeInteractive,
-	StateAskUpdateEmail:         StateTypeInteractive,
-	StateUpdateContactInfo:      StateTypeAutomatic,
-	StateShowResults:            StateTypeAutomatic,
-	StateShowLocations:          StateTypeAutomatic,
-	StateShowHelp:               StateTypeAutomatic,
+	StateCheckBusinessHours:        StateTypeAutomatic,
+	StateGreeting:                  StateTypeAutomatic,
+	StateMainMenu:                  StateTypeInteractive,
+	StateAskDocumentType:           StateTypeInteractive,
+	StateAskDocument:               StateTypeInteractive,
+	StatePatientLookup:             StateTypeAutomatic,
+	StateConfirmIdentity:           StateTypeInteractive,
+	StateShowContactInfo:           StateTypeAutomatic,
+	StateConfirmContactInfo:        StateTypeInteractive,
+	StateAskUpdatePhone:            StateTypeInteractive,
+	StateAskUpdateEmail:            StateTypeInteractive,
+	StateUpdateContactInfo:         StateTypeAutomatic,
+	StateShowResults:               StateTypeAutomatic,
+	StateShowLocations:             StateTypeAutomatic,
+	StateShowImaging:               StateTypeAutomatic,
+	StateShowHelp:                  StateTypeAutomatic,
 	StateMedicationCheckSanitas:    StateTypeAutomatic,
 	StateMedicationCheckExcel:      StateTypeAutomatic,
 	StateMedicationAskLastDate:     StateTypeInteractive,
@@ -203,6 +221,15 @@ var stateTypes = map[string]StateType{
 	StateMedicationReceiveOrden:    StateTypeInteractive,
 	StateMedicationConfirmOrden:    StateTypeInteractive,
 	StateMedicationPrepareSchedule: StateTypeAutomatic,
+
+	// Resultados de estudios
+	StateResultsStart:        StateTypeAutomatic,
+	StateResultsAskDocType:   StateTypeInteractive,
+	StateResultsAskDocNumber: StateTypeInteractive,
+	StateResultsAskBirthDate: StateTypeInteractive,
+	StateResultsLookup:       StateTypeAutomatic,
+	StateResultsList:         StateTypeInteractive,
+	StateResultsSend:         StateTypeAutomatic,
 
 	// Entity Management
 	StateCheckEntity:         StateTypeAutomatic,
@@ -296,17 +323,18 @@ var stateTypes = map[string]StateType{
 	StateCheckAgeRestriction: StateTypeAutomatic,
 
 	// Búsqueda y Agendamiento
-	StateSearchSlots:        StateTypeAutomatic,
-	StateCoverageNoConvenio: StateTypeInteractive,
-	StateSlotSearchRetry:    StateTypeInteractive,
-	StateShowSlots:          StateTypeInteractive,
-	StateNoSlotsAvailable:   StateTypeAutomatic,
-	StateOfferWaitingList:   StateTypeInteractive,
-	StateConfirmBooking:     StateTypeInteractive,
-	StateReconfirmBooking:   StateTypeInteractive,
-	StateCreateAppointment:  StateTypeAutomatic,
-	StateBookingSuccess:     StateTypeAutomatic,
-	StateBookingFailed:      StateTypeAutomatic,
+	StateSearchSlots:          StateTypeAutomatic,
+	StateCoverageNoConvenio:   StateTypeInteractive,
+	StateSlotSearchRetry:      StateTypeInteractive,
+	StateShowSlots:            StateTypeInteractive,
+	StateNoSlotsAvailable:     StateTypeAutomatic,
+	StateOfferWaitingList:     StateTypeInteractive,
+	StateConfirmBooking:       StateTypeInteractive,
+	StateReconfirmBooking:     StateTypeInteractive,
+	StateCreateAppointment:    StateTypeAutomatic,
+	StateBookingSuccess:       StateTypeAutomatic,
+	StateBookingFailed:        StateTypeAutomatic,
+	StateAdvanceNextProcedure: StateTypeAutomatic,
 
 	// Post-Acción y Cierre
 	StatePostActionMenu:  StateTypeInteractive,
@@ -327,3 +355,80 @@ func IsAutomatic(state string) bool {
 	}
 	return st == StateTypeAutomatic
 }
+
+// BotDisabledStep es el paso con que se escala cuando el bot está apagado (BOT_ENABLED=false). NO
+// es un estado de la máquina —no tiene handler— y por eso no empieza por `State`: solo nombra el
+// paso del que sale el menú de retornos y lo que guarda `pre_escalation_state`.
+const BotDisabledStep = "BOT_DISABLED"
+
+// Claves del contexto de sesión que compartirán la máquina, el handler de escalación y el worker.
+// Viven aquí, y no como literales en cada paquete, para que quien escriba y quien lea no se
+// separen.
+const (
+	// CtxPreAutoState es el paso en que se quedó el paciente ANTES de encadenar hacia un estado
+	// automático (la escalación, sobre todo). Sirve para decir dónde se atascó la conversación;
+	// sin él el paso sería «ESCALATE_TO_AGENT», que no le sirve a nadie. Hoy lo escribe la
+	// máquina al encadenar y lo lee el handler de escalación.
+	CtxPreAutoState = "_pre_auto_state"
+
+	// CtxPatientAskedForAgent ("1") marca que EL PACIENTE PIDIÓ la persona (palabra clave o
+	// «agente» en el menú post-acción), frente a las escalaciones donde el bot se atasca. La
+	// escriben el interceptor de palabras clave y el menú post-acción; la lee el handler de
+	// escalación para decidir el `reason` del sobre y, en Néctar, si se le avisa al paciente, y la
+	// borra al escalar. Es una marca aparte y no un valor de `escalation_reason` para no mezclar
+	// motivos de diagnóstico con lo que ve el paciente.
+	CtxPatientAskedForAgent = "patient_asked_for_agent"
+
+	// CtxEscalationNextDay ("1") marca que la escalación en curso de esta sesión quedó encolada
+	// para que una persona la atienda al abrir el siguiente día hábil (solo Néctar). La escribe el
+	// handler de escalación cuando escala dentro de esa ventana y la borra en cualquier otra
+	// escalación: describe SIEMPRE la escalación en curso. Se persiste (WithContext) porque la leen
+	// turnos posteriores: el tope por sesión del handler, el checker de sesiones escaladas
+	// (session.EscalationQueuedForNextDayKey) y el retorno del agente (worker), que la borra.
+	CtxEscalationNextDay = "escalacion_proximo_dia"
+
+	// CtxEscalationLastInput es lo último que el paciente escribió antes de que se agotaran los
+	// reintentos (ya enmascarado por maskInputForLog y recortado a 120 runas). Lo escriben los
+	// helpers de validación al agotar, lo lee el resumen del agente (grupo `intento`) y
+	// escalationExit lo borra: describe SIEMPRE la escalación en curso.
+	CtxEscalationLastInput = "escalation_last_input"
+
+	// CtxOCRFailureCause es por qué falló la lectura de la orden (el error del OCR, o `ocr_error` /
+	// `ocr_timeout`). Lo escribe processOrderMedia al fallar, lo borra al leer con éxito y lo lee el
+	// resumen del agente (grupo `orden`).
+	CtxOCRFailureCause = "ocr_failure_cause"
+
+	// CtxOCRFailedReads cuenta las lecturas FALLIDAS seguidas de la orden en la sesión (error, tiempo
+	// agotado, lectura sin éxito o sin procedimientos). Lo suben el paso de subida y el de páginas
+	// añadidas, lo borra una lectura buena y la escalación por tope (maxFailedOrderReads).
+	CtxOCRFailedReads = "ocr_failed_reads"
+
+	// CtxEscalationCount es el contador del tope de escalaciones por sesión: las escalaciones
+	// entregadas y los desvíos por falta de asesores o por horario (handlers/escalation.go), solo
+	// las de los ciclos del paciente (EscalationCountsTowardCap).
+	CtxEscalationCount = "escalation_count"
+
+	// CtxEscalationCapped marca la sesión cortada por ese tope: en FALLBACK_MENU el bot ya solo
+	// atiende los botones del corte y la palabra de reinicio (EscalationCapInterceptor).
+	CtxEscalationCapped = "escalation_capped"
+
+	// OCRFailureNoProcedures es la causa que se guarda cuando la lectura falló sin que el OCR diera
+	// un motivo (`ocrResult.Error` vacío).
+	OCRFailureNoProcedures = "ocr_sin_procedimientos"
+
+	// CtxOCRUnreadNames son los nombres de los procedimientos que el OCR leyó SIN código, unidos por
+	// «; ». Es lo único que el agente tiene de ellos. Lo escribe processOrderMedia y lo lee el
+	// resumen del agente (grupo `orden`).
+	CtxOCRUnreadNames = "ocr_unread_names"
+
+	// CtxEscalationWaitingListID es el id de la entrada de lista de espera que el paciente tenía al
+	// decir que no tenía la orden. Lo escribe has_order_no, lo lee el resumen del agente (grupo
+	// `orden`) y escalationExit lo borra.
+	CtxEscalationWaitingListID = "escalation_waiting_list_id"
+
+	// CtxContactIdentifier es el contacto de la conversación de Néctar tal como lo da Néctar (E.164
+	// sin «+», o el BSUID). Lo escribe el worker al llegar el mensaje (SessionManager.AttachContact,
+	// junto con sessions.contact_identifier) y lo lee session.ContactPhoneOf. Es el mismo literal de
+	// session.CtxContactIdentifier: aquí se reexporta para que el flujo no lo escriba a mano.
+	CtxContactIdentifier = session.CtxContactIdentifier
+)

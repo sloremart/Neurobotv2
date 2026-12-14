@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
 	"github.com/neuro-bot/neuro-bot/internal/services"
@@ -18,16 +19,41 @@ import (
 )
 
 // RegisterMedicalValidationHandlers registra los handlers de validaciones médicas (Fase 9).
-func RegisterMedicalValidationHandlers(m *sm.Machine, gfrSvc *services.GFRService, apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository) {
+func RegisterMedicalValidationHandlers(m *sm.Machine, gfrSvc *services.GFRService, apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, cfg *config.Config) {
 	m.Register(sm.StateCheckSpecialCups, checkSpecialCupsHandler())
+	// CHECK_SPECIAL_CUPS es automático y escala de forma determinista con el mismo CUPS: la salida
+	// que reanuda lleva los CUPS que el agente escribió (C6), y si el agente ya gestionó este
+	// procedimiento, el bot sigue con el siguiente grupo (P1-5).
+	sm.RegisterReturnInput(sm.StateCheckSpecialCups, agentCupsReplaceOrderInput())
+	sm.RegisterResumeLabel(sm.StateCheckSpecialCups, agentCupsResumeLabel)
+	sm.RegisterReturnMenu(sm.StateCheckSpecialCups, nextProcedureOption)
+	// Queda una cita por agendar con estos CUPS.
+	sm.RegisterResolveGuard(sm.StateCheckSpecialCups, sm.ResolveGuardPendingAppointment)
 	m.Register(sm.StateAskGestationalWeeks, askGestationalWeeksHandler())
 	m.Register(sm.StateAskContrasted, askContrastedHandler())
+	sm.RegisterStaticReturnMenu(sm.StateAskContrasted,
+		payloadOption("Con contraste", "contrast_yes"),
+		payloadOption("Sin contraste", "contrast_no"),
+	)
 	m.Register(sm.StateAskPregnancy, askPregnancyHandler())
+	sm.RegisterStaticReturnMenu(sm.StateAskPregnancy,
+		payloadOption("No está embarazada", "pregnant_no"),
+		payloadOption("Está embarazada (bloquea la cita)", "pregnant_yes"),
+	)
 	m.Register(sm.StatePregnancyBlock, pregnancyBlockHandler())
 	m.Register(sm.StateAskBabyWeight, askBabyWeightHandler())
+	sm.RegisterStaticReturnMenu(sm.StateAskBabyWeight,
+		payloadOption("Peso normal", "baby_normal"),
+		payloadOption("Bajo peso", "baby_low"),
+	)
 	m.Register(sm.StateGfrCreatinine, gfrCreatinineHandler())
 	m.Register(sm.StateGfrExamDate, gfrExamDateHandler())
 	m.Register(sm.StateGfrDisease, gfrDiseaseHandler())
+	sm.RegisterStaticReturnMenu(sm.StateGfrDisease,
+		payloadOption("Sin enfermedad", "disease_none"),
+		payloadOption("Enfermedad renal", "disease_renal"),
+		payloadOption("Diabetes", "disease_diabetica"),
+	)
 	m.Register(sm.StateGfrHeight, gfrHeightHandler())
 	m.RegisterWithConfig(sm.StateGfrWeight, sm.HandlerConfig{
 		InputType:    sm.InputText,
@@ -38,13 +64,42 @@ func RegisterMedicalValidationHandlers(m *sm.Machine, gfrSvc *services.GFRServic
 	m.Register(sm.StateGfrResult, gfrResultHandler(gfrSvc, procRepo))
 	m.Register(sm.StateGfrNotEligible, gfrNotEligibleHandler())
 	m.Register(sm.StateAskSedation, askSedationHandler())
+	sm.RegisterStaticReturnMenu(sm.StateAskSedation,
+		payloadOption("Con sedación", "sedated_yes"),
+		payloadOption("Sin sedación", "sedated_no"),
+	)
 	m.Register(sm.StateCheckExisting, checkExistingHandler(apptSvc))
 	m.Register(sm.StateAppointmentExists, appointmentExistsHandler())
 	m.Register(sm.StateCheckPriorConsult, checkPriorConsultHandler(apptSvc))
 	m.Register(sm.StateCheckMRCLimit, checkMRCLimitHandler(apptSvc))
-	m.Register(sm.StateCheckAgeRestriction, checkAgeRestrictionHandler())
+	m.Register(sm.StateCheckAgeRestriction, checkAgeRestrictionHandler(cfg))
 
 	registerMedicalRecovery(m)
+	registerMedicalAgentFields()
+}
+
+// registerMedicalAgentFields declara los campos que el agente de Néctar llena en los pasos
+// clínicos de texto, cada uno con el validador de su handler. El peso no lleva Validate propio:
+// lo juzga el TextValidate del paso.
+func registerMedicalAgentFields() {
+	registerAgentField(sm.StateGfrCreatinine, asking(creatinineQuestion,
+		agentTextInput("Creatinina en mg/dL (ej: 0.96)", sm.InputKindNumber, validCreatinine,
+			"Debe ser un número mayor que 0 y hasta 30 (mg/dL).")), askAgainOption())
+	registerAgentField(sm.StateGfrExamDate, asking(examDateQuestion,
+		agentTextInput("Fecha de toma del examen de creatinina", sm.InputKindDate, validExamDate,
+			"Debe ser una fecha válida que no sea futura. El examen vale máximo 30 días desde la toma: si es más antiguo, el bot avisa al paciente que lleve uno actualizado.")), askAgainOption())
+	registerAgentField(sm.StateGfrHeight, asking(heightQuestion,
+		agentTextInput("Estatura en centímetros (ej: 170)", sm.InputKindNumber, validHeightCm,
+			"Debe ser la estatura en centímetros, entre 30 y 250.")), askAgainOption())
+	registerAgentField(sm.StateGfrWeight, asking(weightQuestion,
+		agentTextInput("Peso en kilogramos (ej: 70)", sm.InputKindNumber, nil, "")), askAgainOption())
+	// weeks_yes / weeks_no son los comandos del agente que el handler ya reconoce (sin número).
+	registerAgentField(sm.StateAskGestationalWeeks,
+		agentTextInput("Semanas de gestación (ej: 12 o 12.5)", sm.InputKindNumber, validGestationalWeeks,
+			"Debe ser el número de semanas, mayor que 0."),
+		askAgainOption(),
+		noInputPayloadOption("Sí está en el rango", "weeks_yes"),
+		noInputPayloadOption("No está en el rango", "weeks_no"))
 }
 
 // registerMedicalRecovery habilita la recuperación IA en los estados clínicos de entrada numérica /
@@ -83,8 +138,8 @@ func registerMedicalRecovery(m *sm.Machine) {
 // 883xxx = Resonancia Magnética, 871xxx/879xxx = Tomografía (TAC).
 // 921xxx = PET/CT — usa radiotrazadores, NUNCA contraste yodado → excluido.
 func isContrastable(cupsCode string) bool {
+	// 883 resonancia, 879 tomografía. La RX simple (871) no lleva contraste: no se le pregunta.
 	return strings.HasPrefix(cupsCode, "883") ||
-		strings.HasPrefix(cupsCode, "871") ||
 		strings.HasPrefix(cupsCode, "879")
 }
 
@@ -148,7 +203,7 @@ func askContrastedHandler() sm.StateHandler {
 				})
 			} else {
 				r.NextState = sm.StateGfrCreatinine
-				r.Messages = append(r.Messages, &sm.TextMessage{Text: "Para el examen con contraste necesitamos verificar tu *función renal*.\n\nNecesitas un examen de laboratorio reciente (máximo 30 días) llamado *\"Creatinina sérica\"* o *\"Creatinina en sangre\"*.\n\nEn tu resultado de laboratorio busca el valor que aparece junto a *Creatinina* en *mg/dL*.\n\n_Ejemplo de resultado:_\n_Creatinina .......... *0.96* mg/dL_\n\nEscribe solo el número, ej: *0.96*"})
+				r.Messages = append(r.Messages, &sm.TextMessage{Text: creatinineQuestion})
 			}
 
 			return r, nil
@@ -167,6 +222,10 @@ func askContrastedHandler() sm.StateHandler {
 
 		result, selected := sm.ValidateButtonResponse(sess, msg, "contrast_yes", "contrast_no")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Tu examen requiere *medio de contraste*?\n\n(Esto debe indicarlo tu orden médica)",
 				Buttons: []sm.Button{
@@ -201,7 +260,7 @@ func askContrastedHandler() sm.StateHandler {
 			} else {
 				// Hombre >= 1 → directo a creatinina
 				r.NextState = sm.StateGfrCreatinine
-				r.WithText("Para el examen con contraste necesitamos verificar tu *función renal*.\n\nNecesitas un examen de laboratorio reciente (máximo 30 días) llamado *\"Creatinina sérica\"* o *\"Creatinina en sangre\"*.\n\nEn tu resultado de laboratorio busca el valor que aparece junto a *Creatinina* en *mg/dL*.\n\n_Ejemplo de resultado:_\n_Creatinina .......... *0.96* mg/dL_\n\nEscribe solo el número, ej: *0.96*")
+				r.WithText(creatinineQuestion)
 			}
 
 			return r, nil
@@ -233,7 +292,7 @@ func askPregnancyHandler() sm.StateHandler {
 				nextState = sm.StateAskBabyWeight
 				r.NextState = nextState
 			} else {
-				r.WithText("Para el examen con contraste necesitamos verificar tu *función renal*.\n\nNecesitas un examen de laboratorio reciente (máximo 30 días) llamado *\"Creatinina sérica\"* o *\"Creatinina en sangre\"*.\n\nEn tu resultado de laboratorio busca el valor que aparece junto a *Creatinina* en *mg/dL*.\n\n_Ejemplo de resultado:_\n_Creatinina .......... *0.96* mg/dL_\n\nEscribe solo el número, ej: *0.96*")
+				r.WithText(creatinineQuestion)
 			}
 			return r, nil
 		}
@@ -251,6 +310,10 @@ func askPregnancyHandler() sm.StateHandler {
 
 		result, selected := sm.ValidateButtonResponse(sess, msg, "pregnant_yes", "pregnant_no")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Estás embarazada?",
 				Buttons: []sm.Button{
@@ -273,7 +336,7 @@ func askPregnancyHandler() sm.StateHandler {
 			r := sm.NewResult(sm.StateGfrCreatinine).
 				WithContext("is_pregnant", "0").
 				WithClearCtx("_prompted_pregnancy").
-				WithText("Para el examen con contraste necesitamos verificar tu *función renal*.\n\nNecesitas un examen de laboratorio reciente (máximo 30 días) llamado *\"Creatinina sérica\"* o *\"Creatinina en sangre\"*.\n\nEn tu resultado de laboratorio busca el valor que aparece junto a *Creatinina* en *mg/dL*.\n\n_Ejemplo de resultado:_\n_Creatinina .......... *0.96* mg/dL_\n\nEscribe solo el número, ej: *0.96*").
+				WithText(creatinineQuestion).
 				WithEvent("pregnant_selected", map[string]interface{}{"pregnant": false})
 			return r, nil
 		}
@@ -296,6 +359,10 @@ func askBabyWeightHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "baby_low", "baby_normal")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Cuál fue el peso del bebé al nacer?",
 				Buttons: []sm.Button{
@@ -321,10 +388,8 @@ func askBabyWeightHandler() sm.StateHandler {
 // GFR_CREATININE (interactivo) — pide valor de creatinina.
 func gfrCreatinineHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		input := strings.TrimSpace(msg.Text)
-
-		value, err := strconv.ParseFloat(strings.Replace(input, ",", ".", 1), 64)
-		if err != nil || value <= 0 || value > 30 {
+		value, ok := parseCreatinine(msg.Text)
+		if !ok {
 			retryResult := sm.ValidateWithRetry(sess, "", func(string) bool { return false },
 				"Valor no válido. Escribe solo el número de creatinina en mg/dL.\n\n_Ejemplo: si tu resultado dice Creatinina 0.96 mg/dL, escribe *0.96*_")
 			return retryResult, nil
@@ -333,7 +398,7 @@ func gfrCreatinineHandler() sm.StateHandler {
 		// Tras el valor, pedir la FECHA de toma del examen (vigencia de 30 días).
 		return sm.NewResult(sm.StateGfrExamDate).
 			WithContext("gfr_creatinine", fmt.Sprintf("%.2f", value)).
-			WithText("¿Qué día te tomaste el examen de creatinina?\n\nEscríbelo como *DD/MM/AAAA* (por ejemplo *05/07/2026*).\n\nEl examen debe tener *máximo 30 días* al momento de tu cita."), nil
+			WithText(examDateQuestion), nil
 	}
 }
 
@@ -344,11 +409,9 @@ func gfrCreatinineHandler() sm.StateHandler {
 func gfrExamDateHandler() sm.StateHandler {
 	const dateHelp = "Escribe la *fecha de toma* del examen como *DD/MM/AAAA*, por ejemplo *05/07/2026*."
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		input := strings.TrimSpace(msg.Text)
-
 		// Mismo parser flexible que la fecha de nacimiento (ISO y DD/MM/AAAA, con - o /).
-		examDate, ok := parseBirthDate(input)
-		if !ok || examDate.After(time.Now()) {
+		examDate, ok := parseExamDate(msg.Text)
+		if !ok {
 			retryResult := sm.ValidateWithRetry(sess, "", func(string) bool { return false },
 				"No entendí la fecha. "+dateHelp)
 			return retryResult, nil
@@ -361,11 +424,13 @@ func gfrExamDateHandler() sm.StateHandler {
 		if limit.Before(today) {
 			limitMsg = fmt.Sprintf(
 				"⚠️ Tu examen de creatinina (tomado el *%s*) ya superó los *30 días* de vigencia. Puedes continuar agendando, pero deberás llevar un examen *actualizado* (máximo 30 días) el día de tu cita.",
-				examDate.Format("02/01/2006"))
+				examDate.Format("02/01/2006"),
+			)
 		} else {
 			limitMsg = fmt.Sprintf(
 				"Tu examen de creatinina es válido hasta el *%s* (30 días desde la toma). Puedes elegir una cita hasta esa fecha; si eliges una *posterior*, deberás repetir el examen para actualizarlo.",
-				limit.Format("02/01/2006"))
+				limit.Format("02/01/2006"),
+			)
 		}
 
 		age, _ := strconv.Atoi(sess.GetContext("patient_age"))
@@ -378,7 +443,7 @@ func gfrExamDateHandler() sm.StateHandler {
 		case age <= 14:
 			// Schwartz necesita altura
 			r.NextState = sm.StateGfrHeight
-			r.WithText("Escribe la altura del paciente en centímetros. (Ejemplo: si mide 1.70 m, escribir 170)")
+			r.WithText(heightQuestion)
 		case age < 40:
 			// 15-39: preguntar enfermedad
 			r.NextState = sm.StateGfrDisease
@@ -403,6 +468,10 @@ func gfrDiseaseHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "disease_none", "disease_renal", "disease_diabetica")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Padeces alguna de estas condiciones?",
 				Buttons: []sm.Button{
@@ -423,7 +492,7 @@ func gfrDiseaseHandler() sm.StateHandler {
 		} else {
 			// Cockcroft-Gault necesita peso
 			r.NextState = sm.StateGfrWeight
-			r.WithText("Ingresa tu *peso* en kilogramos.\n\nEjemplo: 70")
+			r.WithText(weightQuestion)
 		}
 
 		return r.WithEvent("disease_selected", map[string]interface{}{"type": selected}), nil
@@ -433,11 +502,10 @@ func gfrDiseaseHandler() sm.StateHandler {
 // GFR_HEIGHT (interactivo) — pide estatura en cm.
 func gfrHeightHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		input := strings.TrimSpace(msg.Text)
-		value, err := strconv.ParseFloat(strings.Replace(input, ",", ".", 1), 64)
-		if err != nil || value < 30 || value > 250 {
+		value, ok := parseHeightCm(msg.Text)
+		if !ok {
 			retryResult := sm.ValidateWithRetry(sess, "", func(string) bool { return false },
-				"Estatura no válida. Escribe la altura del paciente en centímetros. (Ejemplo: si mide 1.70 m, escribir 170)")
+				"Estatura no válida. "+heightQuestion)
 			return retryResult, nil
 		}
 
@@ -452,7 +520,7 @@ func gfrHeightHandler() sm.StateHandler {
 		} else {
 			// Necesita peso también
 			r.NextState = sm.StateGfrWeight
-			r.WithText("Ingresa tu *peso* en kilogramos.\n\nEjemplo: 70")
+			r.WithText(weightQuestion)
 		}
 
 		return r, nil
@@ -524,7 +592,8 @@ func gfrResultHandler(gfrSvc *services.GFRService, procRepo repository.Procedure
 // GFR_NOT_ELIGIBLE (automático) — GFR < 30, bloquea contraste.
 func gfrNotEligibleHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		return buildAutoCloseResult("Tu resultado de función renal no cumple con los requisitos para este examen con contraste.\n\nConsulta con tu médico tratante.").
+		// Sin repetir «Consulta con tu médico tratante»: ya lo dice el resultado del cálculo.
+		return buildAutoCloseResult("Tu resultado de función renal no cumple con los requisitos para este examen con contraste.").
 			WithEvent("gfr_not_eligible", map[string]interface{}{
 				"gfr_value": sess.GetContext("gfr_calculated"),
 			}), nil
@@ -571,6 +640,10 @@ func askSedationHandler() sm.StateHandler {
 
 		result, selected := sm.ValidateButtonResponse(sess, msg, "sedated_yes", "sedated_no")
 		if result != nil {
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 				Text: "¿Tu examen requiere *sedación*?\n\n(Esto lo indica tu médico, generalmente para niños o pacientes con claustrofobia)",
 				Buttons: []sm.Button{
@@ -616,11 +689,17 @@ func checkExistingHandler(apptSvc *services.AppointmentService) sm.StateHandler 
 	}
 }
 
-// APPOINTMENT_EXISTS (automático) — informa que ya tiene cita y va al menú.
+// APPOINTMENT_EXISTS (automático) — informa que ya tiene cita. Si la orden tiene más grupos, sigue
+// con el siguiente (R8.4 de las pruebas del flujo completo, 2026-11-30: antes cerraba y los demás
+// procedimientos de la orden se perdían); si era el último, cierra como siempre.
 func appointmentExistsHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		cupsName := sess.GetContext("cups_name")
-		return buildAutoCloseResult(fmt.Sprintf("Ya tienes una cita pendiente para *%s*.", cupsName)).
+		notice := fmt.Sprintf("Ya tienes una cita pendiente para *%s*.", sess.GetContext("cups_name"))
+		if next := advanceToNextProcedure(sess); next != nil {
+			next.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: notice}}, next.Messages...)
+			return next.WithEvent("appointment_exists_skipped", nil), nil
+		}
+		return buildAutoCloseResult(notice).
 			WithEvent("appointment_exists_blocked", nil), nil
 	}
 }
@@ -689,10 +768,17 @@ var pediatricNeurologyCups = map[string]bool{
 }
 
 // CHECK_AGE_RESTRICTION (automático) — bloquea menores en neurología adultos y adultos en neurología pediátrica.
-func checkAgeRestrictionHandler() sm.StateHandler {
+func checkAgeRestrictionHandler(cfg *config.Config) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		cupsCode := sess.GetContext("cups_code")
-		age, _ := strconv.Atoi(sess.GetContext("patient_age"))
+		rawAge := sess.GetContext("patient_age")
+		age, _ := strconv.Atoi(rawAge)
+		// Sin edad en la sesión no se sabe: no se bloquea a nadie con «tienes 0 años» (pruebas del
+		// flujo completo, 2026-11-30). La búsqueda de horarios aplica igual sus filtros por médico.
+		if strings.TrimSpace(rawAge) == "" {
+			return sm.NewResult(sm.StateSearchSlots).
+				WithEvent("validations_complete", nil), nil
+		}
 
 		if adultNeurologyCups[cupsCode] && age < 18 {
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "age_restriction_blocked",
@@ -700,7 +786,7 @@ func checkAgeRestrictionHandler() sm.StateHandler {
 			r := sm.NewResult(sm.StateMainMenu).
 				WithText(fmt.Sprintf("El servicio de *Neurología* es exclusivo para pacientes mayores de 18 años. Según nuestros registros, tienes %d años.\n\nPuedes seleccionar el servicio de *Neurología Pediátrica* desde el menú.", age)).
 				WithEvent("age_restriction_blocked", map[string]interface{}{"cups": cupsCode, "age": age, "reason": "minor_in_adult_neuro"})
-			r.Messages = append(r.Messages, buildMainMenuList())
+			r.Messages = append(r.Messages, buildMainMenuList(cfg))
 			return r, nil
 		}
 
@@ -710,7 +796,7 @@ func checkAgeRestrictionHandler() sm.StateHandler {
 			r := sm.NewResult(sm.StateMainMenu).
 				WithText(fmt.Sprintf("El servicio de *Neurología Pediátrica* es exclusivo para pacientes menores de 18 años. Según nuestros registros, tienes %d años.\n\nPuedes seleccionar el servicio de *Neurología* desde el menú.", age)).
 				WithEvent("age_restriction_blocked", map[string]interface{}{"cups": cupsCode, "age": age, "reason": "adult_in_pediatric_neuro"})
-			r.Messages = append(r.Messages, buildMainMenuList())
+			r.Messages = append(r.Messages, buildMainMenuList(cfg))
 			return r, nil
 		}
 
@@ -769,7 +855,8 @@ func checkSpecialCupsHandler() sm.StateHandler {
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "special_escalated",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "sleep_study", Attrs: map[string]interface{}{"cups": cupsCode}})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Los *estudios del sueño* requieren una coordinación especial. Te comunicaremos con un agente para programar tu cita.").
+				WithEscalationText("Los *estudios del sueño* requieren una coordinación especial.", "Te comunicaremos con un agente para programar tu cita.").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonSleepStudy).
 				WithEvent("special_cups_sleep_study", map[string]interface{}{"cups_code": cupsCode}), nil
 		}
 
@@ -817,12 +904,11 @@ func askGestationalWeeksHandler() sm.StateHandler {
 		}
 
 		// Parsear número de semanas (paciente o agente con número específico).
-		weekStr := strings.TrimSpace(strings.Replace(msg.Text, ",", ".", 1))
-		weeks, err := strconv.ParseFloat(weekStr, 64)
-		if err != nil || weeks <= 0 {
-			// Respuesta no reconocida: re-preguntar (máx 3 intentos antes de escalar).
-			return sm.NewResult(sess.CurrentState).
-				WithText(fmt.Sprintf("Por favor indica el número de semanas (ejemplo: *12* o *12.5*).\n\n%s", questionText)), nil
+		weeks, ok := parseGestationalWeeks(msg.Text)
+		if !ok {
+			// Respuesta no reconocida: cuenta como reintento y, agotados, escala (N1).
+			return sm.RetryOrEscalate(sess,
+				fmt.Sprintf("Por favor indica el número de semanas (ejemplo: *12* o *12.5*).\n\n%s", questionText)), nil
 		}
 
 		maxWeeks := float64(gr.max) / 10.0
@@ -876,3 +962,13 @@ func askGestationalWeeksHandler() sm.StateHandler {
 		return result, nil
 	}
 }
+
+// Preguntas de los pasos de la función renal: las hace el paso anterior y las repite el retorno
+// sin dato del agente de Néctar (ReturnInput.Prompt). weightQuestion la hacen GFR_DISEASE y
+// GFR_HEIGHT.
+const (
+	creatinineQuestion = "Para el examen con contraste necesitamos verificar tu *función renal*.\n\nNecesitas un examen de laboratorio reciente (máximo 30 días) llamado *\"Creatinina sérica\"* o *\"Creatinina en sangre\"*.\n\nEn tu resultado de laboratorio busca el valor que aparece junto a *Creatinina* en *mg/dL*.\n\n_Ejemplo de resultado:_\n_Creatinina .......... *0.96* mg/dL_\n\nEscribe solo el número, ej: *0.96*"
+	examDateQuestion   = "¿Qué día te tomaste el examen de creatinina?\n\nEscríbelo como *DD/MM/AAAA* (por ejemplo *05/07/2026*).\n\nEl examen debe tener *máximo 30 días* al momento de tu cita."
+	heightQuestion     = "Escribe la altura del paciente en centímetros. (Ejemplo: si mide 1.70 m, escribir 170)"
+	weightQuestion     = "Ingresa tu *peso* en kilogramos.\n\nEjemplo: 70"
+)

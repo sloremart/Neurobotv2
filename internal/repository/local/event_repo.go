@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -17,17 +18,34 @@ type ChatEvent struct {
 	EventData   map[string]interface{}
 	StateFrom   string
 	StateTo     string
-	CreatedAt   time.Time
+	// NectarLine es la línea de Néctar del evento («main», «legacy» o vacía = principal o Bird).
+	NectarLine string
+	CreatedAt  time.Time
 }
 
 // EventRepo handles persistence and querying of chat events.
 type EventRepo struct {
 	db *sql.DB
+	// tagProactiveMain: con el puente de Néctar encendido, los eventos proactivos sin sesión (lista
+	// cerrada en proactive_event_types.go) se etiquetan nectar_line='main'.
+	tagProactiveMain bool
 }
 
 // NewEventRepo creates a new EventRepo.
 func NewEventRepo(db *sql.DB) *EventRepo {
 	return &EventRepo{db: db}
+}
+
+// SetProactiveLineTagging enciende o apaga el etiquetado 'main' de los eventos proactivos (se llama
+// al armar, antes de atender). Sin puente queda apagado y esos eventos conservan NULL.
+func (r *EventRepo) SetProactiveLineTagging(on bool) { r.tagProactiveMain = on }
+
+// eventLine es el valor de respaldo de nectar_line cuando el evento no tiene sesión de la que copiarlo.
+func (r *EventRepo) eventLine(eventType string) interface{} {
+	if r.tagProactiveMain && isProactiveEventType(eventType) {
+		return "main"
+	}
+	return nil
 }
 
 // PhonesForMorningReengage devuelve telefonos que rebotaron FUERA DE HORARIO ayer desde las 17:00
@@ -75,6 +93,16 @@ func (r *EventRepo) WasAppointmentNotified(ctx context.Context, appointmentID st
 	return n > 0, nil
 }
 
+// chatEventInsertSQL inserta un chat_event copiando el contacto de Néctar de su sesión
+// (sessions.contact_identifier, migración 045): sin sesión o en Bird queda NULL. Se copia en el
+// INSERT, y no desde cada llamador, porque los eventos salen de decenas de sitios que solo
+// conocen el id de la sesión. Lo mismo con la línea (sessions.nectar_line, migración 049), con el
+// respaldo de eventLine si no hay sesión. Los dos últimos parámetros son el session_id y ese respaldo.
+const chatEventInsertSQL = `INSERT INTO chat_events
+	(session_id, phone_number, event_type, event_data, state_from, state_to, created_at, contact_identifier, nectar_line)
+	VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT s.contact_identifier FROM sessions s WHERE s.id = ?),
+	COALESCE((SELECT s.nectar_line FROM sessions s WHERE s.id = ?), ?))`
+
 // Insert persists a single chat event.
 func (r *EventRepo) Insert(ctx context.Context, event *ChatEvent) error {
 	dataJSON, err := json.Marshal(event.EventData)
@@ -83,10 +111,10 @@ func (r *EventRepo) Insert(ctx context.Context, event *ChatEvent) error {
 	}
 
 	_, err = r.db.ExecContext(ctx,
-		`INSERT INTO chat_events (session_id, phone_number, event_type, event_data, state_from, state_to, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		chatEventInsertSQL,
 		event.SessionID, event.PhoneNumber, event.EventType, string(dataJSON),
-		nullString(event.StateFrom), nullString(event.StateTo), event.CreatedAt)
+		nullString(event.StateFrom), nullString(event.StateTo), event.CreatedAt, event.SessionID,
+		event.SessionID, r.eventLine(event.EventType))
 	if err != nil {
 		return fmt.Errorf("insert chat event: %w", err)
 	}
@@ -102,8 +130,7 @@ func (r *EventRepo) InsertBatch(ctx context.Context, events []ChatEvent) error {
 	defer tx.Rollback()
 
 	stmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO chat_events (session_id, phone_number, event_type, event_data, state_from, state_to, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		chatEventInsertSQL)
 	if err != nil {
 		return fmt.Errorf("prepare stmt: %w", err)
 	}
@@ -114,7 +141,8 @@ func (r *EventRepo) InsertBatch(ctx context.Context, events []ChatEvent) error {
 		if _, err := stmt.ExecContext(
 			ctx,
 			event.SessionID, event.PhoneNumber, event.EventType, string(dataJSON),
-			nullString(event.StateFrom), nullString(event.StateTo), event.CreatedAt,
+			nullString(event.StateFrom), nullString(event.StateTo), event.CreatedAt, event.SessionID,
+			event.SessionID, r.eventLine(event.EventType),
 		); err != nil {
 			return fmt.Errorf("insert event %s: %w", event.EventType, err)
 		}
@@ -125,30 +153,46 @@ func (r *EventRepo) InsertBatch(ctx context.Context, events []ChatEvent) error {
 
 // FindByPhone returns chat events filtered by phone number and optional date range / event type.
 // Results are ordered chronologically (oldest first), limited to maxRows.
+//
+// Casa también los eventos de las sesiones de Néctar cuyo contacto es ese teléfono (con o sin «+»).
+// Va por la sesión y en UNION, no con un OR sobre chat_events.contact_identifier: esa columna no
+// tiene índice y el OR recorrería la tabla entera; así cada rama usa su índice (idx_phone en
+// chat_events; idx_sessions_contact e idx_session_created por la sesión). Es el mismo dato: el
+// INSERT copia el contacto de la sesión.
 func (r *EventRepo) FindByPhone(ctx context.Context, phone string, from, to time.Time, eventType string, maxRows int) ([]ChatEvent, error) {
 	if maxRows <= 0 || maxRows > 500 {
 		maxRows = 200
 	}
 
-	where := "phone_number = ?"
-	args := []interface{}{phone}
-
+	filters := ""
+	var filterArgs []interface{}
 	if !from.IsZero() {
-		where += " AND created_at >= ?"
-		args = append(args, from)
+		filters += " AND created_at >= ?"
+		filterArgs = append(filterArgs, from)
 	}
 	if !to.IsZero() {
-		where += " AND created_at <= ?"
-		args = append(args, to)
+		filters += " AND created_at <= ?"
+		filterArgs = append(filterArgs, to)
 	}
 	if eventType != "" {
-		where += " AND event_type = ?"
-		args = append(args, eventType)
+		filters += " AND event_type = ?"
+		filterArgs = append(filterArgs, eventType)
 	}
 
-	query := fmt.Sprintf(`SELECT id, session_id, phone_number, event_type, event_data,
-		COALESCE(state_from,''), COALESCE(state_to,''), created_at
-		FROM chat_events WHERE %s ORDER BY created_at ASC LIMIT ?`, where)
+	const cols = `id, session_id, phone_number, event_type, event_data,
+		COALESCE(state_from,'') AS state_from, COALESCE(state_to,'') AS state_to,
+		COALESCE(nectar_line,'') AS nectar_line, created_at`
+	// La segunda rama excluye lo que ya trajo la primera (UNION ALL no deduplica).
+	query := fmt.Sprintf(`SELECT %[1]s FROM chat_events WHERE phone_number = ?%[2]s
+		UNION ALL
+		SELECT %[1]s FROM chat_events
+		WHERE session_id IN (SELECT s.id FROM sessions s WHERE s.contact_identifier IN (?, ?))
+		  AND phone_number <> ?%[2]s
+		ORDER BY created_at ASC LIMIT ?`, cols, filters)
+	args := append([]interface{}{phone}, filterArgs...)
+	args = append(args, contactForms(phone)...)
+	args = append(args, phone)
+	args = append(args, filterArgs...)
 	args = append(args, maxRows)
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
@@ -162,7 +206,7 @@ func (r *EventRepo) FindByPhone(ctx context.Context, phone string, from, to time
 		var e ChatEvent
 		var dataJSON string
 		if err := rows.Scan(&e.ID, &e.SessionID, &e.PhoneNumber, &e.EventType,
-			&dataJSON, &e.StateFrom, &e.StateTo, &e.CreatedAt); err != nil {
+			&dataJSON, &e.StateFrom, &e.StateTo, &e.NectarLine, &e.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan event row: %w", err)
 		}
 		if dataJSON != "" {
@@ -296,4 +340,223 @@ func (r *EventRepo) CountAppointmentsCreated(ctx context.Context, from, to time.
 		return 0, fmt.Errorf("count appointments created: %w", err)
 	}
 	return count, nil
+}
+
+// === Retención de PII (C-04) ===
+
+// chatEventsPIIMark es la fila de scheduler_runs que guarda hasta qué created_at se enmascaró la
+// PII de chat_events: last_run_at hace de marca. No es una tarea; el scheduler no la lee.
+const chatEventsPIIMark = "chat_events_pii_masked_until"
+
+// chatEventsPIISlack es cuánto antes de la marca arranca la pasada siguiente: el id y el created_at
+// no van exactamente en el mismo orden (unos segundos de diferencia entre inserciones concurrentes)
+// y una fila vieja con id posterior a la primera reciente de un lote queda para esa pasada.
+const chatEventsPIISlack = time.Hour
+
+// piiMaskedPhoneSQL enmascara una columna de teléfono con la regla de utils.MaskPhoneAlways (como
+// mucho los últimos 4: «***3616»; 2 si es corto; ninguno con 4 o menos). Idempotente: lo que ya
+// empieza por *** queda igual, y NULL queda NULL. Las claves nectar: no son un teléfono y se
+// conservan: el dashboard separa las líneas por ese prefijo.
+const piiMaskedPhoneSQL = `CASE WHEN %[1]s LIKE 'nectar:%%' OR %[1]s LIKE '***%%' THEN %[1]s
+	WHEN CHAR_LENGTH(%[1]s) <= 4 THEN '***'
+	WHEN CHAR_LENGTH(%[1]s) < 10 THEN CONCAT('***', RIGHT(%[1]s, 2))
+	ELSE CONCAT('***', RIGHT(%[1]s, 4)) END`
+
+// piiEventDataKeys son las claves de event_data que pueden llevar PII del paciente y se quitan al
+// vencer la retención: lo que escribe (input, last_input, text, query, description), su nombre,
+// documento y datos de contacto. El dashboard no lee ninguna (lee type, option, code, cups_*,
+// error, regimen, proactive…). JSON_REMOVE quita solo claves de PRIMER nivel: un evento que anide
+// PII (p. ej. {"patient": {"name": …}}) no queda cubierto; hoy ningún escritor lo hace.
+var piiEventDataKeys = []string{
+	"name", "email", "phone", "text", "input", "last_input", "doc", "document", "query", "description",
+}
+
+// piiErrorEventType es el evento cuyo `error` puede traer valores del paciente (el error de SQL
+// Server al registrarlo cita el valor truncado: nombre, dirección). Solo a ese se le quita: el
+// dashboard lee el `error` de ocr_failed.
+const piiErrorEventType = "registration_failed"
+
+// maskPIISQL enmascara la PII de las filas (id > ?, id <= ?) que ya pasaron la retención
+// (created_at < ?): teléfono y contacto enmascarados y event_data sin las claves de PII. El resto
+// de la fila (tipo, fecha, sesión, demás claves) queda igual para los KPIs.
+var maskPIISQL = func() string {
+	paths := make([]string, len(piiEventDataKeys))
+	for i, k := range piiEventDataKeys {
+		paths[i] = "'$." + k + "'"
+	}
+	return `UPDATE chat_events SET
+		phone_number = ` + fmt.Sprintf(piiMaskedPhoneSQL, "phone_number") + `,
+		contact_identifier = ` + fmt.Sprintf(piiMaskedPhoneSQL, "contact_identifier") + `,
+		event_data = CASE WHEN JSON_TYPE(event_data) = 'OBJECT'
+			THEN JSON_REMOVE(
+				IF(event_type = '` + piiErrorEventType + `', JSON_REMOVE(event_data, '$.error'), event_data),
+				` + strings.Join(paths, ", ") + `)
+			ELSE event_data END
+		WHERE id > ? AND id <= ? AND created_at < ?`
+}()
+
+// piiMaskSince es desde qué created_at arranca la pasada siguiente, dada la marca.
+func piiMaskSince(mark time.Time) time.Time {
+	return mark.Add(-chatEventsPIISlack)
+}
+
+// chatEventStamp es el id y la fecha de una fila de chat_events, para decidir el tramo de un lote.
+type chatEventStamp struct {
+	id        int64
+	createdAt time.Time
+}
+
+// piiMaskRange dice hasta qué id de un lote (en orden de id) se enmascara: el tramo inicial con
+// created_at < cutoff; la primera fila reciente lo corta. until es el created_at más nuevo del tramo
+// (la marca). upTo = 0: nada que enmascarar en este lote.
+func piiMaskRange(rows []chatEventStamp, cutoff time.Time) (upTo int64, until time.Time) {
+	for _, r := range rows {
+		if !r.createdAt.Before(cutoff) {
+			break
+		}
+		upTo = r.id
+		if r.createdAt.After(until) {
+			until = r.createdAt
+		}
+	}
+	return upTo, until
+}
+
+// chatEventStamps lee id y created_at de hasta limit filas con id > afterID, en orden de id.
+func (r *EventRepo) chatEventStamps(ctx context.Context, afterID int64, limit int) ([]chatEventStamp, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, created_at FROM chat_events WHERE id > ? ORDER BY id LIMIT ?`, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("pii mask read: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var stamps []chatEventStamp
+	for rows.Next() {
+		var s chatEventStamp
+		if err := rows.Scan(&s.id, &s.createdAt); err != nil {
+			return nil, fmt.Errorf("pii mask scan: %w", err)
+		}
+		stamps = append(stamps, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("pii mask rows: %w", err)
+	}
+	return stamps, nil
+}
+
+// PIIMaskStart da el id después del cual arranca la retención: un poco antes de la marca guardada
+// (chatEventsPIISlack), o desde el principio si nunca corrió. Sin filas desde la marca, el último id.
+func (r *EventRepo) PIIMaskStart(ctx context.Context) (int64, error) {
+	until, err := NewSchedulerRunRepo(r.db).GetLastRun(ctx, chatEventsPIIMark)
+	if err != nil {
+		return 0, fmt.Errorf("pii mask mark: %w", err)
+	}
+	if until.IsZero() {
+		return 0, nil
+	}
+	var start int64
+	err = r.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MIN(id) - 1, (SELECT COALESCE(MAX(id), 0) FROM chat_events))
+		 FROM chat_events WHERE created_at >= ?`, piiMaskSince(until)).Scan(&start)
+	if err != nil {
+		return 0, fmt.Errorf("pii mask start: %w", err)
+	}
+	return start, nil
+}
+
+// MaskPIIBatch enmascara la PII de hasta limit filas con id > afterID que ya pasaron la retención
+// (created_at < cutoff) y guarda la marca. Devuelve el último id enmascarado (afterID si no había
+// nada: la pasada terminó) y cuántas filas cambiaron. Idempotente: repetir un tramo no lo altera.
+func (r *EventRepo) MaskPIIBatch(ctx context.Context, afterID int64, cutoff time.Time, limit int) (lastID, masked int64, err error) {
+	stamps, err := r.chatEventStamps(ctx, afterID, limit)
+	if err != nil {
+		return afterID, 0, err
+	}
+	upTo, until := piiMaskRange(stamps, cutoff)
+	if upTo == 0 {
+		return afterID, 0, nil
+	}
+	res, err := r.db.ExecContext(ctx, maskPIISQL, afterID, upTo, cutoff)
+	if err != nil {
+		return afterID, 0, fmt.Errorf("pii mask update: %w", err)
+	}
+	masked, _ = res.RowsAffected()
+	if err := NewSchedulerRunRepo(r.db).SetLastRun(ctx, chatEventsPIIMark, until); err != nil {
+		return upTo, masked, fmt.Errorf("pii mask mark: %w", err)
+	}
+	return upTo, masked, nil
+}
+
+// ReminderRescheduledAppointments devuelve cuáles de los IDs de cita dados los creó una reprogramación
+// que empezó en un recordatorio (panel de dirección, criterio «salvada por el recordatorio»): su
+// appointment_created lleva reschedule_from = el appointment_id de un notification_reschedule_self_service,
+// o está en una sesión con notification_reschedule_confirmed (que no lleva id). since acota los eventos
+// por fecha. Tres lecturas simples por tipo de evento (índice event_type, created_at) y el cruce en Go:
+// la versión con EXISTS correlacionados por lote de IDs tardaba 1,6 s por cada 500 citas.
+func (r *EventRepo) ReminderRescheduledAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(apptIDs) == 0 {
+		return out, nil
+	}
+	wanted := make(map[string]bool, len(apptIDs))
+	for _, id := range apptIDs {
+		wanted[id] = true
+	}
+	selfService, err := r.stringSet(ctx, `
+		SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(event_data, '$.appointment_id')), '')
+		FROM chat_events WHERE event_type = 'notification_reschedule_self_service' AND created_at >= ?`, since)
+	if err != nil {
+		return nil, fmt.Errorf("reminder self-service: %w", err)
+	}
+	confirmedSessions, err := r.stringSet(ctx, `
+		SELECT DISTINCT COALESCE(session_id, '')
+		FROM chat_events WHERE event_type = 'notification_reschedule_confirmed' AND created_at >= ?`, since)
+	if err != nil {
+		return nil, fmt.Errorf("reminder confirmed sessions: %w", err)
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT COALESCE(session_id, ''),
+		       COALESCE(JSON_UNQUOTE(JSON_EXTRACT(event_data, '$.appointment_id')), ''),
+		       COALESCE(JSON_UNQUOTE(JSON_EXTRACT(event_data, '$.reschedule_from')), '')
+		FROM chat_events WHERE event_type = 'appointment_created' AND created_at >= ?`, since)
+	if err != nil {
+		return nil, fmt.Errorf("reminder appointments: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var session, appt, from string
+		if err := rows.Scan(&session, &appt, &from); err != nil {
+			return nil, fmt.Errorf("scan reminder appointments: %w", err)
+		}
+		if !wanted[appt] {
+			continue
+		}
+		if (from != "" && from != "null" && selfService[from]) || (session != "" && confirmedSessions[session]) {
+			out[appt] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reminder appointments rows: %w", err)
+	}
+	return out, nil
+}
+
+// stringSet lee una columna de texto como conjunto (sin vacíos).
+func (r *EventRepo) stringSet(ctx context.Context, query string, args ...interface{}) (map[string]bool, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	set := map[string]bool{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		if v != "" {
+			set[v] = true
+		}
+	}
+	return set, rows.Err()
 }

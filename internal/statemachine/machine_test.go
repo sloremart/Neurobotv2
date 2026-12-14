@@ -714,7 +714,7 @@ func TestEscalationInterceptor_NonKeyword(t *testing.T) {
 }
 
 func TestEscalationInterceptor_AllKeywords(t *testing.T) {
-	keywords := []string{"agente", "asesor", "humano", "ayuda"}
+	keywords := []string{"agente", "asesor", "humano"}
 	interceptor := EscalationKeywordsInterceptor()
 
 	for _, kw := range keywords {
@@ -986,7 +986,236 @@ func TestMenuReset_RetryCountReset(t *testing.T) {
 	if sess.RetryCount != 0 {
 		t.Errorf("expected RetryCount=0 after menu reset, got %d", sess.RetryCount)
 	}
-	if result.NextState != StateGreeting {
-		t.Errorf("expected GREETING, got %s", result.NextState)
+	if result.NextState != StateCheckBusinessHours {
+		t.Errorf("expected CHECK_BUSINESS_HOURS, got %s", result.NextState)
+	}
+}
+
+// El aviso al paciente viaja en el StateResult del turno y se envía al final. En Néctar eso
+// llega DESPUÉS del escalate, cuando la conversación ya es del agente y el bot no puede escribir.
+// El gancho lo manda antes y el resultado final no lo repite.
+func TestPreEscalationFlush_NectarSendsBeforeEscalate(t *testing.T) {
+	m := NewMachine()
+	var order []string
+	var flushed []OutboundMessage
+	m.Register(StateMainMenu, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateEscalateToAgent).WithText("Te conecto con un asesor"), nil
+	})
+	var markAtEscalate string
+	m.Register(StateEscalateToAgent, func(ctx context.Context, sess *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+		// Como el handler real: pasado el gate de asesores, el aviso en espera sale antes de escalar.
+		FlushPendingPreEscalation(ctx, sess)
+		order = append(order, "escalate")
+		markAtEscalate = sess.GetContext(CtxEscalationNoticeFlushed)
+		return NewResult(StateEscalated), nil
+	})
+	m.SetPreEscalationFlush(func(_ context.Context, _ *session.Session, msgs []OutboundMessage) bool {
+		order = append(order, "flush")
+		flushed = msgs
+		return true
+	})
+
+	sess := newTestSession(StateMainMenu)
+	result, err := m.Process(context.Background(), sess, newTestMessage("agente"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(order) != 2 || order[0] != "flush" || order[1] != "escalate" {
+		t.Fatalf("el aviso sale ANTES del escalate: %v", order)
+	}
+	if len(flushed) != 1 {
+		t.Fatalf("se entregó el aviso pendiente: %v", flushed)
+	}
+	if markAtEscalate != "1" {
+		t.Fatalf("el handler de escalación ve la marca: %q", markAtEscalate)
+	}
+	if len(result.Messages) != 0 {
+		t.Fatalf("lo ya enviado no se repite al final del turno: %d", len(result.Messages))
+	}
+	if got := sess.GetContext(CtxEscalationNoticeFlushed); got != "" {
+		t.Fatalf("la marca es solo del turno y se borra al terminar Process: %q", got)
+	}
+}
+
+// El vencimiento extendido que pide un paso SOBREVIVE al encadenado: ESCALATE_TO_AGENT lo pide y
+// el terminal automático ESCALATED, que no hace nada, no puede perderlo. Entre dos gana el mayor.
+func TestStateMachine_ExtendExpirySurvivesAutoChain(t *testing.T) {
+	m := NewMachine()
+	until := time.Date(2026, 10, 24, 15, 0, 0, 0, time.UTC)
+	m.Register(StateEscalateToAgent, func(_ context.Context, _ *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateEscalated).WithExpiryUntil(until), nil
+	})
+	m.Register(StateEscalated, func(_ context.Context, _ *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateEscalated).WithExpiryUntil(until.Add(-time.Hour)), nil
+	})
+
+	sess := newTestSession(StateEscalateToAgent)
+	result, err := m.Process(context.Background(), sess, newTestMessage("agente"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.NextState != StateEscalated {
+		t.Fatalf("expected ESCALATED, got %s", result.NextState)
+	}
+	if !result.ExtendExpiryUntil.Equal(until) {
+		t.Fatalf("ExtendExpiryUntil = %s, want %s", result.ExtendExpiryUntil, until)
+	}
+}
+
+// Una clave que el paso previo escribe y el paso automático BORRA no puede volver en el
+// UpdateCtx del resultado combinado: SaveState borra primero y escribe después, así que la
+// clave quedaría viva (fue el caso de la marca de pedido de agente).
+func TestStateMachine_AutoChainDoesNotResurrectKeyClearedByAutoStep(t *testing.T) {
+	m := NewMachine()
+	m.AddInterceptor(EscalationKeywordsInterceptor())
+	m.Register(StateEscalateToAgent, func(_ context.Context, _ *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateEscalated).WithClearCtx(CtxPatientAskedForAgent).WithContext("otra", "x"), nil
+	})
+	m.Register(StateEscalated, func(_ context.Context, _ *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateEscalated), nil
+	})
+
+	sess := newTestSession(StateAskDocument)
+	result, err := m.Process(context.Background(), sess, newTestMessage("agente"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := result.UpdateCtx[CtxPatientAskedForAgent]; kept {
+		t.Fatalf("la clave borrada por el paso automático no vuelve en UpdateCtx: %v", result.UpdateCtx)
+	}
+	if result.UpdateCtx["otra"] != "x" {
+		t.Fatalf("lo demás se fusiona como siempre: %v", result.UpdateCtx)
+	}
+}
+
+func TestProcess_AgentResumeMarkerIsTurnScoped(t *testing.T) {
+	m := NewMachine()
+	seen := ""
+	m.Register(StateMainMenu, func(_ context.Context, sess *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+		seen = sess.GetContext(CtxAgentResumeTurn)
+		return NewResult(StateMainMenu), nil
+	})
+	sess := newTestSession(StateMainMenu)
+	sess.SetContext(CtxAgentResumeTurn, "1")
+
+	if _, err := m.Process(context.Background(), sess, newTestMessage("x")); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "1" {
+		t.Errorf("el handler debe ver la marca durante el turno, vio %q", seen)
+	}
+	if _, ok := sess.Context[CtxAgentResumeTurn]; ok {
+		t.Error("la marca sobrevivió al turno")
+	}
+}
+
+func TestProcess_AgentResumeMarkerClearedWhenHandlerFails(t *testing.T) {
+	m := NewMachine()
+	m.Register(StateMainMenu, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return nil, context.Canceled
+	})
+	sess := newTestSession(StateMainMenu)
+	sess.SetContext(CtxAgentResumeTurn, "1")
+
+	if _, err := m.Process(context.Background(), sess, newTestMessage("x")); err == nil {
+		t.Fatal("quería el error del handler")
+	}
+	if _, ok := sess.Context[CtxAgentResumeTurn]; ok {
+		t.Error("la marca sobrevivió a un turno fallido")
+	}
+}
+
+// R8.4 de las pruebas del flujo completo (2026-11-30): al pasar al siguiente grupo de la orden, la
+// cadena automática vuelve a recorrer los mismos pasos (CHECK_SPECIAL_CUPS, CHECK_EXISTING…) para el
+// grupo nuevo. El freno de ciclos lo tomaba por un bucle y dejaba al paciente esperando sin
+// pregunta. Un resultado que empieza otra vuelta legítima (WithChainReset) reinicia el freno; el
+// tope de 20 pasos por turno sigue cortando cualquier bucle real.
+func TestMachine_ChainResetAllowsRevisitingForNextGroup(t *testing.T) {
+	m := NewMachine()
+	passes := 0
+	m.Register(StateCheckSpecialCups, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckExisting), nil
+	})
+	m.Register(StateCheckExisting, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		passes++
+		if passes == 1 {
+			return NewResult(StateAppointmentExists), nil
+		}
+		return NewResult(StateMainMenu).WithText("siguiente grupo listo"), nil
+	})
+	m.Register(StateAppointmentExists, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckSpecialCups).WithChainReset(), nil
+	})
+	m.Register(StateMainMenu, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckSpecialCups), nil
+	})
+	sess := newTestSession(StateMainMenu)
+	res, err := m.Process(context.Background(), sess, newTestMessage("No, sin contraste"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != StateMainMenu || passes != 2 {
+		t.Fatalf("la cadena debe llegar al siguiente grupo: estado %s, pasadas por CHECK_EXISTING %d", res.NextState, passes)
+	}
+}
+
+// Revisión final I1 (2026-11-30): un resultado que pone una clave y a la vez la borra (como
+// advanceToNextProcedure con ocr_is_contrasted) debe dejarla PUESTA para el paso siguiente de la
+// cadena, igual que SaveState (que borra primero y escribe después). Antes la cadena escribía y luego
+// borraba: el grupo nuevo no veía el contraste de la orden y se saltaba la TFG.
+func TestMachine_ChainAppliesClearBeforeSet(t *testing.T) {
+	m := NewMachine()
+	seen := ""
+	m.Register(StateCheckSpecialCups, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckExisting).WithContext("ocr_is_contrasted", "1").WithClearCtx("ocr_is_contrasted"), nil
+	})
+	m.Register(StateCheckExisting, func(_ context.Context, s *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+		seen = s.GetContext("ocr_is_contrasted")
+		return NewResult(StateMainMenu), nil
+	})
+	m.Register(StateMainMenu, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckSpecialCups), nil
+	})
+	if _, err := m.Process(context.Background(), newTestSession(StateMainMenu), newTestMessage("x")); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "1" {
+		t.Fatalf("el paso siguiente debe ver la clave puesta, vio %q", seen)
+	}
+}
+
+// M1 de la revisión final: cada grupo de la orden que ya tiene cita se salta con varios pasos
+// automáticos y WithChainReset; el tope de 20 pasos por turno contaba todos los grupos juntos y una
+// orden con 6 grupos ya agendados se cortaba a medias (el paciente quedaba sin respuesta). El tope
+// es por grupo; uno absoluto sigue evitando un bucle de reinicios.
+func TestMachine_ChainCapIsPerGroup(t *testing.T) {
+	m := NewMachine()
+	groups := 0
+	// Un grupo = 4 pasos automáticos distintos; el último reinicia la guarda y vuelve al primero.
+	m.Register(StateCheckSpecialCups, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckExisting), nil
+	})
+	m.Register(StateCheckExisting, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckBusinessHours), nil
+	})
+	m.Register(StateCheckBusinessHours, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateGreeting), nil
+	})
+	m.Register(StateGreeting, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		groups++
+		if groups == 6 {
+			return NewResult(StateMainMenu).WithText("listo"), nil
+		}
+		return NewResult(StateCheckSpecialCups).WithChainReset(), nil
+	})
+	m.Register(StateMainMenu, func(context.Context, *session.Session, bird.InboundMessage) (*StateResult, error) {
+		return NewResult(StateCheckSpecialCups), nil
+	})
+	res, err := m.Process(context.Background(), newTestSession(StateMainMenu), newTestMessage("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if groups != 6 || res.NextState != StateMainMenu {
+		t.Fatalf("debe recorrer los 6 grupos: grupos=%d estado=%s", groups, res.NextState)
 	}
 }

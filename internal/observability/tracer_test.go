@@ -169,7 +169,7 @@ func TestCatalog_AllEmittedStepsRegistered(t *testing.T) {
 		},
 		"escalacion": {
 			"escalated", "agent_resumed", "agent_closed", "agent_reminder_sent", "escalation_expired",
-			"agent_no_show", "escalation_no_channel",
+			"agent_no_show", "escalation_no_channel", "siguiente_procedimiento", "aviso_tardio_ignorado",
 		},
 		"recuperacion": {
 			"ai_recovery_started", "ai_recovered", "ai_resolved_by_bot", "ai_clarified",
@@ -363,12 +363,15 @@ func TestCatalog_CoversEveryEmitInTree(t *testing.T) {
 		t.Fatalf("recorrer el árbol: %v", err)
 	}
 
-	// Los Emit con step en VARIABLE no se pueden verificar leyendo el fuente. Hoy hay exactamente uno
-	// (internal/recovery/coordinator.go, que emite los 7 pasos de 'recuperacion', todos catalogados).
+	// Los Emit con step en VARIABLE no se pueden verificar leyendo el fuente. Hoy hay exactamente tres:
+	// internal/recovery/coordinator.go (los 7 pasos de 'recuperacion', todos catalogados),
+	// internal/worker/event_trace.go (la tabla chatEventTrace, que verifica
+	// TestTraceChatEvents_AllStepsAreCataloged) e internal/ivr/engine.go (los pasos ivr_* de la
+	// llamada por Telnyx, que verifica TestTraceSteps_AreCataloged en internal/ivr).
 	// Se fija ese número: si aparece otro, este test falla a propósito para obligar a comprobar a mano
 	// que sus steps estén en el catálogo. Un test que ignora en silencio lo que no puede leer repite el
 	// mismo defecto que este test existe para evitar.
-	const knownDynamicEmitFiles = 1
+	const knownDynamicEmitFiles = 3
 	if len(dynamic) != knownDynamicEmitFiles {
 		t.Errorf("Emit con step dinámico en %d archivo(s), esperaba %d: %v\n"+
 			"  → verificá a mano que todos los steps posibles estén en el catálogo y actualizá esta constante",
@@ -409,6 +412,8 @@ func TestCatalog_NewTerminalsAreTerminal(t *testing.T) {
 		"escalacion/escalation_no_agents":               "blocked",   // gate cierra el intento y devuelve al menú
 		"agendar/ocr_no_cups_code":                      "escalated", // sin CUPS válidos → agente
 		"agendar/bloqueo_sanitas_escalated":             "escalated", // CUP de bloqueo → agente
+		"agendar/cups_quantity_out_of_range":            "escalated", // cantidad por encima del tope → agente
+		"agendar/ocr_failed_reads_cap":                  "escalated", // 3.ª lectura fallida seguida → agente
 	}
 	for key, wantOutcome := range terminals {
 		spec, ok := catalog[key]

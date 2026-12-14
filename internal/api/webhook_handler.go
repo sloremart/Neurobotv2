@@ -20,6 +20,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
@@ -60,6 +61,8 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 // InboxPersister abstracts message inbox operations for crash recovery (WAL pattern).
 type InboxPersister interface {
 	InsertIfNotExists(ctx context.Context, id, phone, rawBody, msgType string, receivedAt time.Time) (bool, error)
+	// MarkDone cierra una fila que no pasa por el worker (avisos de Néctar sin mensaje).
+	MarkDone(ctx context.Context, id string) error
 }
 
 type WebhookHandler struct {
@@ -70,7 +73,8 @@ type WebhookHandler struct {
 	inboxRepo       InboxPersister  // WAL for crash recovery (optional)
 	deliveryTracker DeliveryTracker // fallos de entrega WA por teléfono (optional)
 	// voiceGatherCmds maps callId → gatherEntry so we can query the DTMF result
-	// from GET /calls/{callId}/commands/{commandId} when the call completes.
+	// from GET /calls/{callId}/commands/{commandId} when the call completes. Una entrada sin
+	// commandID marca un gather ya enviado (o en vuelo) del que no hay resultado que consultar.
 	voiceGatherCmds sync.Map
 	// outboundSeen dedupea por Payload.ID: la suscripción con eventos de ESTADO entrega 4-5
 	// eventos por mensaje (accepted→processing→sent→delivered/read); el trabajo caro (fetch del
@@ -85,6 +89,22 @@ type WebhookHandler struct {
 	deliverySeenCount atomic.Int64
 	// startedAt: gracia de arranque para la pausa por intervención de agente (ver takeoverStartupGrace).
 	startedAt time.Time
+	// Néctar (nectar_handler.go): a dónde despachar los avisos (nil → workerPool) y la
+	// memoria local de event_id vistos.
+	nectarSink    nectarDispatcher
+	nectarSeenIDs nectarSeen
+	// nectarContacts: conversación → contacto (D2), para preguntarlo una vez por conversación.
+	nectarContacts nectarContactCache
+	nectarOrder    nectarConvOrder
+	// nectarNotify sustituye a notifyManager en el camino de Néctar (pruebas); nil → notifyManager.
+	nectarNotify nectarNotifier
+	// nectarBridgeOn: el puente de Néctar está armado (main lo marca). Apagado, los avisos se
+	// acusan y se descartan (HandleNectarNotice).
+	nectarBridgeOn bool
+	// nectarLines: registro de la línea (principal o vieja) de cada conversación; nil → no se registra.
+	nectarLines *nectar.LineRegistry
+	// authLog acota los WARN de las firmas rechazadas: cualquiera puede provocarlos (A-09).
+	authLog *logSampler
 }
 
 // DeliveryTracker registra el resultado de ENTREGA de los envíos salientes (webhook outbound).
@@ -132,6 +152,7 @@ func NewWebhookHandler(birdClient *bird.Client, workerPool *worker.MessageWorker
 		notifyManager: notifyManager,
 		cfg:           cfg,
 		startedAt:     time.Now(),
+		authLog:       newAuthLogSampler(),
 	}
 }
 
@@ -226,18 +247,19 @@ func (h *WebhookHandler) HandleWhatsApp(w http.ResponseWriter, r *http.Request) 
 
 	// Clasificar: postback de notificación o mensaje de chatbot?
 	if h.notifyManager != nil && h.notifyManager.HasPending(msg.Phone) {
-		if msg.IsPostback && IsNotificationPostback(msg.PostbackPayload) {
+		// AcceptsPostback: con un recordatorio que no salió solo cuentan los botones de su plantilla;
+		// otro postback de notificación sigue el flujo normal (lo de abajo).
+		if msg.IsPostback && IsNotificationPostback(msg.PostbackPayload) &&
+			h.notifyManager.AcceptsPostback(msg.Phone, msg.PostbackPayload) { //nolint:contextcheck // el candado del manager acota su propia espera (como HandleInvalidInput)
 			slog.Info("notification postback received",
 				"phone", utils.MaskPhone(msg.Phone),
 				"payload", msg.PostbackPayload,
 			)
-			go func() {
-				defer recoverLog("notification-response")
-				h.notifyManager.HandleResponse(msg.Phone, msg.PostbackPayload, msg.ConversationID)
-			}()
+			h.notifyManager.GoHandleResponse(msg.Phone, msg.PostbackPayload, msg.ConversationID) //nolint:contextcheck // corre tras acusar el webhook: no depende del ctx de la petición
 			return
 		}
-		// Patient sent free text instead of pressing a button — retry the prompt
+		// Patient sent free text instead of pressing a button — retry the prompt. Con un recordatorio
+		// que no salió (pending Unsent) no lo consume: el mensaje sigue al worker.
 		if h.notifyManager.HandleInvalidInput(msg.Phone, msg.ConversationID) {
 			return
 		}
@@ -306,7 +328,7 @@ func (h *WebhookHandler) verifyAndParse(w http.ResponseWriter, r *http.Request, 
 		// M1 (auditoría): NO loguear el body crudo — contiene PHI (teléfono/nombre/texto del paciente).
 		// Para correlacionar eventos idénticos basta un hash corto del cuerpo (sin exponer contenido).
 		sum := sha256.Sum256(body)
-		slog.Warn("invalid webhook signature",
+		h.authLog.Warn("invalid webhook signature",
 			"has_signature", signature != "",
 			"has_timestamp", timestamp != "",
 			"url", requestURL,
@@ -419,7 +441,7 @@ func (h *WebhookHandler) handleOutbound(event bird.WebhookEvent) {
 		"phone", utils.MaskPhone(phone),
 		"action", cmd.Action,
 		"state", cmd.State,
-		"data", cmd.Data,
+		"data", utils.MaskText(cmd.Data), // el dato corregido puede ser la cédula o el nombre
 	)
 
 	h.workerPool.EnqueueAgentCommand(cmd)
@@ -576,7 +598,7 @@ func (h *WebhookHandler) HandleConversation(w http.ResponseWriter, r *http.Reque
 		timestamp := r.Header.Get("MessageBird-Request-Timestamp")
 		requestURL := reconstructFullURL(r)
 		if !bird.VerifySignatureWithKey(secret, signature, timestamp, requestURL, body) {
-			slog.Warn("invalid conversation webhook signature",
+			h.authLog.Warn("invalid conversation webhook signature",
 				"has_signature", signature != "",
 				"has_timestamp", timestamp != "",
 				"url", requestURL,
@@ -671,7 +693,7 @@ func (h *WebhookHandler) HandleVoiceWebhook(w http.ResponseWriter, r *http.Reque
 	if secret != "" {
 		requestURL := reconstructFullURL(r)
 		if !bird.VerifySignatureWithKey(secret, signature, timestamp, requestURL, body) {
-			slog.Warn("invalid voice webhook signature", "has_signature", signature != "")
+			h.authLog.Warn("invalid voice webhook signature", "has_signature", signature != "")
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
@@ -723,12 +745,21 @@ func (h *WebhookHandler) HandleVoiceWebhook(w http.ResponseWriter, r *http.Reque
 			callID := event.Payload.ID
 			switch event.Payload.Status {
 			case "ongoing":
-				// Call is active — send mid-call gather command (two-phase IVR)
+				// Call is active — send mid-call gather command (two-phase IVR). Una reentrega del
+				// mismo «ongoing» no manda otro gather (cada uno se cobra): la entrada sin commandID
+				// lo reserva mientras el primero está en vuelo, y se libera si ese envío falla (solo esa
+				// reserva: si entretanto otra entrega reservó de nuevo, la suya se respeta).
+				reservation := gatherEntry{storedAt: time.Now()}
+				if _, sent := h.voiceGatherCmds.LoadOrStore(callID, reservation); sent {
+					slog.Info("voice call ongoing again, gather already sent", "callId", callID)
+					break
+				}
 				slog.Info("voice call ongoing, sending gather", "callId", callID)
 				go func() {
 					defer recoverLog("voice-gather-send")
 					commandID, err := h.birdClient.SendGather(callID)
 					if err != nil {
+						h.voiceGatherCmds.CompareAndDelete(callID, reservation)
 						slog.Error("send gather failed", "callId", callID, "error", err)
 						return
 					}
@@ -741,12 +772,15 @@ func (h *WebhookHandler) HandleVoiceWebhook(w http.ResponseWriter, r *http.Reque
 				go func() {
 					defer recoverLog("voice-gather-result")
 					val, hasCmd := h.voiceGatherCmds.LoadAndDelete(callID)
-					if !hasCmd {
-						// Gather command never ran (call not answered, or gather failed)
+					commandID := ""
+					if hasCmd {
+						commandID = val.(gatherEntry).commandID
+					}
+					if commandID == "" {
+						// Gather command never ran (call not answered, or gather failed or got no id)
 						h.notifyManager.HandleVoiceCallCompleted(callID)
 						return
 					}
-					commandID := val.(gatherEntry).commandID
 					keys, err := h.birdClient.GetGatherResult(callID, commandID)
 					if err != nil {
 						slog.Error("get gather result failed", "callId", callID, "commandId", commandID, "error", err)
@@ -798,7 +832,7 @@ func (h *WebhookHandler) HandleVoiceDTMF(w http.ResponseWriter, r *http.Request)
 	if secret != "" {
 		requestURL := reconstructFullURL(r)
 		if !bird.VerifySignatureWithKey(secret, signature, timestamp, requestURL, body) {
-			slog.Warn("invalid voice dtmf webhook signature", "has_signature", signature != "")
+			h.authLog.Warn("invalid voice dtmf webhook signature", "has_signature", signature != "")
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}

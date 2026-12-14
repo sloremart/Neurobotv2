@@ -18,11 +18,15 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/ivr"
 	"github.com/neuro-bot/neuro-bot/internal/logging"
+	"github.com/neuro-bot/neuro-bot/internal/monitor"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
 	localrepo "github.com/neuro-bot/neuro-bot/internal/repository/local"
+	"github.com/neuro-bot/neuro-bot/internal/scheduler"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
@@ -36,6 +40,8 @@ type WorkerPoolStats interface {
 // ReminderRunner can send WhatsApp reminders on demand.
 type ReminderRunner interface {
 	SendWhatsAppReminders(ctx context.Context) error
+	// RemindersRunning dice si ya hay una corrida en curso (cron o manual).
+	RemindersRunning() bool
 }
 
 // NotificationCounter provides pending notification count.
@@ -50,6 +56,9 @@ type EventKPIReader interface {
 	// no sesiones distintas — para comparar manzanas con manzanas contra las filas de citas en SIESA.
 	CountAppointmentsCreated(ctx context.Context, from, to time.Time) (int, error)
 	FindByPhone(ctx context.Context, phone string, from, to time.Time, eventType string, maxRows int) ([]localrepo.ChatEvent, error)
+	// ReminderRescheduledAppointments: cuáles de esas citas creó una reprogramación iniciada en un
+	// recordatorio (panel de dirección).
+	ReminderRescheduledAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error)
 }
 
 // WaitingListReader provides waiting list queries (enables testing without DB).
@@ -59,6 +68,8 @@ type WaitingListReader interface {
 	List(ctx context.Context, filters domain.WaitingListFilters, page, pageSize int) ([]domain.WaitingListEntry, int, error)
 	// CountWLBookings: cuántos de esos IDs de cita nacieron de la lista de espera (KPI recuperación de cupos).
 	CountWLBookings(ctx context.Context, apptIDs []string) (int, error)
+	// WLBookedAppointments: cuáles de esos IDs nacieron de la lista de espera (panel de dirección).
+	WLBookedAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error)
 }
 
 // SessionDebugReader provides read-only session queries for debug endpoints.
@@ -73,6 +84,12 @@ type FlowTraceReader interface {
 	FindByTrace(ctx context.Context, traceID string) ([]domain.FlowEvent, error)
 	FindByFilter(ctx context.Context, flow, outcome, reason string, from, to time.Time, limit int) ([]domain.FlowEvent, error)
 	Stats(ctx context.Context, flow string, from, to time.Time) (*domain.FlowStats, error)
+}
+
+// SessionTimelineReader lee lo que una sesión dejó en la BD local para GET /api/internal/sessions/timeline.
+type SessionTimelineReader interface {
+	FindEventsBySession(ctx context.Context, sessionID string, limit int) ([]localrepo.ChatEvent, error)
+	FindEscalationsBySession(ctx context.Context, sessionID string) ([]localrepo.EscalationRecord, error)
 }
 
 // flowEventJSON da forma a un FlowEvent para las respuestas de los endpoints de observabilidad.
@@ -113,9 +130,24 @@ type SiesaAnalyticsReader interface {
 	NoShowByLeadTime(ctx context.Context, from, to string) ([]domain.NoShowLeadRow, error)
 	BotCreatedByDay(ctx context.Context, botCedula, from, to string) ([]domain.BotCreatedRow, error)
 	CreatedByDay(ctx context.Context, from, to string) ([]domain.BotCreatedRow, error)
-	BotAppointmentsWithCups(ctx context.Context, botCedula string, days int) ([]domain.BotAppointmentCup, error)
-	// SlotRecovery: KPI recuperación de cupos cancelados (serie por día + IDs de citas que re-ocuparon).
-	SlotRecovery(ctx context.Context, days int) (domain.SlotRecoveryData, error)
+	// BotAppointmentsWithCups: citas del bot con fecha_solicitud en [from, to), una fila por (cita, CUPS).
+	BotAppointmentsWithCups(ctx context.Context, botCedula, from, to string) ([]domain.BotAppointmentCup, error)
+	// SlotRecovery: KPI recuperación de cupos cancelados en [from, to) por fecha de la cita, solo días
+	// ya pasados (serie por día + IDs de citas que re-ocuparon).
+	SlotRecovery(ctx context.Context, from, to string) (domain.SlotRecoveryData, error)
+	// OpportunityHistogram: histogramas de oportunidad de cita (días de espera) por asunto y contrato,
+	// separando las citas del bot (botCedula vacía = ninguna cuenta como bot).
+	OpportunityHistogram(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
+	// CitaValues: citas del período valoradas a tarifa (atendidas y pendientes desde today), una por
+	// cita; uso interno del panel de dirección, que solo publica agregados.
+	CitaValues(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error)
+	// PeriodOccupancy: cupos ocupados (por asunto de la cita, y del bot) y libres (por asuntos de la
+	// agenda) en [from, to).
+	PeriodOccupancy(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error)
+	// CitaOutcomes: citas del período con su resultado (vistas de detalle; uso interno, una por cita).
+	CitaOutcomes(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaOutcome, error)
+	// CitaPatientDates: paciente y fecha de citas sueltas (las de los avisos de confirmación).
+	CitaPatientDates(ctx context.Context, citaIDs []string) (map[string]domain.PatientDate, error)
 	// MRCGroupMonthlyConsumption: consumo del mes de un grupo MRC (misma métrica del gate del bot)
 	// + cuánto de ese consumo creó el BOT (cod_user_asigna_cita = cédula del bot). Para validar
 	// reportes de sobrecupo de la entidad y para el monitoreo del auditor (H145).
@@ -135,20 +167,49 @@ type InternalHandler struct {
 	waitingListRepo WaitingListReader
 	eventRepo       EventKPIReader
 	birdClient      *bird.Client
+	voiceCaller     notifications.VoiceCaller
 	notifyManager   *notifications.NotificationManager
 	notifyCounter   NotificationCounter
 	workerStats     WorkerPoolStats
 	tracker         InternalEventLogger
 	cfg             *config.Config
 	startTime       time.Time
-	reminderRunner  ReminderRunner       // optional: manual trigger for WA reminders
-	sessionReader   SessionDebugReader   // optional: session debug queries
-	flowReader      FlowTraceReader      // optional: flow-events trace queries
-	siesaRef        SiesaRefReader       // optional: SIESA reference catalogs (médicos, asuntos)
-	siesaAnalytics  SiesaAnalyticsReader // optional: SIESA aggregated KPIs (ocupación, citas, conciliación)
-	cupsMedico      CupsMedicoReader     // optional: cups_medico reader for the conciliación cross
-	patientRepo     PatientReader        // optional: resolver teléfono/nombre del paciente al notificar
+	reminderRunner  ReminderRunner        // optional: manual trigger for WA reminders
+	sessionReader   SessionDebugReader    // optional: session debug queries
+	flowReader      FlowTraceReader       // optional: flow-events trace queries
+	timeline        SessionTimelineReader // optional: línea de tiempo de una sesión (eventos + escalaciones)
+	siesaRef        SiesaRefReader        // optional: SIESA reference catalogs (médicos, asuntos)
+	siesaAnalytics  SiesaAnalyticsReader  // optional: SIESA aggregated KPIs (ocupación, citas, conciliación)
+	cupsMedico      CupsMedicoReader      // optional: cups_medico reader for the conciliación cross
+	patientRepo     PatientReader         // optional: resolver teléfono/nombre del paciente al notificar
+	agentsInNectar  bool                  // puente de Néctar cableado y AGENTS_SOURCE=nectar: los agentes viven allá
+	urgent          UrgentReporter        // optional: aviso urgente de volver a Bird (nil = sin aviso)
+	reminders       ReminderReader        // optional: avisos de confirmación (vistas de detalle)
+	reminderCache   reminderCache         // cruce de avisos de las vistas de detalle (5 min)
 }
+
+// SetAgentsInNectar marca que los agentes viven en Néctar: main lo enciende solo si el puente se
+// armó Y AGENTS_SOURCE=nectar. NECTAR_BASE_URL puesta sin puente completo NO cuenta (el bot sigue
+// en Bird), y el puente solo tampoco (en la transición la mayoría de agentes sigue en Bird).
+func (h *InternalHandler) SetAgentsInNectar(v bool) { h.agentsInNectar = v }
+
+// ReminderReader lee los avisos de confirmación del historial (vistas de detalle).
+type ReminderReader interface {
+	ConfirmationReminders(ctx context.Context, since time.Time) ([]domain.ReminderRecord, error)
+}
+
+// SetReminderReader inyecta el lector de avisos de confirmación (opcional: sin él, las citas pasadas
+// quedan en «no consta envío»).
+func (h *InternalHandler) SetReminderReader(r ReminderReader) { h.reminders = r }
+
+// UrgentReporter es el aviso urgente de volver a Bird (monitor.UrgentAlerter): los lotes de avisos
+// administrativos lo disparan cuando se detienen por configuración de Néctar.
+type UrgentReporter interface {
+	Fire(ctx context.Context, trigger monitor.UrgentTrigger, detail string)
+}
+
+// SetUrgentReporter inyecta el aviso urgente (opcional: main lo cablea solo con Telegram y el puente).
+func (h *InternalHandler) SetUrgentReporter(r UrgentReporter) { h.urgent = r }
 
 // PatientReader resuelve datos del paciente (teléfono/nombre) por su id (autoid), para las
 // notificaciones individuales del módulo Agenda. Lo inyecta SetPatientReader.
@@ -188,6 +249,17 @@ func NewInternalHandler(
 	}
 }
 
+// SetVoiceCaller elige quién hace la llamada de prueba del IVR (Telnyx con IVR_PROVIDER=telnyx); sin
+// llamarla, Bird.
+func (h *InternalHandler) SetVoiceCaller(vc notifications.VoiceCaller) { h.voiceCaller = vc }
+
+func (h *InternalHandler) caller() notifications.VoiceCaller {
+	if h.voiceCaller != nil {
+		return h.voiceCaller
+	}
+	return h.birdClient
+}
+
 // SetReminderRunner injects the task runner for manual reminder triggers.
 func (h *InternalHandler) SetReminderRunner(r ReminderRunner) {
 	h.reminderRunner = r
@@ -201,6 +273,11 @@ func (h *InternalHandler) SetSessionReader(r SessionDebugReader) {
 // SetFlowReader injects the flow-events reader for the observability endpoints.
 func (h *InternalHandler) SetFlowReader(r FlowTraceReader) {
 	h.flowReader = r
+}
+
+// SetTimelineReader injects the session timeline reader (GET /api/internal/sessions/timeline).
+func (h *InternalHandler) SetTimelineReader(r SessionTimelineReader) {
+	h.timeline = r
 }
 
 // SetSiesaRefReader injects the SIESA reference catalog reader (médicos, asuntos).
@@ -239,6 +316,41 @@ func clampAnalyticsRange(from, to string) string {
 		return t.AddDate(0, 0, -maxAnalyticsRangeDays).Format("2006-01-02")
 	}
 	return from
+}
+
+// maxRequestRangeDays es el tope de un rango pedido con from/to explícitos (spec KPIs parte 1: un mes
+// cabe sobrado; más es 400, no un recorte silencioso).
+const maxRequestRangeDays = 92
+
+// errInvalidRange se responde como 400 «invalid range».
+var errInvalidRange = errors.New("invalid range")
+
+// analyticsRangeFromRequest lee el rango [from, to) (YYYY-MM-DD, to exclusivo) de la request. Con
+// from y to presentes los valida (formato, to > from, ≤ maxRequestRangeDays). Si no, usa `dias`
+// (1..180; ausente o inválido = defaultDays) hasta hoy incluido: [hoy-dias, mañana).
+func analyticsRangeFromRequest(r *http.Request, defaultDays int, now time.Time) (from, to string, err error) {
+	q := r.URL.Query()
+	if fs, ts := q.Get("from"), q.Get("to"); fs != "" || ts != "" {
+		f, errF := time.Parse("2006-01-02", fs)
+		t, errT := time.Parse("2006-01-02", ts)
+		if errF != nil || errT != nil || !t.After(f) || t.Sub(f) > maxRequestRangeDays*24*time.Hour {
+			return "", "", errInvalidRange
+		}
+		return fs, ts, nil
+	}
+	dias := queryIntDefault(r, "dias", defaultDays)
+	if dias < 1 || dias > 180 {
+		dias = defaultDays
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	return today.AddDate(0, 0, -dias).Format("2006-01-02"), today.AddDate(0, 0, 1).Format("2006-01-02"), nil
+}
+
+// rangeDays devuelve los días de [from, to) (ambos ya validados).
+func rangeDays(from, to string) int {
+	f, _ := time.Parse("2006-01-02", from)
+	t, _ := time.Parse("2006-01-02", to)
+	return int(t.Sub(f).Hours() / 24)
 }
 
 func queryIntDefault(r *http.Request, name string, def int) int {
@@ -367,6 +479,171 @@ func aggregateAgentCalls(calls []bird.CallRecord, from, to time.Time) (map[strin
 	return out, anyInWindow
 }
 
+// InboundCallTotals clasifica las llamadas ENTRANTES del paciente (por llamada padre) y cuenta las
+// timbradas a asesores. Invariante: Inbound = AnsweredByAgent + RangNoAnswer + NoAgentShort +
+// NoAgentMedium + NoAgentLong + NotAnsweredByFlow.
+type InboundCallTotals struct {
+	Inbound             int     `json:"inbound"`
+	AnsweredByAgent     int     `json:"answered_by_agent"`
+	RangNoAnswer        int     `json:"rang_no_answer"`
+	NoAgentShort        int     `json:"no_agent_short"`  // sin asesor, < 30 s
+	NoAgentMedium       int     `json:"no_agent_medium"` // sin asesor, 30 s a < 2 min
+	NoAgentLong         int     `json:"no_agent_long"`   // sin asesor, >= 2 min
+	NotAnsweredByFlow   int     `json:"not_answered_by_flow"`
+	RingsOffered        int     `json:"rings_offered"`
+	RingsAnswered       int     `json:"rings_answered"`
+	RingsUnanswered     int     `json:"rings_unanswered"`
+	RingAnswerMedianSec float64 `json:"ring_answer_median_sec"`
+	Partial             bool    `json:"partial"` // el listado se corto por el tope de paginas
+}
+
+// agentLegMatchTolerance es la diferencia maxima entre la hora de fin del tramo del asesor y la de
+// la llamada del paciente para darlas por la misma llamada.
+const agentLegMatchTolerance = 3 * time.Second
+
+// terminalCallStatus dice si la llamada ya termino (cualquier otro estado esta en curso).
+func terminalCallStatus(status string) bool {
+	switch status {
+	case "completed", "no-answer", "cancelled", "failed", "busy":
+		return true
+	}
+	return false
+}
+
+func parseCallTime(v string) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339, v)
+	return t, err == nil
+}
+
+// aggregateInboundCalls clasifica las llamadas entrantes (pura, testeable). Recibe TODAS las
+// piernas leidas. Bird NO une por parentId la timbrada al asesor con la llamada del paciente: el
+// tramo del asesor es una llamada de primer nivel (outgoing, to "client:<uuid>"). Cuando el asesor
+// contesta, su tramo y la llamada del paciente terminan al mismo segundo, asi que se unen por la
+// hora de fin (a +-3 s y solo si el tramo casa con UNA llamada; si casa con varias es ambiguo).
+func aggregateInboundCalls(calls []bird.CallRecord, from, to time.Time) InboundCallTotals {
+	type span struct {
+		call       bird.CallRecord
+		created    time.Time
+		ended      time.Time
+		hasEnd     bool
+		hasCreated bool
+	}
+	mk := func(c bird.CallRecord) span {
+		sp := span{call: c}
+		sp.created, sp.hasCreated = parseCallTime(c.CreatedAt)
+		sp.ended, sp.hasEnd = parseCallTime(c.EndedAt)
+		return sp
+	}
+	var parents, legs []span
+	for _, c := range calls {
+		if c.ParentID != "" {
+			continue
+		}
+		switch {
+		case c.Direction == "outgoing" && strings.HasPrefix(c.To, "client:"):
+			legs = append(legs, mk(c))
+		case c.Direction != "outgoing" && !strings.HasPrefix(c.From, "client:"):
+			parents = append(parents, mk(c))
+		}
+	}
+	near := func(a, b time.Time) bool {
+		d := a.Sub(b)
+		if d < 0 {
+			d = -d
+		}
+		return d <= agentLegMatchTolerance
+	}
+	// Cada tramo contestado casa con N llamadas del paciente (todas las leidas); solo vale N == 1.
+	legMatches := make([]int, len(legs))
+	for i, l := range legs {
+		if l.call.Status != "completed" || !l.hasEnd {
+			continue
+		}
+		for _, p := range parents {
+			if p.hasEnd && near(l.ended, p.ended) {
+				legMatches[i]++
+			}
+		}
+	}
+
+	var out InboundCallTotals
+	for _, p := range parents {
+		if !p.hasCreated || p.created.Before(from) || p.created.After(to) {
+			continue
+		}
+		// Una llamada que sigue en curso (ongoing, ringing...) aun no tiene desenlace: no se cuenta.
+		if !terminalCallStatus(p.call.Status) {
+			continue
+		}
+		out.Inbound++
+		if p.call.Status != "completed" {
+			out.NotAnsweredByFlow++
+			continue
+		}
+		answered := false
+		if p.hasEnd {
+			for i, l := range legs {
+				if legMatches[i] == 1 && near(l.ended, p.ended) {
+					answered = true
+					break
+				}
+			}
+		}
+		if answered {
+			out.AnsweredByAgent++
+			continue
+		}
+		end := p.created.Add(time.Duration(p.call.Duration) * time.Second)
+		if p.hasEnd {
+			end = p.ended
+		}
+		rang := false
+		for _, l := range legs {
+			if l.hasCreated && !l.created.Before(p.created) && !l.created.After(end) {
+				rang = true
+				break
+			}
+		}
+		switch {
+		case rang:
+			out.RangNoAnswer++
+		case p.call.Duration < 30:
+			out.NoAgentShort++
+		case p.call.Duration < 120:
+			out.NoAgentMedium++
+		default:
+			out.NoAgentLong++
+		}
+	}
+
+	var answerSecs []float64
+	for _, l := range legs {
+		if !l.hasCreated || l.created.Before(from) || l.created.After(to) {
+			continue
+		}
+		out.RingsOffered++
+		if l.call.Status != "completed" {
+			out.RingsUnanswered++
+			continue
+		}
+		out.RingsAnswered++
+		ring, ok1 := parseCallTime(l.call.RingingAt)
+		ans, ok2 := parseCallTime(l.call.AnsweredAt)
+		if ok1 && ok2 && !ans.Before(ring) {
+			answerSecs = append(answerSecs, ans.Sub(ring).Seconds())
+		}
+	}
+	if n := len(answerSecs); n > 0 {
+		sort.Float64s(answerSecs)
+		if n%2 == 1 {
+			out.RingAnswerMedianSec = answerSecs[n/2]
+		} else {
+			out.RingAnswerMedianSec = (answerSecs[n/2-1] + answerSecs[n/2]) / 2
+		}
+	}
+	return out
+}
+
 // HandleBirdAgentCalls agrega las metricas de llamadas por agente en la ventana [from, to]
 // (fechas YYYY-MM-DD en hora local). Pagina el listado de Bird (mas reciente primero) hasta salir
 // de la ventana o tocar el tope de seguridad. Best-effort: 503/502 si Bird no esta disponible.
@@ -396,6 +673,7 @@ func (h *InternalHandler) HandleBirdAgentCalls(w http.ResponseWriter, r *http.Re
 
 	const maxPages = 80 // tope de seguridad (~8.000 piernas)
 	totals := map[string]*AgentCallStats{}
+	var allLegs []bird.CallRecord
 	truncated := false
 	pageToken := ""
 	for page := 0; page < maxPages; page++ {
@@ -410,6 +688,7 @@ func (h *InternalHandler) HandleBirdAgentCalls(w http.ResponseWriter, r *http.Re
 			http.Error(w, "failed to list bird calls", http.StatusBadGateway)
 			return
 		}
+		allLegs = append(allLegs, pg.Results...)
 		agg, anyIn := aggregateAgentCalls(pg.Results, from, to)
 		for id, a := range agg {
 			t := totals[id]
@@ -439,7 +718,9 @@ func (h *InternalHandler) HandleBirdAgentCalls(w http.ResponseWriter, r *http.Re
 			truncated = true
 		}
 	}
-	payload, _ := json.Marshal(map[string]interface{}{"agents": totals, "truncated": truncated})
+	inbound := aggregateInboundCalls(allLegs, from, to)
+	inbound.Partial = truncated
+	payload, _ := json.Marshal(map[string]interface{}{"agents": totals, "truncated": truncated, "totals": inbound})
 	agentCallsCache.set(cacheKey, payload)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(payload)
@@ -476,9 +757,16 @@ func (c *callsCache) set(key string, data []byte) {
 
 // HandleBirdAgents expone las métricas DIRECTAS de Bird por agente (estado/actividad, carga actual de
 // conversaciones asignadas, equipos) para el informe unificado de agentes del dashboard (F3 §9).
-// Solo lectura contra la API de Bird; sin Bird configurado responde 503.
+// Solo lectura contra la API de Bird; sin Bird configurado responde 503. Con el puente de Néctar
+// activo y AGENTS_SOURCE=nectar las métricas por agente viven en Néctar (D5): 409 {"reason":"agents_in_nectar"}.
 // GET /api/internal/agents/bird
 func (h *InternalHandler) HandleBirdAgents(w http.ResponseWriter, _ *http.Request) {
+	if h.agentsInNectar {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"reason":"agents_in_nectar"}`))
+		return
+	}
 	if h.birdClient == nil {
 		http.Error(w, "bird client not available", http.StatusServiceUnavailable)
 		return
@@ -557,7 +845,7 @@ func (h *InternalHandler) HandleSiesaNoShow(w http.ResponseWriter, r *http.Reque
 
 // HandleSiesaConciliacion cruza las citas creadas por el bot (SIESA) con cups_medico (local) y
 // reporta las que tienen un médico que NO realiza el CUPS (mide si el bug de mal-asignación reaparece).
-// HandleSiesaSlotRecovery — GET /api/internal/siesa/slot-recovery?dias=30
+// HandleSiesaSlotRecovery — GET /api/internal/siesa/slot-recovery?from&to (o ?dias=30)
 // KPI "recuperación de cupos cancelados": slots con cita cancelada (SIESA, cualquier canal de
 // cancelación incluida la UI), cuántos se re-ocuparon con una cita nueva, y cuántos de esos
 // re-llenados nacieron de la lista de espera (cruce con la BD local). El dashboard lo proxea.
@@ -566,16 +854,15 @@ func (h *InternalHandler) HandleSiesaSlotRecovery(w http.ResponseWriter, r *http
 		http.Error(w, "siesa analytics not available", http.StatusServiceUnavailable)
 		return
 	}
-	dias := queryIntDefault(r, "dias", 30)
-	if dias < 1 {
-		dias = 1
-	} else if dias > 180 {
-		dias = 180
+	from, to, err := analyticsRangeFromRequest(r, 30, time.Now())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), analyticsQueryTimeout)
 	defer cancel()
 
-	data, err := h.siesaAnalytics.SlotRecovery(ctx, dias)
+	data, err := h.siesaAnalytics.SlotRecovery(ctx, from, to)
 	if err != nil {
 		slog.Error("siesa slot recovery failed", "error", err)
 		http.Error(w, "failed to read slot recovery", http.StatusInternalServerError)
@@ -600,7 +887,9 @@ func (h *InternalHandler) HandleSiesaSlotRecovery(w http.ResponseWriter, r *http
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"dias":          dias,
+		"dias":          rangeDays(from, to),
+		"from":          from,
+		"to":            to,
 		"canceladas":    canceladas,
 		"rellenadas":    rellenadas,
 		"rellenadas_wl": rellenadasWL,
@@ -608,20 +897,24 @@ func (h *InternalHandler) HandleSiesaSlotRecovery(w http.ResponseWriter, r *http
 	})
 }
 
-// GET /api/internal/siesa/conciliacion?dias=4
+// HandleSiesaConciliacion — GET /api/internal/siesa/conciliacion?from&to (o ?dias=4)
 func (h *InternalHandler) HandleSiesaConciliacion(w http.ResponseWriter, r *http.Request) {
 	if h.siesaAnalytics == nil || h.cupsMedico == nil {
 		http.Error(w, "siesa analytics not available", http.StatusServiceUnavailable)
 		return
 	}
-	dias := queryIntDefault(r, "dias", 4)
+	from, to, err := analyticsRangeFromRequest(r, 4, time.Now())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	botCedula := ""
 	if h.cfg != nil {
 		botCedula = h.cfg.SIESAAssignUserCedula
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), analyticsQueryTimeout)
 	defer cancel()
-	citas, err := h.siesaAnalytics.BotAppointmentsWithCups(ctx, botCedula, dias)
+	citas, err := h.siesaAnalytics.BotAppointmentsWithCups(ctx, botCedula, from, to)
 	if err != nil {
 		slog.Error("siesa conciliacion failed", "error", err)
 		http.Error(w, "failed to read conciliación", http.StatusInternalServerError)
@@ -694,7 +987,54 @@ func (h *InternalHandler) HandleSiesaConciliacion(w http.ResponseWriter, r *http
 		"bot_citas":           len(distinctCitas),
 		"bot_cita_cups":       len(seenPairs),
 		"bot_user_configured": botConfigured,
-		"dias":                dias,
+		"dias":                rangeDays(from, to),
+		"from":                from,
+		"to":                  to,
+	})
+}
+
+// HandleSiesaOportunidad devuelve los histogramas de oportunidad de cita (sin PII) de todas las citas
+// solicitadas en el rango, para que el dashboard calcule promedio, mediana y % en meta.
+// GET /api/internal/siesa/oportunidad?from&to (por defecto los últimos 30 días)
+func (h *InternalHandler) HandleSiesaOportunidad(w http.ResponseWriter, r *http.Request) {
+	if h.siesaAnalytics == nil {
+		http.Error(w, "siesa analytics not available", http.StatusServiceUnavailable)
+		return
+	}
+	from, to, err := analyticsRangeFromRequest(r, 30, time.Now())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	botCedula := ""
+	if h.cfg != nil && h.cfg.SIESAAssignUserCedula != "000000" {
+		botCedula = strings.TrimSpace(h.cfg.SIESAAssignUserCedula)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), analyticsQueryTimeout)
+	defer cancel()
+	data, err := h.siesaAnalytics.OpportunityHistogram(ctx, botCedula, from, to)
+	if err != nil {
+		if isClientAbort(err) {
+			slog.Info("siesa oportunidad abortada por el cliente (dashboard cerró la request)")
+			return
+		}
+		slog.Error("siesa oportunidad failed", "error", err)
+		http.Error(w, "failed to read oportunidad", http.StatusInternalServerError)
+		return
+	}
+	byAsunto, byContract := data.ByAsunto, data.ByContract
+	if byAsunto == nil {
+		byAsunto = []domain.OpportunityAsuntoRow{}
+	}
+	if byContract == nil {
+		byContract = []domain.OpportunityContractRow{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"from": from, "to": to,
+		"bot_user_configured": botCedula != "",
+		"by_asunto":           byAsunto,
+		"by_contrato":         byContract,
 	})
 }
 
@@ -1187,11 +1527,23 @@ func (h *InternalHandler) HandleSendReminders(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// Con una corrida en curso (otro clic, o el cron) no se dispara nada: 409 y sin aviso a Telegram.
+	if h.reminderRunner.RemindersRunning() {
+		slog.Info("manual send-reminders: ya hay una corrida en curso, no se dispara")
+		http.Error(w, "reminders already running", http.StatusConflict)
+		return
+	}
+
 	slog.Info("manual send-reminders triggered", "remote", r.RemoteAddr)
 
 	go func() {
 		defer recoverLog("manual-send-reminders")
-		if err := h.reminderRunner.SendWhatsAppReminders(context.Background()); err != nil {
+		err := h.reminderRunner.SendWhatsAppReminders(context.Background())
+		switch {
+		case errors.Is(err, scheduler.ErrRemindersRunning):
+			// Otra corrida empezó entre la comprobación y el disparo: la cubre ella.
+			slog.Warn("manual send-reminders: chocó con una corrida en curso, no envió nada")
+		case err != nil:
 			slog.Error("manual send-reminders failed", "error", err)
 		}
 	}()
@@ -1203,7 +1555,8 @@ func (h *InternalHandler) HandleSendReminders(w http.ResponseWriter, r *http.Req
 // --- Test Voice Call ---
 
 // HandleTestVoiceCall places a real IVR call with custom test data.
-// Useful for verifying the Bird Voice API integration and DTMF webhook flow.
+// Useful for verifying the Bird Voice API integration and DTMF webhook flow. El DTMF de la prueba
+// llega a los webhooks pero no actúa sobre ninguna cita (RegisterTestCall).
 // POST /api/internal/test-voice-call
 // Body: { "phone": "+573001234567", "patient_name": "...", "appointment_date": "...", "appointment_time": "...", "clinic_address": "..." }
 func (h *InternalHandler) HandleTestVoiceCall(w http.ResponseWriter, r *http.Request) {
@@ -1216,6 +1569,11 @@ func (h *InternalHandler) HandleTestVoiceCall(w http.ResponseWriter, r *http.Req
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Phone == "" {
 		http.Error(w, "invalid request: phone is required", http.StatusBadRequest)
+		return
+	}
+	// TESTING_WHITELIST_PHONES rige como en el resto de los envíos salientes.
+	if !h.cfg.IsPhoneWhitelisted(req.Phone) {
+		http.Error(w, "phone not in testing whitelist", http.StatusForbidden)
 		return
 	}
 
@@ -1235,7 +1593,7 @@ func (h *InternalHandler) HandleTestVoiceCall(w http.ResponseWriter, r *http.Req
 
 	slog.Info("test voice call requested", "phone", utils.MaskPhone(req.Phone), "patient", req.PatientName)
 
-	callID, err := h.birdClient.PlaceCall(req.Phone, map[string]string{
+	callID, err := h.caller().PlaceCall(req.Phone, map[string]string{
 		"patient_name":     req.PatientName,
 		"appointment_date": req.AppointmentDate,
 		"appointment_time": req.AppointmentTime,
@@ -1244,13 +1602,24 @@ func (h *InternalHandler) HandleTestVoiceCall(w http.ResponseWriter, r *http.Req
 	})
 	if err != nil {
 		slog.Error("test voice call failed", "phone", utils.MaskPhone(req.Phone), "error", err)
-		http.Error(w, "call failed: "+err.Error(), http.StatusInternalServerError)
+		// El detalle (cuerpo y URL de Bird) queda en el log; al cliente, solo lo que puede accionar.
+		switch {
+		case errors.Is(err, bird.ErrIVRNotificationsDisabled):
+			http.Error(w, "call failed: ivr notifications disabled", http.StatusConflict)
+		case errors.Is(err, bird.ErrSendRateLimited):
+			http.Error(w, "call failed: rate limited", http.StatusTooManyRequests)
+		case errors.Is(err, ivr.ErrNoCallSlot):
+			http.Error(w, "call failed: no call slot", http.StatusServiceUnavailable)
+		default:
+			http.Error(w, "call failed", http.StatusBadGateway)
+		}
 		return
 	}
 
-	// Register callId so the DTMF webhook can be processed
+	// Marcar la llamada como prueba: su DTMF no se ata al recordatorio real que ese teléfono pueda
+	// tener pendiente (confirmaría o cancelaría la cita en SIESA); solo queda en el log.
 	if callID != "" && h.notifyManager != nil {
-		h.notifyManager.RegisterCallID(callID, req.Phone)
+		h.notifyManager.RegisterTestCall(callID)
 	}
 
 	slog.Info("test voice call placed", "phone", utils.MaskPhone(req.Phone), "callId", callID)
@@ -1318,15 +1687,17 @@ func (h *InternalHandler) HandleSendAgendaConfirmations(w http.ResponseWriter, r
 		defer cancel()
 
 		patients := groupAppointmentsByPatientID(appointments)
-		sent, skipped := 0, 0
+		sent, skipped, visited := 0, 0, 0
 
 		for _, group := range patients {
 			// Detener envíos si el contexto fue cancelado (apagado/timeout)
 			if ctx.Err() != nil {
 				break
 			}
+			visited++
 			firstAppt := group[0]
-			phone := utils.ParseColombianPhone(firstAppt.PatientPhone)
+			// FindByAgendaAndDate no trae nombre ni teléfono: salen de la ficha del paciente.
+			patientName, phone := h.resolvePatientNamePhone(ctx, &firstAppt)
 			if phone == "" {
 				skipped++
 				slog.Warn("agenda confirmation: invalid phone", "patient_id", firstAppt.PatientID)
@@ -1349,7 +1720,7 @@ func (h *InternalHandler) HandleSendAgendaConfirmations(w http.ResponseWriter, r
 				VersionID: h.cfg.BirdTemplateConfirmVersionID,
 				Locale:    h.cfg.BirdTemplateConfirmLocale,
 				Params: []bird.TemplateParam{
-					{Type: "string", Key: "patient_name", Value: firstAppt.PatientName},
+					{Type: "string", Key: "patient_name", Value: patientName},
 					{Type: "string", Key: "clinic_name", Value: h.cfg.CenterName},
 					{Type: "string", Key: "appointment_date", Value: utils.FormatFriendlyDateStr(req.Date)},
 					{Type: "string", Key: "appointment_time", Value: services.FormatTimeSlot(firstAppt.TimeSlot)},
@@ -1357,32 +1728,24 @@ func (h *InternalHandler) HandleSendAgendaConfirmations(w http.ResponseWriter, r
 				},
 			}
 
-			msgID, err := h.birdClient.SendTemplate(phone, tmpl)
+			notice, err := h.sendTemplateAndRegister(ctx, phone, tmpl, "confirmation", firstAppt.ID, firstAppt.TimeSlot)
+			if h.stopOnProactiveConfig(ctx, "agenda_confirmations", err, len(patients)-visited+1) {
+				break
+			}
 			if err != nil {
-				slog.Error("agenda confirmation: send failed", "phone", utils.MaskPhone(phone), "error", err)
+				if !proactiveHandled(err) {
+					slog.Error("agenda confirmation: send failed", "phone", utils.MaskPhone(phone), "error", err)
+				}
 				skipped++
 				continue
 			}
 
-			convID := h.birdClient.GetCachedConversationID(phone)
-			if convID == "" {
-				convID, _ = h.birdClient.LookupConversationByPhone(phone)
-			}
-
-			h.notifyManager.RegisterPending(notifications.PendingNotification{
-				Type:           "confirmation",
-				Phone:          phone,
-				AppointmentID:  firstAppt.ID,
-				BirdMessageID:  msgID,
-				ConversationID: convID,
-			})
-
 			if h.tracker != nil {
-				h.tracker.LogEvent(ctx, "", phone, "notification_sent", map[string]interface{}{ // N-45: ctx cancelable
+				h.tracker.LogEvent(ctx, "", notice.Key, "notification_sent", map[string]interface{}{ // N-45: ctx cancelable
 					"type":            "confirmation",
 					"appointment_id":  firstAppt.ID,
-					"bird_msg_id":     msgID,
-					"conversation_id": convID,
+					"bird_msg_id":     notice.MessageID,
+					"conversation_id": notice.ConversationID,
 					"agenda_id":       req.AgendaID,
 				})
 			}
@@ -1498,15 +1861,18 @@ func (h *InternalHandler) HandleCancelAgenda(w http.ResponseWriter, r *http.Requ
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 
-			notified := 0
+			notified, visited := 0, 0
 			for _, group := range patients {
 				// Detener envíos si el contexto fue cancelado (apagado/timeout)
 				if ctx.Err() != nil {
 					break
 				}
+				visited++
 				firstAppt := group[0]
-				phone := utils.ParseColombianPhone(firstAppt.PatientPhone)
+				// FindByAgendaAndDate no trae nombre ni teléfono: salen de la ficha del paciente.
+				patientName, phone := h.resolvePatientNamePhone(ctx, &firstAppt)
 				if phone == "" {
+					slog.Warn("cancel agenda: paciente sin teléfono", "patient_id", firstAppt.PatientID)
 					continue
 				}
 
@@ -1515,39 +1881,30 @@ func (h *InternalHandler) HandleCancelAgenda(w http.ResponseWriter, r *http.Requ
 					VersionID: h.cfg.BirdTemplateCancellationVersionID,
 					Locale:    h.cfg.BirdTemplateCancellationLocale,
 					Params: []bird.TemplateParam{
-						{Type: "string", Key: "patient_name", Value: firstAppt.PatientName},
+						{Type: "string", Key: "patient_name", Value: patientName},
 						{Type: "string", Key: "appointment_date", Value: utils.FormatFriendlyDate(firstAppt.Date)},
 						{Type: "string", Key: "appointment_time", Value: services.FormatTimeSlot(firstAppt.TimeSlot)},
 						{Type: "string", Key: "reason", Value: req.Reason},
 					},
 				}
 
-				msgID, err := h.birdClient.SendTemplate(phone, tmpl)
+				notice, err := h.sendTemplateAndRegister(ctx, phone, tmpl, "cancellation", firstAppt.ID, firstAppt.TimeSlot)
+				if h.stopOnProactiveConfig(ctx, "agenda_cancellation", err, len(patients)-visited+1) {
+					break
+				}
 				if err != nil {
-					slog.Error("send cancellation notification", "phone", utils.MaskPhone(phone), "error", err)
+					if !proactiveHandled(err) {
+						slog.Error("send cancellation notification", "phone", utils.MaskPhone(phone), "error", err)
+					}
 					continue
 				}
 
-				// Look up conversationID for Bird Inbox visibility
-				convID := h.birdClient.GetCachedConversationID(phone)
-				if convID == "" {
-					convID, _ = h.birdClient.LookupConversationByPhone(phone)
-				}
-
-				h.notifyManager.RegisterPending(notifications.PendingNotification{
-					Type:           "cancellation",
-					Phone:          phone,
-					AppointmentID:  firstAppt.ID,
-					BirdMessageID:  msgID,
-					ConversationID: convID,
-				})
-
 				if h.tracker != nil {
-					h.tracker.LogEvent(ctx, "", phone, "notification_sent", map[string]interface{}{ // N-45: ctx cancelable
+					h.tracker.LogEvent(ctx, "", notice.Key, "notification_sent", map[string]interface{}{ // N-45: ctx cancelable
 						"type":            "cancellation",
 						"appointment_id":  firstAppt.ID,
-						"bird_msg_id":     msgID,
-						"conversation_id": convID,
+						"bird_msg_id":     notice.MessageID,
+						"conversation_id": notice.ConversationID,
 					})
 				}
 
@@ -1625,25 +1982,71 @@ func (h *InternalHandler) resolvePatientNamePhone(ctx context.Context, appt *dom
 	return name, phone
 }
 
-// sendTemplateAndRegister envía una plantilla de WhatsApp y registra el pending para capturar la
-// respuesta del paciente. Devuelve (messageID, enviado). SendTemplate/RegisterPending son APIs sin
-// ctx (heredadas del bot); el envío es best-effort → se suprime contextcheck aquí.
+// proactiveNotice es lo que deja un aviso proactivo ya enviado y registrado: Key es la clave de la
+// sesión que recibirá la respuesta (el teléfono en Bird, "nectar:<id>" en Néctar).
+type proactiveNotice struct {
+	MessageID, Key, ConversationID string
+}
+
+// sendTemplateAndRegister envía una plantilla proactiva y registra el pending para capturar la
+// respuesta del paciente. Con Néctar la plantilla ABRE la conversación y el pending queda bajo su
+// clave, con el teléfono del paciente en ContactPhone. Si el paciente ya conversa con un agente en
+// Néctar devuelve bird.ErrConversationWithAgent tras dejar el evento notification_skipped_agent_owned,
+// sin pending. Una apertura EN DUDA (nectar.ErrOpenInDoubt: la plantilla pudo salir) deja el evento
+// notification_in_doubt, sin pending ni reintento. Cualquier otro error lo registra quien llama. RegisterPending no toma ctx → contextcheck.
+// apptSlot es el TimeSlot de la cita avisada: con él, una respuesta que quede pendiente de SIESA
+// (D-04) detecta la cita movida con el mismo id.
 //
 //nolint:contextcheck
-func (h *InternalHandler) sendTemplateAndRegister(phone string, tmpl bird.TemplateConfig, notifType, apptID string) (string, bool) {
-	msgID, err := h.birdClient.SendTemplate(phone, tmpl)
+func (h *InternalHandler) sendTemplateAndRegister(ctx context.Context, phone string, tmpl bird.TemplateConfig, notifType, apptID, apptSlot string) (proactiveNotice, error) {
+	// Sin cancelación: una apertura cortada a medias (cliente del dashboard que se va, timeout del
+	// lote) queda «en duda» y no se puede reintentar sin arriesgar una plantilla doble.
+	sent, err := h.birdClient.SendProactiveTemplate(context.WithoutCancel(ctx), phone, tmpl)
+	if errors.Is(err, nectar.ErrOpenInDoubt) {
+		slog.Warn("aviso en duda: la plantilla pudo haber salido, no se reintenta", //nolint:gosec // G706: endpoint admin (X-API-Key); slog estructura los valores.
+			"type", notifType, "phone", utils.MaskPhone(phone), "appointment_id", apptID, "error", err)
+		if h.tracker != nil {
+			h.tracker.LogEvent(ctx, "", phone, "notification_in_doubt",
+				map[string]interface{}{"type": notifType, "appointment_id": apptID})
+		}
+		return proactiveNotice{}, err
+	}
+	if errors.Is(err, bird.ErrConversationWithAgent) {
+		slog.Info("aviso omitido: el paciente conversa con un agente en Néctar", //nolint:gosec // G706: endpoint admin (X-API-Key); slog estructura los valores.
+			"type", notifType, "phone", utils.MaskPhone(phone), "appointment_id", apptID)
+		if h.tracker != nil {
+			h.tracker.LogEvent(ctx, "", phone, "notification_skipped_agent_owned",
+				map[string]interface{}{"type": notifType, "appointment_id": apptID})
+		}
+		return proactiveNotice{}, err
+	}
 	if err != nil {
-		slog.Error("dashboard notif", "type", notifType, "phone", utils.MaskPhone(phone), "error", err) //nolint:gosec // G706: endpoint admin (X-API-Key); slog estructura los valores.
-		return "", false
+		return proactiveNotice{}, err
 	}
-	convID := h.birdClient.GetCachedConversationID(phone)
-	if convID == "" {
-		convID, _ = h.birdClient.LookupConversationByPhone(phone)
-	}
+	convID := h.birdClient.ProactiveConversationID(phone, sent)
 	h.notifyManager.RegisterPending(notifications.PendingNotification{
-		Type: notifType, Phone: phone, AppointmentID: apptID, BirdMessageID: msgID, ConversationID: convID,
+		Type: notifType, Phone: sent.Key, ContactPhone: sent.ContactPhone(phone),
+		AppointmentID: apptID, AppointmentSlot: apptSlot, BirdMessageID: sent.MessageID, ConversationID: convID,
 	})
-	return msgID, true
+	return proactiveNotice{MessageID: sent.MessageID, Key: sent.Key, ConversationID: convID}, nil
+}
+
+// stopOnProactiveConfig dice si un lote de avisos tiene que DETENERSE: el error es de configuración
+// de Néctar (clave, plantilla, canal) y fallaría igual con cada paciente que queda. Deja el único
+// error del lote, con cuántos quedaron sin enviar (unsent cuenta al paciente en el que se detuvo), y
+// dispara el aviso urgente de volver a Bird.
+func (h *InternalHandler) stopOnProactiveConfig(ctx context.Context, run string, err error, unsent int) bool {
+	if !bird.IsProactiveConfigError(err) {
+		return false
+	}
+	bird.ReportProactiveConfigStop(ctx, h.urgent, run, err, unsent)
+	return true
+}
+
+// proactiveHandled dice si sendTemplateAndRegister ya dejó constancia del error (agente dueño de la
+// conversación o apertura en duda): quien llama no lo registra otra vez como fallo.
+func proactiveHandled(err error) bool {
+	return errors.Is(err, bird.ErrConversationWithAgent) || errors.Is(err, nectar.ErrOpenInDoubt)
 }
 
 // sendCancellationTemplate envía la plantilla de cancelación al paciente. Devuelve true si se envió.
@@ -1664,8 +2067,13 @@ func (h *InternalHandler) sendCancellationTemplate(ctx context.Context, appt *do
 			{Type: "string", Key: "reason", Value: reason},
 		},
 	}
-	_, ok := h.sendTemplateAndRegister(phone, tmpl, "cancellation", appt.ID)
-	return ok
+	if _, err := h.sendTemplateAndRegister(ctx, phone, tmpl, "cancellation", appt.ID, appt.TimeSlot); err != nil {
+		if !proactiveHandled(err) {
+			slog.Error("dashboard notif", "type", "cancellation", "phone", utils.MaskPhone(phone), "error", err) //nolint:gosec // G706: endpoint admin (X-API-Key); slog estructura los valores.
+		}
+		return false
+	}
+	return true
 }
 
 // HandleCancelAppointment cancela UNA cita (y todos sus slots) en SIESA con la lógica existente.
@@ -1787,11 +2195,21 @@ func (h *InternalHandler) HandleNotifyConfirmation(w http.ResponseWriter, r *htt
 			{Type: "string", Key: "procedures", Value: proceduresText(appt.Procedures)},
 		},
 	}
-	msgID, ok := h.sendTemplateAndRegister(phone, tmpl, "confirmation", appt.ID)
-	if !ok {
+	notice, err := h.sendTemplateAndRegister(ctx, phone, tmpl, "confirmation", appt.ID, appt.TimeSlot)
+	if errors.Is(err, bird.ErrConversationWithAgent) {
+		http.Error(w, "el paciente está conversando con un asesor", http.StatusConflict)
+		return
+	}
+	if errors.Is(err, nectar.ErrOpenInDoubt) {
+		http.Error(w, "la confirmación pudo haber salido; no reintentar", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		slog.Error("dashboard notif", "type", "confirmation", "phone", utils.MaskPhone(phone), "error", err) //nolint:gosec // G706: endpoint admin (X-API-Key); slog estructura los valores.
 		http.Error(w, "error enviando la confirmación", http.StatusBadGateway)
 		return
 	}
+	msgID := notice.MessageID
 	observability.Emit(agendaTrace(appt.AgendaID, appt.Date.Format("2006-01-02")), "admin_agenda", "confirmation_sent",
 		observability.EmitOpts{Phone: phone, RefType: "appointment", RefID: id})
 	slog.Info("confirmation sent (dashboard)", "id", id) //nolint:gosec // G706: endpoint admin; slog estructura los valores.
@@ -1975,15 +2393,19 @@ func (h *InternalHandler) sendRescheduleNotifications(appointments []domain.Appo
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		notified := 0
+		notified, visited := 0, 0
 		for _, group := range patients {
 			// Detener envíos si el contexto fue cancelado (apagado/timeout)
 			if ctx.Err() != nil {
 				break
 			}
+			visited++
 			firstAppt := group[0]
-			phone := utils.ParseColombianPhone(firstAppt.PatientPhone)
+			// FindByAgendaAndDate no trae nombre ni teléfono: salen de la ficha del paciente (T4 de
+			// las plantillas, 2026-11-30: sin esto la reprogramación no avisaba a nadie).
+			patientName, phone := h.resolvePatientNamePhone(ctx, &firstAppt)
 			if phone == "" {
+				slog.Warn("reschedule agenda: paciente sin teléfono", "patient_id", firstAppt.PatientID)
 				continue
 			}
 
@@ -1992,7 +2414,7 @@ func (h *InternalHandler) sendRescheduleNotifications(appointments []domain.Appo
 				VersionID: h.cfg.BirdTemplateRescheduleVersionID,
 				Locale:    h.cfg.BirdTemplateRescheduleLocale,
 				Params: []bird.TemplateParam{
-					{Type: "string", Key: "patient_name", Value: firstAppt.PatientName},
+					{Type: "string", Key: "patient_name", Value: patientName},
 					{Type: "string", Key: "appointment_date_cancel", Value: utils.FormatFriendlyDateStr(req.OldDate)},
 					{Type: "string", Key: "appointment_time_cancel", Value: services.FormatTimeSlot(firstAppt.TimeSlot)},
 					{Type: "string", Key: "appointment_date_new", Value: utils.FormatFriendlyDateStr(req.NewDate)},
@@ -2000,32 +2422,23 @@ func (h *InternalHandler) sendRescheduleNotifications(appointments []domain.Appo
 				},
 			}
 
-			msgID, err := h.birdClient.SendTemplate(phone, tmpl)
+			notice, err := h.sendTemplateAndRegister(ctx, phone, tmpl, "reschedule", firstAppt.ID, firstAppt.TimeSlot)
+			if h.stopOnProactiveConfig(ctx, "agenda_reschedule", err, len(patients)-visited+1) {
+				break
+			}
 			if err != nil {
-				slog.Error("send reschedule notification", "phone", utils.MaskPhone(phone), "error", err)
+				if !proactiveHandled(err) {
+					slog.Error("send reschedule notification", "phone", utils.MaskPhone(phone), "error", err)
+				}
 				continue
 			}
 
-			// Look up conversationID for Bird Inbox visibility
-			convID := h.birdClient.GetCachedConversationID(phone)
-			if convID == "" {
-				convID, _ = h.birdClient.LookupConversationByPhone(phone)
-			}
-
-			h.notifyManager.RegisterPending(notifications.PendingNotification{
-				Type:           "reschedule",
-				Phone:          phone,
-				AppointmentID:  firstAppt.ID,
-				BirdMessageID:  msgID,
-				ConversationID: convID,
-			})
-
 			if h.tracker != nil {
-				h.tracker.LogEvent(ctx, "", phone, "notification_sent", map[string]interface{}{ // N-45: ctx cancelable
+				h.tracker.LogEvent(ctx, "", notice.Key, "notification_sent", map[string]interface{}{ // N-45: ctx cancelable
 					"type":            "reschedule",
 					"appointment_id":  firstAppt.ID,
-					"bird_msg_id":     msgID,
-					"conversation_id": convID,
+					"bird_msg_id":     notice.MessageID,
+					"conversation_id": notice.ConversationID,
 				})
 			}
 
@@ -2087,8 +2500,14 @@ func (h *InternalHandler) HandleWaitingListCheck(w http.ResponseWriter, r *http.
 		}
 		info := cupsInfo{CupsCode: code, Waiting: len(entries)}
 		if !req.DryRun && len(entries) > 0 && h.notifyManager != nil {
-			info.Notified = h.notifyManager.CheckWaitingListForCups(ctx, code)
+			var configErr error
+			info.Notified, configErr = h.notifyManager.CheckWaitingListForCupsInRun(ctx, code)
 			totalNotified += info.Notified
+			if configErr != nil {
+				// Configuración de Néctar: el próximo CUP fallaría igual (el error ya quedó registrado).
+				results = append(results, info)
+				break
+			}
 		}
 		results = append(results, info)
 	}
@@ -2107,9 +2526,7 @@ func (h *InternalHandler) HandleWaitingListCheck(w http.ResponseWriter, r *http.
 func (h *InternalHandler) HandleWaitingListGet(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	phone := strings.TrimSpace(q.Get("phone"))
-	if phone != "" && !strings.HasPrefix(phone, "+") {
-		phone = "+" + phone
-	}
+	phone = normalizeQueryPhone(phone)
 	filters := domain.WaitingListFilters{
 		Status:   q.Get("status"),
 		CupsCode: q.Get("cups_code"),
@@ -2181,9 +2598,7 @@ func (h *InternalHandler) HandleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logPhone := strings.TrimSpace(q.Get("phone"))
-	if logPhone != "" && !strings.HasPrefix(logPhone, "+") {
-		logPhone = "+" + logPhone
-	}
+	logPhone = normalizeQueryPhone(logPhone)
 	filter := logging.LogFilter{
 		Lines:  lines,
 		Level:  q.Get("level"),
@@ -2252,10 +2667,7 @@ func (h *InternalHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "'phone' query param is required", http.StatusBadRequest)
 		return
 	}
-	// Normalize: accept with or without +
-	if !strings.HasPrefix(phone, "+") {
-		phone = "+" + phone
-	}
+	phone = normalizeQueryPhone(phone)
 
 	var from, to time.Time
 	if v := q.Get("from"); v != "" {
@@ -2293,12 +2705,19 @@ func (h *InternalHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		Data      map[string]interface{} `json:"data,omitempty"`
 		StateFrom string                 `json:"state_from,omitempty"`
 		StateTo   string                 `json:"state_to,omitempty"`
+		Line      string                 `json:"line"`
 		CreatedAt string                 `json:"created_at"`
 	}
 
-	result := make([]eventJSON, len(events))
-	for i, e := range events {
-		result[i] = eventJSON{
+	// ?line=bird|main|legacy filtra por la línea por la que entró el paciente.
+	lineFilter := q.Get("line")
+	result := make([]eventJSON, 0, len(events))
+	for _, e := range events {
+		line := channelLine(e.PhoneNumber, e.NectarLine)
+		if lineFilter != "" && line != lineFilter {
+			continue
+		}
+		result = append(result, eventJSON{
 			ID:        e.ID,
 			SessionID: e.SessionID,
 			Phone:     e.PhoneNumber,
@@ -2306,8 +2725,9 @@ func (h *InternalHandler) HandleEvents(w http.ResponseWriter, r *http.Request) {
 			Data:      e.EventData,
 			StateFrom: e.StateFrom,
 			StateTo:   e.StateTo,
+			Line:      line,
 			CreatedAt: e.CreatedAt.Format(time.RFC3339),
-		}
+		})
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -2332,7 +2752,8 @@ func (h *InternalHandler) HandleSessions(w http.ResponseWriter, r *http.Request)
 	if id := r.URL.Query().Get("id"); id != "" {
 		sess, err := h.sessionReader.FindByID(ctx, id)
 		if err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
+			slog.Error("sessions query failed", "error", err)
+			http.Error(w, `{"error":"query failed"}`, http.StatusInternalServerError)
 			return
 		}
 		if sess == nil {
@@ -2354,9 +2775,7 @@ func (h *InternalHandler) HandleSessions(w http.ResponseWriter, r *http.Request)
 		http.Error(w, `{"error":"'phone' or 'id' query parameter required"}`, http.StatusBadRequest)
 		return
 	}
-	if !strings.HasPrefix(phone, "+") {
-		phone = "+" + phone
-	}
+	phone = normalizeQueryPhone(phone)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit <= 0 {
 		limit = 10
@@ -2364,7 +2783,8 @@ func (h *InternalHandler) HandleSessions(w http.ResponseWriter, r *http.Request)
 
 	sessions, err := h.sessionReader.FindRecentByPhone(ctx, phone, limit)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
+		slog.Error("sessions query failed", "error", err)
+		http.Error(w, `{"error":"query failed"}`, http.StatusInternalServerError)
 		return
 	}
 
@@ -2397,7 +2817,8 @@ func (h *InternalHandler) HandleSessionContext(w http.ResponseWriter, r *http.Re
 
 	ctxMap, err := h.sessionReader.GetAllContext(r.Context(), id)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err.Error()), http.StatusInternalServerError)
+		slog.Error("session context query failed", "error", err)
+		http.Error(w, `{"error":"query failed"}`, http.StatusInternalServerError)
 		return
 	}
 
@@ -2407,6 +2828,18 @@ func (h *InternalHandler) HandleSessionContext(w http.ResponseWriter, r *http.Re
 		"count":      len(ctxMap),
 		"context":    ctxMap,
 	})
+}
+
+// channelLine es la línea por la que entró el paciente: «bird», o en Néctar «main» (la principal; la
+// columna vacía también lo es) o «legacy» (el número que era de Bird, desde el día +7).
+func channelLine(phone, nectarLine string) string {
+	if !session.IsNectarSession(phone) {
+		return "bird"
+	}
+	if nectarLine == "" {
+		return "main"
+	}
+	return nectarLine
 }
 
 func sessionToJSON(s *session.Session) map[string]interface{} {
@@ -2425,6 +2858,7 @@ func sessionToJSON(s *session.Session) map[string]interface{} {
 		"last_activity":   s.LastActivity.Format(time.RFC3339),
 		"expires_at":      s.ExpiresAt.Format(time.RFC3339),
 		"created_at":      s.CreatedAt.Format(time.RFC3339),
+		"line":            channelLine(s.PhoneNumber, s.NectarLine),
 	}
 	if s.EscalatedAt != nil {
 		m["escalated_at"] = s.EscalatedAt.Format(time.RFC3339)
@@ -2532,4 +2966,14 @@ func (h *InternalHandler) HandleMRCConsumption(w http.ResponseWriter, r *http.Re
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"year": year, "month": month, "bot_cedula_masked": utils.MaskPhone(botCedula), "groups": out,
 	})
+}
+
+// normalizeQueryPhone deja un parámetro `phone` listo para buscar: los teléfonos de Bird se
+// aceptan con o sin «+» (E.164), pero la clave de una sesión de Néctar («nectar:<id>») NO es un
+// teléfono y se usa tal cual —con «+» delante no existe en la BD—.
+func normalizeQueryPhone(phone string) string {
+	if phone == "" || session.IsNectarSession(phone) || strings.HasPrefix(phone, "+") {
+		return phone
+	}
+	return "+" + phone
 }

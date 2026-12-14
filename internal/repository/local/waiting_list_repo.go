@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -16,7 +17,7 @@ const waitingListCols = `id, phone_number, patient_id, patient_doc, patient_name
 	cups_code, cups_name, is_contrasted, is_sedated, espacios, procedures_json, procedure_type,
 	gfr_creatinine, gfr_height_cm, gfr_weight_kg, gfr_disease_type, gfr_calculated,
 	is_pregnant, baby_weight_cat, preferred_doctor_doc,
-	status, created_at, expires_at`
+	status, created_at, expires_at, excluded_slots`
 
 // scanWaitingListRows escanea filas de waiting_list (en el orden de waitingListCols) al dominio.
 func scanWaitingListRows(rows *sql.Rows) ([]domain.WaitingListEntry, error) {
@@ -27,6 +28,7 @@ func scanWaitingListRows(rows *sql.Rows) ([]domain.WaitingListEntry, error) {
 		var gfrHeightCm sql.NullInt32
 		var gfrDiseaseType, babyWeightCat, preferredDoctorDoc sql.NullString
 		var isPregnant sql.NullBool
+		var excludedSlots sql.NullString
 
 		if err := rows.Scan(
 			&e.ID, &e.PhoneNumber, &e.PatientID, &e.PatientDoc,
@@ -35,10 +37,11 @@ func scanWaitingListRows(rows *sql.Rows) ([]domain.WaitingListEntry, error) {
 			&e.Espacios, &e.ProceduresJSON, &e.ProcedureType,
 			&gfrCreatinine, &gfrHeightCm, &gfrWeightKg, &gfrDiseaseType, &gfrCalculated,
 			&isPregnant, &babyWeightCat, &preferredDoctorDoc,
-			&e.Status, &e.CreatedAt, &e.ExpiresAt,
+			&e.Status, &e.CreatedAt, &e.ExpiresAt, &excludedSlots,
 		); err != nil {
 			return nil, fmt.Errorf("scan waiting list entry: %w", err)
 		}
+		e.ExcludedSlots = decodeExcludedSlots(excludedSlots)
 
 		if gfrCreatinine.Valid {
 			e.GfrCreatinine = gfrCreatinine.Float64
@@ -85,8 +88,8 @@ func (r *WaitingListRepo) Create(ctx context.Context, entry *domain.WaitingListE
 		cups_code, cups_name, is_contrasted, is_sedated, espacios, procedures_json, procedure_type,
 		gfr_creatinine, gfr_height_cm, gfr_weight_kg, gfr_disease_type, gfr_calculated,
 		is_pregnant, baby_weight_cat, preferred_doctor_doc,
-		status, expires_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		status, expires_at, excluded_slots
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	_, err := r.db.ExecContext(ctx, query,
 		entry.ID, entry.PhoneNumber, entry.PatientID, entry.PatientDoc,
@@ -98,12 +101,38 @@ func (r *WaitingListRepo) Create(ctx context.Context, entry *domain.WaitingListE
 		nullFloat(entry.GfrCalculated),
 		nullBool(entry.IsPregnant), nullString(entry.BabyWeightCat),
 		nullString(entry.PreferredDoctorDoc),
-		entry.Status, entry.ExpiresAt,
+		entry.Status, entry.ExpiresAt, encodeExcludedSlots(entry.ExcludedSlots),
 	)
 	if err != nil {
 		return fmt.Errorf("create waiting list entry: %w", err)
 	}
 	return nil
+}
+
+// encodeExcludedSlots guarda los horarios excluidos como arreglo JSON; sin ninguno, NULL (la
+// entrada se comporta como siempre).
+func encodeExcludedSlots(keys []string) sql.NullString {
+	if len(keys) == 0 {
+		return sql.NullString{}
+	}
+	b, err := json.Marshal(keys)
+	if err != nil {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: string(b), Valid: true}
+}
+
+// decodeExcludedSlots lee excluded_slots; NULL o ilegible = sin exclusiones (avisar como siempre
+// antes que callar una entrada por un dato dañado).
+func decodeExcludedSlots(v sql.NullString) []string {
+	if !v.Valid || v.String == "" {
+		return nil
+	}
+	var keys []string
+	if err := json.Unmarshal([]byte(v.String), &keys); err != nil {
+		return nil
+	}
+	return keys
 }
 
 // FindByID retrieves a waiting list entry by ID.
@@ -474,33 +503,65 @@ func nullBool(b bool) sql.NullBool {
 	return sql.NullBool{Bool: b, Valid: true}
 }
 
-// CountWLBookings cuenta cuántos de los IDs de cita dados nacieron de la lista de espera. Fuente
+// CountWLBookings cuenta cuántos de los IDs de cita dados nacieron de la lista de espera. Es el
+// numerador "re-llenados vía lista de espera" del KPI de recuperación de cupos.
+func (r *WaitingListRepo) CountWLBookings(ctx context.Context, apptIDs []string) (int, error) {
+	booked, err := r.WLBookedAppointments(ctx, apptIDs, time.Time{})
+	if err != nil {
+		return 0, err
+	}
+	return len(booked), nil
+}
+
+// wlLookupBatch es el máximo de IDs por consulta en los cruces por lista de IDs.
+const wlLookupBatch = 500
+
+// WLBookedAppointments devuelve cuáles de los IDs de cita dados nacieron de la lista de espera. Fuente
 // doble: waiting_list.appointment_id (vínculo permanente, migración 039) UNION flow_events
 // lista_espera/booked ref_id (puente para las citas anteriores a la columna; crudos con retención
-// de 45 días). Es el numerador "re-llenados vía lista de espera" del KPI de recuperación de cupos.
-func (r *WaitingListRepo) CountWLBookings(ctx context.Context, apptIDs []string) (int, error) {
-	if len(apptIDs) == 0 {
-		return 0, nil
+// de 45 días). since no cero acota las dos fuentes por fecha de creación (el panel de dirección pasa
+// el inicio del período menos la antelación máxima). Lotes de wlLookupBatch IDs; lista vacía = mapa vacío.
+func (r *WaitingListRepo) WLBookedAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error) {
+	out := map[string]bool{}
+	for start := 0; start < len(apptIDs); start += wlLookupBatch {
+		if err := r.wlBookedBatch(ctx, apptIDs[start:min(start+wlLookupBatch, len(apptIDs))], since, out); err != nil {
+			return nil, err
+		}
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(apptIDs)), ",")
-	args := make([]interface{}, 0, len(apptIDs)*2)
-	for _, id := range apptIDs {
+	return out, nil
+}
+
+// wlBookedBatch marca en out los IDs del lote que nacieron de la lista de espera.
+func (r *WaitingListRepo) wlBookedBatch(ctx context.Context, batch []string, since time.Time, out map[string]bool) error {
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+	args := make([]interface{}, 0, len(batch)*2+2)
+	for _, id := range batch {
 		args = append(args, id)
 	}
-	for _, id := range apptIDs {
+	args = append(args, since)
+	for _, id := range batch {
 		args = append(args, id)
 	}
-	var n int
-	err := r.db.QueryRowContext(ctx, fmt.Sprintf(`
-		SELECT COUNT(*) FROM (
-		    SELECT appointment_id AS id FROM waiting_list
-		    WHERE appointment_id IS NOT NULL AND appointment_id IN (%s)
-		    UNION
-		    SELECT ref_id FROM flow_events
-		    WHERE flow = 'lista_espera' AND step = 'booked' AND ref_id IN (%s)
-		) x`, ph, ph), args...).Scan(&n)
+	args = append(args, since)
+	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`
+		SELECT appointment_id AS id FROM waiting_list
+		WHERE appointment_id IS NOT NULL AND appointment_id IN (%s) AND created_at >= ?
+		UNION
+		SELECT ref_id FROM flow_events
+		WHERE flow = 'lista_espera' AND step = 'booked' AND ref_id IN (%s) AND created_at >= ?`, ph, ph), args...)
 	if err != nil {
-		return 0, fmt.Errorf("count wl bookings: %w", err)
+		return fmt.Errorf("wl booked appointments: %w", err)
 	}
-	return n, nil
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("scan wl booked appointments: %w", err)
+		}
+		out[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("wl booked appointments rows: %w", err)
+	}
+	return nil
 }

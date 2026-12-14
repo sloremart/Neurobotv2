@@ -11,8 +11,10 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
@@ -32,23 +34,32 @@ const (
 // notificado. Devuelve cuántos pacientes notificó. Usada en tiempo real (al liberarse un cupo) y por
 // la tarea diaria.
 func (m *NotificationManager) CheckWaitingListForCups(ctx context.Context, cupsCode string) int {
+	n, _ := m.CheckWaitingListForCupsInRun(ctx, cupsCode)
+	return n
+}
+
+// CheckWaitingListForCupsInRun es CheckWaitingListForCups para quien recorre varios CUPS en una
+// corrida: además devuelve el error de CONFIGURACIÓN de Néctar (bird.IsProactiveConfigError) en el
+// que se detuvo, para que la corrida no siga con el próximo CUP (otra apertura que no puede entregar).
+// nil en cualquier otro caso.
+func (m *NotificationManager) CheckWaitingListForCupsInRun(ctx context.Context, cupsCode string) (int, error) {
 	if m.wlChecker == nil || m.slotSearcher == nil || m.apptChecker == nil {
-		return 0
+		return 0, nil
 	}
 	if m.cfg == nil || m.cfg.BirdTemplateWaitingListProjectID == "" {
-		return 0
+		return 0, nil
 	}
 
 	// Capacidad = total de slots-unidad libres para este CUP (cota para no sobre-notificar).
 	capSlots, err := m.slotSearcher.GetAvailableSlots(ctx, services.SlotQuery{CupsCode: cupsCode, Espacios: 1, MaxSlots: 500})
 	if err != nil {
 		slog.Error("wl_check: capacity query", "cups_code", cupsCode, "error", err)
-		return 0
+		return 0, nil
 	}
 	remaining := len(capSlots)
 	if remaining == 0 {
 		slog.Info("wl_check: no slots available", "cups_code", cupsCode)
-		return 0
+		return 0, nil
 	}
 
 	// Se traen MÁS entradas que la capacidad: con FIFO-con-skip, algunas no caben (requieren más
@@ -57,14 +68,14 @@ func (m *NotificationManager) CheckWaitingListForCups(ctx context.Context, cupsC
 	entries, err := m.wlChecker.GetWaitingByCups(ctx, cupsCode, 200)
 	if err != nil {
 		slog.Error("wl_check: get waiting entries", "cups_code", cupsCode, "error", err)
-		return 0
+		return 0, nil
 	}
 
-	notified := m.notifyWaitingEntries(ctx, entries, remaining, WLTriggerDailyCheck)
+	notified, configErr := m.notifyWaitingEntries(ctx, entries, remaining, WLTriggerDailyCheck)
 	if notified > 0 {
 		slog.Info("wl_check: notifications sent", "cups_code", cupsCode, "notified", notified)
 	}
-	return notified
+	return notified, configErr
 }
 
 // CheckWaitingListForSlot empareja un SLOT liberado (médico + agenda) contra la lista de espera. Un
@@ -124,7 +135,8 @@ func (m *NotificationManager) CheckWaitingListForSlot(ctx context.Context, codMe
 		return 0
 	}
 
-	notified := m.notifyWaitingEntries(ctx, entries, remaining, WLTriggerSlotRelease)
+	// Un error de configuración de Néctar ya detuvo esta corrida y dejó su único error.
+	notified, _ := m.notifyWaitingEntries(ctx, entries, remaining, WLTriggerSlotRelease)
 	if notified > 0 {
 		slog.Info("wl_slot: notifications sent",
 			"cod_medi", codMedi, "agenda_id", agendaID, "eligible_cups", len(eligible), "notified", notified)
@@ -168,29 +180,46 @@ func entryQueryKey(e domain.WaitingListEntry) string {
 	return e.CupsCode + "|" + strconv.Itoa(e.PatientAge) + "|" +
 		strconv.FormatBool(e.IsContrasted) + "|" + strconv.FormatBool(e.IsSedated) + "|" +
 		strconv.Itoa(e.Espacios) + "|" + e.PreferredDoctorDoc + "|" + e.ContractCode + "|" +
-		e.ProceduresJSON
+		e.ProceduresJSON + "|" + strconv.Itoa(entrySlotLimit(e))
+}
+
+// entrySlotLimit es cuántos slots pide la consulta de una entrada: basta uno para saber si hay
+// bloque, pero con horarios excluidos (migración 052) hay que pedir uno más que los excluidos:
+// la búsqueda devuelve los más próximos, que suelen ser justo los descartados, y con uno solo la
+// entrada quedaría callada aunque encajen otros.
+func entrySlotLimit(e domain.WaitingListEntry) int {
+	return len(e.ExcludedSlots) + 1
 }
 
 // notifyWaitingEntries recorre entradas en FIFO y notifica a las que caben en la capacidad y tienen un
 // bloque contiguo válido (con sus restricciones), en claim-then-send. Descuenta capacidad por notificado
 // (FIFO con skip). Cada entrada se auto-describe por su CupsCode, así que sirve tanto al matching por
-// CUP como al matching por SLOT. Devuelve cuántas notificó.
+// CUP como al matching por SLOT. Devuelve cuántas notificó y, si se detuvo por un error de
+// CONFIGURACIÓN de Néctar (bird.IsProactiveConfigError), ese error: la entrada vuelve a 'waiting',
+// queda UN solo error en el log y no se intenta ninguna otra (fallarían igual, sin entregar).
 //
 // Auditoría queries P2: hasta 200 entradas por corrida y muchas comparten CUP y restricciones →
 // las consultas idénticas (slots y cita-futura) se MEMOIZAN dentro de la corrida. Es seguro:
 // notificar no reserva cupos, así que el resultado de la misma consulta no cambia entre entradas.
-func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries []domain.WaitingListEntry, remaining int, trigger string) int {
+func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries []domain.WaitingListEntry, remaining int, trigger string) (int, error) {
 	notified := 0
 	slotMemo := make(map[string][]services.AvailableSlot)
 	futureMemo := make(map[string]bool)
-	for _, entry := range entries {
+	for i, entry := range entries {
 		if remaining < 1 {
 			break
 		}
+		trace := observability.TraceWaitingList(entry.ID)
+		// Desde aquí la entrada (copia local) lleva el teléfono al que se le ofrece el cupo: el de
+		// siempre, o el de SIESA si nació en Néctar. El whitelist y el envío van sobre ese E.164.
+		phone, ok := m.waitingListPhone(ctx, entry)
+		if !ok {
+			continue
+		}
+		entry.PhoneNumber = phone
 		if !m.cfg.IsPhoneWhitelisted(entry.PhoneNumber) {
 			continue
 		}
-		trace := observability.TraceWaitingList(entry.ID)
 		// BLOQUEOS SANITAS (H146): el bot JAMÁS agenda bloqueos a contratos SANITAS — los gates de
 		// búsqueda/creación lo cortarían de todas formas, así que OFRECER esta entrada sería pagar
 		// un template condenado (principio de costo: ni un envío que no puede terminar en cita).
@@ -198,6 +227,13 @@ func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries 
 		if services.IsSanitasContract(entry.ContractCode) && entryHasBloqueo(entry) {
 			observability.Emit(trace, "lista_espera", "skipped",
 				observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "bloqueo_sanitas"})
+			continue
+		}
+		// DOBLE VALIDACIÓN DE CONVENIO (pedido del dueño, 2026-11-30): el flujo no inscribe a quien no
+		// tiene convenio, pero una entrada pudo quedar así (el convenio cambió, o el chequeo del flujo
+		// falló y siguió). Sin convenio no se avisa NUNCA: la entrada se cierra. Si el chequeo falla,
+		// esta corrida no la avisa (no se paga un envío dudoso) y sigue en espera.
+		if !m.entryCovered(ctx, entry, trace) {
 			continue
 		}
 		// FIFO con skip: si no cabe en la capacidad restante, intentar el siguiente (más chico).
@@ -246,6 +282,14 @@ func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries 
 				observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "no_block"})
 			continue // no hay bloque contiguo para esta entrada → siguiente (FIFO con skip)
 		}
+		// Inscripción desde «Ninguno me sirve» (migración 052): los horarios que el paciente ya vio
+		// y descartó no cuentan; solo se avisa por OTRO horario. Si solo encajan esos, la entrada
+		// sigue en espera sin envío. (La capacidad de la corrida sí los cuenta: es solo una cota.)
+		if len(entry.ExcludedSlots) > 0 && len(withoutExcludedSlots(slots, entry.ExcludedSlots)) == 0 {
+			observability.Emit(trace, "lista_espera", "skipped",
+				observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "only_excluded_slots"})
+			continue
+		}
 		observability.Emit(trace, "lista_espera", "slot_match", observability.EmitOpts{
 			Phone: entry.PhoneNumber,
 			Attrs: map[string]interface{}{"espacios": entry.Espacios, "remaining": remaining},
@@ -264,9 +308,24 @@ func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries 
 		// Enviar; si falla TRANSITORIO se revierte a 'waiting' (el siguiente ciclo reintenta).
 		// Un fallo PERMANENTE (4xx de Bird / identificador no contactable) queda 'unreachable':
 		// devolverlo a 'waiting' sería pagar un envío condenado en cada ciclo, para siempre.
+		// En Néctar, tres clases de error envuelven ErrPermanentSend sin ser «no contactable»:
+		//   - el paciente conversando con un agente es pasajero: vuelve a 'waiting' y el próximo
+		//     ciclo la ofrece de nuevo;
+		//   - un error de CONFIGURACIÓN de la cuenta (clave, plantilla, canal; sin canal de apertura
+		//     incluido) falla igual con todos: la entrada vuelve a 'waiting' y la corrida se DETIENE;
+		//   - la apertura EN DUDA (la oferta pudo salir) deja la entrada 'notified', sin tocarla:
+		//     la resuelve ExpireStaleNotified como a cualquier oferta sin respuesta. Su capacidad se
+		//     descuenta igual, por si el paciente la recibió.
 		if err := m.sendWaitingNotification(ctx, entry, trigger); err != nil {
+			if errors.Is(err, nectar.ErrOpenInDoubt) {
+				remaining -= entry.Espacios
+				continue
+			}
 			status := "waiting"
-			if bird.IsPermanentSendError(err) || errors.Is(err, ErrSuppressedNoWhatsApp) {
+			configErr := bird.IsProactiveConfigError(err)
+			switch {
+			case errors.Is(err, bird.ErrConversationWithAgent), configErr:
+			case bird.IsPermanentSendError(err) || errors.Is(err, ErrSuppressedNoWhatsApp):
 				status = "unreachable"
 				slog.Warn("wl_check: entrada no contactable (fallo permanente, sin reintentos)",
 					"entry_id", entry.ID, "phone", utils.MaskPhone(entry.PhoneNumber), "error", err)
@@ -274,12 +333,64 @@ func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries 
 			if uerr := m.wlChecker.UpdateStatus(ctx, entry.ID, status); uerr != nil {
 				slog.Warn("wl_check: update status tras fallo de envio", "entry_id", entry.ID, "status", status, "error", uerr)
 			}
+			if configErr {
+				bird.ReportProactiveConfigStop(ctx, m.urgent, "waiting_list", err, len(entries)-i)
+				return notified, err
+			}
 			continue
 		}
 		remaining -= entry.Espacios
 		notified++
 	}
-	return notified
+	return notified, nil
+}
+
+// withoutExcludedSlots devuelve los slots cuya clave (services.SlotKey) no está entre los
+// excluidos de la entrada. Devuelve un slice nuevo: el de entrada puede estar memoizado y lo
+// comparten otras entradas de la corrida.
+func withoutExcludedSlots(slots []services.AvailableSlot, excluded []string) []services.AvailableSlot {
+	if len(excluded) == 0 {
+		return slots
+	}
+	skip := make(map[string]bool, len(excluded))
+	for _, k := range excluded {
+		skip[k] = true
+	}
+	kept := make([]services.AvailableSlot, 0, len(slots))
+	for i := range slots {
+		if !skip[services.SlotKey(&slots[i])] {
+			kept = append(kept, slots[i])
+		}
+	}
+	return kept
+}
+
+// waitingListPhone devuelve el teléfono al que se ofrece la entrada. Las entradas creadas desde una
+// sesión de Néctar guardan la clave "nectar:<id>" en phone_number, y esa conversación ya no sirve
+// para una oferta días después: el teléfono sale de la ficha del paciente en SIESA. Sin teléfono
+// válido (o sin poder leerlo) la entrada se salta sin envío y sin tocarla: queda 'waiting'.
+func (m *NotificationManager) waitingListPhone(ctx context.Context, entry domain.WaitingListEntry) (string, bool) {
+	if !session.IsNectarSession(entry.PhoneNumber) {
+		return entry.PhoneNumber, true
+	}
+	phone := ""
+	if m.patientReader != nil && entry.PatientID != "" {
+		p, err := m.patientReader.FindByID(ctx, entry.PatientID)
+		if err != nil {
+			slog.Warn("wl_check: no se pudo leer el paciente de una entrada de Néctar",
+				"entry_id", entry.ID, "patient_id", entry.PatientID, "error", err)
+		} else if p != nil {
+			phone = utils.ParseColombianPhone(p.Phone)
+		}
+	}
+	if phone == "" {
+		slog.Warn("wl_check: entrada de Néctar sin teléfono válido en SIESA, se omite",
+			"entry_id", entry.ID, "patient_id", entry.PatientID)
+		observability.Emit(observability.TraceWaitingList(entry.ID), "lista_espera", "skipped",
+			observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "no_contact_phone"})
+		return "", false
+	}
+	return phone, true
 }
 
 // entrySlotQuery arma la consulta de slots para una entrada de lista de espera, con sus
@@ -291,7 +402,7 @@ func (m *NotificationManager) entrySlotQuery(ctx context.Context, entry domain.W
 		IsContrasted: entry.IsContrasted,
 		IsSedated:    entry.IsSedated,
 		Espacios:     entry.Espacios,
-		MaxSlots:     1,
+		MaxSlots:     entrySlotLimit(entry),
 	}
 	// PARIDAD CON EL AGENDAMIENTO: validar la franja de contraste (incluida la regla de abdomen TAC,
 	// que depende de TODOS los CUPS del grupo, no solo el representativo) y la intersección de médicos
@@ -384,7 +495,33 @@ func (m *NotificationManager) sendWaitingNotification(ctx context.Context, entry
 			observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "suppressed_no_whatsapp"})
 		return ErrSuppressedNoWhatsApp
 	}
-	msgID, err := m.birdClient.SendTemplate(entry.PhoneNumber, tmpl)
+	// Plantilla proactiva: con Néctar abre la conversación y proactive.Key es la clave de la sesión
+	// que contestará ("nectar:<id>"); en Bird, el teléfono de siempre.
+	proactive, err := m.birdClient.SendProactiveTemplate(ctx, entry.PhoneNumber, tmpl)
+	if errors.Is(err, bird.ErrConversationWithAgent) {
+		slog.Info("wl_check: oferta omitida, el paciente conversa con un agente en Néctar",
+			"phone", utils.MaskPhone(entry.PhoneNumber), "entry_id", entry.ID)
+		if m.tracker != nil {
+			m.tracker.LogEvent(ctx, "", entry.PhoneNumber, "notification_skipped_agent_owned",
+				map[string]interface{}{"type": "waiting_list", "waiting_list_id": entry.ID, "cups_code": entry.CupsCode})
+		}
+		observability.Emit(trace, "lista_espera", "skipped",
+			observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "agent_owned"})
+		return err
+	}
+	if errors.Is(err, nectar.ErrOpenInDoubt) {
+		// La plantilla pudo haber salido: sin clave no hay pending, y no se reintenta (otra clave
+		// = oferta doble).
+		slog.Warn("wl_check: oferta en duda, la plantilla pudo haber salido (no se reintenta)",
+			"phone", utils.MaskPhone(entry.PhoneNumber), "entry_id", entry.ID, "error", err)
+		if m.tracker != nil {
+			m.tracker.LogEvent(ctx, "", entry.PhoneNumber, "notification_in_doubt",
+				map[string]interface{}{"type": "waiting_list", "waiting_list_id": entry.ID, "cups_code": entry.CupsCode})
+		}
+		observability.Emit(trace, "lista_espera", "notify_failed",
+			observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "in_doubt"})
+		return err
+	}
 	if err != nil {
 		// H148: un contacto no alcanzable (username sin BSUID resoluble) es un RESULTADO
 		// esperado del gate, no un fallo del servidor — va en WARN. Si sonara en ERROR, cada
@@ -393,7 +530,8 @@ func (m *NotificationManager) sendWaitingNotification(ctx context.Context, entry
 		if errors.Is(err, bird.ErrNonContactable) {
 			slog.Warn("wl_check: contacto no alcanzable, oferta suprimida (sin costo)",
 				"phone", utils.MaskPhone(entry.PhoneNumber), "error", err)
-		} else {
+		} else if !bird.IsProactiveConfigError(err) {
+			// El de configuración lo deja notifyWaitingEntries, uno solo por corrida.
 			slog.Error("wl_check: send template", "phone", utils.MaskPhone(entry.PhoneNumber), "error", err)
 		}
 		reason := ""
@@ -405,10 +543,8 @@ func (m *NotificationManager) sendWaitingNotification(ctx context.Context, entry
 		return err
 	}
 
-	convID := m.birdClient.GetCachedConversationID(entry.PhoneNumber)
-	if convID == "" {
-		convID, _ = m.birdClient.LookupConversationByPhone(entry.PhoneNumber)
-	}
+	msgID := proactive.MessageID
+	convID := m.birdClient.ProactiveConversationID(entry.PhoneNumber, proactive) //nolint:contextcheck // la consulta lleva su propio plazo a propósito; no hereda el del llamador.
 
 	// L12: si el pending NO se almacena (timeout del lock), la respuesta del paciente se perdería
 	// (HandleResponse no encontraría pending). Error transitorio → el caller revierte el claim a
@@ -416,7 +552,8 @@ func (m *NotificationManager) sendWaitingNotification(ctx context.Context, entry
 	//nolint:contextcheck // RegisterPending no toma ctx por diseño (crea su propio timeout acotado para el Upsert; se llama igual desde webhooks/scheduler).
 	if !m.RegisterPending(PendingNotification{
 		Type:           "waiting_list",
-		Phone:          entry.PhoneNumber,
+		Phone:          proactive.Key,
+		ContactPhone:   proactive.ContactPhone(entry.PhoneNumber),
 		WaitingListID:  entry.ID,
 		BirdMessageID:  msgID,
 		ConversationID: convID,
@@ -428,7 +565,7 @@ func (m *NotificationManager) sendWaitingNotification(ctx context.Context, entry
 	}
 
 	if m.tracker != nil {
-		m.tracker.LogEvent(ctx, "", entry.PhoneNumber, "notification_sent",
+		m.tracker.LogEvent(ctx, "", proactive.Key, "notification_sent",
 			map[string]interface{}{
 				"type":            "waiting_list",
 				"waiting_list_id": entry.ID,
@@ -447,4 +584,43 @@ func (m *NotificationManager) sendWaitingNotification(ctx context.Context, entry
 		"entry_id", entry.ID,
 		"cups_code", entry.CupsCode)
 	return nil
+}
+
+// WaitingListCoverage dice si el contrato cubre ALGUNO de los CUPS de la entrada (precio > 0 en su
+// manual). (false, nil) solo cuando todos se revisaron sin convenio; un fallo técnico es error.
+type WaitingListCoverage func(ctx context.Context, contractCode string, cups []string) (bool, error)
+
+// SetWaitingListCoverage inyecta la revisión de convenio de la lista de espera (opcional).
+func (m *NotificationManager) SetWaitingListCoverage(c WaitingListCoverage) { m.wlCoverage = c }
+
+// entryCovered aplica la doble validación de convenio a una entrada. true = se puede avisar.
+func (m *NotificationManager) entryCovered(ctx context.Context, entry domain.WaitingListEntry, trace string) bool {
+	if m.wlCoverage == nil {
+		return true
+	}
+	cups := groupCupsFromEntry(entry)
+	if len(cups) == 0 {
+		cups = []string{entry.CupsCode}
+	}
+	contract := entry.ContractCode
+	if contract == "" {
+		contract = entry.PatientEntity
+	}
+	covered, err := m.wlCoverage(ctx, contract, cups)
+	if err != nil {
+		slog.Warn("wl_check: chequeo de convenio falló, no se avisa en esta corrida", "entry_id", entry.ID, "error", err)
+		observability.Emit(trace, "lista_espera", "skipped",
+			observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "convenio_no_verificado"})
+		return false
+	}
+	if covered {
+		return true
+	}
+	if uerr := m.wlChecker.UpdateStatus(ctx, entry.ID, "expired"); uerr != nil {
+		slog.Warn("wl_check: cerrar entrada sin convenio", "entry_id", entry.ID, "error", uerr)
+	}
+	slog.Info("wl_check: entrada sin convenio cerrada", "entry_id", entry.ID, "cups_code", entry.CupsCode)
+	observability.Emit(trace, "lista_espera", "skipped",
+		observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "sin_convenio"})
+	return false
 }

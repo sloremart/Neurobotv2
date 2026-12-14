@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -30,4 +31,25 @@ func CupQuantity(code string) int {
 		}
 	}
 	return 1
+}
+
+var concatenatedModifierRest = regexp.MustCompile(`^0*[1-9]?0*$`)
+
+// StripConcatenatedModifier quita de un código CUPS el modificador que el OCR pega al final
+// (ej: "8903640100" → "890364"). Solo aplica si el código es solo dígitos, mide de 7 a 11 y lo que
+// sigue a los 6 primeros dígitos son ceros con a lo sumo un dígito distinto de cero. No consulta el
+// catálogo: eso lo decide quien llama.
+func StripConcatenatedModifier(code string) (string, bool) {
+	if len(code) < 7 || len(code) > 11 {
+		return "", false
+	}
+	for _, r := range code {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	if !concatenatedModifierRest.MatchString(code[6:]) {
+		return "", false
+	}
+	return code[:6], true
 }

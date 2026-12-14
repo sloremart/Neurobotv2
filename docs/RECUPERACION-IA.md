@@ -195,8 +195,8 @@ usa para KPIs/auditoría y no debe inflar la salida ni contener PII.
 
 ## 7. Decisiones técnicas
 
-- **Modelo: `gpt-4.1-nano`** (decisión fija) — **distinto al del OCR**. El OCR usa `OPENAI_MODEL`
-  (`gpt-4o-mini`); la recuperación usa su **propia** `AI_RECOVERY_MODEL` (`gpt-4.1-nano`). Solo se
+- **Modelo: `AI_RECOVERY_MODEL`, por defecto `gpt-4.1-mini`** — **distinto al del OCR**. El OCR usa `OPENAI_MODEL`
+  (`gpt-4o-mini`); la recuperación usa su **propia** `AI_RECOVERY_MODEL`. (Hasta 2026-11-29 era `gpt-4.1-nano` fijo en código: OpenAI lo retiró —404— a fines de octubre y la capa falló un mes sin aviso; ahora cada fallo deja `ai_recovery_llm_failed` con la causa en el log). Solo se
   comparten la **API key** (`OPENAI_API_KEY`) y el patrón HTTP del OCR (`ocr_service.go`: `http.Client` a
   `/v1/chat/completions`). **No hay SDK** — es HTTP crudo. **No reutilizar `OPENAI_MODEL`.**
 - **Estructura: patrón de estrategia.** Interfaz `RecoveryStrategy` con `AIRecovery` y `HumanEscalation`,
@@ -294,7 +294,7 @@ código (no se tunean en prod).
 | `AI_RECOVERY_MAX_PATIENT_ATTEMPTS` | `2` | Presupuesto de intentos del paciente con la IA (por conversación). |
 | `AI_RECOVERY_MONTHLY_LIMIT` | `0` | Tope de **recuperaciones que toma la IA por mes calendario**. Al alcanzarlo, directo al agente hasta el siguiente mes. `0` = sin límite. |
 
-**Fijas en código** (`recovery`): modelo `gpt-4.1-nano` (`DefaultModel`, distinto al del OCR),
+**Fijas en código** (`recovery`): modelo por defecto `gpt-4.1-mini` (`DefaultModel`, se cambia con `AI_RECOVERY_MODEL`),
 `max_tokens` de salida `200` (`DefaultMaxOutputTokens`), y los reintentos del LLM (backoff 0.5/1/2s en
 el `LLMClient`). El presupuesto del bot (`BOT_MAX_RETRIES` / el env de reintentos actual) **no se toca**.
 

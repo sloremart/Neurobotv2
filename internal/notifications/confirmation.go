@@ -53,21 +53,22 @@ func (m *NotificationManager) handleConfirmation(phone, action string, pending *
 
 	switch action {
 	case "confirm":
-		appt, _, err := m.apptSvc.FindBlockByAppointmentID(ctx, pending.AppointmentID)
+		appt, allAppts, err := m.apptSvc.FindBlockByAppointmentID(ctx, pending.AppointmentID)
+		if err != nil && m.deferToSiesa(ctx, phone, siesaActionConfirm, pending, nil, err) {
+			return // D-04: SIESA no respondió; el proceso de fondo la confirma cuando vuelva
+		}
 		if err != nil || appt == nil {
 			slog.Error("confirm: find appointment", "error", err, "appointment_id", pending.AppointmentID)
 			return
 		}
 
-		// Get ALL patient's appointments for this date (may span multiple agendas/doctors)
-		allAppts, err := m.apptSvc.GetPatientAppointmentsForDate(ctx, appt.PatientID, appt.Date)
-		if err != nil || len(allAppts) == 0 {
-			allAppts = []domain.Appointment{*appt} // Fallback to single appointment
-		}
-
 		if err := m.apptSvc.ConfirmBlock(ctx, allAppts, "whatsapp_bot", pending.ConversationID); err != nil {
-			// N-15: si el UPDATE a SIESA falló NO debemos decirle al paciente "cita confirmada"
-			// (quedaría con confirmación falsa y sin reintento). Avisar + escalar a agente.
+			if m.deferToSiesa(ctx, phone, siesaActionConfirm, pending, appt, err) {
+				return // D-04: ídem con la escritura
+			}
+			// N-15: si el UPDATE a SIESA falló y la respuesta no pudo quedar pendiente, NO debemos
+			// decirle al paciente "cita confirmada" (quedaría con confirmación falsa y sin reintento).
+			// Avisar + escalar a agente.
 			slog.Error("confirm: confirm appointments failed, escalating", "error", err, "appointment_id", pending.AppointmentID)
 			_, _ = m.birdClient.SendText(phone, pending.ConversationID, "Tuvimos un inconveniente al confirmar tu cita. Un agente te ayudará en un momento.")
 			observability.Emit(observability.TraceNotif(pending.AppointmentID), "notif_recordatorio", "error",
@@ -76,84 +77,11 @@ func (m *NotificationManager) handleConfirmation(phone, action string, pending *
 			return
 		}
 
-		// Build procedure names from ALL appointments (deduplicated)
-		seen := make(map[string]bool)
-		var procNames []string
-		for _, a := range allAppts {
-			for _, p := range a.Procedures {
-				if p.CupName != "" && !seen[p.CupName] {
-					seen[p.CupName] = true
-					procNames = append(procNames, p.CupName)
-				}
-			}
-		}
-		proceduresText := strings.Join(procNames, " y ")
-		if proceduresText == "" {
-			proceduresText = "Procedimiento"
-		}
-
-		// Build confirmation message with details
-		msg := fmt.Sprintf(
-			"Tu cita ha sido confirmada!\n\n"+
-				"*Fecha:* %s\n"+
-				"*Hora:* %s\n"+
-				"*Procedimiento:* %s",
-			utils.FormatFriendlyDate(appt.Date),
-			services.FormatTimeSlot(appt.TimeSlot),
-			proceduresText,
-		)
-
-		// Look up address and preparations from ALL appointments' procedures
-		if m.procRepo != nil {
-			var prepText string
-			address := ""
-			mapsURL := ""
-			seenCup := make(map[string]bool)
-
-			for _, a := range allAppts {
-				for _, proc := range a.Procedures {
-					if proc.CupCode == "" || seenCup[proc.CupCode] {
-						continue
-					}
-					seenCup[proc.CupCode] = true
-					p, err := m.procRepo.FindByCode(ctx, proc.CupCode)
-					if err != nil || p == nil {
-						continue
-					}
-					if address == "" && p.Address != "" {
-						address = p.Address
-						mapsURL = p.MapsURL
-					}
-					if p.Preparation != "" {
-						prepText += fmt.Sprintf("\n- Para *%s*: %s", proc.CupName, p.Preparation)
-						if p.VideoURL != "" {
-							prepText += fmt.Sprintf("\n  📹 Video: %s", p.VideoURL)
-						}
-						if p.AudioURL != "" {
-							prepText += fmt.Sprintf("\n  🎵 Audio: %s", p.AudioURL)
-						}
-					}
-				}
-			}
-
-			if address != "" {
-				if m.addrMapper != nil {
-					msg += "\n" + m.addrMapper.FormatAddress(address, mapsURL)
-				} else {
-					msg += fmt.Sprintf("\n*Dirección:* %s", address)
-				}
-			}
-			if prepText != "" {
-				msg += "\n\n*Preparación:*" + prepText
-			}
-		}
-
-		msg += "\n\nRecuerda presentarte 30 minutos antes para realizar el proceso de facturación. Te esperamos!"
-
+		msg := m.buildConfirmationMessage(ctx, appt, allAppts)
 		m.birdClient.SendText(phone, pending.ConversationID, msg)
 
 		if pending.ConversationID != "" {
-			m.birdClient.CloseFeedItems(pending.ConversationID)
+			_ = m.birdClient.CloseFeedItems(pending.Phone, pending.ConversationID)
 		}
 
 		// Cerrar sesión activa y abrir una nueva en StateGreeting con post_confirmed=1.
@@ -178,9 +106,11 @@ func (m *NotificationManager) handleConfirmation(phone, action string, pending *
 				Status:         session.StatusActive,
 				ExpiresAt:      time.Now().Add(30 * time.Minute),
 			}
+			postCtx := map[string]string{"post_confirmed": "1"}
+			attachNewSessionContact(sess, postCtx, pending.sessionContact())
 			if err := m.sessionRepo.Create(ctx, sess); err != nil {
 				slog.Warn("confirm: create post-confirm session", "phone", utils.MaskPhone(phone), "error", err)
-			} else if err := m.sessionRepo.SetContextBatch(ctx, sess.ID, map[string]string{"post_confirmed": "1"}); err != nil {
+			} else if err := m.sessionRepo.SetContextBatch(ctx, sess.ID, postCtx); err != nil {
 				slog.Warn("confirm: set post_confirmed context", "phone", utils.MaskPhone(phone), "error", err)
 			}
 		}
@@ -212,6 +142,86 @@ func (m *NotificationManager) handleConfirmation(phone, action string, pending *
 	}
 }
 
+// buildConfirmationMessage arma el mensaje de «cita confirmada» con la fecha y hora de appt y los
+// procedimientos, la dirección y las preparaciones de todas las citas del día (allAppts). Lo usan la
+// confirmación inmediata y la que aplica el proceso de fondo cuando SIESA vuelve (D-04).
+func (m *NotificationManager) buildConfirmationMessage(ctx context.Context, appt *domain.Appointment, allAppts []domain.Appointment) string {
+	// Build procedure names from ALL appointments (deduplicated)
+	seen := make(map[string]bool)
+	var procNames []string
+	for _, a := range allAppts {
+		for _, p := range a.Procedures {
+			if p.CupName != "" && !seen[p.CupName] {
+				seen[p.CupName] = true
+				procNames = append(procNames, p.CupName)
+			}
+		}
+	}
+	proceduresText := strings.Join(procNames, " y ")
+	if proceduresText == "" {
+		proceduresText = "Procedimiento"
+	}
+
+	// Build confirmation message with details
+	msg := fmt.Sprintf(
+		"Tu cita ha sido confirmada!\n\n"+
+			"*Fecha:* %s\n"+
+			"*Hora:* %s\n"+
+			"*Procedimiento:* %s",
+		utils.FormatFriendlyDate(appt.Date),
+		services.FormatTimeSlot(appt.TimeSlot),
+		proceduresText,
+	)
+
+	// Look up address and preparations from ALL appointments' procedures
+	if m.procRepo != nil {
+		var prepText string
+		address := ""
+		mapsURL := ""
+		seenCup := make(map[string]bool)
+
+		for _, a := range allAppts {
+			for _, proc := range a.Procedures {
+				if proc.CupCode == "" || seenCup[proc.CupCode] {
+					continue
+				}
+				seenCup[proc.CupCode] = true
+				p, err := m.procRepo.FindByCode(ctx, proc.CupCode)
+				if err != nil || p == nil {
+					continue
+				}
+				if address == "" && p.Address != "" {
+					address = p.Address
+					mapsURL = p.MapsURL
+				}
+				if p.Preparation != "" {
+					prepText += fmt.Sprintf("\n- Para *%s*: %s", proc.CupName, p.Preparation)
+					if p.VideoURL != "" {
+						prepText += fmt.Sprintf("\n  📹 Video: %s", p.VideoURL)
+					}
+					if p.AudioURL != "" {
+						prepText += fmt.Sprintf("\n  🎵 Audio: %s", p.AudioURL)
+					}
+				}
+			}
+		}
+
+		if address != "" {
+			if m.addrMapper != nil {
+				msg += "\n" + m.addrMapper.FormatAddress(address, mapsURL)
+			} else {
+				msg += fmt.Sprintf("\n*Dirección:* %s", address)
+			}
+		}
+		if prepText != "" {
+			msg += "\n\n*Preparación:*" + prepText
+		}
+	}
+
+	msg += "\n\nRecuerda presentarte 30 minutos antes para realizar el proceso de facturación. Te esperamos!"
+	return msg
+}
+
 // handleConfirmationTimeout implements a 4-step escalation chain:
 //
 //	Step 0 → Follow-up #1 (friendly text, NO agent)
@@ -226,6 +236,7 @@ func (m *NotificationManager) handleConfirmationTimeout(pending *PendingNotifica
 	if !m.cfg.ConfirmFollowupEnabled {
 		slog.Debug("confirmation followup disabled, timeout silently cleaned up",
 			"phone", utils.MaskPhone(pending.Phone))
+		m.closeIdleNectarConversation(pending)
 		return
 	}
 	// Recordatorio de corta antelación (D1, §8.1 #2): es de UN solo disparo. Si el paciente no
@@ -237,6 +248,7 @@ func (m *NotificationManager) handleConfirmationTimeout(pending *PendingNotifica
 			observability.EmitOpts{Phone: pending.Phone})
 		slog.Info("same-day reminder expired without response, silently cleaned up",
 			"phone", utils.MaskPhone(pending.Phone), "appointment_id", pending.AppointmentID)
+		m.closeIdleNectarConversation(pending)
 		return
 	}
 	// Los TEXTOS de followup por WhatsApp fueron eliminados (06-ago-2026): eran texto libre que
@@ -254,12 +266,12 @@ func (m *NotificationManager) handleConfirmationTimeout(pending *PendingNotifica
 		duration := time.Duration(safeHours(m.cfg.ConfirmFollowup2Hours, 3)) * time.Hour
 		pending.ExpiresAt = time.Now().Add(duration) // N-19
 		pending.Timer = time.AfterFunc(duration, func() { m.handleTimeout(pending.Phone) })
-		m.pending.Store(pending.Phone, pending)
+		m.storePending(pending.Phone, pending)
 
 		if m.persister != nil {
 			if err := m.persister.Upsert(context.Background(), pending.Phone, pending.Type,
-				pending.AppointmentID, pending.WaitingListID, pending.BirdMessageID, pending.ConversationID,
-				pending.RetryCount, pending.ExpiresAt); err != nil {
+				pending.AppointmentID, pending.AppointmentSlot, pending.WaitingListID, pending.BirdMessageID, pending.ConversationID, pending.ContactPhone,
+				pending.Unsent, pending.RetryCount, pending.ExpiresAt); err != nil {
 				slog.Error("persist followup1", "phone", utils.MaskPhone(pending.Phone), "error", err)
 			}
 		}
@@ -274,12 +286,12 @@ func (m *NotificationManager) handleConfirmationTimeout(pending *PendingNotifica
 		duration := 2*time.Hour + time.Duration(safeMinutes(m.cfg.ConfirmPostIVRMinutes, 30)+30)*time.Minute
 		pending.ExpiresAt = time.Now().Add(duration) // N-19
 		pending.Timer = time.AfterFunc(duration, func() { m.handleTimeout(pending.Phone) })
-		m.pending.Store(pending.Phone, pending)
+		m.storePending(pending.Phone, pending)
 
 		if m.persister != nil {
 			if err := m.persister.Upsert(context.Background(), pending.Phone, pending.Type,
-				pending.AppointmentID, pending.WaitingListID, pending.BirdMessageID, pending.ConversationID,
-				pending.RetryCount, pending.ExpiresAt); err != nil {
+				pending.AppointmentID, pending.AppointmentSlot, pending.WaitingListID, pending.BirdMessageID, pending.ConversationID, pending.ContactPhone,
+				pending.Unsent, pending.RetryCount, pending.ExpiresAt); err != nil {
 				slog.Error("persist followup2", "phone", utils.MaskPhone(pending.Phone), "error", err)
 			}
 		}
@@ -298,7 +310,19 @@ type escalationReason int
 const (
 	escalationNoResponse    escalationReason = iota // timeout: ni WhatsApp ni IVR
 	escalationSystemFailure                         // el paciente respondió, pero el UPDATE a SIESA falló
+	// Respuesta pendiente de SIESA que no se aplicó sola (D-04). Las tres viajan con el motivo
+	// sm.EscalationReasonNotifSiesaPending; el caso (sm.CtxNotifSiesaCase) elige nota y menú.
+	escalationSiesaConfirm // confirmó y la confirmación no llegó a SIESA a tiempo
+	escalationSiesaCancel  // pidió cancelar y no se le pudo pedir la confirmación
+	escalationSiesaChanged // la cita cambió antes de aplicar; no se tocó
 )
+
+// siesaCases es el caso de cada escalación de una respuesta pendiente de SIESA.
+var siesaCases = map[escalationReason]string{
+	escalationSiesaConfirm: sm.NotifSiesaCaseConfirm,
+	escalationSiesaCancel:  sm.NotifSiesaCaseCancel,
+	escalationSiesaChanged: sm.NotifSiesaCaseChanged,
+}
 
 // escalateToAgent sends an internal note to Bird Inbox, optionally messages the patient,
 // and assigns the conversation to the best available agent.
@@ -342,8 +366,15 @@ func (m *NotificationManager) escalateToAgent(pending *PendingNotification, reas
 
 	patientName := ""
 	apptInfo := fmt.Sprintf("Cita ID: %s", pending.AppointmentID)
+	var apptDate, apptTime, cupsName, cupsCode string
 	if appt != nil {
 		patientName = appt.PatientName
+		apptDate = utils.FormatFriendlyDate(appt.Date)
+		apptTime = services.FormatTimeSlot(appt.TimeSlot)
+		if len(appt.Procedures) > 0 {
+			cupsName = appt.Procedures[0].CupName
+			cupsCode = appt.Procedures[0].CupCode
+		}
 		apptInfo = fmt.Sprintf("Paciente: %s\nFecha: %s | Hora: %s\nProcedimiento: %s\nCita ID: %s",
 			patientName,
 			utils.FormatFriendlyDate(appt.Date),
@@ -352,21 +383,55 @@ func (m *NotificationManager) escalateToAgent(pending *PendingNotification, reas
 			pending.AppointmentID)
 	}
 
+	detail := sm.EscalationReasonNotifNoResponse
+	siesaCase, siesaPending := siesaCases[reason]
+	switch {
+	case reason == escalationSystemFailure:
+		detail = sm.EscalationReasonNotifSystemFailure
+	case siesaPending:
+		detail = sm.EscalationReasonNotifSiesaPending
+	}
+	sessCtx := map[string]string{
+		"notif_appointment_id":      pending.AppointmentID,
+		"notif_type":                pending.Type,
+		"notif_appt_date":           apptDate,
+		"notif_appt_time":           apptTime,
+		"notif_cups_name":           cupsName,
+		sm.CtxNotifCupsCode:         cupsCode,
+		"notif_conv_id":             pending.ConversationID,
+		"patient_name":              patientName,
+		"pre_escalation_state":      sm.StateNotifPending,
+		sm.CtxNotifEscalationDetail: detail,
+	}
+	if siesaPending {
+		sessCtx[sm.CtxNotifSiesaCase] = siesaCase
+	}
+
 	var note string
 	switch reason {
 	case escalationSystemFailure:
 		note = "⚠️ El paciente CONFIRMÓ su cita vía WhatsApp, pero la persistencia en SIESA FALLÓ.\n" +
 			"Revisar y confirmar la cita manualmente en el sistema (NO re-pedir confirmación al paciente).\n" + apptInfo
+	case escalationSiesaConfirm:
+		note = "⚠️ El paciente CONFIRMÓ su cita vía WhatsApp con SIESA caída y la confirmación no llegó a SIESA a tiempo.\n" +
+			"Revisar y confirmar la cita manualmente en el sistema (NO re-pedir confirmación al paciente; se le dijo que se registraría).\n" + apptInfo
+	case escalationSiesaCancel:
+		note = "⚠️ El paciente pidió CANCELAR su cita vía WhatsApp con SIESA caída y el bot no alcanzó a pedirle que confirmara " +
+			"la cancelación (SIESA no volvió a tiempo, o el paciente estaba en otra conversación con el bot). La cita SIGUE vigente.\n" +
+			"Confirmar con el paciente si cancela y hacerlo (se le dijo que le escribiríamos).\n" + apptInfo
+	case escalationSiesaChanged:
+		note = "⚠️ El paciente respondió al recordatorio vía WhatsApp (su respuesta está en el chat), pero SIESA no " +
+			"estaba disponible y, cuando volvió, la cita ya había cambiado (cancelada, movida, confirmada o no encontrada). " +
+			"NO se aplicó nada.\nRevisar la cita con el paciente.\n" + apptInfo
 	default: // escalationNoResponse
-		note = buildNoResponseNote(pending.SameDay, pending.Phone, apptInfo)
+		// El teléfono a marcar (DialPhone): con Néctar la clave es "nectar:<id>", que no se puede llamar.
+		note = buildNoResponseNote(pending.SameDay, pending.DialPhone(), apptInfo)
 	}
 
-	// 2. Internal note — visible ONLY in Bird Inbox (patient doesn't see it on WhatsApp)
-	if pending.ConversationID != "" {
-		m.birdClient.SendInternalText(pending.ConversationID, note)
-	} else {
-		// Sin ConversationID no hay nota NI asignación (paso 4): el agente jamás se entera. Emitir el
-		// hueco para que el auditor/dashboard lo cuenten en vez de perderse en silencio.
+	// 2. La nota interna (visible SOLO en el Inbox; el paciente no la ve) viaja como resumen de la
+	// escalación del paso 4. Sin ConversationID no hay nota NI asignación: el agente jamás se entera.
+	// Emitir el hueco para que el auditor/dashboard lo cuenten en vez de perderse en silencio.
+	if pending.ConversationID == "" {
 		observability.Emit(observability.TraceNotif(pending.AppointmentID), "notif_recordatorio", "escalation_no_conversation",
 			observability.EmitOpts{Phone: pending.Phone})
 		slog.Warn("notif escalation without conversation_id - agent will NOT be notified",
@@ -374,7 +439,8 @@ func (m *NotificationManager) escalateToAgent(pending *PendingNotification, reas
 	}
 
 	// 3. Message to patient — solo en el caso de no-respuesta. En el fallo de sistema el paciente
-	// ya recibió "Tuvimos un inconveniente..." y NO se le debe pedir confirmar lo ya confirmado.
+	// ya recibió "Tuvimos un inconveniente..." (o el aviso de respuesta pendiente de SIESA, D-04) y NO
+	// se le debe pedir confirmar lo ya confirmado.
 	// Gate de ventana WA: el no-respondedor casi siempre la tiene cerrada — el texto se cobraría
 	// sin entregarse. La escalación (nota interna + asignación de agente) ocurre igual.
 	if reason == escalationNoResponse && m.WindowOpen(ctx, pending.Phone) {
@@ -384,15 +450,22 @@ func (m *NotificationManager) escalateToAgent(pending *PendingNotification, reas
 
 	// 4. Assign to best available agent
 	if pending.ConversationID != "" {
-		// L9: capturar el error de la escalación (antes se descartaba). EscalateToAgent ya loguea
+		// L9: capturar el error de la escalación (antes se descartaba). La escalación ya loguea
 		// internamente en rutas degradadas, pero sin esto la traza propia no distinguía éxito/fallo.
-		if _, _, err := m.birdClient.EscalateToAgent(
+		if _, _, err := m.birdClient.EscalateToAgentWithSummary(
 			ctx, pending.ConversationID, pending.Phone,
 			m.cfg.BirdTeamFallback, "Call Center",
 			patientName, m.cfg.BirdTeamFallback,
+			notifEscalation(m.cfg, pending.Phone, &session.Session{Context: sessCtx}, detail, note),
 		); err != nil {
 			slog.Error("notif escalate to agent failed", "phone", utils.MaskPhone(pending.Phone),
 				"conversation_id", pending.ConversationID, "error", err)
+		} else if session.IsNectarSession(pending.Phone) {
+			// P0-2: en Néctar el retorno del agente necesita una sesión escalada en NOTIF_PENDING
+			// (sin ella el worker lo descarta). Se persiste SOLO tras escalar con éxito: una sesión
+			// ESCALATED sin agente dejaría al paciente sin bot hasta el barrido de vencidas. En Bird
+			// no se crea, como siempre.
+			m.registerNectarNotifEscalation(ctx, pending.Phone, pending.ConversationID, pending.sessionContact(), detail, sessCtx)
 		}
 	}
 
@@ -405,8 +478,15 @@ func (m *NotificationManager) escalateToAgent(pending *PendingNotification, reas
 			})
 	}
 	escReason := "no_response"
-	if reason == escalationSystemFailure {
+	switch reason {
+	case escalationSystemFailure:
 		escReason = "system_failure"
+	case escalationSiesaConfirm:
+		escReason = "siesa_confirm_pending"
+	case escalationSiesaCancel:
+		escReason = "siesa_cancel_pending"
+	case escalationSiesaChanged:
+		escReason = "siesa_appointment_changed"
 	}
 	observability.Emit(observability.TraceNotif(pending.AppointmentID), "notif_recordatorio", "escalated",
 		observability.EmitOpts{Phone: pending.Phone, Reason: escReason})
@@ -415,6 +495,27 @@ func (m *NotificationManager) escalateToAgent(pending *PendingNotification, reas
 		"phone", utils.MaskPhone(pending.Phone),
 		"appointment_id", pending.AppointmentID,
 		"retry_count", pending.RetryCount)
+}
+
+// registerNectarNotifEscalation persiste la sesión escalada de una escalación de confirmación ya
+// hecha en Néctar y la registra como escalateNotifToAgent (KPI de escaladas y SLA por escalación,
+// from_state = NOTIF_PENDING).
+func (m *NotificationManager) registerNectarNotifEscalation(ctx context.Context, phone, convID, contact, reason string, sessCtx map[string]string) {
+	sessID := m.escalatedNotifSession(ctx, phone, convID, contact, sessCtx)
+	if sessID == "" {
+		return
+	}
+	if m.tracker != nil {
+		m.tracker.LogEvent(ctx, sessID, phone, "escalated_to_agent", map[string]interface{}{
+			"from_state": sm.StateNotifPending,
+			"agent":      "Call Center",
+		})
+	}
+	if m.escalations != nil {
+		if err := m.escalations.Create(ctx, sessID, phone, sm.StateNotifPending, reason, m.cfg.BirdTeamFallback, "", "Call Center"); err != nil {
+			slog.Warn("notif escalation: record escalation", "error", err, "phone", utils.MaskPhone(phone))
+		}
+	}
 }
 
 // startConfirmRescheduleSession creates a new session at CONFIRM_RESCHEDULE_NOTIF
@@ -438,61 +539,6 @@ func (m *NotificationManager) startConfirmRescheduleSession(phone string, pendin
 		return
 	}
 
-	// Modelo multi-slot: una cita ocupa N slots (programacion_medico_detalle.IdCita).
-	// El número de espacios a re-reservar al reagendar es el conteo real de slots de la
-	// cita, NO len(block) — que con este modelo siempre vale 1 sin importar el tamaño.
-	espacios := len(block)
-	if n, err := m.apptSvc.SlotCountForAppointment(ctx, pending.AppointmentID); err == nil && n > espacios {
-		espacios = n
-	}
-	if espacios < 1 {
-		espacios = 1
-	}
-
-	cupsCode := ""
-	cupsName := ""
-	if len(appt.Procedures) > 0 {
-		cupsCode = appt.Procedures[0].CupCode
-		cupsName = appt.Procedures[0].CupName
-	}
-
-	// Contraste: observación de SIESA + nombre del/los CUPS (cita de agente sin "Contrastada" en la
-	// observación pero con "CON CONTRASTE" en el nombre → evita reprogramar como simple fuera de ventana).
-	procNames := []string{cupsName}
-	for _, p := range appt.Procedures {
-		procNames = append(procNames, p.CupName)
-	}
-	isContrasted := "0"
-	if utils.AppointmentIsContrasted(appt.Observations, procNames...) {
-		isContrasted = "1"
-	}
-	// Sedación: observación + asunto de la cita (17 = agenda de sedación, señal fiable cuando el
-	// agente no escribió la observación).
-	asunto, _ := m.apptSvc.AppointmentAsunto(ctx, pending.AppointmentID)
-	isSedated := "0"
-	if utils.AppointmentIsSedated(appt.Observations, asunto) {
-		isSedated = "1"
-	}
-
-	// Build procedures_json required by createAppointmentHandler
-	cups := make([]services.CUPSEntry, 0, len(appt.Procedures))
-	for _, p := range appt.Procedures {
-		cups = append(cups, services.CUPSEntry{
-			Code:     p.CupCode,
-			Name:     p.CupName,
-			Quantity: 1,
-		})
-	}
-	if len(cups) == 0 && cupsCode != "" {
-		cups = []services.CUPSEntry{{Code: cupsCode, Name: cupsName, Quantity: 1}}
-	}
-	groups := []services.CUPSGroup{{
-		ServiceType: "general",
-		Cups:        cups,
-		Espacios:    espacios,
-	}}
-	proceduresJSON, _ := json.Marshal(groups)
-
 	// Close any pre-existing session to avoid orphan inactivity timers
 	if err := m.sessionRepo.CompleteActiveByPhone(ctx, phone); err != nil {
 		slog.Error("startConfirmRescheduleSession: close old session", "phone", utils.MaskPhone(phone), "error", err)
@@ -507,44 +553,16 @@ func (m *NotificationManager) startConfirmRescheduleSession(phone string, pendin
 		ExpiresAt:      time.Now().Add(30 * time.Minute),
 	}
 
-	sessCtx := map[string]string{
-		// Patient data
-		"patient_id":     appt.PatientID,
-		"patient_name":   appt.PatientName,
-		"patient_entity": appt.Entity,
-		// Contrato de la cita original → effectiveContract re-valida MRC/Evento por CUPS al
-		// reprogramar (misma regla que al crear); sin esto quedaba vacío y solo se preservaba el
-		// contrato original sin re-validar. Ver nota en self_reschedule.go.
-		"patient_contract": appt.Entity,
-		"patient_age":      "0",
-
-		// Procedure data
-		"cups_code":       cupsCode,
-		"cups_name":       cupsName,
-		"is_contrasted":   isContrasted,
-		"is_sedated":      isSedated,
-		"espacios":        fmt.Sprintf("%d", espacios),
-		"procedures_json": string(proceduresJSON),
-
-		// Flow control
-		"total_procedures":      "1",
-		"current_procedure_idx": "0",
-		"menu_option":           "agendar",
-
-		// Reschedule keys (used by SEARCH_SLOTS if confirmed)
-		"reschedule_appt_id":         pending.AppointmentID,
-		"reschedule_skip_cancel":     "0",
-		"reschedule_conversation_id": pending.ConversationID,
-		"reschedule_bird_msg_id":     pending.BirdMessageID,
-		// N14: preferred_doctor_doc debe ser la cédula (sis_medi.cedula), no cod_medi —
-		// slot_service hace match contra DoctorDocument. DoctorID nunca casaba.
-		"preferred_doctor_doc": appt.DoctorDocument,
-
-		// Display keys for confirmation prompt
-		"notif_appt_date": utils.FormatFriendlyDate(appt.Date),
-		"notif_appt_time": services.FormatTimeSlot(appt.TimeSlot),
-		"notif_cups_name": services.GetFirstCupName(*appt),
-	}
+	// Datos de la cita y claves de reprogramación (usadas por SEARCH_SLOTS si confirma): el
+	// armado compartido con startSelfReschedule y con «Reprogramar» de NOTIF_PENDING.
+	sessCtx := m.apptSvc.RescheduleContext(ctx, appt, len(block))
+	sessCtx["reschedule_conversation_id"] = pending.ConversationID
+	sessCtx["reschedule_bird_msg_id"] = pending.BirdMessageID
+	// Display keys for confirmation prompt
+	sessCtx["notif_appt_date"] = utils.FormatFriendlyDate(appt.Date)
+	sessCtx["notif_appt_time"] = services.FormatTimeSlot(appt.TimeSlot)
+	sessCtx["notif_cups_name"] = services.GetFirstCupName(*appt)
+	attachNewSessionContact(sess, sessCtx, pending.sessionContact())
 
 	if err := m.sessionRepo.Create(ctx, sess); err != nil {
 		slog.Error("startConfirmRescheduleSession: create session", "error", err)
@@ -571,7 +589,10 @@ func (m *NotificationManager) startConfirmCancelSession(phone string, pending *P
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	appt, _, err := m.apptSvc.FindBlockByAppointmentID(ctx, pending.AppointmentID)
+	appt, block, err := m.apptSvc.FindBlockByAppointmentID(ctx, pending.AppointmentID)
+	if err != nil && m.deferToSiesa(ctx, phone, siesaActionCancel, pending, nil, err) {
+		return // D-04: SIESA no respondió; el proceso de fondo le pide confirmarla cuando vuelva
+	}
 	if err != nil || appt == nil {
 		slog.Error("startConfirmCancelSession: find appointment", "error", err, "appointment_id", pending.AppointmentID)
 		m.birdClient.SendText(phone, pending.ConversationID,
@@ -586,12 +607,17 @@ func (m *NotificationManager) startConfirmCancelSession(phone string, pending *P
 		return
 	}
 
-	// Get ALL patient's appointments for this date (may span multiple agendas/doctors)
-	allAppts, err := m.apptSvc.GetPatientAppointmentsForDate(ctx, appt.PatientID, appt.Date)
-	if err != nil || len(allAppts) == 0 {
-		allAppts = []domain.Appointment{*appt}
+	if err := m.openConfirmCancelSession(ctx, phone, pending, appt, block); err != nil {
+		_, _ = m.birdClient.SendText(phone, pending.ConversationID, "Lo sentimos, ocurrió un problema. Por favor intenta más tarde.")
 	}
+}
 
+// openConfirmCancelSession abre la sesión en CONFIRM_CANCEL_NOTIF con appt y las citas del día
+// (allAppts, el bloque que devolvió FindBlockByAppointmentID: no vuelve a leer SIESA) y encola el
+// mensaje virtual que le pregunta al paciente si confirma la cancelación. La comparten «Cancelar» y
+// el proceso de fondo de las respuestas pendientes de SIESA (D-04). Exige sessionRepo y workerPool;
+// devuelve el error de la BD local sin avisar al paciente.
+func (m *NotificationManager) openConfirmCancelSession(ctx context.Context, phone string, pending *PendingNotification, appt *domain.Appointment, allAppts []domain.Appointment) error {
 	// Collect all appointment IDs, procedure names, and CUPS codes
 	allIDs := make([]string, len(allAppts))
 	seen := make(map[string]bool)
@@ -643,11 +669,11 @@ func (m *NotificationManager) startConfirmCancelSession(phone string, pending *P
 		"notif_cups_name":   cupsText,
 		"notif_bird_msg_id": pending.BirdMessageID,
 	}
+	attachNewSessionContact(sess, sessCtx, pending.sessionContact())
 
 	if err := m.sessionRepo.Create(ctx, sess); err != nil {
 		slog.Error("startConfirmCancelSession: create session", "error", err)
-		m.birdClient.SendText(phone, pending.ConversationID, "Lo sentimos, ocurrió un problema. Por favor intenta más tarde.")
-		return
+		return err
 	}
 	if m.tracker != nil { // sesión proactiva: contar también en total_sessions
 		m.tracker.LogEvent(ctx, sess.ID, phone, "session_started", map[string]interface{}{"proactive": true})
@@ -655,10 +681,10 @@ func (m *NotificationManager) startConfirmCancelSession(phone string, pending *P
 	if err := m.sessionRepo.SetContextBatch(ctx, sess.ID, sessCtx); err != nil {
 		slog.Error("startConfirmCancelSession: set context", "error", err)
 		m.sessionRepo.UpdateStatus(ctx, sess.ID, session.StatusCompleted) // cleanup orphan
-		m.birdClient.SendText(phone, pending.ConversationID, "Lo sentimos, ocurrió un problema. Por favor intenta más tarde.")
-		return
+		return err
 	}
 
 	m.workerPool.EnqueueVirtual(phone)
 	slog.Info("confirm_cancel_session created", "phone", utils.MaskPhone(phone), "appointment_id", pending.AppointmentID)
+	return nil
 }

@@ -12,8 +12,10 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
+	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 // RegisterEntityManagementHandlers registers entity selection flow:
@@ -26,21 +28,69 @@ func RegisterEntityManagementHandlers(
 ) {
 	m.Register(sm.StateAskClientType, askClientTypeHandler(entityRepo))
 	m.Register(sm.StateAskEpsRegimen, askEpsRegimenHandler())
+	sm.RegisterStaticReturnMenu(sm.StateAskEpsRegimen,
+		payloadOption("Contributivo", "regimen_1"),
+		payloadOption("Subsidiado", "regimen_2"),
+	)
+	// Las seis categorías de entidad, con los rótulos que ve el paciente (ct_1 … ct_6).
+	clientTypeOptions := make([]sm.ReturnOption, 0, len(domain.EntityCategoryLabels))
+	for i := 1; i <= len(domain.EntityCategoryLabels); i++ {
+		clientTypeOptions = append(clientTypeOptions,
+			payloadOption(domain.EntityCategoryLabels[i], fmt.Sprintf("ct_%d", i)))
+	}
+	sm.RegisterStaticReturnMenu(sm.StateAskClientType, clientTypeOptions...)
 	m.Register(sm.StateShowEntityList, showEntityListHandler(entityRepo))
+	// Volver a otro tipo de entidad: ASK_CLIENT_TYPE re-muestra las categorías.
+	otherEntityType := sm.ReturnOption{
+		Label: "Elegir otro tipo de entidad", Value: "cambiar_tipo_entidad", Target: sm.StateAskClientType,
+	}
+	// SHOW_ENTITY_LIST escala cuando la categoría no tiene entidades: reanudar ahí repetiría la
+	// misma consulta y la misma escalación.
+	sm.HidePlainResume(sm.StateShowEntityList)
+	sm.RegisterStaticReturnMenu(sm.StateShowEntityList, otherEntityType)
 	m.Register(sm.StateAskEntityNumber, askEntityNumberHandler(entityRepo))
+	// El agente elige la entidad de la MISMA lista numerada que vio el paciente; el valor es el
+	// número que él escribiría.
+	sm.RegisterReturnInput(sm.StateAskEntityNumber, sm.ReturnInput{
+		Kind: sm.InputKindList, Label: "Entidad del paciente", Required: true,
+		Options: entityChoices, Validate: validEntityNumber,
+	})
+	sm.RegisterResumeLabel(sm.StateAskEntityNumber, "Usar la entidad elegida")
+	otherEntityTypeNoInput := otherEntityType
+	otherEntityTypeNoInput.NoInput = true
+	sm.RegisterStaticReturnMenu(sm.StateAskEntityNumber, otherEntityTypeNoInput)
 	// Legacy handlers kept for backwards compatibility
 	m.Register(sm.StateCheckEntity, checkEntityHandler(entityRepo))
 	m.Register(sm.StateConfirmEntity, confirmEntityHandler())
+	sm.RegisterStaticReturnMenu(sm.StateConfirmEntity,
+		payloadOption("Confirmar la entidad", "entity_ok"),
+		payloadOption("Cambiar la entidad", "entity_change"),
+	)
 	m.Register(sm.StateChangeEntity, changeEntityHandler(entityRepo, patientRepo))
+	// El agente escribe el nombre de la entidad, que el handler busca como si lo escribiera el
+	// paciente. Sin «volver a preguntar»: el handler buscaría __resume__ como un nombre.
+	registerAgentField(sm.StateChangeEntity,
+		agentTextInput("Nombre de la entidad o EPS del paciente", sm.InputKindText, validateNotEmpty,
+			"Escribe el nombre de la entidad o EPS."))
 }
 
 // ASK_CLIENT_TYPE (interactivo) — selecciona tipo de entidad (6 categorías).
 // Bird V2: list with PARTICULAR, EPS, PREPAGADA, REGIMEN ESPECIAL, ARL, POLIZA
 func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandler {
-	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (res *sm.StateResult, err error) {
 		validPayloads := make([]string, 6)
 		for i := 1; i <= 6; i++ {
 			validPayloads[i-1] = fmt.Sprintf("ct_%d", i)
+		}
+
+		// Texto simple («EPS», «póliza») = la fila de la lista; se comporta como si la hubiera tocado.
+		translated := ""
+		if !msg.IsPostback {
+			if ct := clientTypeFromText(msg.Text); ct != "" {
+				translated = ct
+				msg.IsPostback = true
+				msg.PostbackPayload = ct
+			}
 		}
 
 		result, selected := sm.ValidateButtonResponse(sess, msg, validPayloads...)
@@ -50,6 +100,13 @@ func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandle
 			}
 			result.Messages = []sm.OutboundMessage{buildEntityTypeList()}
 			return result, nil
+		}
+		if translated != "" {
+			defer func() {
+				if res != nil {
+					res.WithEvent("free_text_translated", map[string]interface{}{"state": sess.CurrentState, "option": translated})
+				}
+			}()
 		}
 
 		// Parse selected index
@@ -71,6 +128,9 @@ func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandle
 		if strings.Contains(strings.ToUpper(category), "PARTICULAR") {
 			hasSpecial := particularHasSpecialEntities(ctx, entityRepo)
 			if !hasSpecial {
+				if sess.GetContext("medication_flow") == "1" {
+					return sm.NewResult(sm.StateMedicationCheckSanitas), nil
+				}
 				return sm.NewResult(sm.StateAskDocumentType).
 					WithContext("client_type", label).
 					WithContext("entity_category", category).
@@ -101,7 +161,8 @@ func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandle
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithContext("client_type", label).
 				WithContext("entity_category", category).
-				WithText("Las citas con *póliza de seguro o SOAT* requieren coordinación especial con nuestra área de seguros. Te voy a comunicar con uno de nuestros agentes para ayudarte. 🙏").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonPolicy).
+				WithEscalationText("Las citas con *póliza de seguro o SOAT* requieren coordinación especial con nuestra área de seguros.", "Te voy a comunicar con uno de nuestros agentes para ayudarte. 🙏").
 				WithEvent("poliza_category_escalated", map[string]interface{}{"category": category}), nil
 		}
 
@@ -128,10 +189,19 @@ func askClientTypeHandler(entityRepo repository.EntityRepository) sm.StateHandle
 	}
 }
 
+// epsRegimenTextToOption traduce el rótulo escrito de los botones de ASK_EPS_REGIMEN.
+var epsRegimenTextToOption = labelTextToOption(map[string]string{"regimen_1": "Contributivo", "regimen_2": "Subsidiado"})
+
 // ASK_EPS_REGIMEN (interactivo) — para EPS, pregunta contributivo vs subsidiado.
 // El régimen determina el contrato (tarifa) al agendar.
 func askEpsRegimenHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		// N11: «Contributivo» o «Subsidiado» escritos valen como el botón.
+		if !msg.IsPostback && !sm.IsAgentResumeTurn(sess) {
+			if opt := epsRegimenTextToOption(msg.Text); opt != "" {
+				msg.IsPostback, msg.PostbackPayload = true, opt
+			}
+		}
 		result, selected := sm.ValidateButtonResponse(sess, msg, "regimen_1", "regimen_2")
 		if result != nil {
 			if result.NextState == sm.StateEscalateToAgent {
@@ -201,7 +271,8 @@ func showEntityListHandler(entityRepo repository.EntityRepository) sm.StateHandl
 
 		if len(entities) == 0 {
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Lo siento, en este momento no pude completar tu solicitud automaticamente. Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte.").
+				WithEscalationText("Lo siento, en este momento no pude completar tu solicitud automaticamente.", "Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte.").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonNoEntities).
 				WithEvent("no_entities_found", map[string]interface{}{"category": category}), nil
 		}
 
@@ -238,6 +309,7 @@ func showEntityListHandler(entityRepo repository.EntityRepository) sm.StateHandl
 			WithContext("entity_list_codes", strings.Join(codes, ",")).
 			// Nombres EXACTAMENTE como se mostraron, para poder matchear por nombre (§8.1 #4).
 			WithContext("entity_list_names", strings.Join(names, "|")).
+			WithClearCtx("entity_help_shown"). // cada visita nueva al paso recibe la ayuda una vez
 			WithText(fmt.Sprintf("Escribe el *número* de tu entidad de la siguiente lista:\n\n%s", sb.String())).
 			WithEvent("entity_list_shown", map[string]interface{}{"count": len(entities), "category": category}), nil
 	}
@@ -290,6 +362,18 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 					matchedByName = true
 				}
 			}
+			// «No sé», «otra», «eps»…: no es culpa del paciente la primera vez. Se le explica y se
+			// re-muestra la lista SIN gastar reintento; la segunda vez en el paso es reintento normal.
+			if !matchedByName && isEntityHelpText(input) &&
+				sess.GetContext("entity_help_shown") == "" && !sm.IsAgentResumeTurn(sess) {
+				res := sm.NewResult(sess.CurrentState).
+					WithContext("entity_help_shown", "1").
+					WithEvent("entity_help_shown", nil)
+				if namesCtx := sess.GetContext("entity_list_names"); namesCtx != "" {
+					return res.WithText(entityHelpText + "\n\n" + entityListText(strings.Split(namesCtx, "|"))), nil
+				}
+				return res.WithText(entityHelpText), nil
+			}
 			if !matchedByName {
 				retryResult := sm.ValidateWithRetry(sess, input, func(s string) bool {
 					n, e := strconv.Atoi(s)
@@ -311,7 +395,12 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 			parts := strings.Split(stored, ",")
 			if index >= 1 && index <= len(parts) {
 				entityCode = parts[index-1]
-				if entityRepo != nil {
+				// El nombre es el que vio el paciente en la lista (N8): FindByCode devuelve un
+				// contrato cualquiera de la empresa y su nombre trae el régimen de ese contrato.
+				names := strings.Split(sess.GetContext("entity_list_names"), "|")
+				if len(names) == len(parts) && names[index-1] != "" {
+					entityName = names[index-1]
+				} else if entityRepo != nil {
 					entity, _ := entityRepo.FindByCode(ctx, entityCode)
 					if entity != nil {
 						entityName = entity.DisplayName()
@@ -337,8 +426,16 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 			observability.Emit(observability.TraceSession(sess.ID), "entidad", "no_entities",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "unresolved"})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Lo siento, no pude identificar tu entidad. Te comunico con un agente para ayudarte.").
+				WithEscalationText("Lo siento, no pude identificar tu entidad.", "Te comunico con un agente para ayudarte.").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonEntityUnresolved).
 				WithEvent("entity_resolution_failed", map[string]interface{}{"index": index, "category": category}), nil
+		}
+
+		// Medicamentos con una entidad sin contratos de medicamentos: el aviso sale ya, no después de
+		// pedir documento y datos (MEDICATION_CHECK_SANITAS lo da y vuelve al menú).
+		if sess.GetContext("medication_flow") == "1" && !services.IsMedicationAllowedEntity(entityCode) {
+			return sm.NewResult(sm.StateMedicationCheckSanitas).
+				WithEvent("entity_number_selected", map[string]interface{}{"index": index, "code": entityCode}), nil
 		}
 
 		// PARTICULAR LIGA (empresa 50001) requiere atención manual → escalar a agente.
@@ -347,6 +444,7 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithContext("selected_entity_code", entityCode).
 				WithContext("selected_entity_name", entityName).
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonParticularLiga).
 				WithEvent("particular_liga_escalated", map[string]interface{}{"code": entityCode, "name": entityName}), nil
 		}
 
@@ -362,7 +460,8 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithContext("selected_entity_code", entityCode).
 				WithContext("selected_entity_name", entityName).
-				WithText("Las citas con *SOAT* requieren gestión especial. Te voy a comunicar con uno de nuestros agentes para ayudarte. 🙏").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonSoatEntity).
+				WithEscalationText("Las citas con *SOAT* requieren gestión especial.", "Te voy a comunicar con uno de nuestros agentes para ayudarte. 🙏").
 				WithEvent("soat_entity_escalated", map[string]interface{}{"entity_code": entityCode, "entity_name": entityName}), nil
 		}
 
@@ -377,11 +476,46 @@ func askEntityNumberHandler(entityRepo repository.EntityRepository) sm.StateHand
 			WithContext("selected_entity_name", entityName)
 		if matchedByName {
 			// Medible en dashboard: cuántas selecciones se rescatan por nombre (antes eran invalid_input).
-			r.WithEvent("entity_matched_by_name", map[string]interface{}{"input": input, "index": index})
+			r.WithEvent("entity_matched_by_name", map[string]interface{}{"input": utils.MaskDigitRuns(input), "index": index})
 		}
 
 		return r, nil
 	}
+}
+
+// entityChoices es la lista numerada que vio el paciente (entity_list_names, en el orden
+// mostrado): el valor es el número que él escribiría. Sin sesión o sin nombres, ninguna.
+func entityChoices(sess *session.Session) []sm.InputChoice {
+	if sess == nil {
+		return nil
+	}
+	namesCtx := sess.GetContext("entity_list_names")
+	if namesCtx == "" {
+		return nil
+	}
+	names := strings.Split(namesCtx, "|")
+	choices := make([]sm.InputChoice, len(names))
+	for i, n := range names {
+		choices[i] = sm.InputChoice{Label: n, Value: strconv.Itoa(i + 1)}
+	}
+	return choices
+}
+
+// validEntityNumber exige un número entre 1 y entity_list_count, el rango que el handler acepta
+// sin buscar por nombre.
+func validEntityNumber(sess *session.Session, value string) sm.InputRejection {
+	var maxCount int
+	if sess != nil {
+		maxCount, _ = strconv.Atoi(sess.GetContext("entity_list_count"))
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if maxCount < 1 {
+		return sm.Reject("La sesión no tiene la lista de entidades que vio el paciente.")
+	}
+	if err != nil || n < 1 || n > maxCount {
+		return sm.Reject(fmt.Sprintf("Elige una entidad de la lista (1 a %d).", maxCount))
+	}
+	return sm.InputRejection{}
 }
 
 // greetingIntentRe: saludos y palabras de intención tecleados A MITAD de flujo (§8.1 #10) — el
@@ -599,9 +733,13 @@ func changeEntityHandler(entityRepo repository.EntityRepository, patientRepo rep
 		}
 
 		input := strings.TrimSpace(msg.Text)
-		if input == "" {
+		const entityPrompt = "Escribe el nombre de tu *entidad o EPS*:"
+		if r := sm.ResumeRePrompt(sess, input, entityPrompt); r != nil {
+			return r, nil
+		}
+		if !validateNotEmpty(input) {
 			return sm.NewResult(sess.CurrentState).
-				WithText("Escribe el nombre de tu *entidad o EPS*:"), nil
+				WithText(entityPrompt), nil
 		}
 
 		if entityRepo == nil {

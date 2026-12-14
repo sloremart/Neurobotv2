@@ -84,6 +84,10 @@ Lee órdenes médicas (imagen/PDF), identifica CUPS, busca agenda disponible y r
 | 16 | PROCEDIMIENTOS NEUROLOGIA | 2 | 10,14 | 18 |
 | 17 | SOPORTE SEDACION | 2 | 30 | 21 |
 
+> SIESA tiene además (sin flujo del bot): 18 VALORACIÓN PREANESTÉSICA, 19 DOPPLER, 20 APLICACIÓN DE MEDICAMENTOS,
+> 21/22 TELECONSULTAS DE NEUROLOGÍA (primera vez / control) y 23 BIOPSIAS. La analítica cuenta 21/22 como consulta
+> y los demás con imágenes y procedimientos (`consultAsuntos`, `internal/specialty` del dashboard).
+
 ---
 
 ## CUPS DE NEUROLOGÍA (AsuntoPctos)
@@ -331,3 +335,405 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - [x] `internal/repository/datosipsndx/` (Antares/MySQL) eliminado.
 - [x] Servidor SIESA de producción confirmado (`192.168.1.207` / `ZeusSalud_Neuro`).
 - [x] Mapeo de paciente (`autoid`) y de entidad/contrato (`empresa` + `contrato`) implementado.
+
+---
+
+## NÉCTAR (mensajería)
+
+- La mensajería migra de Bird a Néctar portando el puente de hdg-bot (`internal/nectar`, `bird.NectarBridge`);
+  diseño en `docs/superpowers/specs/2026-10-27-migracion-nectar-design.md`.
+- Salida a producción (plan del dueño, 2026-11-30): `docs/PLAN-PASO-A-NECTAR.md`. Día 0 el número de resultados de n8n
+  entra como línea principal (por ahí salen las plantillas) y el de citas sigue en Bird con el anuncio; día +7 el de Bird
+  pasa a Néctar como línea vieja y los asesores de WhatsApp a Néctar (voz sigue en Bird, a Néctar en ≤4 meses). Equipos
+  Neurodx: 8 Callcenter (todo agendamiento), 7 SIAU (`siau:7` solo con asesores y canal asociado).
+- `NECTAR_BASE_URL` vacía = puente apagado (todo por Bird). Configuración a medias (faltan clave, secreto de ida o de avisos) = puente apagado + error en
+  el arranque (`nectarBridgeFromConfig`); lo mismo con una URL sin https que no sea de un stub local (`nectar.SafeBaseURL`). `/health` publica `nectar_host` (solo host).
+- Secretos: `NECTAR_SERVICE_KEY` y `NECTAR_NOTICE_SECRET` por cuenta (`openssl rand -hex 32`);
+  `NECTAR_REQUEST_SECRET` = `BOT_WEBHOOK_SECRET_INBOUND` compartido. Nunca valores reales en el repo.
+- Apertura con plantilla (`POST /api/bot/conversations/open`, `NECTAR_CHANNEL_ID`): las plantillas se identifican por nombre+idioma
+  (`NECTAR_TEMPLATE_NAMES`); el pending se llama `nectar:<conversation_id>` y guarda el teléfono en `ContactPhone` (el IVR de las 13:00
+  sigue por Bird Voice). 409 `already_open` con `mine=false` no envía nada; ante duda (502, 504, `attempt_in_doubt`) no hay reintento
+  (evento `notification_in_doubt`); en esos casos el recordatorio del día antes deja un pending `Unsent` para el IVR (abajo) y lo
+  demás (mismo día incluido) no deja pending; solo el 503 o el 429 con `Retry-After` se reintentan (máx. 2, misma clave).
+- Recordatorio del día antes que no salió → pending de confirmación `Unsent` bajo el teléfono (`+57…`, migración 046) para el IVR:
+  solo un botón de esa plantilla (Confirmar/Reprogramar/Cancelar) cuenta como respuesta (con Néctar lo adopta por el contacto, `AdoptPhonePending`, no si la sesión está
+  escalada); cualquier otro mensaje sigue el flujo normal y el pending queda para el IVR.
+- Los botones de las plantillas en Meta deben titularse EXACTAMENTE (sin importar mayúsculas ni tildes; fuente
+  `internal/notifications/template_buttons.go`): confirmación/reprogramación «Confirmar», «Reprogramar», «Cancelar»; cancelación admin
+  «Entendido», «Reprogramar»; lista de espera «Agendar», «No, gracias». Néctar entrega el título como `interactive_reply_id` y el bot lo traduce a payload.
+- Nombres de parámetro de plantilla hacia Néctar: Meta rechaza al enviar (código 100) los de más de 20 caracteres aunque apruebe la plantilla;
+  `nectar.metaParamNames` traduce `appointment_{date,time}_{cancel,new}` a `old_date`/`old_time`/`new_date`/`new_time` (plantillas `_v2` de reprogramación).
+- Título de botón o de fila de lista ESCRITO = elegirlo (2026-11-30, `statemachine/typed_reply.go`): la máquina guarda las opciones del ÚLTIMO
+  mensaje interactivo (botones o lista) y su paso (`_shown_buttons`); en ese paso, un texto igual a un título (sin mayúsculas, tildes, emojis ni
+  puntuación final) llega como postback; dos opciones con el mismo título no se traducen. Sirve para números que no reciben interactivos
+  (Meta 131026, p. ej. el canal de pruebas de Néctar) y para quien escribe lo que ve.
+- Contacto (D2): el bot lee `contact` de `GET state` una vez por conversación (caché 24 h) y lo guarda en `contact_identifier`
+  (migración 045); `TESTING_WHITELIST_PHONES` rige para los entrantes de Néctar con ese contacto (contacto vacío pasa).
+- Horario: `NECTAR_SCHEDULE_ENABLED` (por defecto false) hace que el horario y festivos de Néctar manden en atención y escalación; encenderlo
+  solo cuando los tres equipos tengan horario en Néctar (si no, publica «cerrado toda la semana» y las escalaciones se desvían).
+  Apagada y con puente rige la semana de siempre con los festivos de Néctar (`GET /api/bot/schedule`; son de la entidad, no de equipo ni
+  canal, y por eso exigen la clave de CUENTA: la global lee los de todas), sin mirar sus ventanas: nunca «cerrado toda la semana». Si Néctar no
+  responde, sigue la última lista buena con un Warn. Sin puente, sin festivos. El texto de ayuda con el horario sigue igual (`SameAsDefault`).
+  En los dos modos el refresco comprueba una vez la clave con `GET agents`: con la global (403 `account_key_required`) no publica nada (rige la
+  semana de siempre sin festivos de Néctar, nunca «cerrado toda la semana») y se detiene con un solo error; si Néctar no responde, como siempre.
+- Lo que Neuro pide a Néctar es aditivo: no debe romper a hdg-bot.
+- Informes de asesores (D5, `internal/nectarreports`): con puente, cada `NECTAR_REPORTS_SYNC_MIN` (5) el bot copia tramos
+  (`waiting-cycles`, receta §3(a), desde `DataFloor`) y roster (`agents`) a las tablas de la migración 047 y completa las
+  escalaciones `nectar:*` (`agent_id` = `nectar:<id>`, primera respuesta, mensajes, solo `expired` sin respuesta→`agent_no_show`; `completed` = un agente pulsó «Resolver», igual que en Bird; la cola vencida la marca el worker); exige la
+  clave de CUENTA: con la global (403) se detiene con un solo error en el log. La atención sigue `previous_cycle_id` salvo
+  desde un tramo `resolved`: desde el Plan 49 una reapertura apunta al resuelto y es otra atención.
+- Menús del agente por paso: cada paso escalable registra sus opciones/campos (`sm.RegisterReturnMenu` y afines, llamado
+  donde se registra el estado), más las universales `bot_reanudar`/`bot_reiniciar`/`bot_cerrar`; no hay lista de pasos aplazados.
+- Transición (dos líneas): `NEW_LINE_ANNOUNCEMENT` (vacía = apagado) antepone el anuncio de la línea nueva al saludo
+  (`GREETING` y `OUT_OF_HOURS`) solo en conversaciones de Bird y en sesiones `nectar:*` con `nectar_line=legacy`, y con el puente armado (`cfg.NectarBridgeArmed`, lo pone
+  main); nunca en `nectar:*` main/NULL. Con `post_confirmed` (paciente recién confirmado por aviso) se omite solo en `GREETING`; `OUT_OF_HOURS` no mira `post_confirmed`.
+- `AGENTS_SOURCE=bird|nectar` (por defecto `bird`; otro valor tumba el arranque): fuente del informe de agentes. Con puente y
+  `bird`, `/api/internal/agents/bird` da el roster de Bird; con `nectar`, 409 `agents_in_nectar`. Sin puente siempre Bird.
+  Un despliegue con todos los agentes en Néctar debe poner `nectar`.
+- Aviso «🚨 URGENTE — volver a Bird» (`internal/monitor/urgent.go`): solo con Telegram y puente encendido; disparadores
+  `nectar_down`, `proactive_stopped`, `reminders_unsent`, `escalation_failing`; umbrales `URGENT_*`. La persona de turno
+  sigue `docs/GUIA-VOLVER-A-BIRD.md` (vaciar `NECTAR_BASE_URL`, recomendado también `NEW_LINE_ANNOUNCEMENT`, `docker compose up -d bot`).
+- Línea vieja (`NECTAR_LEGACY_*`, plan `docs/superpowers/plans/2026-11-27-nectar-linea-vieja.md`; spec `docs/superpowers/specs/2026-11-27-nectar-linea-vieja-design.md`): el número viejo de Bird pasa a Néctar como SEGUNDO canal del MISMO Néctar, con su clave. `NECTAR_LEGACY_SERVICE_KEY` y `NECTAR_LEGACY_CHANNEL_ID` (ambas, o ninguna); `NECTAR_LEGACY_REQUEST_SECRET`/`NECTAR_LEGACY_NOTICE_SECRET` por defecto los principales. Config a medias = línea vieja apagada + error; puente principal apagado = vieja apagada; sin variables el bot es como siempre. `cfg.NectarLegacyArmed` lo pone main (no sale de una variable). Ruta `POST /api/webhooks/nectar/legacy`: 404 si no está configurada (clave Y canal); configurada pero sin armar o sin puente → 200 y se descarta; firma con el secreto de avisos de la vieja. El registro `nectar_conversation_line` (migración 049) se escribe SOLO con la vieja armada, tras la firma y antes del WAL (fallo → 500). `LineRouter` elige cliente por conversación: sin puente viejo no consulta el registro (main); con la vieja armada, un error al leer el registro hace fallar el envío (nunca cae a la clave principal). Las plantillas NUNCA salen por la vieja: `bird.Client` reabre por main con el teléfono del contacto y el router rechaza con `ErrTemplateOnLegacy`. El anuncio de línea nueva (`NEW_LINE_ANNOUNCEMENT`) sale también en `nectar:*` cuya `nectar_line` = legacy. Columna `nectar_line` (`main`/`legacy`, NULL = main) en `sessions`, `chat_events`, `escalations` y `line` en `nectar_waiting_cycles`. Regla de agrupación de KPI: viejo = Bird o legacy; nuevo = Néctar main/NULL. Con el puente encendido los eventos proactivos/IVR se marcan `main`; `scripts/backfill-nectar-line-notifications.sql` corrige los anteriores (el despliegue fija `@desde` a mano, una vez, idempotente). OCR: ante 404 de la clave principal reintenta con la vieja, por intento. Cada GET firmado a Néctar sin cuerpo (API y descarga de adjuntos) lleva `n=<uuid>` de un solo uso (`nectar.WithNonce`): dos GET iguales en el mismo segundo firmaban igual (401 replay). El circuito de contactos es por línea. Informes: un segundo sincronizador con la clave vieja (estado con prefijo `legacy:`); roster y atenciones solo de main. URGENTE: los fallos de la vieja dan un `slog.Error` una vez por ventana (no es URGENTE); con la vieja armada el texto URGENTE manda pedir a un supervisor de Néctar que rescate las conversaciones (motivo `bot_down`), no «volver a Bird». `/health` añade `"nectar_legacy":"armed"` solo armada. Operación: ambos canales usan el MISMO secreto de ida en Néctar (caché de capacidades); los tres equipos deben cubrir los dos canales; `notice_url` del `channel_bot` de la vieja = `https://app.colibrixa.com/api/webhooks/nectar/legacy`. Retirar la vieja: ANTES de quitar `NECTAR_LEGACY_*` hay que desactivar o repuntar ese `channel_bot` en Néctar (sin las variables la ruta da 404 y Néctar reintenta sin fin); para una vuelta atrás temporal se dejan las variables y se vacía `NECTAR_BASE_URL` (la ruta responde 200 y descarta). El registro y la lectura de línea solo existen con la vieja armada: sin ella ni el contacto ni la apertura con plantilla tocan `nectar_conversation_line`.
+- Cierre al resolver en Néctar (decisión del dueño 2026-11-29): Néctar manda TODOS los cierres al paciente al resolver («Tu consulta ha sido resuelta…» si el asesor respondió, «Damos por cerrada tu solicitud…» si no); el bot no escribe tras `conversacion_resuelta` (Néctar da 404 en una conversación `resolved`). El resumen del asesor muestra «Motivo» y «Paso donde estaba» legibles (`sm.EscalationReasonForAgent`, `sm.StepForAgent`, nombres en `statemachine/agent_labels.go`, iguales a los del dashboard) y omite los datos vacíos.
+- Estado de entrega (lote 11c de Néctar): `kind: "estado_de_entrega"` es un kind conocido (`nectar.KindDeliveryStatus`,
+  bloque `delivery{message_id, idempotency_key, status, reason?, meta_error_code?}`; también publicado en las capacidades):
+  se acusa con 200, se registra en Debug sin PII y se cierra su fila del WAL, sin actuar todavía. Néctar lo enciende por canal
+  (`delivery_notices`) solo tras la confirmación escrita del bot. Usarlo (p. ej. PDF de resultados rechazado → enlace) queda para
+  cuando Néctar despliegue el lote 11.
+- Sin puente no se procesa nada de Néctar, ni por HTTP ni por el WAL (el replay cierra las filas `nectar_notice` con
+  `bird.ErrNectarBridgeOff`). Por HTTP, con firma válida se acusa con 200 y se descarta; sin `NECTAR_NOTICE_SECRET`, 401 como
+  antes (la alerta `bot_unreachable` de Néctar no salta con el 200): un supervisor
+  de Néctar rescata una por una las conversaciones del bot («escalar», motivo `bot_down`). Requisito antes del arranque:
+  `escalation_enabled` encendida para Neuro en Néctar (si no, 403).
+
+## ROBUSTEZ (auditoría 2026-11-03)
+
+- Apagado: el contenedor `bot` tiene `stop_grace_period: 75s` (el apagado ordenado suma hasta 72 s, `cmd/server/shutdown.go`; los últimos 5 s esperan las respuestas en vuelo del IVR por Telnyx); se aplica al
+  recrearlo (`docker compose up -d bot`). Espera primero las respuestas a plantillas en vuelo (hasta 32 s: cubre `ConfirmBlock`, no 30 s
+  más de candado del teléfono) y luego para el pool, cuyo drenado (hasta 15 s) toma los mensajes virtuales que encolaron.
+  Residual: el pool espera a los workers en vuelo sin plazo (`wg.Wait`) antes de drenar; si un mensaje en vuelo pasa de
+  47 s (`workersStopTimeout`), el drenado no corre y puede perderse el mensaje virtual encolado, que no está en el WAL.
+  Una respuesta cortada tras sacar el pending pierde la pulsación, y si el proceso sale antes de que falle no queda ni el error en el log.
+- Candado por teléfono (`internal/worker/pool.go`): un mensaje del WAL que no lo consigue no se pierde; se reencola
+  en memoria (un solo worker espera por teléfono, los demás se difieren 2 s) durante hasta 10 min, y el aviso
+  «Tu mensaje anterior…» sale una vez y solo tras 30 s de espera. `virtual-`/`agent-` siguen como antes.
+- Reintentos de envío (`retrySend`, solo turnos del worker, nunca aperturas ni Bird, que sigue con su único reintento
+  a los 10 s): en Néctar hasta 2 (10 s, 30 s) solo ante 5xx, transporte o 429, con la MISMA clave en duda; el 429 espera
+  su Retry-After si es mayor (≤60 s; más: no se reintenta, evento `infra/send_retry_after_too_long`; 429 tras los dos reintentos o con el reintento descartado por un turno posterior: `infra/send_rate_limited_undelivered`). Corren fuera del
+  candado y no dependen del plazo del turno. Ante 5xx, transporte o abandono por plazo nada queda peor que con un solo reintento (tres excepciones a propósito: un 408, un 3xx o un 2xx
+  ilegible ya no se reintentan; un Retry-After >60 s tampoco; y el 1.º que un Retry-After alarga se descarta si ya empezó un turno
+  posterior): el primero a los 10 s sale siempre; el 2.º, y
+  el 1.º que un Retry-After alarga, se descartan (con log) si ya EMPEZÓ un turno posterior de ese teléfono (`beginTurn`, al tomar el
+  candado), entregado o no. Los mensajes de un mismo turno no se suprimen entre sí.
+  Para `nectar_down` cuentan el envío y el primer reintento (el último no: el aviso salta con los mismos mensajes que con un solo
+  reintento), y un envío del turno abandonado por su plazo (`nectar.MarkTurnSend`) no cuenta; cualquier otro plazo corto sí.
+  Los envíos del turno por Néctar llevan el plazo que le queda al mensaje (mínimo 5 s, para que un turno que lo gastó aún
+  responda); lo abandonado por plazo se reintenta fuera del turno como cualquier fallo, con su clave en duda. Quedan sin plazo propio (15 s del cliente):
+  `SendTemplate`, `Available` y los envíos directos con `SendText`.
+- Avisos resuelta/devuelta de Néctar: su fila del WAL se cierra al procesar el comando; un aviso anterior a la
+  escalación vigente (−2 min de tolerancia) se ignora.
+- Scheduler: una tarea que falla ANTES de enviar (`ErrNothingSent`) se reintenta cada 5 min, máx. 6 veces y nunca
+  después de la hora programada + 30 min; un fallo tras un envío no se reintenta (cada envío se cobra). El
+  reintento de `same_day_reminders_HH` calcula su franja desde la hora programada, no desde la suya. Un salto del
+  reloj que se come el minuto de una tarea: corre en el primer tic, hasta 10 min tarde y una vez al día (por fecha), si su
+  política de catch-up lo permite a esa hora (nunca `CatchupNever`). Lo programado antes del arranque es de
+  `RunMissedTasks`, no de este arranque tardío.
+- IVR: una llamada por teléfono (`DialPhone`), a la cita más próxima entre sus pendings; el callId va al pending de esa
+  cita. La llamada anuncia una sola cita, pero el DTMF confirma o cancela TODAS las del paciente en esa fecha y resuelve
+  también sus otros pendings (otra clave de la misma persona, otra cita del día). Los de otros pacientes con el mismo
+  teléfono siguen su flujo normal. Un pending llama solo si su cita sigue en la lectura con ese teléfono.
+- Bucles de fondo con MySQL: plazo por pasada (2 min) que solo impide empezar la fila siguiente; cada fila tiene su
+  propio ctx (2 min) y la marca de un envío ya hecho usa uno nuevo (`utils.MarkContext`).
+- Límite de la API interna: la IP del cliente sale de la última entrada de X-Forwarded-For solo si la conexión viene
+  del proxy de confianza, reconocido por nombre (`TRUSTED_PROXY_HOSTS`, por defecto `ngrok`; definida vacía = no
+  confiar en ninguno, con Warn al arrancar).
+- Logs: la clave `text` (mensaje del paciente) se registra como «[redactado: N caracteres]».
+- Reducción de escalaciones (2026-11-28, rama `feat/reduccion-escalaciones`):
+  - Contactos de Bird con nombre de usuario (sin teléfono): la escalación resuelve la conversación por su BSUID (`resolveBsuid` guarda el alias username→BSUID en `bird.Client`; `GetCachedConversationID` lo consulta); `CreateConversationForPhone` declara el participante con la clave `whatsapp_<portfolio>` (409 con `details.conversationId` = la conversación existente), `LookupConversationByPhone` compara exacto; sin la capa `FetchMessageConversationID`; sin BSUID no hay POST, y `ErrEmptyConversationID` ya no se reintenta. Verificado en vivo 2026-11-28.
+  - CUPS con modificador pegado (`utils.StripConcatenatedModifier`, p. ej. `8903640100` → `890364`): en VALIDATE_OCR solo si el código no está en el catálogo; evento `cups_modificador_quitado` (`leido`, `base`) solo cuando la base se aplica; la cantidad no se toca; si la base ya está en la orden es duda → agente. `cups_none` deja nota al agente con los códigos omitidos y los nombres no leídos, y texto propio (`orderNoValidCupsEscalationText`, solo para él).
+  - Subir la orden: mensajes por causa (`ocrFailureMessage`: timeout y error propios); en la 2.ª lectura fallida seguida el aviso de último intento va en el texto del primer mensaje con botones, antes de «¿Qué deseas hacer?» (el mensaje termina en la pregunta; botones sin cambio; tope de 3 igual); `ocr_rejected` trae `cups_count`, `skipped_count`, `corrected_count`, `name_assigned_count` y `source` (`pdf_text`/`vision`, ctx `ocr_source`).
+  - «ayuda» ya no escala: `HelpWordInterceptor` (tras el de palabras de escalación); sola, en MAIN_MENU/OUT_OF_HOURS_MENU abre la guía y en otros pasos repite `CtxLastBotMsg` + nota de «asesor» sin gastar intento (evento `help_word_repeat`); si `CtxLastBotMsg` llega al tope del worker (`LastBotMsgMaxRunes`, 600: recortado) no lo repite y el paso lo atiende como siempre.
+  - Texto libre (`HandlerConfig.TextToOption`, `handlers/free_text_intent.go`): en MAIN_MENU y ASK_CLIENT_TYPE se traduce a la opción por tablas de frases (verbo fuerte gana a «cita» suelta; conflicto o negación «no» = sin traducir; tope de 12 palabras; evento `free_text_translated` solo con estado y opción). En ASK_ENTITY_NUMBER, una sola vez por visita (`entity_help_shown`), la palabra de ayuda muestra la guía + lista sin gastar intento. En estado civil, nivel educativo, tipo de usuario, tipo de afiliación (`rowsTextToOption`) y ASK_EPS_REGIMEN el rótulo escrito (sin mayúsculas, tildes ni puntuación final; «casado»/«casada» por «Casado/a») vale como la fila. SELECT_WAITING_LIST: el número de fila escrito elige esa cita (la siguiente = «cita nueva»); otro texto repite la lista y cuenta el reintento.
+  - SHOW_SLOTS: texto → repite la lista completa (sin gastar intento); la última opción es «Ninguno me sirve» → OFFER_WAITING_LIST con `wl_offer_reason=none_fit` (se borra al salir; evento `slots_none_fit`; menú del agente `slot_ninguno`). «Sí, avisarme» guarda en la entrada los horarios que vio (migración 052, `waiting_list.excluded_slots`, JSON de claves `services.SlotKey` agenda|médico|hora: la lista actual y las páginas anteriores de «Ver más», ctx `slots_seen_keys`, tope 200); el aviso (tarea diaria y liberación de cupo, `notifyWaitingEntries`) los ignora: si solo encajan esos, no avisa y la entrada sigue en espera (`skipped` reason `only_excluded_slots`). NULL = las demás entradas, como siempre. En una reprogramación propia (`reschedule_appt_id` sin `reschedule_skip_cancel=1`) «Ninguno me sirve» da el mismo NOTIF_RESCHEDULE_FALLBACK que sin horarios (evento `slots_none_fit_reschedule_active`), sin lista de espera.
+  - Bird: `pickLeastLoadedAgent` solo toma asesores `available` (menor carga); si ninguno, prueba el equipo de respaldo y luego asigna solo al equipo (sin `agentId`).
+  - Bird: el «sin atender» y los recordatorios al agente cuentan minutos ABIERTOS (`BusinessHours.OpenDuration`; `InactivityDeps.Hours` = `escalationClockHours(cfg)` sigue el horario vivo); más el tope de 20 h de reloj desde el último mensaje del paciente (`birdNoShowWallCap`) que además exige 300 min de reloj desde `escalated_at` (anti-bucle 11/12-ago); si el tope cae fuera de la ventana de avisos (`config.PatientNoticeWindow`, [07, 20)) se adelanta a las 19:59 del día anterior (o del mismo día si cae a las 20:00 o después), nunca antes de esos 300 min (`noShowWallCapAt`; el log del no-show lleva `by_wall_cap`). `TESTING_ALWAYS_OPEN` o sin horario = reloj; Néctar sin cambios.
+  - Vista Fricción del dashboard (2026-11-29, spec `docs/superpowers/specs/2026-11-29-friccion-mensual-design.md`): `session_closed_inactivity` lleva `state` (paso donde quedó), `cups_code` (el en curso) y `cups_codes` (≤20, el en curso y los de `ocr_cups_json`, `inactivityCupsCodes`), leídos en la misma consulta de `FindInactiveSessions`; un JSON roto no impide el cierre.
+- Oportunidad de cita y rangos de SIESA (2026-11-29, spec `docs/superpowers/specs/2026-11-29-kpi-periodo-oportunidad-design.md`): `GET /api/internal/siesa/oportunidad?from&to` devuelve histogramas sin PII (asunto y contrato × bot × días de espera; citas no canceladas por `fecha_solicitud`; la fecha deseada cuenta solo entre la solicitud y la cita; entidad = `contratos.alias`); `slot-recovery` y `conciliacion` aceptan `from`/`to` (`to` exclusivo, máx. 92 días, más = 400; `dias` sigue).
+- Panel de dirección (2026-11-29, spec `docs/superpowers/specs/2026-11-29-panel-direccion-design.md`): `GET /api/internal/siesa/direccion?from&to` (mismo rango) devuelve solo agregados por asunto: valor a tarifa de las citas ATENDIDAS (por fecha de cita; consulta = `cpa.Valor` y si es 0 o falta la tarifa del contrato; procedimiento/imagen = Σ cantidad × tarifa, código exacto o base), del bot y de asesores, con los criterios de «sin el bot» (fuera de horario con `cfg.Hours().OutOfHours` de HOY también para fechas pasadas; sin `fecha_solicitud` o con la semana cerrada no cuenta; cupo cancelado re-ocupado Y de lista de espera; salvada por recordatorio vía `reschedule_from`), las pendientes del bot y la ocupación del período (ocupados por asunto de la cita, libres por asuntos de la agenda). La cita del bot (`cod_user_asigna_cita`) cuenta como del bot aunque un asesor haya intervenido.
+- Vistas de detalle (2026-11-29, spec `docs/superpowers/specs/2026-11-29-kpi-detalle-design.md`): `GET /api/internal/siesa/detalle?from&to` (mismo rango) devuelve agregados por asunto y por contrato (× bot) con citas, canceladas, pasadas, atendidas, sin cerrar e inasistencias (definición de `NoShowByDay`), y por recordatorio: los avisos `confirmation` de `notification_history` (últimos 45 días) se cruzan por (autoid, fecha) con SIESA —un aviso cubre todas las citas del paciente ese día—, gana la mejor categoría (confirmó > otra respuesta > sin respuesta > no consta); `escalated_to_ivr` cuenta como WhatsApp sin respuesta (el IVR se omite); citas con fecha anterior a hoy − 43 días = «sin dato» (el aviso del día antes se crea en D−1; la lectura arranca a las 00:00 de hoy − 45 y el cruce se cachea 5 min). `horario` = `cfg.Hours().OpenHourGrid()` para el mapa de calor.
+- `chat_events` (C-04): sin nombre, con celular/correo/documento enmascarados (también lo escrito en los pasos del tipo de documento) y solo el largo de lo escrito en escalación y en los pasos de datos personales; en los demás pasos, las secuencias de 5+ dígitos tapadas (`utils.MaskDigitRuns`, salvo los pasos de CUPS manual); a los 30 días `chat_events_pii_retention` (02:30, catch-up solo de noche) enmascara el teléfono de la fila (no `nectar:`) y quita las claves de PII de primer nivel de `event_data` sin borrar filas. `sessions` conserva el teléfono (recuperable por `session_id`): su retención la decide el dueño (`docs/OBSERVABILIDAD.md`).
+- Recordatorio con SIESA caída (D-04, migración 048): «Confirmar»/«Cancelar» quedan pendientes en `notification_history`
+  (`siesa_pending`, `siesa_outcome`, `appointment_slot`); el paciente recibe un acuse y el proceso de fondo
+  (`SIESA_PENDING_RETRY_MIN`, 5) las aplica al volver: confirma con el mensaje de siempre o abre la confirmación de
+  cancelación de siempre, solo en la ventana de avisos (7-20 h, `config.PatientNoticeWindow`; fuera, la fila espera
+  sin sumar intento, salvo que esperar a las 07:00 deje la cita a <2 h: entonces se aplica y se avisa de noche). El
+  tope de >6 h solo cuenta el tiempo con la ventana abierta y solo se mira con ella abierta; la cita a <2 h (la leída o, con SIESA
+  caída, la recordada en `appointment_slot`) va al agente a cualquier hora. Cita movida (otro `appointment_slot`) o >6 h → agente
+  (`notificacion_siesa_pendiente`). Sesión ocupada: la fila espera sin sumar intento; vencido el tope, en Bird → agente y en Néctar sigue
+  esperando y, si la hora de la cita pasa sin quedar libre, se cierra `unattended` sin escalar (ERROR a Telegram, evento `notification_siesa_unattended`).
+- Motivo de cada escalación: `escalations.escalation_reason` (migración 051, NULL si no se conoce) lo graba `EscalationRepo.Create` con el motivo de cable; las listas «esperado cerrar» y «el paciente pidió» viven en `escalation_reasons.go` (`ExpectsAgentCloseReasons`, `PatientRequestedReasons`) y el dashboard las copia.
+- Llamadas del reporte (`/api/internal/agents/bird-calls`): además del detalle por asesor trae `totals` (`inbound, answered_by_agent, rang_no_answer, no_agent_short, no_agent_medium, no_agent_long, not_answered_by_flow, rings_offered, rings_answered, rings_unanswered, ring_answer_median_sec, partial`); el tramo del asesor se une a la llamada del paciente por la hora de fin (±3 s, solo si casa con una única llamada) y las timbradas cuentan una por cada vez que suena un asesor.
+- Topes: cantidad por CUPS >100 → agente (`cantidad_fuera_de_rango`; EMG/NC sin cambios; `/bot cups` de Bird y el
+  campo de CUPS de Néctar se le rechazan al asesor con `services.AgentCupsQuantityProblem`); 3 lecturas fallidas
+  seguidas de la orden (también la de la EMG, UPLOAD_EMG_ORDER) → agente (`ocr_lecturas_fallidas`); al tope de 3
+  escalaciones (persistido; se reinicia cuando un agente atiende y devuelve) suman SOLO los ciclos del paciente,
+  entregados o desviados por «no hay asesores»: pedir asesor y agotar reintentos (`sm.EscalationCountsTowardCap`,
+  tabla en `escalation_reasons.go`; motivo vacío o nuevo sin clasificar suma). Las que dispara el bot (orden dudosa,
+  B-05, B-10, SANITAS, fallos) ni suman ni cortan; `bot_disabled` exento. Tras el corte el bot calla salvo sus
+  botones y «menú», y lo ignorado no renueva la sesión.
+- Llamadas extra al modelo por orden (VALIDATE_OCR): máx. `maxExtraModelCallsPerOrder` (6) entre segundas lecturas
+  y elecciones por nombre; pasado el tope, lo que pediría una llamada es duda → agente (un código sin ningún
+  procedimiento de nombre parecido se descarta, como con la lectura). La orden se baja y convierte una vez por pasada
+  (`OCRService.OrderImages`). `ocr_order_url` se borra al entrar a ASK_MEDICAL_ORDER/UPLOAD_MEDICAL_ORDER/
+  UPLOAD_EMG_ORDER (salvo la de su propia foto); `escalation_note` se borra en la escalación entregada y en la
+  desviada, no en la salida a la recuperación IA.
+- Recuperación IA: el mensaje aclaratorio del modelo no se envía si pasa de 300 caracteres o trae enlace, correo,
+  teléfono o número de 7+ dígitos (fechas aparte; el prompt le pide describir los ejemplos con palabras). Si no
+  pasa, se reenvía el último mensaje del bot (`CtxLastBotMsg`) y cuenta como un intento; escala solo al agotar los
+  intentos, o si no hay último mensaje.
+- «¿Es correcto?» (CONFIRM_OCR_RESULT): si la lista no cabe en el cuerpo de botones (1.024), sale COMPLETA antes en
+  texto (trozos ≤4.096) y los botones llevan solo el aviso de omitidos y la pregunta; nunca se recorta con «…».
+- Vulnerabilidades: `govulncheck ./...` (en Docker con `-m 3g`; en Windows se queda sin memoria). El builder fija el
+  parche de Go (`golang:1.26.11-alpine`, GO-2026-6859: el bot usa `MaxBytesReader` en sus webhooks públicos): subirlo
+  cuando govulncheck marque otro de la stdlib. Indirectas viejas (`x/crypto`, `x/text`, `edwards25519`) actualizadas el 2026-11-27.
+- Imagen (`docker/Dockerfile`): `alpine:3.24.4` (también ngrok, el watcher y `bot-logs-init`), `ghostscript~10.08` (gs en `community`: revisar la fijación, la
+  de `bot-logs-init` y `GS_MIN_VERSION` del CI en cada versión de Alpine); el bot corre como `bot` (UID/GID
+  10001), no root. El job `image` del CI falla si la imagen corre como root o gs < `GS_MIN_VERSION`. El servicio
+  `bot-logs-init` del compose (`chown` de `bot-logs` a 10001, en cada `up`; el watcher lo ignora) deja escribible
+  el volumen creado cuando corría como root: sin él no hay logs en archivo ni `/api/internal/logs`.
+  `.dockerignore`: sin `**/.env*`, backups, `auditoria/` ni docs. `.git` está en el contexto pero no en ninguna
+  capa (`COPY --exclude=.git` + bind mount solo para el `git rev-parse`; `# syntax=docker/dockerfile:1.19`, que
+  BuildKit baja de Docker Hub).
+- Despliegue de la imagen sin root (primera vez): 1) `docker compose up -d watcher` ANTES que el bot (toma el nuevo
+  `IGNORE_CONTAINERS`; si no, avisa «DETENIDO: neuro_bot_logs_init»); 2) `docker compose up -d --build bot`
+  (arrastra el init); 3) `docker compose exec bot id -u` = 10001 y `/api/internal/logs` con líneas de hoy. Tras un
+  rollback a la imagen vieja (root), volver adelante con `docker compose up -d bot`, NUNCA `restart`: solo `up`
+  corre el init y la vieja deja el log del día de root.
+- Puertos y base (2026-11-27): bot, base (13308) y API de ngrok (14041) publicados solo en `127.0.0.1`
+  (`HOST_BIND_IP`; `0.0.0.0` en un PC que lo necesite, p. ej. el harness e2e por `host.docker.internal`). El
+  dashboard entra por la red `neurobotv2_botnet` (nombre fijo; su compose la declara externa): desplegar el bot
+  ANTES que el dashboard. La base es `mysql:8.4.13` (`--mysql-native-password=ON`; la subida desde 8.0 no tiene
+  vuelta atrás: respaldar antes). Detalle y verificación: `docs/MONITOREO-EXTERNO.md`.
+- Migraciones (merge de main, 2026-11-26): la 044 es `044_add_via_administracion` de main; las de la rama son 045-048
+  (antes 044-047). Producción en la 44 de main (o en la 43) no necesita nada. Una BD que ya corrió las viejas 044-047 de la rama
+  (versión 47) se realinea a mano antes de arrancar: `ALTER TABLE medication_pending ADD COLUMN via_administracion VARCHAR(100)
+  NOT NULL DEFAULT '' AFTER numero_autorizacion;` y `UPDATE schema_migrations SET version = 48;` (si no, intentaría la 048 ya aplicada).
+  La rama `feat/reduccion-escalaciones` añade la 052 (`052_waiting_list_excluded_slots`, columna nullable): el despliegue deja la BD en la 52.
+- Ghostscript (OCR del PDF): `-dSAFER`, `-dMaxBitmap=10000000`, `-dLastPage=maxOCRPages`, toda la conversión
+  de un documento (todos sus intentos) acotada a `pdfRenderBudget` (20 s; agotado = fallo de gs, el resto de
+  `defaultAnalyzeTimeout` queda para Vision). Si un JPEG convertido pasa 10 MB, o el total 32 MB, se reconvierte a
+  la resolución que el tamaño medido a 300 dice que cabe (150 o directo a 100; la foto pasada a PDF a 72-96 DPI);
+  solo si ni así cabe se rechaza. Carta/oficio siguen a 300 DPI, una sola conversión.
+- `/health`: SIESA caído = 200 `degraded` (Docker no lo marca unhealthy); BD local caída = 503 `critical`. Monitor
+  externo (keyword `"status":"ok"` cada 1 min): `docs/MONITOREO-EXTERNO.md`; el watcher solo ve eventos de Docker.
+- Aviso del mismo día: tras leer SIESA se descartan las citas cuya hora no es posterior a la hora real (la franja
+  sigue saliendo de la hora programada).
+- Despliegue: al arrancar, `WARN insecure configuration` (no fatal, sin valores) si `DB_PASSWORD`/`DB_ROOT_PASSWORD`
+  son las de `.env.example` (root vacía también), `INTERNAL_API_KEY` < 32 caracteres o `EXTERNAL_DB_ENCRYPT` ≠ `true`
+  (`config.SecurityWarnings`). `GOMEMLIMIT=1536MiB` va en el compose junto a `memory: 2048M`, y el overlay high-load fija `GOMEMLIMIT=768MiB` junto a su `memory: 1024M` (cambiar cada par). La
+  zona horaria se fija antes de la primera goroutine. Activar el cifrado a SIESA, el riesgo aceptado de la API interna por el túnel y cómo comprobar en logs si Bird firma
+  el DTMF: `docs/MONITOREO-EXTERNO.md` («Revisiones de despliegue»).
+
+## OCR DE LA ORDEN (mejoras tomadas de hdg-bot, 2026-11-03; plan en `docs/PLAN-MEJORA-OCR-CUPS.md`)
+
+- Toda imagen a Vision pide `detail: "high"` (`visionImagePart`).
+- PDF: capa de texto primero (`gs -sDEVICE=txtwrite`, un archivo por hoja; ≥40 palabras en total Y ≥20 en CADA
+  hoja; con varias hojas, la instrucción multipágina y «--- HOJA N ---»; el prompt avisa que puede venir del OCR del
+  escáner). Si alguna hoja no llega, o del texto no sale ningún CUPS con código, o falla: imágenes, todas las hojas
+  (máx. `maxOCRPages`) en UNA llamada y, si falla o no trae código, la 1.ª sola.
+- `OPENAI_DOC_MODEL` (por defecto `gpt-4.1`): modelo de la segunda lectura del código (`OCRService.ReadCupsCode`,
+  una sola tarea; confianza baja → vacío, nunca adivina).
+- VALIDATE_OCR (`handlers/cups_resolve.go`): un código inactivo del catálogo se descarta sin más (es real). Uno
+  fuera del catálogo o con otra especialidad pasa por la cascada: segunda lectura (con `ocr_order_url`, que vive solo
+  en el paso encadenado; sin ella, sin nombre o con <25 s de mensaje se salta; si confirma el mismo código, se
+  descarta) → el MISMO procedimiento por nombre (`services.CompareCupsNames`: palabras distintivas IGUALES en los dos
+  sentidos tras quitar tildes, números incluidos; región, lateralidad, contraste, primera vez/control… cuentan; si
+  solo coinciden por prefijo —singular/plural, bilateral/unilateral— es duda) con código a UN dígito (único) → si
+  hay mismos nombres sin ese dígito, solo por prefijo, o el código corregido ya está en la orden, agente
+  (`cups_posible_mala_lectura`) → si no, se descarta. Las correcciones (`ocr_cups_corrections`, «CUPS corregidos» en
+  el resumen del agente, `agendar/cups_corregido`) se borran al leer una orden nueva.
+- Sin código en la orden (decisión del dueño, 2026-11-03): el prompt de visión YA NO lleva el catálogo ni elige
+  códigos; devuelve `cups_code` vacío con el nombre tal cual (y `is_interconsulta`). VALIDATE_OCR, al inicio,
+  asigna por nombre (`handlers/cups_name_assign.go` + `services/cups_name.go`, sobre el nombre canónico: sin
+  tildes, abreviaturas RM/TAC/ECO/RX/EMG/NC/PET y sinónimos CRÁNEO=CEREBRO, LUMBOSACRA=LUMBAR, TORÁCICA=DORSAL,
+  MIEMBRO=EXTREMIDAD… expandidos). Nombre IGUAL a un único procedimiento → se asigna; si no, el modelo de
+  `OPENAI_DOC_MODEL` (solo texto, `ChooseCupsByName`) solo puede confirmar, con confianza alta, al ÚNICO candidato
+  que ENCAJA: las mismas palabras de contenido en los dos sentidos (salvo `orderNoise`, `catalogNoise` y lo que
+  el catálogo pone entre paréntesis) y lo mismo en cada grupo de calificadores (contraste, primera vez/control,
+  pediátrica/adultos, lado, superior/inferior, vía, marcador PET, modalidad, doppler, columna, región,
+  números). Interconsulta → solo consultas de primera vez (asuntos 1, 8, 10). Con candidatos pero sin asignación
+  segura → agente (`ocr_sin_codigo`, nota con nombre y candidatos); SIN candidatos → se descarta como antes
+  (cuenta como omitido) y queda en `CtxOCRUnreadNames`; si la orden se queda sin CUPS, escala como la orden sin
+  código. `/bot orden` con un procedimiento sin código se le rechaza al agente pidiendo el código. Lo asignado:
+  `ocr_cups_name_assignments` («CUPS asignados por nombre»), `agendar/cups_asignado_nombre`, y el paciente ve
+  «<catálogo> (en tu orden: «<leído, ≤60>»)».
+  Contraste (`services/cups_contrast.go`, rondas 4 y 5, cerrado a fallos): el nombre se normaliza antes
+  (`foldProcedureText`: siglas con punto unidas —P.A., M.D.—, un solo espacio, la barra pegada a sus letras, «+»
+  como Y, N0→NO, C0N→CON, 5IN→SIN; la marca de cantidad «NO» solo vale con signo o pegada a la cifra; los signos y
+  casillas —«(-)», «(+)», «( )», «[ ]», «Ø», «✗», «✓», un guion o raya que no une dos palabras, un 0 suelto, y el
+  campo vacío «CONTRASTE:» (dos puntos o igual al final sin valor)— quedan como la ficha «?», `contrastSigns`) y UN
+  clasificador (`readContrast`; su gramática ES la tabla de
+  `TestReadContrast_Grammar`) lee la frase ENTERA del contraste como SIMPLE («SIMPLE»; «SIN|NO [CON] [MEDIO [DE]]
+  CONTRASTE|CONTRASTADO|GADOLINIO|CTE»; «S/C», «S/CONTRASTE»; «CONTRASTE: NO» al final y SIN el CON delante: «CON
+  CONTRASTE NO» es un nombre cortado, duda), CONTRASTE («[CON] CONTRASTE», «CONTRASTADO», «C/C», «C/CTE», «C/MEDIO
+  DE CONTRASTE»; «CONTRASTE: SI» al final) o AMBOS («CON Y|O SIN», «SIN Y|O CON», «CON/SIN», «C/S» seguidos del
+  objeto, con o sin «MEDIO DE»; «SIN CONTRASTE O|Y CON CONTRASTE»; «SIMPLE Y [CON] CONTRASTE|CONTRASTADO»). Dos o
+  más frases de la gramática seguidas (con Y u O entre ellas) valen si TODAS dicen lo mismo («SIMPLE (SIN
+  CONTRASTE)», «SIN CONTRASTE Y SIN CONTRASTE»). Cualquier otra mención —CONTRAST*, GADOLINIO, «C/S» sola, barra con
+  C o S («C/X», «C/U», «S/N», «N/A» tras CONTRASTE; las abreviaturas de columna «L/S», «D/L» y «C/D» NO son el
+  contraste), «CC»/«SC», «SIMPLE O CONTRASTADO», «CON Y/O SIN», dos frases distintas, una negación suelta junto a la
+  mención (NO, NI, NEGATIVO, SIN: «NO REQUIERE CONTRASTE»), un signo o casilla pegado a la mención («CONTRASTE
+  (-)», «Ø CONTRASTE», «CONTRASTE: 0», «CON CONTRASTE ( )»: nunca vale CONTRASTE), un nombre cortado en CON o SIN—
+  es DESCONOCIDO: nunca se asigna por nombre igual ni por el modelo y va al agente
+  (`ocr_sin_codigo` con sus candidatos, o `cups_posible_mala_lectura` con nota propia si trae código). AMBOS solo es
+  igual a la fila «SIMPLE Y CON CONTRASTE» (879113): donde no la hay es duda, no el simple ni el contrastado; en la
+  guarda, AMBOS frente al código con contraste no es contradicción (está documentado), frente al simple sí. Al
+  descartar entre hojas, DESCONOCIDO o CONTRASTE frente a AMBOS es duda, nunca igual. Las palabras
+  cortas cuentan (`procedureWords`), salvo `genericProcedureWords` (conectores, AP, PA): el lado en corto (D, OD, MD,
+  I, OI, MI, también con puntos) vale lo mismo que la palabra, salvo en un nombre de columna («CERVICAL Y D» es la
+  dorsal: duda); el lado no busca candidatos (`retrievalWords`: «EMG MMII D» los tiene). Al ASIGNAR, el nivel de
+  columna (L4, C5) y la marca de cantidad (#2, X2, N 2, No. 1) son silencio si el catálogo no los menciona, y si lo
+  menciona y es otro nivel, contradicción; también lo es, en la asignación y en la guarda, el nivel que no cabe en la
+  región escrita («COLUMNA CERVICAL L4»; C cervical, T o D dorsal (TORACICA y TORACICO), L lumbar y lumbosacra hasta
+  S1 —S2 en adelante es duda—, S sacro y coxis, y los discos C7-T1, T12-L1, L5-S1 caben en las dos; DORSOLUMBAR y
+  TORACOLUMBAR son «DORSAL LUMBAR» y SACROCOXIGEA es «SACRO COXIS», `orderAbbreviations`; los segmentos viven en
+  un solo sitio, `spineGroup`). Una lectura sin región ni segmento frente a DOS o más filas que son ese procedimiento
+  MÁS una región —las mismas palabras de contenido, sin lo que el catálogo pone entre paréntesis, sin
+  `catalogNoise` ni calificadores— es duda aunque exista la fila a secas («RX COMPARATIVAS» → agente, por PELVIS y
+  MASTOIDES; «EMG» sigue a 930860: la de cara es una sola; «RX MIEMBRO INFERIOR AP Y LATERAL» es 873340: MAXILAR
+  INFERIOR es otra anatomía). Si el ÚNICO candidato que encaja pone entre paréntesis lo que lo distingue de otra fila
+  de su familia (misma modalidad y región, sus palabras de contenido) y el leído no lo dice, es duda («TAC MIEMBROS
+  INFERIORES PEDIATRICA» frente a 879523-1 «(AXIALES DE ROTULA O LONGITUD…)»; `annotationDistinguishes`); «(54)»,
+  «(TEJIDOS BLANDOS)» o «(UNO O MAS MUSCULOS)» no tienen esa otra fila y siguen sin obligar. Al asignar, el plazo
+  («EN 1 MES», «6 MESES», «2 SEMANAS», «1 SESION»), la cantidad escrita («CANT 1», «CANTIDAD: 2»), el código del
+  diagnóstico («CIE10 M545», un código CIE suelto que no es nivel de columna), la EPS de la lista CERRADA
+  `epsNames` con la palabra EPS delante o detrás («EPS SANITAS», «SANITAS EPS», «NUEVA EPS»; cualquier otra
+  palabra tras EPS se queda), «ORDEN <n>», «SEGUN EVOLUCION», «NO POS» y CITA PRIORITARIA son ruido
+  (`withoutOrderTails`, `orderNoise`). DIAGNÓSTICO ESCRITO (decisión definitiva, ronda 8): una lectura con marca de
+  diagnóstico junto al nombre —lista cerrada `diagnosisMarker`: «DX», «Dx», «DX:», «DX,», «DX.», «DX:TCE»,
+  «DX1:», «(DX», «[DX», «D/X», «IDX», «DIAG», «DIAGNOSTICO(S)», «IMP. DX», «IMPRESION DX», «IMPRESION
+  DIAGNOSTICA», con cualquier signo o un salto de línea como separador delante («MMII.DX:», «,DX:», «-DX:»);
+  DIAGNOSTICA sola, DXA y ELECTRODIAGNOSTICO no son marca— NUNCA se asigna, ni por nombre igual ni por el modelo: es
+  duda para un agente con candidatos (`splitDiagnosis` + `diagnosisCandidates`: la unión de los de lo anterior a
+  la marca, los de lo posterior y los de cada prefijo y sufijo por palabras de lo posterior, porque el
+  procedimiento puede ir tras el diagnóstico, «DX: RADICULOPATIA LUMBAR CRONICA EMG MMII»); en orden: primero lo
+  anterior a la marca, luego lo posterior y sus trozos de más largo a más corto, y los que encajan con su trozo
+  delante de los que solo se parecen (un candidato sube si un trozo lo hace encajar), para que el estudio escrito
+  quede entre los cinco que ve el agente; solo sin candidatos en todas esas formas queda como la orden sin
+  candidatos («DX CEFALEA»). Una marca que el OCR rompe («D X», «0X»,
+  «DlAGNOSTICO») no se reconoce y la lectura sigue el camino normal. Cuatro rondas de cortar el diagnóstico para asignar (hasta el final, hasta la primera palabra del
+  procedimiento, todo o nada con vocabulario) dejaron escapar variantes (ANGIO, FLEXOEXTENSION, IV, YODADO, ALTA RES,
+  AMBAS…) y asignaban otro procedimiento: no hay lista de vocabulario. INVARIANTE (ronda 6): los grupos excluyentes
+  (el contraste entre ellos) se leen sobre la lectura COMPLETA; si sin colas dicen otra cosa (`tailsChangeMeaning`,
+  «TAC CRANEO NO POS CONTRASTE»), es duda para un agente, nunca una asignación. Si sin colas no hay candidatos y la
+  lectura acaba en «POR <motivo>», se quita desde el último POR y sigue el camino normal; si aun así no hay
+  candidatos, se reintenta con la lectura ENTERA antes de descartar. Sigue sin candidatos (descarte silencioso,
+  anotado en `CtxOCRUnreadNames`) lo que no tiene candidatos en ninguna forma: procedimientos que el catálogo no
+  trae (mamografía, EEG y PSG no están en el catálogo de prueba: comprobar en la BD real) y lecturas con más de la
+  mitad de palabras ajenas al catálogo (p. ej. un diagnóstico largo sin marca); «PET CT CUERPO ENTERO FDG» es el
+  PET (`orderPhrases`). Al descartar entre hojas el plazo, el CIE, la EPS y el diagnóstico siguen contando. Rendimiento (ronda 6c): las formas canónicas de cada nombre del CATÁLOGO (canónico,
+  palabras, grupos, sin anotaciones) se calculan una vez y se cachean por el nombre tal cual
+  (`cups_catalog_cache.go`, `sync.Map`, tope 4096 entradas; un nombre que cambia en el catálogo es otra clave, así
+  que una recarga no necesita invalidar nada; lo cacheado es de solo lectura); las lecturas del paciente NO entran
+  en la caché (`compareReadNames` calcula sin guardar); la lectura se prepara una vez por resolución (`readSide`),
+  no por candidato.
+  Para ENCAJAR y para que una región sea la misma solo vale el plural (`pluralWord`); el prefijo de 5+ letras
+  (`prefixWord`) solo busca candidatos y sospecha («NEURO», «RX ESTERNOCLAVICULAR», «RM CEREBELO» → agente). «VEZ»
+  sola no es primera vez («2 VEZ» → agente; «1 VEZ», «1A VEZ» sí). Al
+  DESCARTAR una lectura (`compareReadNames`) cualquier diferencia de los dos es duda. PROCEDIMIENTO, EXAMEN y ESTUDIO
+  no son una consulta: se comparan, salvo si el nombre escribe la modalidad («ESTUDIO DE RM CEREBRO» = «RM CEREBRO»).
+  OBLICUAS sí distingue (873444, de extremidades; en una columna es ruido al asignar); «3 PROYECCIONES» es ruido al
+  asignar y se compara al descartar; EXTREMIDADES solo es ruido en EMG, NC y potenciales; al conservar nombres de otras hojas (`addUncodedFrom`) y al fusionar páginas (`mergeCupsJSON`, `CompareUncodedReadings`), lo igual con otra cantidad, sedación, contraste u observaciones es duda (nunca se pierde); un doppler sin decir VASOS encaja también con el de vasos, y si encajan dos es duda.
+  Guarda: un CUPS CON código
+  cuyo nombre leído contradice EXPLÍCITAMENTE el del catálogo en un grupo excluyente (contraste, primera
+  vez/control, pediátrica/adultos, lado, superior/inferior, vía, marcador PET, nivel de columna, región; los dos
+  lo mencionan y no comparten ningún valor tras los sinónimos; NO modalidad) → agente (`cups_posible_mala_lectura`).
+  ESTERNOCLAVICULAR es región (frente a TORAX y ESTERNON), y SACRO/COXIS son segmento y además región propia
+  (871050 «SACRO COXIS» se escribe sin COLUMNA: frente a «COLUMNA VERTEBRAL TOTAL» o «DINÁMICA DE COLUMNA» es
+  contradicción, como «RX COLUMNA» a secas con ese código). Pares de prueba de la guarda en
+  `internal/services/testdata/cups_guard_pairs.txt`; barrido catálogo × catálogo a un dígito (el nombre exacto de
+  uno con el código del otro) en `TestCupsNamesConflict_OneDigitSiblingsSweep` con sus pares de oro en
+  `testdata/cups_one_digit_conflicts.txt` (regenerar con `CUPS_SWEEP_WRITE=1`, que falla si algún par del oro se
+  perdería y solo con `CUPS_SWEEP_WRITE=force` los borra, diciendo cuáles) sobre el catálogo activo
+  `testdata/cups_catalog_active.tsv`.
+
+## IVR POR TELNYX (2026-12-02; spec `docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md`, guía `docs/GUIA-TELNYX.md`)
+
+- `IVR_PROVIDER` = `bird` (por defecto: Bird Voice como siempre) o `telnyx` (otro valor tumba el arranque). Con `telnyx` y
+  sin alguna de `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_CONNECTION_ID`, `TELNYX_FROM_NUMBER` el IVR queda APAGADO
+  (`ivrOff`, nunca cae a Bird) con un error al arrancar. `TELNYX_ACCOUNT_VERIFIED` ≠ `true` → aviso en `SecurityWarnings` (sin el
+  KYC Telnyx antepone un aviso en inglés y limita a 100 llamadas/día). `/health` publica `ivr_provider` (`bird`/`telnyx`/`off`).
+- Un solo punto de llamada: `notifications.VoiceCaller` (`bird.Client` o `ivr.Engine`), usado por la tarea de las 13:00 y por
+  `test-voice-call`; las guardas (kill switch, lista de salida, límite de envíos) son `bird.Client.GuardOutboundCall`, también con Telnyx.
+- `internal/telnyx`: transporte (API v2 sin SDK, firma Ed25519 de webhooks ±5 min, reintento único de 5xx con el mismo
+  `command_id`). `internal/ivr`: motor. Marca con cupos (`TELNYX_MAX_CONCURRENT`, 2; el cupo se libera con `call.hangup` o a los
+  100 s); solo un 403 `D1` (límite de la cuenta) se reintenta (2 veces, otro `command_id`); un 5xx no (duplicaría una llamada
+  cobrada). Dial: 30 s de timbre, `time_limit_secs` 57 (corte duro: la llamada nunca pasa de un minuto facturado, decisión del dueño
+  2026-12-02), grabación mp3 desde que contesta; cada espera de tecla 8 s.
+- Conversación (la conduce el bot; el gather acepta cualquier tecla y decide el bot): aviso de grabación + saludo de siempre +
+  menú; 1 confirma; 2 pregunta «Para confirmar la cancelación, oprime 2 otra vez…» (2 cancela, 1 confirma; nunca se cancela
+  sin el segundo 2); otra tecla o silencio repite una vez y luego `NoKeyText` (aplica «sin tecla»); pasados 36 s desde que contestó
+  (`RepeatCutoff`) no repite: aplica «sin tecla» de una vez (no cabría antes del corte). Dice el resultado REAL
+  que devuelve `HandleVoiceGatherResult` (`VoiceOutcome`: confirmed/cancelled/error/no_key/unknown_call/test; error → «No
+  pudimos registrar tu respuesta…»); «Un momento, por favor.» si aplicar tarda >3 s; cuelga al terminar ese speak. Eventos
+  repetidos (mismo `data.id`, 1 h) se ignoran; un gather tardío mientras aplica no hace nada; una llamada desconocida (reinicio)
+  atiende 1 y 2 igual (con 2 pregunta la confirmación) y cuelga lo demás (no tomó cupo: su colgado no lo libera). El cierre «no
+  contestada» y el registro del colgado esperan 8 s de gracia: una tecla que llega DESPUÉS del colgado (Telnyx no ordena) se aplica
+  igual si es 1 o el segundo 2 (nunca un primer 2); cubre también el colgado que llega antes de `RegisterCallID`. La llamada de
+  prueba oye el texto de su tecla. Con Bird la semántica de teclas no cambia (≠1 cancela).
+- Webhook `POST /api/webhooks/telnyx/voice` (solo registrado con Telnyx armado): firma mala → 401; cuerpo ilegible firmado → 200.
+- Migración 053: `communication_calls` (`bird_call_id` VARCHAR(255) para el `call_control_id`; `provider`, `dtmf_keys`,
+  `hangup_cause`, `answered_at`) y `ivr_recordings`. Grabaciones (`ivr.RecordingService`): al llegar `call.recording.saved` se
+  baja el mp3 a `IVR_RECORDINGS_DIR/AAAA/MM/<sha256(call_id)[:32]>.mp3` (volumen `ivr-recordings`, chown en `bot-logs-init`);
+  si falla, reintento cada 10 min con enlace nuevo (`GET /v2/recordings/{id}`; el del aviso vence a los 10 min), máx. 20 y
+  luego ERROR. Retención diaria: borra en Telnyx a los `IVR_RECORDING_TELNYX_DAYS` (30) SOLO si la copia local existe; borra
+  del disco a los `IVR_RECORDING_LOCAL_DAYS` (365).
+- Constancia (API interna): `GET /api/internal/ivr/calls?from&to[&phone|&appointment_id]` (teléfono enmascarado, máx. 92 días),
+  `/ivr/calls/summary`, `/ivr/recordings/{call_id}` (mp3 local, o 302 a enlace fresco de Telnyx, o 404; cada acceso al log).
+  Traza `notif:<appointment_id>` con `ivr_answered`, `ivr_no_key`, `ivr_recording_saved`, `ivr_recording_failed` (la tarea pasa
+  `appointment_id` en los params de la llamada; Bird lo ignora).
+
+## RESULTADOS Y SIAU (2026-11-27; spec `docs/superpowers/specs/2026-11-27-resultados-y-siau-design.md`)
+
+- Variables (`.env.example` ya las trae): `RESULTS_API_URL` (base sin barra final; vacía = apagada), `RESULTS_API_KEY` (opcional, va en el
+  encabezado `X-API-Key`), `RESULTS_PDF_ENABLED` (por defecto false), `RESULTS_HASH_SECRET` (clave HMAC del hash del documento; `openssl rand -hex 32`; vacía = el flujo queda APAGADO y, con `RESULTS_API_URL` definida, el arranque da un WARN que nombra la variable, sin valor, en `SecurityWarnings`), `IMAGING_RESULTS_URL` (portal de imágenes; vacía = la opción no aparece)
+  y `NECTAR_TEAM_BY_GROUP` acepta además `siau:<id>` (`NectarGroupSIAU`; no es un grupo de CUPS, `SuggestedTeamForCups` no lo usa;
+  grupo desconocido sigue tumbando el arranque).
+- Bandera (`resultsFeatureOn`): «Resultados de estudios» entra al flujo nuevo SOLO con `RESULTS_API_URL` + `RESULTS_HASH_SECRET` + `RESULTS_PDF_ENABLED=true` + sesión de
+  Néctar (`nectar:*`); si falta cualquiera, el enlace de siempre (`SHOW_RESULTS`/`RESULTS_URL`). Con los valores por defecto el flujo de resultados no cambia (el menú sí gana la fila SIAU). Los handlers `RESULTS_*` se registran SIEMPRE y cada paso re-revisa la bandera (`resultsGated`): una sesión huérfana en un paso `RESULTS_*` (función apagada después, sesión de Bird, sin cliente) recibe el enlace de siempre sin ningún envío facturable.
+- Menú principal: 8 filas (7 sin `IMAGING_RESULTS_URL`): «Resultados estudios» (`resultados`), «Resultados imágenes» (`imagenes`, solo con URL;
+  `SHOW_IMAGING` envía el enlace y cierra) y «Atención al usuario» (`siau`). El menú fuera de horario también ofrece resultados e imágenes
+  (`ooh_resultados`, `ooh_imagenes`; los resultados no dependen del horario): `ooh_resultados` entra al mismo flujo (`RESULTS_START`) con la
+  bandera encendida y, si no, manda el enlace. Títulos de fila ≤ 24 caracteres (WhatsApp rechaza más;
+  lo impone un test en `greeting_test.go`). Los menús del agente (`RegisterStaticReturnMenu`) siguen las mismas filas.
+- Verificación (`handlers/results_flow.go`): `RESULTS_START` (mira el tope del teléfono) → tipo de documento → número (ya bloqueado: no
+  pide fecha) → fecha de nacimiento, contra `FindByDocument` de SIESA, comparando solo la fecha. Paciente inexistente y fecha distinta dan
+  el MISMO mensaje («Los datos no coinciden…»). SIESA caída (o `patients` nil) → portal, sin gastar intento. Un contexto sin
+  documento (p. ej. retorno del agente) vuelve al tipo de documento sin contar intento.
+- Tope (migración 050, `results_verification_attempts`, `local.ResultsAttemptsRepo`): 3 fallos en 24 h bloquean 24 h POR documento
+  (clave `doc:` = HMAC-SHA256 con `RESULTS_HASH_SECRET` de «tipo:número» en hex, `local.HashDocument(secret, tipo, número)`, nunca en claro; cambiar la clave reinicia los topes por documento) Y por teléfono (`phone:`: el contacto de Néctar, `session.ContactPhoneOf`, o la clave
+  de la sesión). El intento se RESERVA antes de comparar: `RecordFailure` suma a las dos filas en una transacción y devuelve el
+  número de intento (el mayor de las dos); solo se compara si es ≤3 (4.º o más, también el de una sesión concurrente, se rechaza sin
+  comparar), así que son exactamente 3 fallos. Acierto → `Reset` del documento y `Release` del teléfono (el acierto no deja intento
+  gastado; la spec solo decía borrar el del documento). El 3.º fallo cierra con portal + SIAU, sin escalar a un asesor. Ni «menú» ni una
+  sesión nueva reinician el tope. Falla la BD local → cierra con el portal (`results_fallback_link` reason `attempts_down`, no se
+  verifica sin tope). Eventos sin PII: `results_verification_failed` (solo `attempt`), `results_verified`, `results_fallback_link`
+  (`locked`, `siesa_down`, `attempts_down`…).
+- Lista y envío: `RESULTS_LOOKUP` busca por número en la API (`internal/results`: 400 y 404 = vacío, error = «sin resultados»; búsqueda 10 s,
+  descarga 20 s, PDF ≤ 16 MiB; no sigue redirecciones: un 3xx es error y `X-API-Key` no sale del anfitrión). Filtra por nombre ANTES de listar (`results.NameMatches`: primer nombre y
+  primer apellido de SIESA como palabras completas; el mismo número con otro tipo de documento es otra persona) y ordena/deduplica
+  (`SortAndDedupe`); sin coincidencias da el mismo texto que sin resultados (solo cambia el evento `results_name_mismatch`). Máx. 10 más
+  recientes (si hay más, enlace al portal para los anteriores); 1 → se envía directo; varios → lista (`result_N`, título = tipo de estudio ≤24).
+  `RESULTS_SEND`: texto de espera directo, baja el PDF a memoria y lo envía por Néctar (`bird.Client.SendDocumentCtx` → `Bridge.SendDocument`:
+  `POST /api/bot/uploads` multipart con clave determinista UUID v5 de conversación+nombre+SHA-256, luego mensaje `type=attachment`, contrato
+  del lote 11a; el 503 con Retry-After ≤30 s se reintenta una vez, solo la subida; esta lleva su propio plazo de 40 s, el resto de las llamadas a Néctar siguen en 15 s; antes de subir, el bot exige que los bytes empiecen por `%PDF`, si no cierra con `results_fallback_link` reason `not_pdf`), con presupuesto de turno de 45 s (`resultsSendBudget`). Cualquier falla
+  (descarga, 413/415, `attachment_unavailable`, ventana cerrada, plazo, Bird sin soporte de adjuntos) cierra con el enlace al portal y
+  `results_fallback_link` con el motivo; un fallo en duda no se reintenta en el turno. Al terminar (envío o fallback) se borra todo el
+  contexto del flujo (`resultsFlowKeys`, que vive en `session.ResultsFlowKeys`); también se borra al escalar (`escalationExit`), al cerrar la sesión (`TERMINATED`) y en el cierre por inactividad. El PDF vive solo en memoria; nunca van a logs ni a `chat_events` el documento, la fecha, el
+  nombre, `archivo` ni el contenido (`results_sent` solo lleva el tipo de estudio).
+- SIAU: la opción escala con motivo `siau` (`EscalationReasonSIAU`), que SÍ suma al tope de 3 escalaciones (pedido por el paciente, como pedir
+  asesor), y la escalación a Néctar sugiere el equipo `siau` de `NECTAR_TEAM_BY_GROUP` (`SuggestedTeamForSIAU`; sin la clave, sin equipo sugerido).
+- Operación: 1) crear el equipo SIAU en Néctar y poner su id en `NECTAR_TEAM_BY_GROUP` (`siau:<id>`); 2) `RESULTS_PDF_ENABLED=true` solo
+  cuando Néctar tenga desplegado el lote 11 (adjuntos del bot; una bandera sirve a las dos líneas); 3) al mover el número del chatbot de
+  resultados a Néctar, en n8n desactivar el chatbot de resultados («Samuel Bot - Solo Resultados v2 prod»), «Re-engagement 24h» y «SIAU -
+  Finalizar sesión»; ENVIOAUTO (`neurodx-wa-send`) y el cierre de tickets de GLPI se quedan en n8n. Recargar la BD de integración tras la 050.

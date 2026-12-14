@@ -1,13 +1,78 @@
 package worker
 
-import "strings"
+import (
+	"strings"
+	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
+)
 
 // AgentCommand represents a parsed /bot command from a human agent.
 type AgentCommand struct {
+	// ReturnValue es el token del menú de retornos que el agente eligió en Néctar
+	// (conversacion_devuelta.return_value). Vacío = devolución sin decisión.
+	ReturnValue string
+
+	// ReturnV1 es el retorno del protocolo v1 (`{opcion, valores?}`), cuando el aviso lo trajo.
+	// nil = el dialecto, que es lo que llega hasta que Néctar despliegue v1 — y lo que seguirá
+	// llegando después, porque la aceptación dual no se apaga.
+	//
+	// Va JUNTO a ReturnValue y no en su lugar: un aviso puede traer las dos (manda ésta).
+	ReturnV1 *nectar.V1Return
+
+	// Reason es el motivo con que Néctar resolvió la conversación (conversacion_resuelta.motivo,
+	// p. ej. "cola_vencida"; CloseReasonResolved si llegó sin motivo). Solo viaja con Action "close";
+	// vacío = el cierre lo decidió el agente desde el menú de retornos (o un comando de Bird).
+	Reason string
+
+	// ResolvedBy y EscalatedBy son las etiquetas de quién cerró y quién escaló la atención
+	// (conversacion_resuelta.actor / escalada_por, Plan 43: "agente:8", "bot", "sistema"; vacío = no
+	// consta). Solo viajan con Action "close" de una resuelta.
+	ResolvedBy  string
+	EscalatedBy string
+
+	// EventID es el event_id del aviso de Néctar que originó el comando (resuelta/devuelta): su
+	// fila del WAL la cierra el worker al terminar el comando, como processMessage la de un
+	// mensaje. Vacío = comando sin fila (Bird, no_show).
+	EventID string
+	// OccurredAt es el occurred_at del aviso de Néctar (cero si no vino o era ilegible). Un aviso
+	// anterior a la escalación vigente es una copia tardía (replay) de uno ya aplicado y se ignora
+	// (ver isStaleNectarNotice).
+	OccurredAt time.Time
+
 	Action string // "resume", "close", "info", "reset", "orden", "cups"
 	State  string // Target state (optional, for resume)
 	Data   string // Corrected data (optional, for resume with data / orden description)
 	Phone  string // Patient phone number
+
+	// ClearCtx son las claves de contexto que se borran al retomar: las de la opción del menú que
+	// eligió el agente (ReturnOption.Clear) o las del campo cuyo dato se aceptó
+	// (ReturnInput.Clear). Las borran handleAgentResume y handleAgentCups. Un comando de Bird no
+	// las trae.
+	ClearCtx []string
+	// DataIsPostback hace que Data entre al flujo como postback además de como texto: es el Data
+	// de una OPCIÓN del menú, la respuesta a un botón. Lo escrito por el agente y los comandos de
+	// Bird viajan como texto.
+	DataIsPostback bool
+	// FreshTurn hace que la reanudación SIN dato viaje sin texto en vez de con `__resume__`: es
+	// una opción que es una decisión nueva del agente (ReturnOption.FreshTurn), y una escalación
+	// que el paso de destino necesite no la debe cortar el anti-bucle. Un comando de Bird no la
+	// trae.
+	FreshTurn bool
+}
+
+// ChosenOption es el TOKEN que el agente eligió, venga por donde venga: la `opcion` del retorno
+// v1 si lo hay, y si no el `return_value` del dialecto. Existe para los sitios que preguntan por
+// el token y nada más (hoy, el reconocimiento de la cola vencida en handleAgentResume), que si no
+// tendrían que repetir la precedencia y acabarían discrepando.
+//
+// OJO: en el dialecto el mismo campo transporta también el DATO escrito (`bot_dato:`), así que
+// esto no es «el token y solo el token».
+func (c AgentCommand) ChosenOption() string {
+	if c.ReturnV1 != nil && c.ReturnV1.Option != "" {
+		return c.ReturnV1.Option
+	}
+	return c.ReturnValue
 }
 
 // ParseAgentCommand parses agent text into a structured command.
@@ -59,3 +124,15 @@ func ParseAgentCommand(text string) AgentCommand {
 		return AgentCommand{Action: "reset"}
 	}
 }
+
+// CloseReasonResolved es el motivo CENTINELA con que el manejador de avisos despacha un
+// conversacion_resuelta que llegó SIN motivo. Toda resolución de Néctar —con motivo o sin él—
+// viaja así con Reason no vacío, y el worker sabe que la conversación ya no es del bot: no se
+// despide ni cierra (los dos envíos morirían en 404). Reason vacío queda solo para el «cerrar»
+// del menú de retornos, donde la conversación volvió al bot y la despedida sí le toca a él.
+const CloseReasonResolved = "resuelta"
+
+// CloseReasonQueueExpired es el motivo de conversacion_resuelta para la cola vencida
+// (Plan 43: declarado, hoy no se emite; la cola vencida real llega como devuelta). Si llega, el
+// cierre cuenta como «el asesor no contestó» (CompleteAsNoShow).
+const CloseReasonQueueExpired = "cola_vencida"

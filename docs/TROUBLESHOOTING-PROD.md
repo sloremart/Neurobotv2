@@ -630,6 +630,32 @@ variables en el `.env` del servidor.
 
 ---
 
+### 18. Néctar: 401 de firma, `nectar_host` y puente apagado
+
+**401 «firma» al entrar un aviso (`POST /api/webhooks/nectar`)**: Néctar firma la URL pública; el bot la
+reconstruye con `https` por defecto más `X-Forwarded-Proto`/`X-Forwarded-Host`. El túnel o proxy DEBE reenviar
+esas cabeceras; si las pierde, la URL reconstruida no coincide y todo aviso da 401. Revisar también
+`NECTAR_NOTICE_SECRET` (el mismo de «Configurar bot» en Néctar) y el reloj del servidor (ventana de 5 min).
+
+**¿A qué Néctar apunta este bot?** `GET /health` publica `nectar_host` (solo el host, `none` si no hay
+puente). `GET /health/debug` agrega `nectar_enabled` y `protocol_escalado_version`.
+
+**Puente apagado por configuración a medias**: con `NECTAR_BASE_URL` puesta pero sin `NECTAR_SERVICE_KEY`,
+`NECTAR_REQUEST_SECRET` o `NECTAR_NOTICE_SECRET`, el arranque registra el error «el desvío a Néctar queda APAGADO» y el bot sigue
+como Bird (`nectar_enabled=false`, `nectar_host=none`). Completar las variables y reiniciar.
+
+**Adjuntos**: las URL de adjuntos de Néctar se descargan con clave de servicio + firma; si el OCR falla con
+`download document status 401/404`, revisar `NECTAR_SERVICE_KEY` y `NECTAR_REQUEST_SECRET`.
+
+**Fin de una escalación de Néctar**: el fin NORMAL es el aviso `conversacion_resuelta` (o `conversacion_devuelta`
+si el agente la devuelve al bot). Mientras el agente es dueño de la conversación, Néctar NO manda `mensaje_entrante`,
+así que `last_patient_msg_at` no se mueve. El cierre por silencio del bot (`escalation_expired`) es solo una red de
+seguridad y usa `ESCALATION_NECTAR_CLOSE_MIN` (default 480 = 8 h), no `ESCALATION_PATIENT_CLOSE_MIN` de Bird. En una
+escalación encolada para el próximo día hábil, ese silencio se cuenta desde la apertura, no desde la víspera. Si se ven
+`escalation_expired` de sesiones `nectar:*` con agentes todavía atendiendo, subir el valor.
+
+---
+
 ## Backup de la BD Interna
 
 > Esto es **solo la BD local del bot** (`neuro_bot`: sesiones, eventos, lista de espera, catálogo

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -42,21 +43,27 @@ func TestAskClientType_ValidSelection_EPS(t *testing.T) {
 	}
 }
 
-func TestAskClientType_Particular_SkipsListToDocument(t *testing.T) {
+// PARTICULAR muestra la opción genérica y las entidades especiales (PARTICULAR LIGA escala a agente),
+// en ese orden: desde d9f88a5 la lista especial es fija y ya no se salta al tipo de documento.
+func TestAskClientType_Particular_ShowsGenericAndSpecialList(t *testing.T) {
+	entityRepo := &testutil.MockEntityRepo{
+		FindActiveByCategoryFn: func(_ context.Context, _ string) ([]domain.Entity, error) {
+			return []domain.Entity{{Code: "PART02", Name: "PARTICULAR", Category: "PARTICULAR", IsActive: true}}, nil
+		},
+	}
 	m := sm.NewMachine()
-	RegisterEntityManagementHandlers(m, &testutil.MockEntityRepo{}, &testutil.MockPatientRepo{})
+	RegisterEntityManagementHandlers(m, entityRepo, &testutil.MockPatientRepo{})
 
 	sess := testSess(sm.StateAskClientType)
 	result, err := m.Process(context.Background(), sess, postbackM("ct_1")) // ct_1 = PARTICULAR
 	if err != nil {
 		t.Fatal(err)
 	}
-	// PARTICULAR skips the entity list and goes straight to document type.
-	if result.NextState != sm.StateAskDocumentType {
-		t.Errorf("expected ASK_DOCUMENT_TYPE, got %s", result.NextState)
+	if result.NextState != sm.StateAskEntityNumber {
+		t.Fatalf("expected ASK_ENTITY_NUMBER, got %s", result.NextState)
 	}
-	if result.UpdateCtx["selected_entity_code"] != "PART02" {
-		t.Errorf("expected selected_entity_code=PART02, got %s", result.UpdateCtx["selected_entity_code"])
+	if got := result.UpdateCtx["entity_list_codes"]; got != "PART02,50001" {
+		t.Errorf("expected entity_list_codes=PART02,50001 (genérica primero), got %q", got)
 	}
 }
 
@@ -398,7 +405,7 @@ func TestChangeEntity_TextSearch_ExactMatch(t *testing.T) {
 
 func TestAskEntityNumber_SOATEntity_EscalatesToAgent(t *testing.T) {
 	entityRepo := &testutil.MockEntityRepo{
-		FindByCodeFn: func(ctx context.Context, code string) (*domain.Entity, error) {
+		FindByCodeFn: func(_ context.Context, code string) (*domain.Entity, error) {
 			return &domain.Entity{Code: code, Name: "SEGUROS SOAT COLOMBIA", IsActive: true}, nil
 		},
 	}
@@ -417,5 +424,96 @@ func TestAskEntityNumber_SOATEntity_EscalatesToAgent(t *testing.T) {
 	}
 	if result.NextState != sm.StateEscalateToAgent {
 		t.Errorf("expected ESCALATE_TO_AGENT for SOAT entity, got %s", result.NextState)
+	}
+}
+
+// ==================== Texto libre: tipo de cliente y ayuda de entidad ====================
+
+func TestAskClientType_FreeTextTranslates(t *testing.T) {
+	cases := map[string]string{
+		"eps": "EPS", "Particular": "PARTICULAR", "medicina prepagada": "PREPAGADA",
+		"régimen especial": "REGIMEN ESPECIAL", "arl": "ARL", "póliza": "POLIZA",
+	}
+	for text, want := range cases {
+		h := askClientTypeHandler(nil)
+		res, err := h(context.Background(), testSess(sm.StateAskClientType), textM(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.UpdateCtx["client_type"]; got != want {
+			t.Errorf("%q: client_type=%q, esperaba %s", text, got, want)
+		}
+		if res.NextState == sm.StateAskClientType {
+			t.Errorf("%q no se tradujo", text)
+		}
+	}
+}
+
+func TestAskClientType_FreeTextEntityNameNotTranslated(t *testing.T) {
+	h := askClientTypeHandler(nil)
+	sess := testSess(sm.StateAskClientType)
+	res, err := h(context.Background(), sess, textM("sanitas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateAskClientType || sess.RetryCount != 1 {
+		t.Errorf("sanitas debía ser reintento: next=%s retry=%d", res.NextState, sess.RetryCount)
+	}
+}
+
+func TestAskEntityNumber_HelpOnceThenRetry(t *testing.T) {
+	for _, in := range []string{"no sé", "otra", "no aparece", "ninguna", "eps", "particular"} {
+		h := askEntityNumberHandler(nil)
+		sess := testSess(sm.StateAskEntityNumber)
+		sess.SetContext("entity_list_count", "2")
+		sess.SetContext("entity_list_codes", "EPS001,EPS002")
+		sess.SetContext("entity_list_names", "SANITAS|FOMAG")
+		sess.RetryCount = 1
+
+		res, err := h(context.Background(), sess, textM(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != sm.StateAskEntityNumber || sess.RetryCount != 1 {
+			t.Fatalf("%q: ayuda sin gastar reintento; next=%s retry=%d", in, res.NextState, sess.RetryCount)
+		}
+		if res.UpdateCtx["entity_help_shown"] != "1" {
+			t.Errorf("%q: faltó entity_help_shown", in)
+		}
+		if len(res.Messages) == 0 || !strings.Contains(fmt.Sprint(res.Messages[0]), "asesor") || !strings.Contains(fmt.Sprint(res.Messages[0]), "1 - SANITAS") {
+			t.Errorf("%q: la ayuda debe traer el texto y la lista: %v", in, res.Messages)
+		}
+
+		// Segunda vez en el mismo paso: reintento normal.
+		sess.SetContext("entity_help_shown", "1")
+		if _, err = h(context.Background(), sess, textM(in)); err != nil {
+			t.Fatal(err)
+		}
+		if sess.RetryCount != 2 {
+			t.Errorf("%q: la segunda vez debía gastar reintento; RetryCount=%d", in, sess.RetryCount)
+		}
+	}
+}
+
+// TestAskEntityNumber_NameIsTheOneShown (N8): el nombre guardado es el que vio el paciente en la
+// lista, no el DisplayName de un contrato cualquiera de la empresa (salía «SALUD TOTAL
+// SUBSIDIADO» a quien eligió contributivo).
+func TestAskEntityNumber_NameIsTheOneShown(t *testing.T) {
+	entityRepo := &testutil.MockEntityRepo{
+		FindByCodeFn: func(_ context.Context, code string) (*domain.Entity, error) {
+			return &domain.Entity{Code: code, Name: "SALUD TOTAL SUBSIDIADO", IsActive: true}, nil
+		},
+	}
+	sess := testSess(sm.StateAskEntityNumber)
+	sess.Context["entity_list_count"] = "2"
+	sess.Context["entity_list_codes"] = "EPS002,EPS017"
+	sess.Context["entity_list_names"] = "SALUD TOTAL|FAMISANAR"
+	sess.Context["entity_category"] = "EPS"
+	res, err := askEntityNumberHandler(entityRepo)(context.Background(), sess, textM("1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.UpdateCtx["selected_entity_name"]; got != "SALUD TOTAL" {
+		t.Errorf("selected_entity_name = %q, quería el nombre de la lista", got)
 	}
 }

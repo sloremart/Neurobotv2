@@ -13,14 +13,17 @@ import (
 // tiene 2 piernas unidas por ParentID). La pierna del AGENTE es la que lleva "client:<uuid>" en
 // from (el agente llamó) o to (la llamada se le ofreció); el uuid ES el agent_id del inbox.
 type CallRecord struct {
-	ID        string `json:"id"`
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Direction string `json:"direction"`
-	Status    string `json:"status"` // completed | no-answer | cancelled | ongoing | ringing
-	Duration  int    `json:"duration"`
-	CreatedAt string `json:"createdAt"` // RFC3339 (UTC)
-	ParentID  string `json:"parentId"`
+	ID         string `json:"id"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	Direction  string `json:"direction"`
+	Status     string `json:"status"` // completed | no-answer | cancelled | ongoing | ringing
+	Duration   int    `json:"duration"`
+	CreatedAt  string `json:"createdAt"` // RFC3339 (UTC)
+	ParentID   string `json:"parentId"`
+	EndedAt    string `json:"endedAt"`    // RFC3339; vacio si no termino
+	RingingAt  string `json:"ringingAt"`  // RFC3339
+	AnsweredAt string `json:"answeredAt"` // RFC3339
 }
 
 // CallListPage es una página del listado de llamadas.
@@ -52,7 +55,7 @@ func (c *Client) ListCalls(pageToken string) (*CallListPage, error) {
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("list calls: status %d, body: %s", resp.StatusCode, string(body[:min(len(body), 300)]))
+		return nil, fmt.Errorf("list calls: status %d, body: %s", resp.StatusCode, warnBody(body))
 	}
 	var page CallListPage
 	if err := json.Unmarshal(body, &page); err != nil {

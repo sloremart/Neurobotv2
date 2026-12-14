@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
@@ -24,16 +25,30 @@ import (
 // request because the conversation is closed/inactive (HTTP 422).
 var ErrConversationNotActive = errors.New("conversation not active")
 
+// ErrEmptyConversationID indica que la escalación no tiene conversación de Bird a la que asignar. El
+// mensaje NO cambia (logs y chat_events lo buscan por ese texto); el centinela permite que el
+// handler corte los reintentos (repetir no resuelve una conversación que no existe).
+var ErrEmptyConversationID = errors.New("empty conversation ID")
+
 // ErrNonContactable señala que el identificador del contacto no es un teléfono E.164, así que la
 // Channels API lo rechazará SIEMPRE (422 invalid identifierValue). El gate corta antes de la
 // llamada HTTP: cada intento contra Bird se cobra, falle o no.
 var ErrNonContactable = errors.New("non-contactable identifier (not E.164)")
 
+// ErrPermanentSend marca un envío rechazado de forma definitiva por un destino alterno (p. ej. Néctar):
+// reintentarlo no sirve. IsPermanentSendError lo reconoce aunque venga envuelto.
+var ErrPermanentSend = errors.New("envío rechazado de forma permanente")
+
+// ErrLineRateLimited marca un envío que la línea rechazó con 429 (límite de peticiones, p. ej. un
+// proxy delante de Néctar) tras agotar los reintentos. Es transitorio y cuenta como falla de la
+// línea; el aviso urgente lo nombra aparte para que no se confunda con Néctar caído.
+var ErrLineRateLimited = errors.New("límite de peticiones de la línea (HTTP 429)")
+
 // APIError preserva el status HTTP de un error de la API de Bird, para que los callers puedan
 // distinguir fallos permanentes (4xx: reintentar es pagar otro envío condenado) de transitorios.
 type APIError struct {
 	Status int
-	Body   string
+	Body   string // ya enmascarado (warnBody): este error acaba en los logs
 }
 
 func (e *APIError) Error() string {
@@ -84,7 +99,7 @@ func IsPermanentSendError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrNonContactable) {
+	if errors.Is(err, ErrNonContactable) || errors.Is(err, ErrPermanentSend) {
 		return true
 	}
 	var ae *APIError
@@ -143,6 +158,8 @@ var (
 )
 
 type Client struct {
+	// nectar, si está puesto, desvía a Néctar las conversaciones nectar:* (nectar_bridge.go).
+	nectar      NectarBridge
 	httpClient  *http.Client
 	apiURL      string
 	apiKeyWA    string
@@ -165,7 +182,9 @@ type Client struct {
 	// All configured team IDs for agent availability checks.
 	teamIDs []string
 	// Kill switches de notificaciones (en negativo: zero-value = habilitado, no rompe el cliente de test).
-	notifWADisabled  bool // true → SendTemplate no envía (WhatsApp)
+	notifWADisabled bool // true → SendTemplate no envía (WhatsApp)
+	// outboundAllowed filtra los envíos proactivos por teléfono (lista de salida de pruebas); nil = todo sale.
+	outboundAllowed  func(phone string) bool
 	notifIVRDisabled bool // true → PlaceCall no llama (IVR)
 	// ConversationID cache: phone → conversationID (from conversation.created webhook).
 	// Self-replacing: new conversation.created overwrites the old entry automatically.
@@ -176,6 +195,10 @@ type Client struct {
 	// del fallo. Evita repetir el barrido de hasta 10 páginas (500 conversaciones) en cada envío al
 	// mismo número. Solo lo consultan las vías de ENVÍO; la escalación sigue consultando siempre.
 	convMiss map[string]time.Time
+	// bsuidAlias: identificador recibido de un contacto con nombre de usuario → valor de su BSUID
+	// (`CO.1…`). Lo llena resolveBsuid. El webhook cachea la conversación bajo el BSUID (el
+	// identificador del participante), así que el username la encuentra por este alias.
+	bsuidAlias map[string]string
 
 	// Tope de envíos salientes por teléfono sin inbound del paciente (send_rate_limit.go).
 	sendRate      map[string]*sendRateEntry
@@ -227,6 +250,14 @@ func NewClientForTest(baseURL string) *Client {
 		convCache:           make(map[string]string),
 		convCacheTS:         make(map[string]time.Time),
 	}
+}
+
+// NewVoiceClientForTest es NewClientForTest con canal de voz configurado, para probar PlaceCall
+// contra un httptest.Server.
+func NewVoiceClientForTest(baseURL string) *Client {
+	c := NewClientForTest(baseURL)
+	c.voiceChannelID = "vc-test"
+	return c
 }
 
 // collectTeamIDs extracts non-empty team IDs from config for agent availability filtering.
@@ -311,10 +342,47 @@ func (c *Client) evictStaleCache(ttl time.Duration) {
 }
 
 // GetCachedConversationID returns the cached conversationID for a phone, or "" if not found.
+// Contacto con nombre de usuario (no E.164, no Néctar): si no hay entrada propia, mira la de su
+// BSUID (el webhook cachea bajo el identificador del participante, que para ellos es el BSUID).
 func (c *Client) GetCachedConversationID(phone string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.convCache[phone]
+	if id := c.convCache[phone]; id != "" {
+		return id
+	}
+	if !isUsernameIdentifier(phone) {
+		return ""
+	}
+	if alias := c.bsuidAlias[phone]; alias != "" {
+		return c.convCache[alias]
+	}
+	return ""
+}
+
+// isUsernameIdentifier: identificador de Bird que no es un teléfono E.164 ni una clave de Néctar
+// (contacto con nombre de usuario o su BSUID).
+func isUsernameIdentifier(phone string) bool {
+	return phone != "" && !utils.IsE164(phone) && !strings.HasPrefix(phone, nectarPhonePrefix)
+}
+
+// recordBsuidAlias guarda el BSUID resuelto de un identificador de nombre de usuario.
+func (c *Client) recordBsuidAlias(identifier, bsuid string) {
+	if identifier == bsuid {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.bsuidAlias == nil {
+		c.bsuidAlias = make(map[string]string)
+	}
+	c.bsuidAlias[identifier] = bsuid
+}
+
+// cachedBsuid devuelve el BSUID ya resuelto de un identificador ("" si no se conoce).
+func (c *Client) cachedBsuid(identifier string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.bsuidAlias[identifier]
 }
 
 // InvalidateCachedConversationID removes the cached conversationID for a phone.
@@ -324,6 +392,16 @@ func (c *Client) InvalidateCachedConversationID(phone string) {
 	defer c.mu.Unlock()
 	delete(c.convCache, phone)
 	delete(c.convCacheTS, phone)
+	// El webhook de cierre llega con el BSUID: la entrada que la creación dejó bajo el nombre de
+	// usuario apunta a la misma conversación y también deja de valer.
+	if isUsernameIdentifier(phone) {
+		for username, bsuid := range c.bsuidAlias {
+			if bsuid == phone {
+				delete(c.convCache, username)
+				delete(c.convCacheTS, username)
+			}
+		}
+	}
 }
 
 // conversationsBase returns the base URL for the Conversations/Collaborations API.
@@ -337,7 +415,13 @@ func (c *Client) conversationsBase() string {
 
 // MarkConversationEscalated updates the conversation name/description in Bird Inbox
 // to signal escalation to agents. This is visible to agents in the inbox.
-func (c *Client) MarkConversationEscalated(conversationID, teamName, patientName string) error {
+func (c *Client) MarkConversationEscalated(phone, conversationID, teamName, patientName string) error {
+	if c.nectarKeyWithoutBridge(phone) {
+		return ErrNectarBridgeOff
+	}
+	if _, ok := c.nectarConversation(phone, conversationID); ok {
+		return nil // Néctar: el estado lo lleva el escalate
+	}
 	if conversationID == "" {
 		return nil
 	}
@@ -371,7 +455,7 @@ func (c *Client) MarkConversationEscalated(conversationID, teamName, patientName
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		slog.Warn("mark conversation escalated failed",
-			"status", resp.StatusCode, "body", string(respBody),
+			"status", resp.StatusCode, "body", warnBody(respBody),
 			"conversation_id", conversationID)
 		return fmt.Errorf("mark escalated HTTP %d", resp.StatusCode)
 	}
@@ -418,17 +502,19 @@ func (c *Client) sendToConversation(conversationID string, body interface{}, dra
 	slog.Debug("conversations_api_response", "status", resp.StatusCode, "conversation_id", conversationID, "body_len", len(respBody))
 
 	if resp.StatusCode == 422 {
-		return "", fmt.Errorf("%w: %s", ErrConversationNotActive, string(respBody))
+		return "", newConversationSendError(ErrConversationNotActive,
+			fmt.Sprintf("%v: %s", ErrConversationNotActive, warnBody(respBody)), respBody)
 	}
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("conversations api: status %d, body: %s", resp.StatusCode, string(respBody))
+		return "", newConversationSendError(nil,
+			fmt.Sprintf("conversations api: status %d, body: %s", resp.StatusCode, warnBody(respBody)), respBody)
 	}
 
 	var result struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		slog.Debug("could not parse conversation response", "body", string(respBody))
+		slog.Debug("could not parse conversation response", "body", utils.MaskText(string(respBody)))
 	}
 	c.rememberOwnMessage(result.ID)
 	return result.ID, nil
@@ -471,6 +557,11 @@ func (c *Client) templatesURL() string {
 // FetchMessageText retrieves the text content of a message by ID.
 // Used when outbound webhooks arrive without body (agent messages from Bird Inbox).
 func (c *Client) FetchMessageText(messageID string) string {
+	// Con el puente puesto, un mensaje sin id (los de Néctar no tienen id de Bird) nunca llega a Bird.
+	// Hoy la guarda de abajo ya lo cubre; esta deja la intención escrita.
+	if c.nectar != nil && messageID == "" {
+		return ""
+	}
 	if messageID == "" {
 		return ""
 	}
@@ -543,7 +634,7 @@ func (c *Client) FetchMessageConversationID(ctx context.Context, messageID strin
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		lastStatus = resp.StatusCode
-		lastBody = string(body)
+		lastBody = warnBody(body)
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			// Fallo permanente (key sin permiso de lectura de mensajes): reintentar no ayuda.
 			break
@@ -583,22 +674,62 @@ func (c *Client) FetchMessageConversationID(ctx context.Context, messageID strin
 		"message_id", messageID,
 		"attempts", fetchMsgConvTries,
 		"last_status", lastStatus,
-		"last_body", maskDigitRuns(truncateForLog(lastBody, 400)),
+		"last_body", lastBody,
 	)
 	return ""
 }
 
 // digitRunRe captura secuencias de 6+ dígitos (teléfonos/cédulas) que podrían venir embebidas en un
-// body externo de Bird (p.ej. el identifierValue del receptor) antes de loguearlo.
-var digitRunRe = regexp.MustCompile(`\d{6,}`)
+// body externo de Bird (p.ej. el identifierValue del receptor) antes de loguearlo. El prefijo
+// opcional reconoce los códigos de WhatsApp («code: 131009», «(#131009)», como waContentCodeRe).
+var digitRunRe = regexp.MustCompile(`(code"?\s*:\s*"?|#)?(\d{6,})`)
 
-func maskDigitRuns(s string) string { return digitRunRe.ReplaceAllString(s, "***") }
+// maskDigitRuns tapa las secuencias largas de dígitos salvo un código de WhatsApp (6 dígitos tras su
+// prefijo), que es lo que más orienta en un error y no identifica a nadie.
+func maskDigitRuns(s string) string {
+	return digitRunRe.ReplaceAllStringFunc(s, func(run string) string {
+		m := digitRunRe.FindStringSubmatch(run)
+		if m[1] != "" && len(m[2]) == 6 {
+			return run
+		}
+		return m[1] + "***"
+	})
+}
 
-func truncateForLog(s string, n int) string {
-	if len(s) <= n {
-		return s
+// warnBodyMax acota el cuerpo de error de Bird en los WARN: el inicio (código y mensaje) basta
+// para diagnosticar, y el resto puede repetir datos del contacto.
+const warnBodyMax = 300
+
+// jsonStringFieldRe captura un campo de texto de un JSON: "clave": "valor".
+var jsonStringFieldRe = regexp.MustCompile(`"([A-Za-z_]+)"\s*:\s*"((?:[^"\\]|\\.)*)"`)
+
+// contactBodyKeys son las claves de contacto de los cuerpos de Bird que, además de las de la
+// política común (utils.IsSensitiveLogKey), llevan datos del paciente.
+var contactBodyKeys = map[string]bool{
+	"displayname": true, "firstname": true, "lastname": true, "fullname": true,
+	"identifier": true, "identifiervalue": true, "value": true,
+}
+
+// maskContactFields enmascara el valor de cada campo de contacto del cuerpo, conservando la clave y
+// el resto (código y mensaje de Bird) para diagnosticar (R1-3).
+func maskContactFields(s string) string {
+	return jsonStringFieldRe.ReplaceAllStringFunc(s, func(field string) string {
+		m := jsonStringFieldRe.FindStringSubmatch(field)
+		if !utils.IsSensitiveLogKey(m[1]) && !contactBodyKeys[strings.ToLower(m[1])] {
+			return field
+		}
+		return `"` + m[1] + `":"` + utils.MaskText(m[2]) + `"`
+	})
+}
+
+// warnBody es el cuerpo de error de Bird tal como va a un log o al texto de un error: sin los
+// valores de contacto, recortado por runas y sin dígitos largos.
+func warnBody(body []byte) string {
+	r := []rune(maskContactFields(string(body)))
+	if len(r) > warnBodyMax {
+		r = r[:warnBodyMax]
 	}
-	return s[:n]
+	return maskDigitRuns(string(r))
 }
 
 // CreateConversationForPhone crea explícitamente una conversación para el contacto del teléfono en el
@@ -607,6 +738,12 @@ func truncateForLog(s string, n int) string {
 // a la caché, así que TODAS las capas de resolución fallan y el handoff caía a PICKUP MANUAL aunque el
 // mensaje sí llegó al paciente. Crear la conversación garantiza un canal asignable al agente.
 func (c *Client) CreateConversationForPhone(ctx context.Context, phone string) (string, error) {
+	if c.nectarKeyWithoutBridge(phone) {
+		return "", ErrNectarBridgeOff
+	}
+	if id, ok := c.nectarConversation(phone, ""); ok {
+		return strconv.FormatInt(id, 10), nil
+	}
 	if phone == "" {
 		return "", fmt.Errorf("empty phone")
 	}
@@ -621,15 +758,18 @@ func (c *Client) CreateConversationForPhone(ctx context.Context, phone string) (
 	// details.conversationId el ID de la conversación EXISTENTE. Se extrae y se usa como éxito (abajo):
 	// cierra el residual de "empty conversation ID" que caía a PICKUP MANUAL.
 	//
-	// Contactos whatsappusername (privacidad de número de WhatsApp, migración 040): su identificador
-	// NO es un teléfono — declararlo como "phonenumber" garantiza el fallo. Se usa la MISMA
-	// identifierKey con la que Bird los entrega en el webhook. Nota: a diferencia del schema con
-	// phonenumber (validado en vivo 2026-07-23), esta variante aún no se ha probado contra Bird real;
-	// es un último recurso — estos contactos llegan siempre con su conversación viva del webhook, y
-	// para ellos el 409 con details.conversationId resuelve igual que para los recurrentes.
-	identifierKey := "phonenumber"
-	if !utils.IsE164(phone) {
-		identifierKey = "whatsappusername"
+	// Contactos con nombre de usuario (número oculto): su identificador NO es un teléfono. Validado
+	// en vivo (2026-11-28, canal de producción): con identifierKey=whatsappusername Bird responde 422
+	// «not a valid platform-address» SIEMPRE; con el BSUID del contacto (`whatsapp_<portfolio>` =
+	// `CO.1…`, resuelto por resolveBsuid) responde 409 ContactAlreadyInConversation con
+	// details.conversationId. Sin BSUID no hay participante válido: error SIN POST.
+	identifierKey, identifierValue := "phonenumber", phone
+	if isUsernameIdentifier(phone) {
+		key, value, err := c.resolveBsuid(ctx, phone)
+		if err != nil {
+			return "", fmt.Errorf("create conversation: resolver BSUID: %w", err)
+		}
+		identifierKey, identifierValue = key, value
 	}
 	payload, _ := json.Marshal(map[string]interface{}{
 		"name":      "Neuro-Bot escalación",
@@ -638,7 +778,7 @@ func (c *Client) CreateConversationForPhone(ctx context.Context, phone string) (
 			{
 				"type":            "contact",
 				"identifierKey":   identifierKey,
-				"identifierValue": phone,
+				"identifierValue": identifierValue,
 			},
 		},
 	})
@@ -673,14 +813,14 @@ func (c *Client) CreateConversationForPhone(ctx context.Context, phone string) (
 			}
 		}
 		return "", fmt.Errorf("create conversation: status %d, body: %s",
-			resp.StatusCode, maskDigitRuns(truncateForLog(string(body), 400)))
+			resp.StatusCode, warnBody(body))
 	}
 	var result struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil || result.ID == "" {
 		return "", fmt.Errorf("create conversation: parse response (status %d): %s",
-			resp.StatusCode, maskDigitRuns(truncateForLog(string(body), 400)))
+			resp.StatusCode, warnBody(body))
 	}
 	c.CacheConversationID(phone, result.ID)
 	slog.Info("conversation_created_for_escalation",
@@ -746,13 +886,38 @@ var waContentCodeRe = regexp.MustCompile(`(?:code"?\s*:\s*"?|#)(\d{3,6})`)
 // 100=parámetro inválido genérico.
 var waContentErrorCodes = map[string]bool{"131009": true, "131008": true, "100": true}
 
+// conversationSendError es el rechazo de la Conversations API. Su texto lleva el cuerpo enmascarado
+// y recortado; si es de CONTENIDO se decide antes, sobre el cuerpo crudo, que no se guarda.
+type conversationSendError struct {
+	msg         string
+	contentCode string
+	cause       error // ErrConversationNotActive en el 422; si no, nil
+}
+
+func newConversationSendError(cause error, msg string, rawBody []byte) *conversationSendError {
+	code, _ := whatsAppContentCode(string(rawBody))
+	return &conversationSendError{msg: msg, contentCode: code, cause: cause}
+}
+
+func (e *conversationSendError) Error() string { return e.msg }
+func (e *conversationSendError) Unwrap() error { return e.cause }
+
 // whatsAppContentError decide si err es un error de CONTENIDO de WhatsApp (bug del bot que afecta a
-// todos) y devuelve su código. Reconoce por código o por frases inequívocas de la Graph API.
+// todos) y devuelve su código.
 func whatsAppContentError(err error) (string, bool) {
 	if err == nil {
 		return "", false
 	}
-	msg := err.Error()
+	var rejected *conversationSendError
+	if errors.As(err, &rejected) {
+		return rejected.contentCode, rejected.contentCode != ""
+	}
+	return whatsAppContentCode(err.Error())
+}
+
+// whatsAppContentCode reconoce un error de contenido por código o por frases inequívocas de la
+// Graph API.
+func whatsAppContentCode(msg string) (string, bool) {
 	if m := waContentCodeRe.FindStringSubmatch(msg); m != nil && waContentErrorCodes[m[1]] {
 		return m[1], true
 	}
@@ -773,8 +938,19 @@ func whatsAppContentError(err error) (string, bool) {
 // If conversationID is provided, routes via Conversations API (WhatsApp + Inbox).
 // Falls back to Channels API (WhatsApp only) if conversationID is empty or Conversations API fails.
 func (c *Client) SendText(to, conversationID, text string) (string, error) {
+	return c.SendTextCtx(context.Background(), to, conversationID, text)
+}
+
+// SendTextCtx es SendText con un plazo que rige solo el desvío a Néctar: el camino de Bird no cambia.
+func (c *Client) SendTextCtx(ctx context.Context, to, conversationID, text string) (string, error) {
+	if c.nectarKeyWithoutBridge(to) {
+		return "", ErrNectarBridgeOff
+	}
 	if !c.allowSend(to) {
 		return "", ErrSendRateLimited
+	}
+	if id, ok := c.nectarConversation(to, conversationID); ok {
+		return c.nectar.SendText(ctx, id, text)
 	}
 	body := map[string]interface{}{
 		"type": "text",
@@ -808,9 +984,31 @@ func (c *Client) SendText(to, conversationID, text string) (string, error) {
 	return c.sendMessage(c.messagesURL(), payload, to)
 }
 
+// SendDocumentCtx envía un archivo como adjunto. Solo las conversaciones de Néctar (clave "nectar:<id>")
+// los admiten: con una clave de Néctar y el puente apagado, ErrNectarBridgeOff; con un teléfono de
+// Bird, ErrDocumentNotSupported (sin tocar Bird).
+func (c *Client) SendDocumentCtx(ctx context.Context, phone, filename string, data []byte, caption string) (string, error) {
+	if c.nectarKeyWithoutBridge(phone) {
+		return "", ErrNectarBridgeOff
+	}
+	id, ok := c.nectarConversation(phone, "")
+	if !ok {
+		return "", ErrDocumentNotSupported
+	}
+	return c.nectar.SendDocument(ctx, id, filename, data, caption)
+}
+
 // SendButtons envía un mensaje con botones postback (máx 3).
 // Routes via Conversations API when conversationID is available.
 func (c *Client) SendButtons(to, conversationID, text string, buttons []Button) (string, error) {
+	return c.SendButtonsCtx(context.Background(), to, conversationID, text, buttons)
+}
+
+// SendButtonsCtx es SendButtons con un plazo que rige solo el desvío a Néctar.
+func (c *Client) SendButtonsCtx(ctx context.Context, to, conversationID, text string, buttons []Button) (string, error) {
+	if c.nectarKeyWithoutBridge(to) {
+		return "", ErrNectarBridgeOff
+	}
 	if !c.allowSend(to) {
 		return "", ErrSendRateLimited
 	}
@@ -820,7 +1018,8 @@ func (c *Client) SendButtons(to, conversationID, text string, buttons []Button) 
 		// Los botones estáticos actuales caben, pero cualquiera dinámico/futuro quedaría protegido.
 		title := truncateWhatsApp(btn.Text, waButtonLabelMax)
 		if title != btn.Text {
-			slog.Warn("wa_button_title_truncated", "original", btn.Text, "sent", title, "payload", btn.Payload)
+			// Solo el largo: el título puede llevar datos de salud del paciente.
+			slog.Warn("wa_button_title_truncated", "original_len", utf8.RuneCountInString(btn.Text), "payload", btn.Payload)
 		}
 		actions[i] = map[string]interface{}{
 			"type": "postback",
@@ -829,6 +1028,13 @@ func (c *Client) SendButtons(to, conversationID, text string, buttons []Button) 
 				"payload": btn.Payload,
 			},
 		}
+	}
+	if id, ok := c.nectarConversation(to, conversationID); ok {
+		truncated := make([]Button, len(buttons))
+		for i, btn := range buttons {
+			truncated[i] = Button{Text: truncateWhatsApp(btn.Text, waButtonLabelMax), Payload: btn.Payload}
+		}
+		return c.nectar.SendButtons(ctx, id, text, truncated)
 	}
 
 	body := map[string]interface{}{
@@ -859,12 +1065,20 @@ func (c *Client) SendButtons(to, conversationID, text string, buttons []Button) 
 	for i, btn := range buttons {
 		textFallback += fmt.Sprintf("\n%d. %s", i+1, btn.Text)
 	}
-	return c.SendText(to, conversationID, textFallback)
+	return c.SendTextCtx(ctx, to, conversationID, textFallback)
 }
 
 // SendList envía un mensaje con lista interactiva.
 // Routes via Conversations API when conversationID is available.
 func (c *Client) SendList(to, conversationID, body, buttonLabel string, sections []ListSection) (string, error) {
+	return c.SendListCtx(context.Background(), to, conversationID, body, buttonLabel, sections)
+}
+
+// SendListCtx es SendList con un plazo que rige solo el desvío a Néctar.
+func (c *Client) SendListCtx(ctx context.Context, to, conversationID, body, buttonLabel string, sections []ListSection) (string, error) {
+	if c.nectarKeyWithoutBridge(to) {
+		return "", ErrNectarBridgeOff
+	}
 	if !c.allowSend(to) {
 		return "", ErrSendRateLimited
 	}
@@ -884,7 +1098,8 @@ func (c *Client) SendList(to, conversationID, body, buttonLabel string, sections
 		for j, row := range section.Rows {
 			title := truncateWhatsApp(row.Title, waRowTitleMax)
 			if title != row.Title {
-				slog.Warn("wa_list_row_title_truncated", "original", row.Title, "sent", title, "payload", row.ID)
+				// Solo el largo: en las listas de citas el título lleva el procedimiento del paciente.
+				slog.Warn("wa_list_row_title_truncated", "original_len", utf8.RuneCountInString(row.Title), "payload", row.ID)
 			}
 			actions[j] = map[string]interface{}{
 				"type": "postback",
@@ -900,6 +1115,22 @@ func (c *Client) SendList(to, conversationID, body, buttonLabel string, sections
 		}
 	}
 
+	if id, ok := c.nectarConversation(to, conversationID); ok {
+		// Mismos topes de WhatsApp: Néctar RECHAZA (400) lo que pasa de ellos, no trunca.
+		out := make([]ListSection, len(sections))
+		for i, section := range sections {
+			rows := make([]ListRow, len(section.Rows))
+			for j, row := range section.Rows {
+				rows[j] = ListRow{
+					ID: row.ID, Title: truncateWhatsApp(row.Title, waRowTitleMax),
+					Description: truncateWhatsApp(row.Description, waRowDescMax),
+				}
+			}
+			out[i] = ListSection{Title: truncateWhatsApp(section.Title, waSectionTitle), Rows: rows}
+		}
+		return c.nectar.SendList(ctx, id, body, button, out)
+	}
+
 	msgBody := map[string]interface{}{
 		"type": "list",
 		"list": map[string]interface{}{
@@ -912,11 +1143,16 @@ func (c *Client) SendList(to, conversationID, body, buttonLabel string, sections
 		},
 	}
 
-	// Debug: log the full payload for list messages
+	// Debug: solo los ids de las filas. Títulos y texto llevan datos de salud del paciente
+	// (procedimiento, médico, fecha); las cantidades ya van en send_list_building.
 	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
-		if debugJSON, err := json.Marshal(msgBody); err == nil {
-			slog.Debug("send_list_payload", "phone", utils.MaskPhone(to), "payload", string(debugJSON))
+		var rowIDs []string
+		for _, section := range sections {
+			for _, row := range section.Rows {
+				rowIDs = append(rowIDs, row.ID)
+			}
 		}
+		slog.Debug("send_list_payload", "phone", utils.MaskPhone(to), "row_ids", rowIDs)
 	}
 
 	// Contacto sin E.164: SOLO BSUID — la LISTA real entrega por ahí; cualquier POST a
@@ -947,13 +1183,22 @@ func (c *Client) SendList(to, conversationID, body, buttonLabel string, sections
 			idx++
 		}
 	}
-	return c.SendText(to, conversationID, textFallback)
+	return c.SendTextCtx(ctx, to, conversationID, textFallback)
 }
 
 // SendInternalText sends a text message visible only in Bird Inbox (not delivered to WhatsApp).
 // Uses Conversations API with draft:true. Returns ("", nil) if no conversationID.
-func (c *Client) SendInternalText(conversationID, text string) (string, error) {
+func (c *Client) SendInternalText(phone, conversationID, text string) (string, error) {
+	if c.nectarKeyWithoutBridge(phone) {
+		return "", ErrNectarBridgeOff
+	}
 	if conversationID == "" {
+		return "", nil
+	}
+	if id, ok := c.nectarConversation(phone, conversationID); ok {
+		// Néctar no tiene nota interna: el resumen del caso viaja en el escalate
+		// (EscalateToAgentWithSummary) y los menús de comandos no tienen dónde aterrizar.
+		slog.Debug("nectar: nota interna sin destino, descartada", "conversation_id", id, "len", len(text))
 		return "", nil
 	}
 	body := map[string]interface{}{
@@ -966,13 +1211,28 @@ func (c *Client) SendInternalText(conversationID, text string) (string, error) {
 // SendTemplate envía un template de WhatsApp aprobado (HSM)
 func (c *Client) SendTemplate(to string, tmpl TemplateConfig) (string, error) {
 	// Kill switch de notificaciones WhatsApp: chokepoint único para TODOS los templates proactivos
-	// (recordatorios, lista de espera, cancelación/reagendamiento admin, followup).
+	// (recordatorios, lista de espera, cancelación/reagendamiento admin, followup). Va ANTES del
+	// desvío a Néctar: apagarlo significa «no sale ninguna plantilla», también por el puente
+	// (en local protege los teléfonos reales).
 	if c.notifWADisabled {
 		slog.Info("whatsapp notifications disabled — skipping template", "to", utils.MaskPhone(to))
 		return "", ErrWhatsAppNotificationsDisabled
 	}
+	if c.nectarKeyWithoutBridge(to) {
+		return "", ErrNectarBridgeOff
+	}
+	if c.outboundBlocked(to) {
+		return "", ErrOutboundNotWhitelisted
+	}
 	if !c.allowSend(to) {
 		return "", ErrSendRateLimited
+	}
+	if id, ok := c.nectarConversation(to, ""); ok {
+		ctx := context.Background()
+		if handled, msgID, err := c.reopenOnMainIfLegacy(ctx, id, tmpl); handled {
+			return msgID, err
+		}
+		return c.nectar.SendTemplate(ctx, id, tmpl)
 	}
 
 	params := make([]map[string]string, len(tmpl.Params))
@@ -1013,9 +1273,14 @@ func (c *Client) SendTemplate(to string, tmpl TemplateConfig) (string, error) {
 	}
 
 	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
-		if debugJSON, err := json.Marshal(payload); err == nil {
-			slog.Debug("send_template_payload", "to", to, "payload", string(debugJSON))
+		// Los valores de los parámetros llevan el nombre del paciente (C-21): solo la estructura,
+		// que es lo que sirve para depurar un rechazo de la plantilla.
+		keys := make([]string, len(tmpl.Params))
+		for i, p := range tmpl.Params {
+			keys[i] = p.Key
 		}
+		slog.Debug("send_template_payload", "to", utils.MaskPhone(to), "project_id", tmpl.ProjectID,
+			"version", version, "locale", tmpl.Locale, "param_keys", keys)
 	}
 
 	return c.sendMessage(c.templatesURL(), payload, to)
@@ -1034,17 +1299,29 @@ func voiceNotificationURL(cfg *config.Config) string {
 	return strings.TrimRight(base, "/") + "/api/webhooks/voice"
 }
 
+// GuardOutboundCall aplica las guardas de toda llamada IVR saliente, sea cual sea el proveedor (Bird o
+// Telnyx): kill switch del IVR, lista de salida de pruebas y límite de envíos, en ese orden.
+func (c *Client) GuardOutboundCall(to string) error {
+	// Kill switch de notificaciones IVR: chokepoint único para TODAS las llamadas salientes.
+	if c.notifIVRDisabled {
+		slog.Info("ivr notifications disabled — skipping call", "to", utils.MaskPhone(to))
+		return ErrIVRNotificationsDisabled
+	}
+	if c.outboundBlocked(to) {
+		return ErrOutboundNotWhitelisted
+	}
+	if !c.allowSend(to) {
+		return ErrSendRateLimited
+	}
+	return nil
+}
+
 // PlaceCall inicia una llamada IVR via Bird Voice API.
 // Params esperados: patient_name, appointment_date, appointment_time, clinic_name, clinic_address.
 // Retorna el callId de Bird para correlacionar con el webhook DTMF posterior.
 func (c *Client) PlaceCall(to string, params map[string]string) (string, error) {
-	// Kill switch de notificaciones IVR: chokepoint único para TODAS las llamadas salientes.
-	if c.notifIVRDisabled {
-		slog.Info("ivr notifications disabled — skipping call", "to", utils.MaskPhone(to))
-		return "", ErrIVRNotificationsDisabled
-	}
-	if !c.allowSend(to) {
-		return "", ErrSendRateLimited
+	if err := c.GuardOutboundCall(to); err != nil {
+		return "", err
 	}
 	if c.voiceChannelID == "" {
 		return "", fmt.Errorf("voice channel not configured (BIRD_VOICE_CHANNEL_ID missing)")
@@ -1160,7 +1437,7 @@ func (c *Client) PlaceCall(to string, params map[string]string) (string, error) 
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("voice call API error %d: %s", resp.StatusCode, string(respBody))
+		return "", fmt.Errorf("voice call API error %d: %s", resp.StatusCode, warnBody(respBody))
 	}
 
 	var result struct {
@@ -1221,7 +1498,7 @@ func (c *Client) SendGather(callID string) (commandID string, err error) {
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return "", fmt.Errorf("gather API error %d: %s", resp.StatusCode, string(respBody))
+		return "", fmt.Errorf("gather API error %d: %s", resp.StatusCode, warnBody(respBody))
 	}
 
 	var result struct {
@@ -1275,10 +1552,12 @@ func (c *Client) GetGatherResult(callID, commandID string) (string, error) {
 	defer resp.Body.Close()
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	slog.Info("get gather command result", "callId", callID, "commandId", commandID, "raw", string(body))
+	// Sin el cuerpo crudo: trae los teléfonos en claro y, si existe, el enlace a la grabación (B-12).
+	slog.Info("get gather command result", "callId", callID, "commandId", commandID,
+		"status", resp.StatusCode, "body_len", len(body))
 
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("get command API error %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("get command API error %d: %s", resp.StatusCode, warnBody(body))
 	}
 
 	var result struct {
@@ -1363,11 +1642,11 @@ func (c *Client) GetCallDetails(callID string) (*CallDetails, error) {
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("get call API error %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("get call API error %d: %s", resp.StatusCode, warnBody(body))
 	}
 
-	// Log the full raw response so we can discover the exact structure Bird returns
-	slog.Info("get call details response", "callId", callID, "raw", string(body))
+	// Sin el cuerpo crudo, por lo mismo que en GetGatherResult (B-12).
+	slog.Info("get call details response", "callId", callID, "status", resp.StatusCode, "body_len", len(body))
 
 	var details CallDetails
 	if err := json.Unmarshal(body, &details); err != nil {
@@ -1441,7 +1720,7 @@ func (c *Client) listAgents(statusFilter string) ([]AgentInfo, error) {
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("list agents: status %d, body: %s", resp.StatusCode, string(respBody))
+		return nil, fmt.Errorf("list agents: status %d, body: %s", resp.StatusCode, warnBody(respBody))
 	}
 
 	var result AgentListResponse
@@ -1457,14 +1736,13 @@ func (c *Client) listAgents(statusFilter string) ([]AgentInfo, error) {
 // nunca reintentando la misma conversación — hay que asignar la conversación activa del contacto.
 var ErrContactHasAnotherConversation = errors.New("contact already has another active conversation")
 
-// isContactConversationConflict distingue el 409 de contacto del 409 de concurrencia leyendo el cuerpo
-// que Bird adjunta al error (doPatchFeedItem incluye "status %d, body: %s").
+// contactConflictPhrase es lo que distingue, en el cuerpo de Bird, el 409 de contacto del de concurrencia.
+const contactConflictPhrase = "another active conversation"
+
+// isContactConversationConflict distingue el 409 de contacto del 409 de concurrencia: doPatchFeedItem
+// lo marca al leer el cuerpo.
 func isContactConversationConflict(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "another active conversation")
+	return errors.Is(err, ErrContactHasAnotherConversation)
 }
 
 // AssignFeedItem assigns a conversation to a team+agent in Bird Inbox.
@@ -1617,7 +1895,7 @@ func (c *Client) searchFeedItem(conversationID string) (feedItemID, feedID strin
 
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return "", "", false, fmt.Errorf("search feed items: status %d, body: %s", resp.StatusCode, string(respBody))
+		return "", "", false, fmt.Errorf("search feed items: status %d, body: %s", resp.StatusCode, warnBody(respBody))
 	}
 
 	var result struct {
@@ -1671,7 +1949,11 @@ func (c *Client) doPatchFeedItem(url string, jsonBody []byte) (int, error) {
 		if resp.StatusCode == 404 {
 			return 404, nil
 		}
-		return resp.StatusCode, fmt.Errorf("status %d, body: %s", resp.StatusCode, string(respBody))
+		// El 409 de contacto se reconoce aquí, sobre el cuerpo crudo: el recorte podría dejar fuera la frase.
+		if strings.Contains(strings.ToLower(string(respBody)), contactConflictPhrase) {
+			return resp.StatusCode, fmt.Errorf("%w: status %d, body: %s", ErrContactHasAnotherConversation, resp.StatusCode, warnBody(respBody))
+		}
+		return resp.StatusCode, fmt.Errorf("status %d, body: %s", resp.StatusCode, warnBody(respBody))
 	}
 	return resp.StatusCode, nil
 }
@@ -1679,7 +1961,13 @@ func (c *Client) doPatchFeedItem(url string, jsonBody []byte) (int, error) {
 // UnassignFeedItem removes agent/team assignment from a feed item in Bird Inbox.
 // If closed=true, also closes the item (removes from agent's queue permanently).
 // Non-blocking: logs errors but does not fail.
-func (c *Client) UnassignFeedItem(conversationID string, closed bool) error {
+func (c *Client) UnassignFeedItem(phone, conversationID string, closed bool) error {
+	if c.nectarKeyWithoutBridge(phone) {
+		return ErrNectarBridgeOff
+	}
+	if _, ok := c.nectarConversation(phone, conversationID); ok {
+		return nil
+	}
 	if conversationID == "" {
 		return nil
 	}
@@ -1723,7 +2011,18 @@ func (c *Client) UnassignFeedItem(conversationID string, closed bool) error {
 // Inbox (Collaborations API → search/feed-items → PATCH closed:true).
 // It finds items across ALL feeds (channel, team, agent) so it works regardless
 // of which feed the agents are viewing.
-func (c *Client) CloseFeedItems(conversationID string) error {
+func (c *Client) CloseFeedItems(phone, conversationID string) error {
+	if c.nectarKeyWithoutBridge(phone) {
+		return ErrNectarBridgeOff
+	}
+	if id, ok := c.nectarConversation(phone, conversationID); ok {
+		// POST …/close. Un 404 significa que ya no era nuestra (la cerró alguien o ya está
+		// cerrada): el objetivo está cumplido, no es un error.
+		if err := c.nectar.Close(context.Background(), id); err != nil && !c.nectar.IsNotMine(err) {
+			return err
+		}
+		return nil
+	}
 	if conversationID == "" {
 		return nil
 	}
@@ -1755,7 +2054,7 @@ func (c *Client) CloseFeedItems(conversationID string) error {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		slog.Warn("close_feed_items_search_error",
 			"status", resp.StatusCode,
-			"body", string(respBody),
+			"body", warnBody(respBody),
 			"conversation_id", conversationID)
 		return fmt.Errorf("search feed items: status %d", resp.StatusCode)
 	}
@@ -1824,37 +2123,26 @@ func (c *Client) CloseFeedItems(conversationID string) error {
 }
 
 // pickLeastLoadedAgent filters agents by teamID and returns the least loaded one.
-// Prefers agents with activity "available"; falls back to any active agent in the team.
+// Solo considera asesores con actividad "available": uno conectado pero ausente (busy/away)
+// dejaría el chat en su cola personal, donde nadie más lo ve. Sin disponibles devuelve nil
+// y el llamador prueba el equipo de respaldo o asigna solo al equipo.
 func pickLeastLoadedAgent(agents []AgentInfo, teamID string) *AgentInfo {
 	var best *AgentInfo
-	var bestFallback *AgentInfo
 	for i := range agents {
 		a := &agents[i]
-		inTeam := false
+		if a.Availability.Activity != "available" {
+			continue
+		}
 		for _, t := range a.Teams {
 			if t.ID == teamID {
-				inTeam = true
+				if best == nil || a.RootItemAssignedCount < best.RootItemAssignedCount {
+					best = a
+				}
 				break
 			}
 		}
-		if !inTeam {
-			continue
-		}
-		if a.Availability.Activity == "available" {
-			if best == nil || a.RootItemAssignedCount < best.RootItemAssignedCount {
-				best = a
-			}
-		} else {
-			// Non-available but active (logged in) — use as fallback
-			if bestFallback == nil || a.RootItemAssignedCount < bestFallback.RootItemAssignedCount {
-				bestFallback = a
-			}
-		}
 	}
-	if best != nil {
-		return best
-	}
-	return bestFallback
+	return best
 }
 
 // convMissTTL: cuánto se recuerda que un teléfono NO tiene conversación. No hace falta que sea
@@ -1917,6 +2205,12 @@ func (c *Client) sweepConvMissLocked() {
 // and matches by featuredParticipants contact identifierValue.
 // Returns the conversation ID or "" if not found.
 func (c *Client) LookupConversationByPhone(phone string) (string, error) {
+	if c.nectarKeyWithoutBridge(phone) {
+		return "", ErrNectarBridgeOff
+	}
+	if id, ok := c.nectarConversation(phone, ""); ok {
+		return strconv.FormatInt(id, 10), nil // la clave de sesión YA es la conversación
+	}
 	if phone == "" {
 		return "", nil
 	}
@@ -1930,6 +2224,24 @@ func (c *Client) LookupConversationByPhone(phone string) (string, error) {
 	// conversaciones) cubren picos; se cachea al primer acierto.
 	baseURL := fmt.Sprintf("%s/workspaces/%s/conversations?channelId=%s&limit=50",
 		c.conversationsBase(), c.workspaceID, c.channelID)
+
+	// Contacto con nombre de usuario: el participante de su conversación lleva el BSUID
+	// (`whatsapp_<portfolio>` = `CO.1…`), no el username. La comparación es EXACTA: SamePhone es
+	// tolerante a formatos de teléfono y casaba identificadores ajenos que no son números.
+	matches := func(value string) bool { return utils.SamePhone(value, phone) }
+	if isUsernameIdentifier(phone) {
+		bsuid := c.cachedBsuid(phone)
+		if bsuid == "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_, value, err := c.resolveBsuid(ctx, phone)
+			cancel()
+			if err != nil {
+				slog.Warn("conversation_lookup_bsuid_failed", "phone", utils.MaskPhone(phone), "error", err)
+			}
+			bsuid = value
+		}
+		matches = func(value string) bool { return value != "" && (value == phone || value == bsuid) }
+	}
 
 	reqURL := baseURL
 	pages := 0
@@ -1952,7 +2264,7 @@ func (c *Client) LookupConversationByPhone(phone string) (string, error) {
 
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if resp.StatusCode >= 400 {
-			return "", fmt.Errorf("lookup conversation: status %d, body: %s", resp.StatusCode, string(respBody))
+			return "", fmt.Errorf("lookup conversation: status %d, body: %s", resp.StatusCode, warnBody(respBody))
 		}
 
 		var result struct {
@@ -1983,7 +2295,7 @@ func (c *Client) LookupConversationByPhone(phone string) (string, error) {
 				// Comparación TOLERANTE al formato (utils.SamePhone): Bird puede devolver el
 				// identifierValue sin '+' o sin prefijo de país; la igualdad exacta fallaba y dejaba
 				// la escalación sin conversation_id ("empty conversation ID").
-				if utils.SamePhone(p.IdentifierValue, phone) || utils.SamePhone(p.Contact.IdentifierValue, phone) {
+				if matches(p.IdentifierValue) || matches(p.Contact.IdentifierValue) {
 					slog.Info(
 						"conversation_lookup_success",
 						"phone", utils.MaskPhone(phone),
@@ -2065,7 +2377,7 @@ func (c *Client) EscalateToAgent(ctx context.Context, conversationID, phone, tea
 	}
 
 	if conversationID == "" {
-		return "", "", fmt.Errorf("empty conversation ID")
+		return "", "", ErrEmptyConversationID
 	}
 
 	slog.Debug(
@@ -2076,7 +2388,7 @@ func (c *Client) EscalateToAgent(ctx context.Context, conversationID, phone, tea
 	)
 
 	// 1. Mark conversation name (visible in Bird Inbox, non-blocking)
-	if err := c.MarkConversationEscalated(conversationID, teamName, patientName); err != nil {
+	if err := c.MarkConversationEscalated(phone, conversationID, teamName, patientName); err != nil {
 		slog.Warn("mark escalated failed (non-blocking)", "error", err)
 	}
 
@@ -2189,14 +2501,20 @@ func (c *Client) UpdateFeedItem(conversationID, messageID string, closed bool, t
 
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		slog.Warn("feed item update failed", "status", resp.StatusCode, "body", string(respBody))
+		slog.Warn("feed item update failed", "status", resp.StatusCode, "body", warnBody(respBody))
 	}
 
 	return nil
 }
 
 // TagConversation adds a tag/label to a conversation in Bird for categorization.
-func (c *Client) TagConversation(conversationID, tag string) error {
+func (c *Client) TagConversation(phone, conversationID, tag string) error {
+	if c.nectarKeyWithoutBridge(phone) {
+		return ErrNectarBridgeOff
+	}
+	if _, ok := c.nectarConversation(phone, conversationID); ok {
+		return nil
+	}
 	if conversationID == "" || tag == "" {
 		return nil
 	}
@@ -2229,7 +2547,7 @@ func (c *Client) TagConversation(conversationID, tag string) error {
 
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		slog.Warn("tag conversation failed", "status", resp.StatusCode, "body", string(respBody))
+		slog.Warn("tag conversation failed", "status", resp.StatusCode, "body", warnBody(respBody))
 	}
 
 	return nil
@@ -2264,18 +2582,18 @@ func (c *Client) sendMessage(url string, payload interface{}, phone ...string) (
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	if resp.StatusCode >= 400 {
-		return "", &APIError{Status: resp.StatusCode, Body: string(respBody)}
+		return "", &APIError{Status: resp.StatusCode, Body: warnBody(respBody)}
 	}
-
-	slog.Debug("bird_api_response", "status", resp.StatusCode, "body", string(respBody))
 
 	var result struct {
 		ID             string `json:"id"`
 		ConversationID string `json:"conversationId"`
 	}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		slog.Debug("could not parse bird response", "body", string(respBody))
+		slog.Debug("could not parse bird response", "body", utils.MaskText(string(respBody)))
 	}
+	// El cuerpo repite el contacto del paciente: solo los ids (C-21).
+	slog.Debug("bird_api_response", "status", resp.StatusCode, "id", result.ID, "conversation_id", result.ConversationID)
 
 	// Cache conversationId from Channels API response.
 	// This is the most reliable source: every message the bot sends returns it.

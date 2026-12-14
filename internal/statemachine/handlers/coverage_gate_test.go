@@ -187,3 +187,33 @@ func TestCoverageNoConvenioHandler(t *testing.T) {
 		}
 	})
 }
+
+// TestCoverageNoConvenio_InvalidRepeatsButtons (N17): el texto inválido repite la pregunta con sus
+// botones, no el «selecciona una opción» suelto; al agotar los reintentos queda el aviso.
+func TestCoverageNoConvenio_InvalidRepeatsButtons(t *testing.T) {
+	sess := testSess(sm.StateCoverageNoConvenio)
+	sess.SetContext("cups_name", "RESONANCIA DE CEREBRO")
+	res, err := coverageNoConvenioHandler()(context.Background(), sess, textM("xyz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateCoverageNoConvenio {
+		t.Fatalf("NextState = %q", res.NextState)
+	}
+	if len(res.Messages) != 1 {
+		t.Fatalf("se esperaba un mensaje, hay %d", len(res.Messages))
+	}
+	btn, ok := res.Messages[0].(*sm.ButtonMessage)
+	if !ok || len(btn.Buttons) != 2 {
+		t.Fatalf("se esperaba la pregunta con sus 2 botones, llegó %#v", res.Messages[0])
+	}
+
+	sess.RetryCount = 50
+	res, err = coverageNoConvenioHandler()(context.Background(), sess, textM("xyz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || !hasEscalationNotice(res) {
+		t.Errorf("al agotar reintentos se esperaba la escalación con aviso; NextState=%q", res.NextState)
+	}
+}

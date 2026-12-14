@@ -98,23 +98,54 @@ var catalog = map[string]stepSpec{
 	// Auditoría 2026-08-01 (H131-1): steps que ya se emitían pero NUNCA estuvieron en el catálogo, así
 	// que caían en el default milestone/info. El nivel se asigna por lo que HACE cada uno en el código:
 	// terminal (LvOutcome) si cierra el flujo, milestone si el paciente sigue dentro.
-	"agendar/stashed_order_used":        {LvMilestone, "ok", ""},      // se consumió la orden guardada
-	"agendar/stashed_order_failed":      {LvMilestone, "retry", ""},   // no se pudo leer → se re-pide
-	"agendar/photo_first_message":       {LvMilestone, "info", ""},    // foto como 1er mensaje
-	"agendar/photo_intent_scheduling":   {LvMilestone, "info", ""},    // foto = intención de agendar
-	"agendar/ocr_page_appended":         {LvMilestone, "ok", ""},      // página adicional fusionada
-	"agendar/ocr_append_failed":         {LvMilestone, "retry", ""},   // no se pudo anexar → se re-pide
-	"agendar/ocr_no_cups_code":          {LvOutcome, "escalated", ""}, // sin CUPS válidos → agente
-	"agendar/bloqueo_sanitas_escalated": {LvOutcome, "escalated", ""}, // CUP de bloqueo SANITAS → agente
+	"agendar/stashed_order_used":          {LvMilestone, "ok", ""},      // se consumió la orden guardada
+	"agendar/stashed_order_failed":        {LvMilestone, "retry", ""},   // no se pudo leer → se re-pide
+	"agendar/photo_first_message":         {LvMilestone, "info", ""},    // foto como 1er mensaje
+	"agendar/photo_intent_scheduling":     {LvMilestone, "info", ""},    // foto = intención de agendar
+	"agendar/ocr_page_appended":           {LvMilestone, "ok", ""},      // página adicional fusionada
+	"agendar/ocr_append_failed":           {LvMilestone, "retry", ""},   // no se pudo anexar → se re-pide
+	"agendar/ocr_no_cups_code":            {LvOutcome, "escalated", ""}, // sin CUPS válidos → agente
+	"agendar/bloqueo_sanitas_escalated":   {LvOutcome, "escalated", ""}, // CUP de bloqueo SANITAS → agente
+	"agendar/medication_order_redirected": {LvMilestone, "info", ""},    // orden de aplicación de medicamento → flujo de medicamentos
+
+	// Auditoría de seguridad 2026-11-03: topes que pasan la orden a un agente.
+	"agendar/cups_quantity_out_of_range": {LvOutcome, "escalated", ""}, // cantidad por encima del tope → agente
+	"agendar/ocr_failed_reads_cap":       {LvOutcome, "escalated", ""}, // 3.ª lectura fallida seguida → agente
+
+	// Resolución del código CUPS en VALIDATE_OCR (mejora H5 del OCR, 2026-11-03).
+	"agendar/cups_corregido":           {LvMilestone, "ok", ""},      // código corregido (Reason = vía); el paciente aún confirma
+	"agendar/cups_modificador_quitado": {LvMilestone, "ok", ""},      // código con modificador pegado validado como su base
+	"agendar/cups_duda":                {LvOutcome, "escalated", ""}, // posible mala lectura con candidatos → agente
+	// Asignación del código por nombre cuando la orden no lo trae (Reason = vía); el paciente aún confirma.
+	"agendar/cups_asignado_nombre": {LvMilestone, "ok", ""},
+	// Sesión cortada por el tope de escalaciones: cada entrada ignorada en silencio (detalle).
+	"escalacion/escalation_cap_input_ignored": {LvFull, "info", ""},
 
 	// Recordatorio / IVR (§3.3 / §3A) — trace notif:<apptID>
 	"notif_recordatorio/reminder_sent": {LvMilestone, "ok", "bird_msg"},
 	"notif_recordatorio/ivr_placed":    {LvMilestone, "ok", "call"},
-	"notif_recordatorio/confirmed":     {LvOutcome, "ok", ""},
-	"notif_recordatorio/cancelled":     {LvOutcome, "ok", ""},
-	"notif_recordatorio/escalated":     {LvOutcome, "escalated", ""},
-	"notif_recordatorio/expired":       {LvOutcome, "info", ""},
-	"notif_recordatorio/error":         {LvError, "error", ""},
+	// IVR por Telnyx (2026-12-02): el paciente contestó, no marcó tecla, y la grabación quedó o no
+	// en el servidor (ivr_recording_failed = se agotaron los intentos; sigue en Telnyx).
+	"notif_recordatorio/ivr_answered":         {LvMilestone, "ok", "call"},
+	"notif_recordatorio/ivr_no_key":           {LvMilestone, "info", "call"},
+	"notif_recordatorio/ivr_recording_saved":  {LvFull, "ok", "call"},
+	"notif_recordatorio/ivr_recording_failed": {LvError, "error", "call"},
+	"notif_recordatorio/confirmed":            {LvOutcome, "ok", ""},
+	"notif_recordatorio/cancelled":            {LvOutcome, "ok", ""},
+	"notif_recordatorio/escalated":            {LvOutcome, "escalated", ""},
+	"notif_recordatorio/expired":              {LvOutcome, "info", ""},
+	"notif_recordatorio/error":                {LvError, "error", ""},
+	// D-04: el paciente respondió «Confirmar»/«Cancelar» y SIESA no respondió; la respuesta quedó
+	// pendiente (milestone: la traza sigue abierta hasta confirmed/cancelled/escalated) y cada
+	// reintento fallido del proceso de fondo deja siesa_retry_failed (detalle, attr n = intentos).
+	"notif_recordatorio/siesa_pending":      {LvMilestone, "retry", ""},
+	"notif_recordatorio/siesa_retry_failed": {LvFull, "retry", ""},
+	// siesa_cancel_prompted: la cancelación pendiente pasó a la sesión que le pide al paciente
+	// confirmarla (como al pulsar «Cancelar»): ahí termina la respuesta diferida.
+	"notif_recordatorio/siesa_cancel_prompted": {LvOutcome, "ok", ""},
+	// siesa_unattended: la hora de la cita pasó con el paciente siempre conversando en Néctar; no se
+	// escaló para no tomarle la conversación. Terminal de error: alguien tiene que revisar la cita.
+	"notif_recordatorio/siesa_unattended": {LvOutcome, "error", ""},
 	// H131-1. same_day_no_response es TERMINAL válido (GUIA §16): la cita es de hoy, se avisó y el
 	// paciente no contestó; no hay más que hacer. Como milestone, su trace quedaba "sin cerrar" para
 	// siempre y aparecía como estancado en cada ciclo de auditoría.
@@ -139,6 +170,8 @@ var catalog = map[string]stepSpec{
 	"entidad/contract_resolved":    {LvMilestone, "ok", ""},
 	"entidad/sanitas_muni_forced":  {LvMilestone, "ok", ""},
 	"entidad/no_entities":          {LvOutcome, "escalated", ""},
+	"entidad/poliza_escalated":     {LvOutcome, "escalated", ""}, // categoría POLIZA → agente
+	"entidad/soat_escalated":       {LvOutcome, "escalated", ""}, // entidad SOAT → agente
 	"entidad/entity_update_failed": {LvError, "error", ""},
 
 	// Registro (§3A) — trace sess:<id>
@@ -161,10 +194,19 @@ var catalog = map[string]stepSpec{
 	"escalacion/agent_reminder_sent": {LvMilestone, "retry", ""},
 	// agent_takeover: un agente respondió manualmente una sesión ACTIVA (sin escalación previa) y
 	// el bot se pausó solo para no interferir. Terminal escalated: la sesión queda en manos humanas.
-	"escalacion/agent_takeover":        {LvOutcome, "escalated", ""},
-	"escalacion/escalation_expired":    {LvOutcome, "info", ""},
-	"escalacion/agent_no_show":         {LvOutcome, "no_show", ""}, // agente nunca atendió → bot retoma
-	"escalacion/escalation_no_channel": {LvOutcome, "error", ""},   // no se pudo resolver conversación en Bird
+	"escalacion/agent_takeover": {LvOutcome, "escalated", ""},
+	// retorno_estado_inexistente: un retorno apuntaba a un estado sin handler y se retomó en el
+	// saludo. Es un fallo del lado del bot (menú o comando mal armado), no del paciente.
+	"escalacion/retorno_estado_inexistente": {LvError, "error", ""},
+	"escalacion/escalation_expired":         {LvOutcome, "info", ""},
+	"escalacion/agent_no_show":              {LvOutcome, "no_show", ""}, // agente nunca atendió → bot retoma
+	"escalacion/escalation_no_channel":      {LvOutcome, "error", ""},   // no se pudo resolver conversación en Bird
+	// aviso_tardio_ignorado: una resuelta o devuelta de Néctar anterior a la escalación vigente
+	// (copia tardía por el replay del WAL) se ignoró para no cerrar ni devolver la escalación nueva.
+	"escalacion/aviso_tardio_ignorado": {LvMilestone, "info", ""},
+	// agent_return_window_closed: el agente devolvió la conversación con la ventana de 24 h ya
+	// cerrada y el turno no llegó al paciente (409 window_closed, sin plantilla de respaldo, D-09).
+	"escalacion/agent_return_window_closed": {LvError, "error", ""},
 	// H131-1. ack_sent: acuse al paciente de que un agente lo atenderá (sigue esperando → milestone).
 	// escalation_no_agents: el gate de disponibilidad CIERRA el intento y devuelve al paciente al menú;
 	// es terminal y es un bloqueo, no un 'info' (como milestone salía "estancado" en cada ciclo — ya
@@ -177,6 +219,31 @@ var catalog = map[string]stepSpec{
 	// (el bucle que el guard corta); si cap_reached aparece = una sesión pidió >3 escalaciones.
 	"escalacion/escalation_suppressed_resume": {LvOutcome, "blocked", ""},
 	"escalacion/escalation_cap_reached":       {LvOutcome, "blocked", ""},
+	// agent_input_rejected: el agente devolvió la conversación (Néctar) con un dato ESCRITO que el
+	// bot no pudo usar. No es terminal: el caso vuelve a una persona con el motivo. Es la métrica
+	// de los errores del lado humano —si sube, hay que revisar la pantalla del agente o el texto
+	// de ayuda, no el bot—.
+	"escalacion/agent_input_rejected": {LvError, "retry", ""},
+	// cola_vencida: nadie tomó el caso en la cola de Néctar a tiempo; Néctar lo devolvió y el bot
+	// se lo dijo al paciente y cerró. No es un error del bot, pero sí una promesa incumplida: el
+	// número que dice si la cola da abasto.
+	"escalacion/cola_vencida": {LvOutcome, "info", ""},
+	// encolada_proximo_dia: la escalación SÍ se ejecutó (va junto a `escalated`, no en su lugar),
+	// pero entró cuando ya no le cabía a nadie en el día — dentro del margen de cierre (attr
+	// motivo=margen) o con el horario cerrado (motivo=fuera_de_horario). Es un hito: el caso está
+	// vivo en la cola de Néctar. Mide cuánta demanda cae fuera del día y cuánta la produce el
+	// margen, que es la mitad que se puede mover con una variable.
+	"escalacion/encolada_proximo_dia": {LvMilestone, "queued", ""},
+	// equipo_sugerido: el bot le pidió a Néctar que el caso vaya al equipo del grupo de CUPS
+	// (`suggested_team_id`, NECTAR_TEAM_BY_GROUP). Va JUNTO al escalado y solo cuando hay mapeo
+	// para el grupo; es lo único que permite comprobar a qué equipo se pidió cada caso.
+	"escalacion/equipo_sugerido": {LvMilestone, "ok", ""},
+	// siguiente_procedimiento: el agente de Néctar dio por gestionado el procedimiento actual y el
+	// bot siguió con el siguiente grupo de la orden (ADVANCE_NEXT_PROCEDURE).
+	"escalacion/siguiente_procedimiento": {LvMilestone, "ok", ""},
+	// escalation_disabled: Néctar respondió 403 escalation_disabled (la entidad tiene apagado el
+	// escalado a humanos). El paciente vuelve al menú sin promesa de asesor; no se reintenta.
+	"escalacion/escalation_disabled": {LvOutcome, "blocked", ""},
 	// Restricción de edad en neurología: menor intenta neurología adultos o adulto intenta pediátrica.
 	// Terminal: se regresa al menú principal para que el paciente elija la especialidad correcta.
 	"agendar/age_restriction_blocked": {LvOutcome, "blocked", ""},
@@ -213,13 +280,89 @@ var catalog = map[string]stepSpec{
 	// Infra / transversal (§3A)
 	"infra/session_abandoned":  {LvOutcome, "info", ""}, // trace sess:<id>
 	"infra/phone_lock_timeout": {LvError, "error", ""},  // trace infra:phone_lock_timeout
+	// send_retry_after_too_long: Néctar pidió con Retry-After una espera mayor de la que el bot
+	// reintenta (60 s): el mensaje no sale y queda este rastro.
+	"infra/send_retry_after_too_long": {LvOutcome, "error", ""}, // trace sess:<id>
+	// send_rate_limited_undelivered: un mensaje que recibió algún 429 no sale porque se agotaron los reintentos o ya
+	// empezó un turno posterior, y queda este rastro.
+	"infra/send_rate_limited_undelivered": {LvOutcome, "error", ""}, // trace sess:<id>
+	// send_undelivered: un mensaje del bot no le llegó al paciente (error permanente, reintentos agotados,
+	// turno posterior o apagado); reason = motivo, attrs state + msg_type.
+	"infra/send_undelivered": {LvOutcome, "error", ""}, // trace sess:<id>
 	// non_contactable_identifier: el identificador del contacto no es un teléfono E.164 (nombres del
 	// workspace de Bird); ningún envío por Channels puede entregársele. Terminal con error: el
 	// paciente NO recibe respuesta por ese canal y el origen debe corregirse en Bird.
 	"infra/non_contactable_identifier": {LvOutcome, "error", ""}, // trace sess:<id>, 1 vez por sesión
 
+	// Néctar (webhook POST /api/webhooks/nectar) — trace sess:nectar:<conversation_id>.
+	// protocolo/version_desconocida: Néctar mandó un aviso con una versión de protocolo MAYOR que
+	// la que este binario sabe leer (nectar.ProtocolMax). El aviso se procesa igual —el lector es
+	// tolerante y lo desconocido se ignora—, así que NO es un paciente colgado: es que el otro
+	// lado desplegó antes que nosotros y hay que ponerse al día. Va como error porque es lo que
+	// sube a Telegram, el único sitio donde alguien lo va a ver a tiempo.
+	"protocolo/version_desconocida": {LvError, "error", ""},
+	// apertura/*: el aviso `conversacion_abierta_por_agente` (un agente abrió la conversación con
+	// una plantilla). En Neuro la respuesta es SIEMPRE «agent»: no se preabre ninguna sesión, y
+	// estos pasos son el único rastro de que Néctar preguntó. Info (no warn): el vocabulario de
+	// outcome de Neuro no tiene «warn» y ninguno de los tres es un fallo del paciente.
+	//   solo_traza: aviso legible; se respondió «agent» y quedó la traza (plantilla).
+	//   aviso_invalido: `opened` ausente o sin template_name; se respondió «agent» igual, pero
+	//     algo en el lado de Néctar no mandó lo que el contrato promete.
+	//   replay_perdida: el aviso volvió por el REPLAY del WAL (arranque tras una caída, o el
+	//     barredor de filas atascadas): su valor era la respuesta síncrona, que murió con el
+	//     request. Se acusa y se ignora; cada una es una conversación que se quedó del lado del
+	//     agente por una caída del bot.
+	"apertura/solo_traza":     {LvMilestone, "info", ""},
+	"apertura/aviso_invalido": {LvMilestone, "info", ""},
+	"apertura/replay_perdida": {LvMilestone, "info", ""},
+	// nectar/contacto_no_disponible: no se pudo leer el contacto de la conversación (GET …/state)
+	// al llegar un mensaje. El mensaje sigue igual sin él (la sesión no aprende el teléfono en ese
+	// turno; el siguiente vuelve a preguntar), así que no es un paciente colgado: info, no error.
+	"nectar/contacto_no_disponible": {LvMilestone, "info", ""},
+
+	// Flujos de autoservicio y menú (trace sess:<id>): el worker copia sus eventos del chat a la traza
+	// (worker.chatEventTrace, observabilidad de la salida a producción 2026-11-30).
+	"resultados/inicio":                      {LvMilestone, "info", ""},
+	"resultados/verificacion_fallida":        {LvMilestone, "retry", ""},
+	"resultados/verificado":                  {LvMilestone, "ok", ""},
+	"resultados/pdf_enviado":                 {LvOutcome, "ok", ""},
+	"resultados/enlace_portal":               {LvOutcome, "info", ""}, // reason = motivo (locked, siesa_down, not_pdf…)
+	"resultados/sin_resultados":              {LvOutcome, "info", ""},
+	"resultados/reiniciado":                  {LvMilestone, "retry", ""},
+	"resultados/enlace_resultados":           {LvOutcome, "ok", ""}, // flujo apagado: el enlace de siempre
+	"imagenes/enlace_enviado":                {LvOutcome, "ok", ""},
+	"siau/solicitado":                        {LvMilestone, "ok", ""},
+	"menu/opcion":                            {LvMilestone, "info", ""}, // reason = opción elegida
+	"menu/fuera_de_horario":                  {LvMilestone, "info", ""},
+	"menu/ubicacion":                         {LvOutcome, "ok", ""},
+	"menu/ayuda":                             {LvOutcome, "ok", ""},
+	"menu/accion_posterior":                  {LvMilestone, "info", ""}, // reason = acción
+	"menu/volver_al_inicio":                  {LvMilestone, "info", ""},
+	"menu/terminar_chat":                     {LvOutcome, "ok", ""},
+	"menu/despedida":                         {LvOutcome, "ok", ""},
+	"medicamentos/entidad_no_habilitada":     {LvOutcome, "blocked", ""},
+	"medicamentos/entidad_ok":                {LvMilestone, "ok", ""},
+	"medicamentos/en_listado":                {LvMilestone, "ok", ""},
+	"medicamentos/no_en_listado":             {LvOutcome, "blocked", ""},
+	"medicamentos/sin_autorizacion":          {LvOutcome, "blocked", ""},
+	"medicamentos/orden_ilegible":            {LvMilestone, "retry", ""},
+	"medicamentos/orden_validada":            {LvMilestone, "ok", ""},
+	"medicamentos/orden_no_coincide":         {LvMilestone, "retry", ""},
+	"medicamentos/orden_confirmada_paciente": {LvMilestone, "ok", ""},
+	"medicamentos/orden_reintento":           {LvMilestone, "retry", ""},
+	"medicamentos/sintomas":                  {LvOutcome, "blocked", ""},
+	"medicamentos/endovenosa_escalada":       {LvOutcome, "escalated", ""},
+	"medicamentos/agendar":                   {LvMilestone, "ok", ""},
+
 	// Reconciliación de invariantes (§4) — anomalía de "mal comportamiento silencioso".
 	"invariante/anomaly": {LvError, "error", ""},
+}
+
+// KnownStep dice si (flow, step) está en el catálogo; uno desconocido se guarda con un warning y el
+// nivel por defecto.
+func KnownStep(flow, step string) bool {
+	_, ok := catalog[flow+"/"+step]
+	return ok
 }
 
 // EmitOpts son los datos variables de un evento. Outcome/RefType vacíos usan los del catálogo.
@@ -242,6 +385,8 @@ var allowedAttrKeys = map[string]bool{
 	// Recuperación IA: conteo de tokens/llamadas del LLM (sin PII) para KPIs de costo,
 	// y "state" = estado bloqueado (para el KPI de recuperación por estado).
 	"tokens_in": true, "tokens_out": true, "llm_calls": true, "state": true,
+	// Envíos: tipo de mensaje que no se entregó (infra/send_undelivered).
+	"msg_type": true,
 	// Escalación (ciclo 98): diagnóstico por-capa de la resolución del conversation_id cuando el
 	// handoff falla con "empty conversation ID". Todo booleano/enum, sin PII. Permite saber en la
 	// PRÓXIMA ocurrencia qué capa cayó (webhook/caché/send/fetch/lookup) sin suponer.
@@ -258,6 +403,23 @@ var allowedAttrKeys = map[string]bool{
 	// tope. `date` y `mrc_groups` van en booking_success para saber a qué mes y a qué grupo con
 	// tope fue cada cita SIN tener que cruzar con SIESA. Todo agregado, sin PII.
 	"consumed": true, "limit": true, "qty": true, "date": true, "mrc_groups": true,
+	// Néctar: `plantilla` es el nombre de la plantilla de Meta con la que un agente abrió la
+	// conversación (apertura/solo_traza); `protocol`/`soportada` son la versión de protocolo del
+	// aviso y la más alta que este binario lee (protocolo/version_desconocida). Ninguno es PII: el
+	// identificador del paciente y las variables de la plantilla NO pasan por aquí (van
+	// enmascarados solo en el WAL). Sin estas claves el attr se descartaba en silencio.
+	"plantilla": true, "protocol": true, "soportada": true,
+	// Escalación por Néctar. "motivo" es vocabulario cerrado del bot: por qué una escalación quedó
+	// encolada para el próximo día hábil (margen / fuera_de_horario) o, en el desvío
+	// (escalation_no_agents), apertura_lejana. "gate" es cuál freno cortó la escalación (no_agents
+	// / out_of_hours): se emitía ya y se descartaba en silencio. "team_id" es el equipo de Néctar
+	// sugerido y "grupo" el grupo de CUPS que lo decidió (imagenes / neuro / callcenter). Nada PII.
+	"motivo": true, "gate": true, "team_id": true, "grupo": true,
+	// scheduler/task_failed: qué intento de la cadena fue, si el error era reintentable (nada salió) y
+	// si la cadena se rindió. Se emitían y se descartaban en silencio.
+	"attempt": true, "retryable": true, "retries_exhausted": true,
+	// agendar/cups_modificador_quitado: el código CUPS leído y su base de 6 dígitos (códigos, no PII). Estas claves solo pueden llevar códigos CUPS, nunca texto libre.
+	"leido": true, "base": true,
 }
 
 func sanitizeAttrs(in map[string]interface{}) map[string]interface{} {

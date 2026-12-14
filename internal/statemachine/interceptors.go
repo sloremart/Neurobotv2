@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
@@ -14,9 +15,7 @@ import (
 // Gracias al auto-chain en Process(), el estado GREETING (automático) se ejecuta
 // de inmediato y el usuario ve el saludo + menú sin necesidad de enviar otro mensaje.
 func MenuResetInterceptor() Interceptor {
-	keywords := map[string]bool{
-		"menu": true, "menú": true, "inicio": true, "reiniciar": true, "0": true,
-	}
+	keywords := menuResetKeywords
 
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, bool) {
 		// No interceptar en estados terminales
@@ -33,10 +32,17 @@ func MenuResetInterceptor() Interceptor {
 		if !keywords[input] {
 			return nil, false
 		}
+		// Sesión nueva (nace en CHECK_BUSINESS_HOURS): el paso normal ya hace lo mismo. Devolver ese
+		// estado como siguiente no arranca la cadena y el paciente no recibiría nada (revisión final C1).
+		if sess.CurrentState == StateCheckBusinessHours {
+			return nil, false
+		}
 
 		sess.RetryCount = 0
 
-		result := NewResult(StateGreeting).
+		// Pasa por el horario como el primer mensaje: fuera de horario, el menú corto (R1.9 de las
+		// pruebas del flujo completo, 2026-11-30; antes iba directo a GREETING con el menú completo).
+		result := NewResult(StateCheckBusinessHours).
 			WithEvent("menu_reset", map[string]interface{}{
 				"from_state": sess.CurrentState,
 				"keyword":    input,
@@ -47,6 +53,64 @@ func MenuResetInterceptor() Interceptor {
 
 		return result, true
 	}
+}
+
+// menuResetKeywords son las palabras que vuelven al inicio desde cualquier paso.
+var menuResetKeywords = map[string]bool{
+	"menu": true, "menú": true, "inicio": true, "reiniciar": true, "0": true,
+}
+
+// IgnoredByEscalationCap dice si la sesión está cortada por el tope de escalaciones
+// (CtxEscalationCapped) y esta entrada no es una de las que se siguen atendiendo: en FALLBACK_MENU
+// solo pasan las pulsaciones de los botones del corte y la palabra de reinicio. Lo consulta el
+// worker antes de renovar la sesión (una entrada ignorada no la mantiene viva) y
+// EscalationCapInterceptor dentro de la máquina.
+func IgnoredByEscalationCap(sess *session.Session, msg bird.InboundMessage) bool {
+	if sess.CurrentState != StateFallbackMenu || sess.GetContext(CtxEscalationCapped) == "" {
+		return false
+	}
+	// El título del botón escrito vale como el botón (canales sin interactivos, R14.3b).
+	msg = typedReplyAsPostback(sess, msg)
+	if msg.IsPostback {
+		return msg.PostbackPayload != "action:restart" && msg.PostbackPayload != "action:end"
+	}
+	return !menuResetKeywords[strings.TrimSpace(strings.ToLower(msg.Text))]
+}
+
+// TraceEscalationCapIgnored deja la traza de una entrada ignorada por el tope.
+func TraceEscalationCapIgnored(sess *session.Session, msg bird.InboundMessage) {
+	observability.Emit(observability.TraceSession(sess.ID), "escalacion", "escalation_cap_input_ignored",
+		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: msg.MessageType})
+}
+
+// EscalationCapInterceptor deja en silencio la sesión cortada por el tope de escalaciones: lo que
+// IgnoredByEscalationCap descarta no recibe respuesta (queda un evento), con la conducta de siempre
+// para lo demás. Un contestador automático que responde a cada mensaje no recibe nada más hasta que
+// tome la sesión un agente o venza. Va PRIMERO, antes de las palabras clave de escalación.
+func EscalationCapInterceptor() Interceptor {
+	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, bool) {
+		if !IgnoredByEscalationCap(sess, msg) {
+			return nil, false
+		}
+		TraceEscalationCapIgnored(sess, msg)
+		return NewResult(StateFallbackMenu).
+			WithEvent("escalation_cap_input_ignored", map[string]interface{}{"type": msg.MessageType}), true
+	}
+}
+
+// EscalationCapKeys son las claves del tope de escalaciones de la sesión. Las borra el retorno de
+// un agente que atendió el caso (fue una persona, no un lazo del bot); un no-show o una cola
+// vencida no las tocan.
+func EscalationCapKeys() []string {
+	return []string{CtxEscalationCount, CtxEscalationCapped}
+}
+
+// fileStepDocument son los pasos que esperan una foto o PDF y el documento que piden.
+var fileStepDocument = map[string]string{
+	StateUploadMedicalOrder:        "orden médica",
+	StateUploadEmgOrder:            "orden médica",
+	StateMedicationReceiveHistoria: "historia clínica",
+	StateMedicationReceiveOrden:    "orden médica",
 }
 
 // UnsupportedMessageInterceptor rechaza tipos de mensaje no soportados
@@ -61,8 +125,13 @@ func UnsupportedMessageInterceptor() Interceptor {
 			return nil, false
 		}
 
+		text := "⚠️ Solo puedo procesar mensajes de texto y fotos de órdenes médicas. Por favor, envía tu respuesta como texto."
+		// En los pasos que esperan un archivo se pide ese archivo, no un texto (N14).
+		if doc, ok := fileStepDocument[sess.CurrentState]; ok {
+			text = "⚠️ No puedo procesar ese tipo de mensaje. Por favor, envía una *foto* o *PDF* de tu " + doc + "."
+		}
 		result := NewResult(sess.CurrentState).
-			WithText("⚠️ Solo puedo procesar mensajes de texto y fotos de órdenes médicas. Por favor, envía tu respuesta como texto.").
+			WithText(text).
 			WithEvent("unsupported_message", map[string]interface{}{
 				"type":  msg.MessageType,
 				"state": sess.CurrentState,
@@ -72,8 +141,15 @@ func UnsupportedMessageInterceptor() Interceptor {
 	}
 }
 
-// ImageOutOfContextInterceptor rechaza imágenes y documentos fuera del estado UPLOAD_MEDICAL_ORDER
+// ImageOutOfContextInterceptor rechaza imágenes y documentos fuera del estado UPLOAD_MEDICAL_ORDER.
+// Con el horario de siempre; RegisterInterceptors cablea el vigente (imageOutOfContextInterceptor).
 func ImageOutOfContextInterceptor() Interceptor {
+	return imageOutOfContextInterceptor(nil)
+}
+
+// imageOutOfContextInterceptor es ImageOutOfContextInterceptor preguntando el horario a `m` en
+// cada aviso (Machine.SetBusinessHoursText). m nil = el horario de siempre.
+func imageOutOfContextInterceptor(m *Machine) Interceptor {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, bool) {
 		if msg.MessageType != "image" && msg.MessageType != "document" {
 			return nil, false
@@ -109,7 +185,7 @@ func ImageOutOfContextInterceptor() Interceptor {
 		// dead-end genérico, se acusa recibo y se recuerdan los horarios de agendamiento.
 		if sess.CurrentState == StateOutOfHoursMenu {
 			return NewResult(sess.CurrentState).
-				WithText("Recibimos tu orden 📷. Nuestro horario para *agendar citas* es *Lunes a Viernes de 7:00 a.m. a 6:00 p.m.* y *Sábados de 7:00 a.m. a 12:00 m.*\n\nEscríbenos en ese horario y con gusto te ayudamos a programar tu cita. 😊").
+				WithText(outOfHoursOrderText(m.businessHoursTextValue())).
 				WithEvent("image_out_of_hours", map[string]interface{}{"state": sess.CurrentState}), true
 		}
 
@@ -217,20 +293,33 @@ func ImageOutOfContextInterceptor() Interceptor {
 // (R-CHAT-04). Compartidas con IsEscalationKeyword para que la capa de recuperación IA reconozca el
 // mismo escape que el interceptor y no intente "recuperar" un pedido explícito de agente.
 var escalationKeywords = map[string]bool{
-	"agente": true, "asesor": true, "humano": true, "ayuda": true,
+	"agente": true, "asesor": true, "humano": true,
 	"asesora": true, "asesores": true, "agentes": true,
 }
 
-// IsEscalationKeyword indica si el texto es un pedido explícito de hablar con un humano.
+// IsEscalationKeyword indica si el texto es un pedido explícito de hablar con un humano: la palabra
+// sola o como token de una frase («quiero hablar con un asesor»). Es la MISMA regla del interceptor:
+// si divergen, la frase escala por el interceptor pero la IA la toma como dato y el paciente recibe
+// el aviso dos veces (E1).
 func IsEscalationKeyword(text string) bool {
-	return escalationKeywords[strings.TrimSpace(strings.ToLower(text))]
+	input := strings.TrimSpace(strings.ToLower(text))
+	if escalationKeywords[input] {
+		return true
+	}
+	// "agente" → sí. "quiero hablar con un agente" → sí. "agentecia" → no.
+	for _, word := range strings.Fields(input) {
+		// Quitar puntuación final común (,.:!?)
+		if escalationKeywords[strings.TrimRight(word, ".,;:!?")] {
+			return true
+		}
+	}
+	return false
 }
 
 // EscalationKeywordsInterceptor allows users to request a human agent from any state
-// by typing keywords like "agente", "asesor", "humano", "ayuda" (R-CHAT-04).
+// by typing keywords like "agente", "asesor", "humano" (R-CHAT-04). «ayuda» ya no escala:
+// la atiende HelpWordInterceptor.
 func EscalationKeywordsInterceptor() Interceptor {
-	keywords := escalationKeywords
-
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, bool) {
 		// No interceptar en estados terminales o ya escalados
 		if sess.CurrentState == StateTerminated || sess.CurrentState == StateEscalated ||
@@ -244,31 +333,84 @@ func EscalationKeywordsInterceptor() Interceptor {
 		}
 
 		input := strings.TrimSpace(strings.ToLower(msg.Text))
-
-		// Coincidencia exacta (palabra sola) o como token dentro de una frase.
-		// "agente" → sí. "quiero hablar con un agente" → sí. "agentecia" → no.
-		matched := keywords[input]
-		if !matched {
-			for _, word := range strings.Fields(input) {
-				// Quitar puntuación final común (,.:!?)
-				word = strings.TrimRight(word, ".,;:!?")
-				if keywords[word] {
-					matched = true
-					break
-				}
-			}
-		}
-		if !matched {
+		if !IsEscalationKeyword(input) {
 			return nil, false
 		}
 
 		sess.RetryCount = 0
+		// La marca dice que el PACIENTE pidió la persona: el handler de escalación la usa para
+		// el `reason` del sobre y para decidir si avisarle en Néctar.
 		return NewResult(StateEscalateToAgent).
 			WithText(EscalationNoticeText).
+			WithContext(CtxPatientAskedForAgent, "1").
+			WithContext(CtxEscalationReason, EscalationReasonPatientAsked).
 			WithEvent("escalation_requested", map[string]interface{}{
 				"from_state": sess.CurrentState,
 				"keyword":    input,
 			}), true
+	}
+}
+
+// repeatAsesorNote se añade al reenvío de la última pregunta cuando el paciente escribe «ayuda».
+const repeatAsesorNote = "\n\nSi prefieres hablar con un asesor, escribe *asesor*."
+
+// MainMenuHelpResult es el resultado de la fila «Cómo usar el bot» del menú principal; lo comparten
+// el handler del menú y HelpWordInterceptor para que no se separen.
+func MainMenuHelpResult() *StateResult {
+	return NewResult(StateShowHelp).
+		WithEvent("menu_selected", map[string]interface{}{"option": "ayuda"})
+}
+
+// OutOfHoursHelpResult es el resultado de la fila `ooh_ayuda` del menú fuera de horario (compartido
+// igual que MainMenuHelpResult).
+func OutOfHoursHelpResult() *StateResult {
+	return NewResult(StateShowHelp).
+		WithContext("help_source", "ooh").
+		WithEvent("ooh_help_selected", nil)
+}
+
+// HelpWordInterceptor atiende la palabra «ayuda» SOLA sin escalar. Solo vale la palabra exacta
+// «ayuda» tras pasar a minúsculas, recortar espacios y quitar los signos .,;:!?¡¿ de los extremos;
+// «ayuda» dentro de una frase no interviene y sigue su camino normal. En los menús da el mismo
+// resultado que su fila («Cómo usar el bot»); en un paso con pregunta vuelve a mandar la última
+// pregunta del bot con la pista de «asesor», en el mismo estado y sin gastar un reintento. Sin último
+// mensaje conocido, o con él recortado al tope de LastBotMsgMaxRunes, no interviene. Limitación: el reenvío es solo TEXTO (CtxLastBotMsg guarda el texto,
+// no los botones ni la lista); en pasos de botones o lista el paciente puede responder escribiendo
+// (mismo precedente que la capa de recuperación IA).
+func HelpWordInterceptor() Interceptor {
+	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, bool) {
+		if sess.CurrentState == StateTerminated || sess.CurrentState == StateEscalated ||
+			sess.CurrentState == StateEscalateToAgent {
+			return nil, false
+		}
+		if msg.IsPostback {
+			return nil, false
+		}
+		input := strings.ToLower(strings.TrimSpace(msg.Text))
+		input = strings.TrimSpace(strings.Trim(input, ".,;:!?¡¿ "))
+		if input != "ayuda" {
+			return nil, false
+		}
+
+		switch sess.CurrentState {
+		case StateMainMenu:
+			return MainMenuHelpResult(), true
+		case StateOutOfHoursMenu:
+			return OutOfHoursHelpResult(), true
+		}
+
+		last := sess.GetContext(CtxLastBotMsg)
+		// Sin último mensaje, o recortado al tope del worker (una pregunta a medias): no se repite;
+		// el paso lo atiende como siempre.
+		if last == "" || utf8.RuneCountInString(last) >= LastBotMsgMaxRunes {
+			return nil, false
+		}
+		// El worker guarda como CtxLastBotMsg lo último que salió (con la nota); sin quitarla, cada
+		// «ayuda» la apilaría otra vez.
+		last = strings.TrimSuffix(last, repeatAsesorNote)
+		return NewResult(sess.CurrentState).
+			WithText(last+repeatAsesorNote).
+			WithEvent("help_word_repeat", map[string]interface{}{"state": sess.CurrentState}), true
 	}
 }
 
@@ -289,11 +431,24 @@ func AIRecoveryInterceptor(m *Machine) Interceptor {
 	}
 }
 
+// outOfHoursOrderText es el acuse de la orden que llega fuera de horario, con el horario vigente
+// en negrilla. Con el horario de siempre es, letra por letra, el texto de siempre; cerrado toda
+// la semana (hours "") no hay horario que nombrar.
+func outOfHoursOrderText(hours string) string {
+	if hours == "" {
+		return "Recibimos tu orden 📷. Escríbenos más tarde y con gusto te ayudamos a programar tu cita. 😊"
+	}
+	return "Recibimos tu orden 📷. Nuestro horario para *agendar citas* es " + hours +
+		"\n\nEscríbenos en ese horario y con gusto te ayudamos a programar tu cita. 😊"
+}
+
 // RegisterInterceptors registra todos los interceptores en la máquina
 func RegisterInterceptors(machine *Machine) {
+	machine.AddInterceptor(EscalationCapInterceptor()) // First: la sesión cortada no responde a nada más
 	machine.AddInterceptor(UnsupportedMessageInterceptor())
-	machine.AddInterceptor(ImageOutOfContextInterceptor())
+	machine.AddInterceptor(imageOutOfContextInterceptor(machine))
 	machine.AddInterceptor(EscalationKeywordsInterceptor()) // Before menu reset
+	machine.AddInterceptor(HelpWordInterceptor())           // «ayuda» sola: guía o repite la pregunta
 	machine.AddInterceptor(MenuResetInterceptor())
 	machine.AddInterceptor(AIRecoveryInterceptor(machine)) // Last: keywords/menu escape first
 }

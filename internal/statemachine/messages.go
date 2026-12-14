@@ -9,6 +9,10 @@ type OutboundMessage interface {
 // envió al paciente. Sirve de contexto conversacional para la capa de recuperación IA.
 const CtxLastBotMsg = "last_bot_msg"
 
+// LastBotMsgMaxRunes es el tope (en runas) con que el worker guarda CtxLastBotMsg. Un texto que
+// llega al tope está recortado: no se reenvía tal cual (HelpWordInterceptor).
+const LastBotMsgMaxRunes = 600
+
 // OutboundText devuelve el texto visible de un mensaje saliente (para historial/contexto). "" si el
 // tipo no tiene texto legible.
 func OutboundText(m OutboundMessage) string {
@@ -27,6 +31,10 @@ func OutboundText(m OutboundMessage) string {
 // TextMessage es un mensaje de texto simple
 type TextMessage struct {
 	Text string
+	// AgentPromise es la frase final de Text que promete un agente («Te voy a comunicar con…»),
+	// puesta por WithEscalationText. Si la escalación se desvía, WithoutConnectionNotice la quita y
+	// deja el resto. Vacía = el texto no promete nada.
+	AgentPromise string
 }
 
 func (m *TextMessage) Type() string { return "text" }

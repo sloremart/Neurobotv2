@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -31,27 +33,135 @@ import (
 func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, procedureRepo repository.ProcedureRepository, birdClient *bird.Client, wlRepo WaitingListCreator, apptSvc *services.AppointmentService, medRepo *local.MedicationPendingRepo) {
 	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(wlRepo, ocrSvc, birdClient))
 	m.Register(sm.StateSelectWaitingList, selectWaitingListHandler(wlRepo))
+	sm.RegisterReturnMenu(sm.StateSelectWaitingList, waitingListReturnOptions)
 	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, birdClient))
-	m.Register(sm.StateValidateOCR, validateOCRHandler(procedureRepo, medRepo))
+	// La segunda lectura del código la hace el OCR; sin él (nil) se salta ese paso.
+	var cupsReader CupsCodeReader
+	if ocrSvc != nil {
+		cupsReader = ocrSvc
+	}
+	m.Register(sm.StateValidateOCR, validateOCRHandler(procedureRepo, cupsReader, medRepo))
 	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(procedureRepo, birdClient))
 	m.Register(sm.StateOCRFailed, ocrFailedHandler(birdClient))
 	m.Register(sm.StateAskManualCups, askManualCupsHandler(procedureRepo))
 	m.Register(sm.StateSelectProcedure, selectProcedureHandler())
+	sm.RegisterReturnMenu(sm.StateSelectProcedure, procedureReturnOptions)
+	sm.RegisterResolveGuard(sm.StateSelectProcedure, sm.ResolveGuardPendingReturn)
+
+	// Retorno del agente de Néctar en los pasos de la orden médica: escribe los CUPS que leyó de
+	// la orden y el comando de CUPS del asesor (el de `/bot cups`) los inyecta en VALIDATE_OCR.
+	// Ningún paso sabría leer ese texto: lo mandaría de nuevo a escalar.
+	for _, step := range []string{
+		sm.StateAskMedicalOrder, sm.StateUploadMedicalOrder, sm.StateValidateOCR,
+		sm.StateOCRFailed, sm.StateConfirmOCRResult, sm.StateAskManualCups,
+	} {
+		sm.RegisterReturnInput(step, agentCupsReturnInput())
+		sm.RegisterResumeLabel(step, agentCupsResumeLabel)
+		// Sin los CUPS leídos de la orden el flujo no sigue: queda esperando el retorno del agente.
+		sm.RegisterResolveGuard(step, sm.ResolveGuardPendingReturn)
+	}
+	// Reintentar la subida de la foto (`/bot resume UPLOAD_MEDICAL_ORDER`): no lleva dato.
+	askOrderAgain := sm.ReturnOption{
+		Label: "Pedir de nuevo la foto de la orden", Value: "pedir_orden",
+		Target: sm.StateUploadMedicalOrder, NoInput: true,
+	}
+	for _, step := range []string{
+		sm.StateUploadMedicalOrder, sm.StateValidateOCR, sm.StateOCRFailed,
+	} {
+		sm.RegisterStaticReturnMenu(step, askOrderAgain)
+	}
+	// ASK_MEDICAL_ORDER con PARTICULAR pregunta antes si tiene orden (E6): el agente contesta «Sí»
+	// por el paciente. «No tengo orden» no se le ofrece: escala a un agente (particular sin orden)
+	// y lo devolvería a la cola.
+	sm.RegisterReturnMenu(sm.StateAskMedicalOrder, func(sess *session.Session) []sm.ReturnOption {
+		if sess == nil || sess.GetContext("entity_category") != "PARTICULAR" {
+			return []sm.ReturnOption{askOrderAgain}
+		}
+		return []sm.ReturnOption{askOrderAgain, noInputPayloadOption("Sí, tiene orden médica", "has_order_yes")}
+	})
+	// En la confirmación de lo leído, el agente también contesta los botones del paciente.
+	sm.RegisterStaticReturnMenu(sm.StateConfirmOCRResult,
+		askOrderAgain,
+		noInputPayloadOption("Los procedimientos leídos son correctos", "ocr_correct"),
+		noInputPayloadOption("Los procedimientos leídos están mal", "ocr_incorrect"),
+	)
 
 	// Consolidación EMG/NC entre órdenes separadas.
 	m.Register(sm.StateCheckEmgConsolidation, checkEmgConsolidationHandler(apptSvc))
 	m.Register(sm.StateConfirmConsolidate, confirmConsolidateHandler(apptSvc))
+	sm.RegisterStaticReturnMenu(sm.StateConfirmConsolidate,
+		payloadOption("Sí, unir con la cita existente", "consolidate_yes"),
+		payloadOption("No, agendar aparte", "consolidate_no"),
+	)
 	m.Register(sm.StateAskEmgOrder, askEmgOrderHandler())
+	sm.RegisterStaticReturnMenu(sm.StateAskEmgOrder,
+		payloadOption("Tiene la orden de electromiografía", "emg_order_yes"),
+		payloadOption("No tiene la orden", "emg_order_no"),
+	)
 	m.Register(sm.StateUploadEmgOrder, uploadEmgOrderHandler(ocrSvc, birdClient))
+	// Los CUPS escritos aquí son los de la orden de EMG: en Néctar el comando de CUPS los suma a
+	// los dependientes de la 1ª orden (emg_dep_cups_json) si los hay, como el handler con la foto (C5).
+	emgCups := agentCupsReturnInput()
+	emgCups.Label = "CUPS de la orden de electromiografía (si ya se leyeron dependientes de la 1ª orden, se suman)"
+	sm.RegisterReturnInput(sm.StateUploadEmgOrder, emgCups)
+	sm.RegisterResumeLabel(sm.StateUploadEmgOrder, agentCupsResumeLabel)
+	sm.RegisterResolveGuard(sm.StateUploadEmgOrder, sm.ResolveGuardPendingReturn)
+	sm.RegisterStaticReturnMenu(sm.StateUploadEmgOrder, sm.ReturnOption{
+		Label: "Pedir de nuevo la foto de la orden de EMG", Value: "pedir_orden_emg",
+		Target: sm.StateUploadEmgOrder, NoInput: true,
+	})
+}
+
+// agentCupsPattern es el `patron` del campo de CUPS (V23): tokens `codigo` o `codigo:cantidad`
+// con cantidad de 1 a services.MaxCupsQuantity (100), para que la consola de Néctar corte una
+// cantidad mayor antes de enviar. Es más estricto que ParseAgentCups (rechaza una cantidad 0 o no
+// numérica, que el bot leería como 1): el asesor la corrige; nunca deja pasar lo que el bot rechaza.
+const agentCupsPattern = `^\s*[^\s:]+(:(100|[1-9][0-9]?))?(\s+[^\s:]+(:(100|[1-9][0-9]?))?)*\s*$`
+
+// agentCupsReturnInput es el campo de CUPS que el agente de Néctar llena en los pasos de la orden.
+// Validate lee con services.ParseAgentCups, la MISMA gramática del comando `/bot cups`, para que
+// un dato que el campo acepta nunca sea uno que el comando rechaza.
+func agentCupsReturnInput() sm.ReturnInput {
+	return sm.ReturnInput{
+		Kind:     sm.InputKindText,
+		Label:    "CUPS leídos de la orden (código[:cantidad], separados por espacio)",
+		Help:     fmt.Sprintf("Formato: 883141 o 883141:2, separados por espacio. Cantidad de 1 a %d por CUPS.", services.MaxCupsQuantity),
+		Required: true,
+		Pattern:  agentCupsPattern,
+		Command:  sm.ReturnCommandCups,
+		Validate: func(_ *session.Session, value string) sm.InputRejection {
+			cups := services.ParseAgentCups(value)
+			if len(cups) == 0 {
+				return sm.Reject(services.AgentCupsNoCodesProblem)
+			}
+			// Mismo tope que VALIDATE_OCR: rechazada aquí, el agente la corrige en el formulario en
+			// vez de que el bot se la vuelva a escalar.
+			if problem := services.AgentCupsQuantityProblem(cups); problem != "" {
+				return sm.Reject(problem)
+			}
+			return sm.InputRejection{}
+		},
+	}
+}
+
+// agentCupsReplaceOrderInput es el campo de CUPS de los pasos donde la orden ya está agrupada
+// (SEARCH_SLOTS, CHECK_SPECIAL_CUPS): lo escrito vuelve a VALIDATE_OCR y REEMPLAZA la orden entera,
+// así que se borra todo lo que pertenecía a sus grupos (procedureGroupContextKeys) y el agente lo
+// lee en la ayuda del campo.
+func agentCupsReplaceOrderInput() sm.ReturnInput {
+	in := agentCupsReturnInput()
+	in.Help = "Lo escrito reemplaza la orden completa, procedimientos pendientes incluidos."
+	in.Clear = slices.Clone(procedureGroupContextKeys)
+	return in
 }
 
 // ocrRetryButtons builds the retry/escalation buttons for OCR errors.
 // Only includes "Hablar con agente" if agents are available.
-func ocrRetryButtons(birdClient *bird.Client) []sm.Button {
+func ocrRetryButtons(birdClient *bird.Client, sess *session.Session) []sm.Button {
 	buttons := []sm.Button{
 		{Text: "Enviar de nuevo", Payload: "retry_photo"},
 	}
-	if birdClient != nil && birdClient.HasAvailableAgents() {
+	if birdClient != nil && birdClient.HasAvailableAgentsFor(sess.PhoneNumber, sess.ConversationID) {
 		buttons = append(buttons, sm.Button{Text: "Hablar con agente", Payload: "escalate_agent"})
 	}
 	return buttons
@@ -69,8 +179,10 @@ func ocrFailureMessage(errReason string) string {
 		return "No encontré la *tabla de procedimientos* en la imagen. Fotografía la parte de la orden donde están los *códigos/CUPS*.\n\n¿Qué deseas hacer?"
 	case "formato_no_soportado":
 		return "Ese formato no puedo leerlo. Envía una *foto (JPG)* o un *PDF* de tu orden médica.\n\n¿Qué deseas hacer?"
-	default:
-		return "No pudimos leer los procedimientos de tu orden.\n\nConsejo: toma la foto con *buena luz*, *enfocada* y que se vea la *tabla de códigos* completa.\n\n¿Qué deseas hacer?"
+	case "ocr_timeout":
+		return "La lectura de tu orden tardó demasiado ⏳. Si la tienes en *PDF*, envíala así; si es foto, que se vea *toda la tabla de procedimientos* con buena luz.\n\n¿Qué deseas hacer?"
+	default: // incluye ocr_error
+		return "No pudimos leer los procedimientos de tu orden.\n\nConsejo: si la tienes en *PDF*, envíala así; si es foto, con *buena luz*, *enfocada* y con la *tabla de códigos* completa.\n\n¿Qué deseas hacer?"
 	}
 }
 
@@ -78,7 +190,7 @@ func ocrFailureMessage(errReason string) string {
 // Para pacientes PARTICULAR: primero pregunta si tienen orden médica.
 // Si sí → sube foto y flujo normal. Si no → escala a agente y registra en lista de espera.
 func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
-	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (res *sm.StateResult, err error) {
+	return withFreshOrderURL(func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (res *sm.StateResult, err error) {
 		// El stash que NO se pudo leer debe borrarse de la BD, no solo del mapa en memoria: la sesión se
 		// recarga de BD en el mensaje siguiente y la URL rota volvería, reintentándose para siempre
 		// (auditoría ciclo 133: el mismo stash falló dos veces en sess:7cbdfb83 sin foto nueva en medio).
@@ -142,6 +254,10 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 
 			result, selected := sm.ValidateButtonResponse(sess, msg, "has_order_yes", "has_order_no")
 			if result != nil {
+				// Reintentos agotados: el paciente recibe el aviso de la escalación, no la pregunta otra vez.
+				if result.NextState == sm.StateEscalateToAgent {
+					return result, nil
+				}
 				result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
 					Text: "¿Cuentas con una *orden médica* para este procedimiento?",
 					Buttons: []sm.Button{
@@ -162,6 +278,7 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 
 			case "has_order_no":
 				// Registrar en lista de espera (sin cups, pendiente de agente)
+				waitingListID := ""
 				if wlRepo != nil {
 					age, _ := strconv.Atoi(sess.GetContext("patient_age"))
 					gender := sess.GetContext("patient_gender")
@@ -170,7 +287,7 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 					}
 					entry := &domain.WaitingListEntry{
 						ID:             uuid.New().String(),
-						PhoneNumber:    sess.PhoneNumber,
+						PhoneNumber:    waitingListPhone(sess),
 						PatientID:      sess.GetContext("patient_id"),
 						PatientDoc:     sess.GetContext("patient_doc"),
 						PatientName:    sess.GetContext("patient_name"),
@@ -190,13 +307,21 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 						// No bloquear el flujo si falla el registro
 						slog.Warn("particular_no_order: failed to create wl entry",
 							"phone", utils.MaskPhone(sess.PhoneNumber), "error", err)
+					} else {
+						waitingListID = entry.ID
 					}
 				}
 
-				return sm.NewResult(sm.StateEscalateToAgent).
+				res := sm.NewResult(sm.StateEscalateToAgent).
 					WithClearCtx("_prompted_has_order").
-					WithText("Entendido. En un momento uno de nuestros asesores se comunicará contigo para brindarte la atención que necesitas.").
-					WithEvent("particular_no_order_escalated", nil), nil
+					WithEscalationText("Entendido.", "En un momento uno de nuestros asesores se comunicará contigo para brindarte la atención que necesitas.").
+					WithContext(sm.CtxEscalationReason, sm.EscalationReasonParticularNoOrder).
+					WithEvent("particular_no_order_escalated", nil)
+				if waitingListID != "" {
+					// El agente ve a qué entrada de la lista de espera quedó atado el paciente.
+					res.WithContext(sm.CtxEscalationWaitingListID, waitingListID)
+				}
+				return res, nil
 			}
 		}
 
@@ -205,7 +330,7 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 			WithText("Envía una *foto clara* o *PDF* de tu orden médica.\n\nAsegúrate de que:\n- Se vean bien los procedimientos\n- La foto no esté borrosa\n- Se lea el texto").
 			WithEvent("order_method_selected", map[string]interface{}{"method": "photo"}).
 			WithEvent("order_photo_requested", nil), nil
-	}
+	})
 }
 
 func boolTo1(b bool) string {
@@ -218,10 +343,12 @@ func boolTo1(b bool) string {
 // buildWaitingListSelection arma la lista para que el paciente elija una cita ya en espera o "nueva".
 func buildWaitingListSelection(entries []domain.WaitingListEntry) *sm.StateResult {
 	rows := make([]sm.ListRow, 0, len(entries)+1)
+	shown := make([]waitingListShown, 0, len(entries))
 	for i, e := range entries {
 		if i >= 9 { // límite de filas de lista en WhatsApp (dejamos 1 para "cita nueva")
 			break
 		}
+		shown = append(shown, waitingListShown{ID: e.ID, Name: e.CupsName})
 		rows = append(rows, sm.ListRow{
 			ID:          e.ID,
 			Title:       truncate(e.CupsName, 24),
@@ -229,7 +356,9 @@ func buildWaitingListSelection(entries []domain.WaitingListEntry) *sm.StateResul
 		})
 	}
 	rows = append(rows, sm.ListRow{ID: "wl_new", Title: "➕ Es una cita nueva"})
+	shownJSON, _ := json.Marshal(shown)
 	return sm.NewResult(sm.StateSelectWaitingList).
+		WithContext(ctxWaitingListShown, string(shownJSON)).
 		WithList(
 			"Tienes procedimientos en *lista de espera*. ¿Deseas agendar uno de estos ahora o es una *cita nueva*?",
 			"Ver opciones",
@@ -238,13 +367,122 @@ func buildWaitingListSelection(entries []domain.WaitingListEntry) *sm.StateResul
 		WithEvent("waiting_list_offered", map[string]interface{}{"count": len(entries)})
 }
 
+// ctxWaitingListShown guarda las citas en espera que se le mostraron al paciente (id y nombre), para
+// que el asesor de Néctar pueda elegir una por él en el menú de retorno del paso.
+const ctxWaitingListShown = "wl_offer_shown_json"
+
+type waitingListShown struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// waitingListReturnOptions es el menú del asesor en SELECT_WAITING_LIST: agendar por el paciente una
+// de las citas en espera que vio (el mismo id que el botón de la lista) o seguir con una cita nueva.
+func waitingListReturnOptions(sess *session.Session) []sm.ReturnOption {
+	var shown []waitingListShown
+	if sess != nil {
+		_ = json.Unmarshal([]byte(sess.GetContext(ctxWaitingListShown)), &shown)
+	}
+	opts := make([]sm.ReturnOption, 0, len(shown)+1)
+	for _, e := range shown {
+		if e.ID == "" || e.ID == "wl_new" {
+			continue
+		}
+		opts = append(opts, payloadOption("Agendar de la lista de espera: "+e.Name, e.ID))
+	}
+	return append(opts, payloadOption("Es una cita nueva (seguir con la orden médica)", "wl_new"))
+}
+
+// waitingListShownEntries lee las citas en espera que se le mostraron al paciente en la lista.
+func waitingListShownEntries(sess *session.Session) []waitingListShown {
+	var shown []waitingListShown
+	_ = json.Unmarshal([]byte(sess.GetContext(ctxWaitingListShown)), &shown)
+	return shown
+}
+
+// waitingListChoiceByRow traduce el número de fila escrito («2») al id de esa cita; la fila que
+// sigue a la última es «cita nueva». Cualquier otro texto se devuelve igual.
+func waitingListChoiceByRow(shown []waitingListShown, text string) string {
+	n, err := strconv.Atoi(text)
+	switch {
+	case err != nil || n < 1:
+		return text
+	case n <= len(shown):
+		return shown[n-1].ID
+	case n == len(shown)+1:
+		return "wl_new"
+	}
+	return text
+}
+
+// waitingListChoiceShown indica si la elección es una de las citas mostradas. Una sesión sin la
+// lista guardada (anterior a ctxWaitingListShown) solo confía en el postback, como antes.
+func waitingListChoiceShown(shown []waitingListShown, choice string, isPostback bool) bool {
+	if len(shown) == 0 {
+		return isPostback
+	}
+	for _, e := range shown {
+		if e.ID == choice {
+			return true
+		}
+	}
+	return false
+}
+
+// waitingListRetry cuenta el reintento y repite la lista vigente; si ya no hay citas en espera
+// activas, sigue con la orden nueva sin aviso.
+func waitingListRetry(ctx context.Context, sess *session.Session, wlRepo WaitingListCreator) *sm.StateResult {
+	var entries []domain.WaitingListEntry
+	if wlRepo != nil {
+		entries, _ = wlRepo.GetActiveByPatient(ctx, sess.GetContext("patient_id"))
+	}
+	if len(entries) == 0 {
+		return sm.NewResult(sm.StateAskMedicalOrder).WithContext("wl_offer_done", "1")
+	}
+	r := sm.RetryOrEscalate(sess, sm.SelectOptionText)
+	if r.NextState != sess.CurrentState {
+		return r // escalación: conserva su aviso
+	}
+	list := buildWaitingListSelection(entries)
+	r.Messages = list.Messages
+	for k, v := range list.UpdateCtx {
+		r.WithContext(k, v)
+	}
+	return r
+}
+
 // SELECT_WAITING_LIST (interactivo) — el paciente elige una cita ya en lista de espera (retoma la
 // búsqueda de slots con los datos guardados) o "cita nueva" (sigue al flujo de subir la orden).
 func selectWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
-	return func(ctx context.Context, _ *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		choice := strings.TrimSpace(msg.Text)
 		if msg.IsPostback {
 			choice = msg.PostbackPayload
+		}
+
+		// Retorno sin dato del agente de Néctar: `__resume__` no es una entrada de la lista. Se le
+		// vuelve a mostrar la lista vigente; si ya no hay entradas activas, sigue con la orden nueva.
+		if sm.IsAgentResumeTurn(sess) && sm.IsReservedKeyword(choice) {
+			if wlRepo != nil {
+				if entries, err := wlRepo.GetActiveByPatient(ctx, sess.GetContext("patient_id")); err == nil && len(entries) > 0 {
+					r := buildWaitingListSelection(entries)
+					r.Events = nil
+					return r.WithEvent("agent_resume_reprompt", map[string]interface{}{"state": sess.CurrentState}), nil
+				}
+			}
+			return sm.NewResult(sm.StateAskMedicalOrder).
+				WithContext("wl_offer_done", "1"), nil
+		}
+
+		// Lo escrito a mano no es un id de entrada (E5): el número de fila elige esa cita (la fila
+		// siguiente a la última es «cita nueva»); cualquier otro texto, o un postback que no se le
+		// mostró, repite la lista y cuenta el reintento.
+		shown := waitingListShownEntries(sess)
+		if !msg.IsPostback && choice != "" && choice != "wl_new" {
+			choice = waitingListChoiceByRow(shown, choice)
+		}
+		if choice != "" && choice != "wl_new" && !waitingListChoiceShown(shown, choice, msg.IsPostback) {
+			return waitingListRetry(ctx, sess, wlRepo), nil
 		}
 
 		// "Cita nueva" (o sin selección clara) → seguir al flujo normal de subir la orden.
@@ -305,7 +543,7 @@ func selectWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 
 // UPLOAD_MEDICAL_ORDER (interactivo) — espera imagen, procesa OCR
 func uploadMedicalOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
-	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+	return withFreshOrderURL(func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		switch msg.MessageType {
 		case "image", "document":
 			mediaURL := msg.ImageURL
@@ -316,13 +554,116 @@ func uploadMedicalOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Cli
 				return sm.NewResult(sess.CurrentState).
 					WithText("No pudimos obtener el archivo. Por favor envía otra foto o PDF."), nil
 			}
-			return processOrderMedia(ctx, sess, ocrSvc, birdClient, mediaURL)
+			res, err := processOrderMedia(ctx, sess, ocrSvc, birdClient, mediaURL)
+			if err != nil {
+				return res, err
+			}
+			return capFailedOrderReads(sess, res), nil
 
 		default:
 			// (el resto del switch sigue abajo)
 			return uploadNonMedia(sess, birdClient, msg)
 		}
+	})
+}
+
+// maxFailedOrderReads es cuántas lecturas fallidas SEGUIDAS de la orden aguanta una sesión antes de
+// pasarla a un agente. Cada lectura son una o dos llamadas al LLM, y sin tope un paciente atascado
+// (o un número que manda en bucle archivos sin procedimientos) recibía «Enviar de nuevo» sin fin.
+const maxFailedOrderReads = 3
+
+// ocrLastAttemptWarning se añade al mensaje de la penúltima lectura fallida: la siguiente escala a un asesor.
+const ocrLastAttemptWarning = "\n\n⚠️ Si en el próximo intento tampoco logramos leerla, te comunicaremos con un asesor."
+
+// withWarningBeforeQuestion pone el aviso (que empieza con un párrafo nuevo) antes del último
+// párrafo del texto cuando ese párrafo es una pregunta (termina en «?»); si no, al final.
+func withWarningBeforeQuestion(text, warning string) string {
+	i := strings.LastIndex(text, "\n\n")
+	if i < 0 || !strings.HasSuffix(strings.TrimSpace(text), "?") {
+		return text + warning
 	}
+	return text[:i] + warning + text[i:]
+}
+
+// ocrRejectedAttrs son los datos del evento ocr_rejected (el paciente dijo que lo leído está mal): solo
+// conteos y de dónde salió la lectura, sin nombres ni códigos.
+func ocrRejectedAttrs(sess *session.Session) map[string]interface{} {
+	var cups []services.CUPSEntry
+	_ = json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups)
+	skipped, _ := strconv.Atoi(sess.GetContext("ocr_skipped_count"))
+	count := func(key string) int {
+		var list []cupsCorrection
+		_ = json.Unmarshal([]byte(sess.GetContext(key)), &list)
+		return len(list)
+	}
+	source := sess.GetContext(ctxOCRSource)
+	if source == "" {
+		source = services.OCRSourceVision
+	}
+	return map[string]interface{}{
+		"cups_count": len(cups), "skipped_count": skipped,
+		"corrected_count": count(ctxCupsCorrections), "name_assigned_count": count(ctxCupsNameAssignments),
+		"source": source,
+	}
+}
+
+// ocrSourceLabel dice si la lectura salió de la capa de texto del PDF o de la visión.
+func ocrSourceLabel(r *services.OCRResult) string {
+	if r.Source != "" {
+		return r.Source
+	}
+	return services.OCRSourceVision
+}
+
+// ocrUnreadEscalationText es el aviso al paciente cuando la orden no se pudo leer y pasa a un agente.
+const (
+	ocrUnreadEscalationText = "No pudimos leer el código (CUPS) de tu orden."
+	ocrUnreadPromise        = "Te comunico con un agente para ayudarte a agendar tu cita."
+)
+
+// failedOrderReads es el contador de lecturas fallidas seguidas de la sesión (CtxOCRFailedReads).
+func failedOrderReads(sess *session.Session) int {
+	n, _ := strconv.Atoi(sess.GetContext(sm.CtxOCRFailedReads))
+	return n
+}
+
+// capFailedOrderReads cuenta la lectura fallida que devolvió processOrderMedia (las salidas que
+// ofrecen «Enviar de nuevo»: error, tiempo agotado, lectura sin éxito o sin procedimientos; todas
+// dejan CtxOCRFailureCause) y, a la maxFailedOrderReads-ésima, escala en vez de ofrecer otro intento.
+// Toda escalación borra el contador (escalationExit): si el agente pide la foto otra vez, el paciente
+// vuelve a tener sus intentos. Una lectura buena lo borra en processOrderMedia. Lo usan el paso de subida y
+// el de la orden de la EMG (UPLOAD_EMG_ORDER, que borra el contador con su lectura buena); la orden
+// guardada es un intento único que, si falla, pide la foto como siempre.
+func capFailedOrderReads(sess *session.Session, res *sm.StateResult) *sm.StateResult {
+	if res == nil || res.NextState != sess.CurrentState || res.UpdateCtx[sm.CtxOCRFailureCause] == "" {
+		return res
+	}
+	n := failedOrderReads(sess) + 1
+	if n < maxFailedOrderReads {
+		if n == maxFailedOrderReads-1 {
+			// Aviso antes del último intento: va en el texto del primer mensaje con botones, ANTES
+			// de la pregunta final («¿Qué deseas hacer?»), para que el mensaje termine en ella; los
+			// botones no cambian.
+			for _, m := range res.Messages {
+				if bm, ok := m.(*sm.ButtonMessage); ok {
+					bm.Text = withWarningBeforeQuestion(bm.Text, ocrLastAttemptWarning)
+					break
+				}
+			}
+		}
+		return res.WithContext(sm.CtxOCRFailedReads, strconv.Itoa(n))
+	}
+	cause := res.UpdateCtx[sm.CtxOCRFailureCause]
+	observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_failed_reads_cap",
+		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: cause, Attrs: map[string]interface{}{"n": n}})
+	esc := sm.NewResult(sm.StateEscalateToAgent).
+		WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
+		WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRFailedReads).
+		WithContext(sm.CtxOCRFailureCause, cause).
+		WithEvent("ocr_failed_reads_cap", map[string]interface{}{"reads": n, "cause": cause})
+	// Los eventos de la lectura fallida (ocr_error, ocr_failed…) se conservan.
+	esc.Events = append(res.Events, esc.Events...)
+	return esc
 }
 
 // minBudgetForExtraPage es lo que debe quedarle al mensaje para intentar OTRA hoja del stash. El
@@ -361,6 +702,8 @@ func processStashedOrder(ctx context.Context, sess *session.Session, ocrSvc *ser
 		}
 		merged, added := mergeCupsJSON(res.UpdateCtx["ocr_cups_json"], ocrRes.Cups)
 		res.WithContext("ocr_cups_json", merged)
+		// Con CUPS de varias hojas no se sabe de cuál salió cada uno: sin segunda lectura del código.
+		delete(res.UpdateCtx, ctxOCROrderURL)
 		observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_page_appended",
 			observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"n": added}})
 	}
@@ -373,53 +716,63 @@ func processStashedOrder(ctx context.Context, sess *session.Session, ocrSvc *ser
 func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *services.OCRService, birdClient *bird.Client, mediaURL string) (*sm.StateResult, error) {
 	ocrResult, err := ocrSvc.AnalyzeDocument(ctx, mediaURL)
 	if err != nil {
-		msg := "No pudimos procesar la imagen. ¿Qué deseas hacer?"
 		eventType := "ocr_error"
 		if errors.Is(err, context.DeadlineExceeded) {
-			msg = "El análisis de la imagen tardó demasiado. ¿Qué deseas hacer?"
 			eventType = "ocr_timeout"
 		}
+		msg := ocrFailureMessage(eventType)
 		observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_failed",
 			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: eventType})
 		return sm.NewResult(sess.CurrentState).
-			WithButtons(msg, ocrRetryButtons(birdClient)...).
+			WithButtons(msg, ocrRetryButtons(birdClient, sess)...). //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+			WithContext(sm.CtxOCRFailureCause, eventType).
 			WithEvent(eventType, map[string]interface{}{"error": err.Error()}), nil
 	}
 
 	if !ocrResult.Success || len(ocrResult.Cups) == 0 {
+		cause := ocrResult.Error
+		if cause == "" {
+			cause = sm.OCRFailureNoProcedures
+		}
 		return sm.NewResult(sess.CurrentState).
 			WithButtons(
 				ocrFailureMessage(ocrResult.Error),
-				ocrRetryButtons(birdClient)...,
+				ocrRetryButtons(birdClient, sess)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 			).
+			WithContext(sm.CtxOCRFailureCause, cause).
 			WithEvent("ocr_failed", map[string]interface{}{"error": ocrResult.Error}), nil
 	}
 
-	// GUARDA (el CÓDIGO CUPS es prioridad para agendar): quedarse solo con los CUPS que traen
-	// código. Un CUP sin código NO debe llegar al gate de cobertura, que lo interpretaría como
-	// "sin convenio" y mandaría a particular (bug reportado: orden multipágina cuyo código quedó
-	// vacío al leer solo la 1ª hoja). Si tras el fallback multipágina NINGÚN CUP trae código,
-	// escalar a un agente (que sí puede leer la orden) en vez de mandar a particular.
-	validCups := make([]services.CUPSEntry, 0, len(ocrResult.Cups))
+	// GUARDA (el CÓDIGO CUPS es prioridad para agendar): un CUP sin código NO debe llegar al gate de
+	// cobertura, que lo interpretaría como "sin convenio" y mandaría a particular. Los que traen el
+	// nombre siguen a VALIDATE_OCR, que les asigna el código por nombre o los pasa a un agente
+	// (cups_name_assign.go); si no queda ninguno con código ni nombre, se escala aquí.
+	readable := make([]services.CUPSEntry, 0, len(ocrResult.Cups))
 	for _, c := range ocrResult.Cups {
-		if strings.TrimSpace(c.Code) != "" {
-			validCups = append(validCups, c)
+		if strings.TrimSpace(c.Code) != "" || strings.TrimSpace(c.Name) != "" {
+			readable = append(readable, c)
 		}
 	}
-	if len(validCups) == 0 {
+	if len(readable) == 0 {
 		observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_no_cups_code",
 			observability.EmitOpts{Phone: sess.PhoneNumber})
 		return sm.NewResult(sm.StateEscalateToAgent).
-			WithText("No pudimos leer el código (CUPS) de tu orden. Te comunico con un agente para ayudarte a agendar tu cita.").
+			WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
+			WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRNoCode).
+			WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames).
 			WithEvent("ocr_no_cups_code", map[string]interface{}{"cups_count": len(ocrResult.Cups)}), nil
 	}
-	ocrResult.Cups = validCups
+	ocrResult.Cups = readable
 
 	// OCR exitoso — guardar CUPS en contexto
 	cupsJSON, _ := json.Marshal(ocrResult.Cups)
 
 	r := sm.NewResult(sm.StateValidateOCR).
 		WithContext("ocr_cups_json", string(cupsJSON)).
+		WithContext(ctxOCROrderURL, mediaURL). // para la segunda lectura del código en VALIDATE_OCR
+		WithContext(ctxOCRSource, ocrSourceLabel(ocrResult)).
+		// Orden nueva: las correcciones y asignaciones de la anterior no son suyas (las anota VALIDATE_OCR).
+		WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames, sm.CtxOCRFailedReads, ctxCupsCorrections, ctxCupsNameAssignments).
 		WithEvent("ocr_success", map[string]interface{}{"cups_count": len(ocrResult.Cups)})
 	observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_ok",
 		observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"n": len(ocrResult.Cups)}})
@@ -443,7 +796,7 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 				WithText("Envía otra foto o PDF de tu orden médica."), nil
 		case "escalate_agent":
 			// Re-check agent availability (button may have been shown before agents went offline)
-			if birdClient != nil && !birdClient.HasAvailableAgents() {
+			if birdClient != nil && !birdClient.HasAvailableAgentsFor(sess.PhoneNumber, sess.ConversationID) {
 				return sm.NewResult(sess.CurrentState).
 					WithButtons(
 						"En este momento no hay agentes disponibles. ¿Qué deseas hacer?",
@@ -452,12 +805,43 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 					WithEvent("agent_unavailable_at_escalation", nil), nil
 			}
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte con tu orden médica.").
+				WithEscalationText("", "Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte con tu orden médica.").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRAskedForAgent).
+				WithContext(sm.CtxPatientAskedForAgent, "1").
 				WithEvent("ocr_escalate_to_agent", nil), nil
 		}
 	}
 
 	return sm.RetryOrEscalate(sess, "Estoy esperando una *foto o PDF* de tu orden médica. Por favor envía el archivo."), nil
+}
+
+// orderUnprocessableEscalationText es el aviso al paciente cuando VALIDATE_OCR pasa la orden a un
+// agente porque lo leído no se puede agendar tal cual.
+// orderUnprocessablePromise es su promesa de agente (WithEscalationText la marca para los desvíos).
+const (
+	orderUnprocessableEscalationText = "No pudimos procesar los procedimientos de tu orden médica."
+	orderUnprocessablePromise        = "Te voy a comunicar con un agente para que pueda ayudarte."
+)
+
+// orderNoValidCupsEscalationText es el aviso cuando la orden se quedó sin ningún procedimiento que
+// el bot pueda agendar (cups_none).
+// orderNoValidCupsPromise es su promesa (marcada: si no hay asesores, el desvío la quita; revisión final I2).
+const (
+	orderNoValidCupsEscalationText = "Revisamos tu orden y los procedimientos que trae no se pueden agendar por este medio."
+	orderNoValidCupsPromise        = "Un asesor la revisará contigo en un momento."
+)
+
+// noValidCupsNote es la nota para el asesor cuando la orden se quedó sin ningún CUPS agendable:
+// los códigos omitidos y los nombres que no se pudieron leer o asignar.
+func noValidCupsNote(skipped, unreadNames []string) string {
+	parts := []string{"La orden no trae ningún procedimiento que el bot pueda agendar."}
+	if len(skipped) > 0 {
+		parts = append(parts, "Códigos omitidos: "+strings.Join(skipped, ", ")+".")
+	}
+	if len(unreadNames) > 0 {
+		parts = append(parts, "Nombres no leídos: "+strings.Join(unreadNames, "; ")+".")
+	}
+	return strings.Join(parts, " ")
 }
 
 // isMedicationApplicationProcedure devuelve true cuando el nombre del procedimiento corresponde
@@ -475,60 +859,233 @@ func isMedicationApplicationProcedure(name string) bool {
 }
 
 // VALIDATE_OCR (automático) — muestra resultados del OCR con verificación de documento
-func validateOCRHandler(procedureRepo repository.ProcedureRepository, medRepo *local.MedicationPendingRepo) sm.StateHandler {
-	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader CupsCodeReader, medRepo *local.MedicationPendingRepo) sm.StateHandler {
+	return func(ctx context.Context, sess *session.Session, _ bird.InboundMessage) (res *sm.StateResult, _ error) {
+		// La URL de la orden es solo de ESTA validación (cups_resolve.go): se borra en toda salida.
+		// Las correcciones y las asignaciones por nombre se anotan, o se borran, una vez validada la lista.
+		var corrections, assignments []cupsCorrection
+		// unreadNames: los procedimientos sin código que no se asignaron (con duda o descartados). Quedan
+		// para el agente en CtxOCRUnreadNames en toda salida, también si la orden escala por otro motivo.
+		var unreadNames []string
+		validated := false
+		defer func() {
+			if res == nil {
+				return
+			}
+			res.WithClearCtx(ctxOCROrderURL)
+			if !validated {
+				return
+			}
+			if len(unreadNames) > 0 {
+				res.WithContext(sm.CtxOCRUnreadNames, strings.Join(unreadNames, "; "))
+			}
+			for key, list := range map[string][]cupsCorrection{ctxCupsCorrections: corrections, ctxCupsNameAssignments: assignments} {
+				if raw, merr := json.Marshal(list); merr == nil && len(list) > 0 {
+					res.WithContext(key, string(raw))
+				} else {
+					res.WithClearCtx(key)
+				}
+			}
+		}()
+
 		var cups []services.CUPSEntry
 		if err := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups); err != nil {
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("No pudimos procesar los datos de tu orden. Te voy a comunicar con un agente para que pueda ayudarte.").
+				WithEscalationText("No pudimos procesar los datos de tu orden.", "Te voy a comunicar con un agente para que pueda ayudarte.").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRInvalidJSON).
 				WithEvent("ocr_parse_error", map[string]interface{}{"error": err.Error()}), nil
 		}
 
 		// Validar CUPS contra la BD — filtrar inactivos, enriquecer nombres.
 		// Si el código tiene sufijo numérico (ej "891509-16"), busca el código base interno.
-		// Si el código no existe en el catálogo → se descarta; si no quedan procedimientos, pasa a agente.
-		var skipped []string
+		// Un código que no está en el catálogo, o con otra especialidad, pasa por la resolución
+		// (cups_resolve.go): se corrige, se deja en duda para un agente o se descarta como siempre.
+		var skipped, doubts []string
+		var fresh []cupsCorrection
+		resolver := newCupsResolver(procedureRepo, cupsReader, sess, cups)
+		trace := observability.TraceSession(sess.ID)
+
+		// Sin código: asignación por nombre (cups_name_assign.go). Nunca llega a la cobertura un CUPS sin
+		// código. Con candidatos pero sin asignación segura es duda para un agente; sin ningún candidato
+		// se descarta como siempre (como el paso 4 de H5) y queda anotado en CtxOCRUnreadNames.
+		var unreadNotes, discardNotes []string
+		var freshAssigned []cupsCorrection
+		withCode := make([]services.CUPSEntry, 0, len(cups))
+		for _, cup := range cups {
+			if strings.TrimSpace(cup.Code) != "" {
+				withCode = append(withCode, cup)
+				continue
+			}
+			name := strings.TrimSpace(cup.Name)
+			if name == "" {
+				continue
+			}
+			if cup.ReadDoubtWith != "" {
+				unreadNames = append(unreadNames, name)
+				doubts = append(doubts, cupsReadDoubtNote(name, cup.ReadDoubtWith))
+				continue
+			}
+			r := resolver.assignByName(ctx, cup)
+			if r.Code == "" {
+				unreadNames = append(unreadNames, name)
+				if len(r.Candidates) == 0 {
+					skipped = append(skipped, name)
+					discardNotes = append(discardNotes, cupsNameDoubtNote(name, nil))
+				} else {
+					unreadNotes = append(unreadNotes, cupsNameDoubtNote(name, r.Candidates))
+				}
+				continue
+			}
+			observability.Emit(trace, "agendar", "cups_asignado_nombre", observability.EmitOpts{
+				Phone: sess.PhoneNumber, Reason: r.Via, Attrs: map[string]interface{}{"usado": r.Code},
+			})
+			freshAssigned = append(freshAssigned, cupsCorrection{Used: r.Code, Via: r.Via, Name: name})
+			cup.Code, cup.OrderName = r.Code, name
+			withCode = append(withCode, cup)
+		}
+		cups = withCode
+
 		valid := cups[:0]
 		for _, cup := range cups {
 			if cup.Code != "" {
-				proc, _ := procedureRepo.FindByCode(ctx, cup.Code)
+				proc, code, exists := findActiveProcedure(ctx, procedureRepo, cup.Code)
 
-				// Código base sin sufijo numérico (ej "891509-16" → "891509")
-				if proc == nil || !proc.IsActive {
-					if idx := strings.LastIndex(cup.Code, "-"); idx > 0 {
-						if _, err2 := strconv.Atoi(cup.Code[idx+1:]); err2 == nil {
-							baseCode := cup.Code[:idx]
-							if p, e := procedureRepo.FindByCode(ctx, baseCode); e == nil && p != nil && p.IsActive {
-								proc = p
-								cup.Code = baseCode
+				// Modificador pegado al código (el OCR lee «8903640100» por «890364»): si el código no
+				// existe en el catálogo y su base de 6 dígitos es un CUPS ACTIVO, se valida como la base.
+				// La cantidad no cambia. Si la base no está activa, sigue como antes.
+				if proc == nil && !exists {
+					if base, ok := utils.StripConcatenatedModifier(strings.TrimSpace(cup.Code)); ok {
+						if bp, bcode, _ := findActiveProcedure(ctx, procedureRepo, base); bp != nil {
+							// Si la base ya está en la orden no se suma otra vez (ni se duplica la cantidad):
+							// es duda para un agente, como una corrección que repite un código.
+							if resolver.inOrder[bcode] {
+								doubts = append(doubts, cupsDoubtNote(cup, []domain.Procedure{*bp}))
+								continue
 							}
+							// El evento solo cuando la base se aplica (no cuando queda en duda).
+							observability.Emit(trace, "agendar", "cups_modificador_quitado", observability.EmitOpts{
+								Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"leido": cup.Code, "base": base},
+							})
+							resolver.inOrder[bcode] = true
+							cup.Code = bcode
+							proc, code = bp, bcode
 						}
 					}
 				}
 
-				if proc == nil || !proc.IsActive {
-					skipped = append(skipped, cup.Code)
+				// Un código real del catálogo que no está activo: Neuro no lo agenda. Se descarta como
+				// siempre, sin resolución (sus hermanos a un dígito son otros estudios reales).
+				if proc == nil && exists {
+					skipped = append(skipped, code)
 					continue
 				}
 
 				// Validación cruzada de especialidad: si el nombre que leyó el OCR menciona
 				// una especialidad claramente distinta a la del catálogo, es un error de dígito
-				// del OCR (ej: 890382 Otorrino leído como 890364 Fisiatría). Descartar y escalar.
-				if ocrSpecialtyMismatch(cup.Name, proc.Name) {
+				// del OCR (ej: 890382 Otorrino leído como 890364 Fisiatría).
+				mismatch := proc != nil && ocrSpecialtyMismatch(cup.Name, proc.Name)
+				if mismatch {
 					slog.Warn("validate_ocr_specialty_mismatch",
-						"cups_code", cup.Code,
+						"cups_code", code,
 						"ocr_name", cup.Name,
 						"catalog_name", proc.Name,
 					)
-					skipped = append(skipped, cup.Code)
+				}
+
+				if proc == nil || mismatch {
+					r := resolver.resolve(ctx, cup)
+					switch {
+					case r.proc != nil:
+						observability.Emit(trace, "agendar", "cups_corregido", observability.EmitOpts{
+							Phone: sess.PhoneNumber, Reason: r.via,
+							Attrs: map[string]interface{}{"leido": cup.Code, "usado": r.proc.Code},
+						})
+						fresh = append(fresh, cupsCorrection{Read: cup.Code, Used: r.proc.Code, Via: r.via, Name: cup.Name})
+						proc, code = r.proc, r.proc.Code
+					case r.doubt:
+						codes := make([]string, 0, len(r.candidates))
+						for _, c := range r.candidates {
+							codes = append(codes, c.Code)
+						}
+						observability.Emit(trace, "agendar", "cups_duda", observability.EmitOpts{
+							Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"leido": cup.Code, "candidatos": codes},
+						})
+						doubts = append(doubts, cupsDoubtNote(cup, r.candidates))
+						continue
+					default:
+						skipped = append(skipped, code)
+						continue
+					}
+				} else if cup.OrderName == "" && services.CupsNamesConflict(cup.Name, proc.Name) {
+					// Guarda: el nombre leído CONTRADICE el del catálogo de su código (SIMPLE frente a
+					// CONTRASTE, primera vez frente a control, lado, región…), o menciona el contraste de
+					// una forma que no se entiende. Solo una contradicción explícita: un nombre abreviado
+					// o que no dice nada no escala.
+					reason, note := "contradiccion", cupsConflictNote(cup, proc.Name)
+					if services.ContrastUnclear(cup.Name) {
+						reason, note = "contraste_dudoso", cupsContrastUnclearNote(cup, proc.Name)
+					}
+					observability.Emit(trace, "agendar", "cups_duda", observability.EmitOpts{
+						Phone: sess.PhoneNumber, Reason: reason,
+						Attrs: map[string]interface{}{"leido": cup.Code},
+					})
+					doubts = append(doubts, note)
 					continue
 				}
 
+				cup.Code = code
 				cup.Name = proc.Name
 			}
 			valid = append(valid, cup)
 		}
 		cups = valid
+		corrections = keptCorrections(sess, ctxCupsCorrections, fresh, cups)
+		assignments = keptCorrections(sess, ctxCupsNameAssignments, freshAssigned, cups)
+		validated = true
+
+		// Tope de cantidad (B-10): VALIDATE_OCR es el embudo de toda orden leída (foto, orden guardada,
+		// páginas añadidas, orden de EMG, comandos del agente), así que se mira aquí, antes del
+		// resumen y de agendar. No se recorta: el agente ve qué CUPS y qué cantidad trajo la orden.
+		var overQuantity []string
+		for _, cup := range cups {
+			if cup.Quantity > services.MaxCupsQuantity {
+				overQuantity = append(overQuantity, fmt.Sprintf("%s (cantidad %d)", cup.Code, cup.Quantity))
+			}
+		}
+		if len(overQuantity) > 0 {
+			observability.Emit(observability.TraceSession(sess.ID), "agendar", "cups_quantity_out_of_range",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": overQuantity}})
+			return sm.NewResult(sm.StateEscalateToAgent).
+				WithEscalationText(orderUnprocessableEscalationText, orderUnprocessablePromise).
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonQuantityOutOfRange).
+				WithContext("escalation_note", fmt.Sprintf(
+					"La orden trae una cantidad mayor que %d, que el bot no agenda: %s. Verifica la orden y devuelve los CUPS con la cantidad correcta.",
+					services.MaxCupsQuantity, strings.Join(overQuantity, ", "))).
+				WithEvent("cups_quantity_out_of_range", map[string]interface{}{"cups": overQuantity}), nil
+		}
+
+		// Procedimientos sin código con candidatos que no se pudieron asignar: un agente los lee de la
+		// orden. El nombre es lo único que tiene de ellos; la nota trae además los candidatos y las otras
+		// dudas. Si la orden se quedó sin ningún CUPS por los descartados, escala como siempre la orden
+		// sin código.
+		if len(unreadNotes) > 0 || len(cups) == 0 && len(unreadNames) > 0 {
+			observability.Emit(trace, "agendar", "ocr_no_cups_code",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"n": len(unreadNames)}})
+			return sm.NewResult(sm.StateEscalateToAgent).
+				WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRNoCode).
+				WithContext("escalation_note", strings.Join(slices.Concat(unreadNotes, discardNotes, doubts), " ")).
+				WithEvent("ocr_no_cups_code", map[string]interface{}{"unassigned": len(unreadNames)}), nil
+		}
+
+		// Duda de lectura (cups_resolve.go): un agente revisa la orden con lo leído y los candidatos.
+		if len(doubts) > 0 {
+			return sm.NewResult(sm.StateEscalateToAgent).
+				WithEscalationText(orderUnprocessableEscalationText, orderUnprocessablePromise).
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonCupsPossibleMisread).
+				WithContext("escalation_note", strings.Join(doubts, " ")).
+				WithEvent("cups_possible_misread", map[string]interface{}{"doubts": len(doubts)}), nil
+		}
 
 		// Redirección a flujo de medicamentos: si la orden contiene un procedimiento de
 		// inyección/infusión/infiltración, se redirige siempre a StateMedicationCheckExcel.
@@ -536,6 +1093,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, medRepo *l
 		// cuestionario clínico completo (fecha, dosis, frecuencia, síntomas, historia, orden).
 		// Esto evita que el flujo de orden médica eluda tanto la validación de autorización
 		// como la recopilación de datos clínicos obligatorios.
+		// Va DESPUÉS del tope de cantidad, de lo sin código y de las dudas de lectura: una orden con
+		// una duda llega primero al agente (si no, se perdería en el flujo de medicamentos). Respecto
+		// del bloqueo SANITAS conserva el orden de main (la redirección va antes).
 		if medRepo != nil {
 			for _, cup := range cups {
 				if isMedicationApplicationProcedure(cup.Name) {
@@ -546,7 +1106,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, medRepo *l
 							Attrs:  map[string]interface{}{"cups_code": cup.Code, "cups_name": cup.Name},
 						})
 					return sm.NewResult(sm.StateMedicationCheckExcel).
-						WithText("🔄 Detectamos que tu orden corresponde a la *aplicación de un medicamento*. " +
+						WithText("🔄 Detectamos que tu orden corresponde a la *aplicación de un medicamento*. "+
 							"Vamos a continuar por el proceso de medicamentos para recopilar la información necesaria.").
 						WithEvent("medication_order_redirected", map[string]interface{}{
 							"cups_code": cup.Code,
@@ -569,7 +1129,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, medRepo *l
 							Attrs:  map[string]interface{}{"cups_code": cup.Code},
 						})
 					return sm.NewResult(sm.StateEscalateToAgent).
-						WithText("Tu orden incluye un *bloqueo*, que se agenda directamente con un asesor. Te comunico con un agente para gestionar tu cita.").
+						WithEscalationText("Tu orden incluye un *bloqueo*, que se agenda directamente con un asesor.", "Te comunico con un agente para gestionar tu cita.").
+						WithContext(sm.CtxEscalationReason, sm.EscalationReasonSanitasBlock).
 						WithEvent("bloqueo_sanitas_escalated", map[string]interface{}{"cups_code": cup.Code}), nil
 				}
 			}
@@ -579,55 +1140,118 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, medRepo *l
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "cups_none",
 				observability.EmitOpts{Phone: sess.PhoneNumber})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("No pudimos procesar los procedimientos de tu orden médica. Te voy a comunicar con un agente para que pueda ayudarte.").
+				WithEscalationText(orderNoValidCupsEscalationText, orderNoValidCupsPromise).
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonNoValidCups).
+				WithContext("escalation_note", noValidCupsNote(skipped, unreadNames)).
 				WithEvent("ocr_no_valid_cups", map[string]interface{}{"skipped": skipped}), nil
 		}
 
 		// Re-serializar con datos enriquecidos
 		cupsJSON, _ := json.Marshal(cups)
 
-		// Construir resumen
-		summary := "Detectamos los siguientes procedimientos en tu orden:\n\n"
-		for i, cup := range cups {
-			summary += fmt.Sprintf("%d. *%s*", i+1, cup.Name)
-			qty := cup.Quantity
-			if qty < 1 {
-				qty = 1
-			}
-			if qty > 1 {
-				summary += fmt.Sprintf(" — Cantidad: *%d*", qty)
-			}
-			summary += "\n"
-		}
-
-		if len(skipped) > 0 {
-			summary += fmt.Sprintf("\n⚠️ %d procedimiento(s) de tu orden no están disponibles y fueron omitidos.\n", len(skipped))
-		}
-
-		summary += "\n¿Es correcto?"
-
-		return sm.NewResult(sm.StateConfirmOCRResult).
+		// ocr_skipped_count acompaña a ocr_cups_json (lo leído ya validado): es de la ORDEN, no de un
+		// grupo, y el retorno sin dato del agente lo necesita para repetir la misma nota.
+		confirm := sm.NewResult(sm.StateConfirmOCRResult).
 			WithContext("ocr_cups_json", string(cupsJSON)).
-			WithButtons(
-				summary,
-				sm.Button{Text: "Sí, correcto", Payload: "ocr_correct"},
-				sm.Button{Text: "No, corregir", Payload: "ocr_incorrect"},
-			), nil
+			WithContext("ocr_skipped_count", strconv.Itoa(len(skipped)))
+		confirm.Messages = append(confirm.Messages, ocrSummaryMessages(cups, len(skipped))...)
+		return confirm, nil
 	}
 }
+
+// ocrSummaryMessages es la pregunta de CONFIRM_OCR_RESULT: los procedimientos leídos de la orden
+// (con su cantidad), cuántos se omitieron por no estar disponibles y los botones. Si todo cabe en el
+// cuerpo de un mensaje con botones (maxButtonBodyRunes) va en uno solo, como siempre; si no, la lista
+// COMPLETA sale antes en texto (en varios si pasa de maxTextRunes) y los botones llevan solo el aviso
+// de omitidos y la pregunta: el paciente confirma lo que vio entero.
+func ocrSummaryMessages(cups []services.CUPSEntry, skipped int) []sm.OutboundMessage {
+	header := "Detectamos los siguientes procedimientos en tu orden:\n\n"
+	question := "¿Es correcto?"
+	if skipped > 0 {
+		question = fmt.Sprintf("⚠️ %d procedimiento(s) de tu orden no están disponibles y fueron omitidos.\n\n", skipped) + question
+	}
+	lines := make([]string, 0, len(cups))
+	for i, cup := range cups {
+		line := fmt.Sprintf("%d. *%s*", i+1, cup.Name)
+		if cup.OrderName != "" {
+			// Asignado por nombre: el paciente ve también cómo lo decía su orden.
+			line += fmt.Sprintf(" (en tu orden: «%s»)", truncate(oneLine(cup.OrderName), maxOrderNameRunes))
+		}
+		qty := cup.Quantity
+		if qty < 1 {
+			qty = 1
+		}
+		if qty > 1 {
+			line += fmt.Sprintf(" — Cantidad: *%d*", qty)
+		}
+		lines = append(lines, line+"\n")
+	}
+	items := strings.Join(lines, "")
+	if body := header + items + "\n" + question; utf8.RuneCountInString(body) <= maxButtonBodyRunes {
+		return []sm.OutboundMessage{&sm.ButtonMessage{Text: body, Buttons: ocrConfirmButtons()}}
+	}
+	var msgs []sm.OutboundMessage
+	for _, chunk := range splitTextByLines(append([]string{header}, lines...), maxTextRunes) {
+		msgs = append(msgs, &sm.TextMessage{Text: strings.TrimRight(chunk, "\n")})
+	}
+	return append(msgs, &sm.ButtonMessage{Text: question, Buttons: ocrConfirmButtons()})
+}
+
+// splitTextByLines junta las líneas en textos de a lo sumo limit caracteres, sin partir ninguna (una
+// línea más larga que limit, que no da la lista de la orden, se parte en trozos de limit).
+func splitTextByLines(lines []string, limit int) []string {
+	var chunks []string
+	var cur strings.Builder
+	curLen := 0
+	flush := func() {
+		if curLen > 0 {
+			chunks = append(chunks, cur.String())
+			cur.Reset()
+			curLen = 0
+		}
+	}
+	for _, line := range lines {
+		for r := []rune(line); len(r) > 0; {
+			n := min(len(r), limit)
+			if curLen+n > limit {
+				flush()
+			}
+			cur.WriteString(string(r[:n]))
+			curLen += n
+			r = r[n:]
+		}
+	}
+	flush()
+	return chunks
+}
+
+// maxButtonBodyRunes es el largo máximo del cuerpo de un mensaje con botones de WhatsApp.
+const maxButtonBodyRunes = 1024
+
+// maxTextRunes es el largo máximo de un mensaje de texto de WhatsApp.
+const maxTextRunes = 4096
+
+// maxOrderNameRunes acota el nombre de la orden que se muestra junto al del catálogo.
+const maxOrderNameRunes = 60
 
 // CONFIRM_OCR_RESULT (interactivo) — usuario confirma o corrige
 func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdClient *bird.Client) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "ocr_correct", "ocr_incorrect")
 		if result != nil {
-			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
-				Text: "¿Es correcto?",
-				Buttons: []sm.Button{
-					{Text: "Sí, correcto", Payload: "ocr_correct"},
-					{Text: "No, corregir", Payload: "ocr_incorrect"},
-				},
-			}}
+			// Al agotar los reintentos se deja el aviso de escalación (E3); solo el reintento repite la pregunta.
+			if result.NextState == sm.StateEscalateToAgent {
+				return result, nil
+			}
+			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{Text: "¿Es correcto?", Buttons: ocrConfirmButtons()}}
+			// En el retorno sin dato del agente, «¿Es correcto?» solo no dice qué: se repite lo leído.
+			if sm.IsAgentResumeTurn(sess) {
+				var cups []services.CUPSEntry
+				if err := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups); err == nil && len(cups) > 0 {
+					skipped, _ := strconv.Atoi(sess.GetContext("ocr_skipped_count"))
+					result.Messages = ocrSummaryMessages(cups, skipped)
+				}
+			}
 			return result, nil
 		}
 
@@ -636,7 +1260,8 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 			var cups []services.CUPSEntry
 			if err := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups); err != nil {
 				return sm.NewResult(sm.StateEscalateToAgent).
-					WithText("No pudimos procesar tu orden. Te voy a comunicar con un agente para que pueda ayudarte.").
+					WithEscalationText("No pudimos procesar tu orden.", "Te voy a comunicar con un agente para que pueda ayudarte.").
+					WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRInvalidJSON).
 					WithEvent("ocr_parse_error", map[string]interface{}{"error": err.Error()}), nil
 			}
 
@@ -645,6 +1270,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 			// la orden de la EMG (docs/DISENO-CONSOLIDACION-EMG-CITAS.md).
 			if services.IsFisiatriaDependentOnly(cups) {
 				return sm.NewResult(sm.StateCheckEmgConsolidation).
+					WithClearCtx(sm.CtxOCRFailedReads).
 					WithEvent("emg_dependent_only_detected", map[string]interface{}{"cups": len(cups)}), nil
 			}
 
@@ -701,13 +1327,16 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 			// Guard: if all groups ended up empty after split, escalate
 			if len(groups) == 0 {
 				return sm.NewResult(sm.StateEscalateToAgent).
-					WithText("No pudimos identificar procedimientos válidos en tu orden. Te comunicaremos con un agente.").
+					WithEscalationText("No pudimos identificar procedimientos válidos en tu orden.", "Te comunicaremos con un agente.").
+					WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmptyGrouping).
 					WithEvent("ocr_no_valid_cups", nil), nil
 			}
 
 			groupsJSON, _ := json.Marshal(groups)
 
+			// La orden quedó confirmada: los añadidos que fallaron no cuentan para la siguiente.
 			r := sm.NewResult(sm.StateCheckSpecialCups).
+				WithClearCtx(sm.CtxOCRFailedReads).
 				WithContext("procedures_json", string(groupsJSON)).
 				WithContext("total_procedures", fmt.Sprintf("%d", len(groups))).
 				WithContext("current_procedure_idx", "0")
@@ -729,7 +1358,8 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 			firstGroup := groups[0]
 			if len(firstGroup.Cups) == 0 {
 				return sm.NewResult(sm.StateEscalateToAgent).
-					WithText("No pudimos identificar procedimientos válidos en tu orden. Te comunicaremos con un agente.").
+					WithEscalationText("No pudimos identificar procedimientos válidos en tu orden.", "Te comunicaremos con un agente.").
+					WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmptyGrouping).
 					WithEvent("ocr_empty_cups_group", nil), nil
 			}
 
@@ -773,10 +1403,10 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 			return sm.NewResult(sm.StateUploadMedicalOrder).
 				WithButtons(
 					"Entendido. ¿Qué deseas hacer?",
-					ocrRetryButtons(birdClient)...,
+					ocrRetryButtons(birdClient, sess)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				).
-				WithClearCtx("ocr_cups_json").
-				WithEvent("ocr_rejected", nil), nil
+				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource).
+				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), nil
 		}
 
 		return nil, fmt.Errorf("unreachable: selected=%s", selected)
@@ -789,20 +1419,30 @@ func ocrFailedHandler(birdClient *bird.Client) sm.StateHandler {
 		return sm.NewResult(sm.StateUploadMedicalOrder).
 			WithButtons(
 				"No pudimos procesar tu orden médica. ¿Qué deseas hacer?",
-				ocrRetryButtons(birdClient)...,
+				ocrRetryButtons(birdClient, sess)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 			).
 			WithEvent("ocr_failed_redirect", nil), nil
 	}
 }
+
+// manualCupsQuestion es la pregunta de ASK_MANUAL_CUPS que repite el retorno sin dato del agente
+// de Néctar («Buscar de nuevo»). Los pasos que llevan aquí la hacen con su propio texto.
+const manualCupsQuestion = "Escribe el *nombre del procedimiento* que necesitas.\n\nEjemplo: \"Electromiografía\", \"Resonancia\", \"Potenciales evocados\""
 
 // ASK_MANUAL_CUPS (interactivo) — usuario escribe nombre del procedimiento
 func askManualCupsHandler(procedureRepo repository.ProcedureRepository) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		input := strings.TrimSpace(msg.Text)
 
+		// El retorno sin dato del agente de Néctar (`__resume__`, p. ej. «Buscar de nuevo») no es un
+		// nombre de procedimiento: se trata como entrada vacía y el paso re-pregunta sin buscarlo.
+		if sm.IsAgentResumeTurn(sess) && sm.IsReservedKeyword(input) {
+			input = ""
+		}
+
 		if len(input) < 3 {
 			retryResult := sm.ValidateWithRetry(sess, input, func(s string) bool { return len(s) >= 3 },
-				"Por favor escribe al menos 3 caracteres del nombre del procedimiento.")
+				sm.ResumeText(sess, "Por favor escribe al menos 3 caracteres del nombre del procedimiento.", manualCupsQuestion))
 			return retryResult, nil
 		}
 
@@ -817,7 +1457,7 @@ func askManualCupsHandler(procedureRepo repository.ProcedureRepository) sm.State
 		if len(procs) == 0 {
 			return sm.NewResult(sess.CurrentState).
 				WithText("No encontramos procedimientos con ese nombre. Intenta con otro término.\n\nEjemplo: \"Electromiografía\", \"Resonancia\", \"Potenciales evocados\"").
-				WithEvent("procedure_not_found", map[string]interface{}{"query": input}), nil
+				WithEvent("procedure_not_found", map[string]interface{}{"query": utils.MaskLongDigitRuns(input)}), nil
 		}
 
 		if len(procs) == 1 {
@@ -843,7 +1483,7 @@ func askManualCupsHandler(procedureRepo repository.ProcedureRepository) sm.State
 				WithContext("total_procedures", "1").
 				WithContext("current_procedure_idx", "0").
 				WithContext("procedures_json", string(groupsJSON)).
-				WithClearCtx("ocr_cups_json").
+				WithClearCtx("ocr_cups_json", "ocr_skipped_count").
 				WithText(fmt.Sprintf("Procedimiento seleccionado: *%s*", proc.Name)).
 				WithEvent("manual_cups_selected", map[string]interface{}{
 					"code": proc.Code,
@@ -854,34 +1494,50 @@ func askManualCupsHandler(procedureRepo repository.ProcedureRepository) sm.State
 		// Múltiples resultados → mostrar lista
 		procsJSON, _ := json.Marshal(procs)
 
-		rows := make([]sm.ListRow, len(procs))
+		shown := make([]searchedProcedure, len(procs))
 		for i, p := range procs {
-			desc := p.ServiceName
-			if desc == "" {
-				desc = p.Code
-			}
-			rows[i] = sm.ListRow{
-				ID:          fmt.Sprintf("%d", p.ID),
-				Title:       truncate(p.Name, 24),
-				Description: truncate(desc, 72),
-			}
+			shown[i] = searchedProcedure{ID: p.ID, Code: p.Code, Name: p.Name, ServiceName: p.ServiceName, RequiredSpaces: p.RequiredSpaces}
 		}
 
-		return sm.NewResult(sm.StateSelectProcedure).
+		return withProcedureList(sm.NewResult(sm.StateSelectProcedure), shown).
 			WithContext("search_procedures_json", string(procsJSON)).
-			WithList(
-				fmt.Sprintf("Encontramos *%d procedimientos*.\nSelecciona el correcto:", len(procs)),
-				"Ver procedimientos",
-				sm.ListSection{Title: "Procedimientos", Rows: rows},
-			).
 			WithEvent("procedure_search_results", map[string]interface{}{"count": len(procs)}), nil
 	}
+}
+
+// withProcedureList le pone a r la lista de SELECT_PROCEDURE con esos procedimientos. La arman la
+// búsqueda y el retorno sin dato del agente, que la vuelve a mostrar.
+func withProcedureList(r *sm.StateResult, procs []searchedProcedure) *sm.StateResult {
+	rows := make([]sm.ListRow, len(procs))
+	for i, p := range procs {
+		desc := p.ServiceName
+		if desc == "" {
+			desc = p.Code
+		}
+		rows[i] = sm.ListRow{
+			ID:          fmt.Sprintf("%d", p.ID),
+			Title:       truncate(p.Name, 24),
+			Description: truncate(desc, 72),
+		}
+	}
+	return r.WithList(
+		fmt.Sprintf("Encontramos *%d procedimientos*.\nSelecciona el correcto:", len(rows)),
+		"Ver procedimientos",
+		sm.ListSection{Title: "Procedimientos", Rows: rows},
+	)
 }
 
 // SELECT_PROCEDURE (interactivo) — selección de procedimiento de la lista
 func selectProcedureHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		if !msg.IsPostback {
+			// Retorno sin dato del agente de Néctar: se vuelve a mostrar la lista que vio el paciente.
+			if sm.IsAgentResumeTurn(sess) {
+				if procs, err := searchedProcedures(sess); err == nil && len(procs) > 0 {
+					return withProcedureList(sm.NewResult(sess.CurrentState), procs).
+						WithEvent("agent_resume_reprompt", map[string]interface{}{"state": sess.CurrentState}), nil
+				}
+			}
 			result := sm.RetryOrEscalate(sess, "Por favor selecciona un procedimiento de la lista, o escribe otro nombre para buscar de nuevo.")
 			if result.NextState == sm.StateEscalateToAgent {
 				return result, nil
@@ -893,26 +1549,14 @@ func selectProcedureHandler() sm.StateHandler {
 		selectedID := msg.PostbackPayload
 
 		// Buscar el procedimiento seleccionado
-		var procs []struct {
-			ID             int    `json:"ID"`
-			Code           string `json:"Code"`
-			Name           string `json:"Name"`
-			ServiceName    string `json:"ServiceName"`
-			RequiredSpaces int    `json:"RequiredSpaces"`
-		}
-		if err := json.Unmarshal([]byte(sess.GetContext("search_procedures_json")), &procs); err != nil {
+		procs, err := searchedProcedures(sess)
+		if err != nil {
 			return sm.NewResult(sm.StateAskManualCups).
 				WithText("No pudimos cargar los procedimientos. Por favor escribe el nombre de nuevo.").
 				WithClearCtx("search_procedures_json"), nil
 		}
 
-		var selected *struct {
-			ID             int    `json:"ID"`
-			Code           string `json:"Code"`
-			Name           string `json:"Name"`
-			ServiceName    string `json:"ServiceName"`
-			RequiredSpaces int    `json:"RequiredSpaces"`
-		}
+		var selected *searchedProcedure
 		for i, p := range procs {
 			if fmt.Sprintf("%d", p.ID) == selectedID {
 				selected = &procs[i]
@@ -950,13 +1594,53 @@ func selectProcedureHandler() sm.StateHandler {
 			WithContext("total_procedures", "1").
 			WithContext("current_procedure_idx", "0").
 			WithContext("procedures_json", string(groupsJSON)).
-			WithClearCtx("search_procedures_json", "ocr_cups_json").
+			WithClearCtx("search_procedures_json", "ocr_cups_json", "ocr_skipped_count").
 			WithText(fmt.Sprintf("Procedimiento seleccionado: *%s*", selected.Name)).
 			WithEvent("manual_cups_selected", map[string]interface{}{
 				"code": selected.Code,
 				"name": selected.Name,
 			}), nil
 	}
+}
+
+// searchedProcedure es un resultado de la búsqueda manual tal como se guarda en
+// search_procedures_json.
+type searchedProcedure struct {
+	ID             int    `json:"ID"`
+	Code           string `json:"Code"`
+	Name           string `json:"Name"`
+	ServiceName    string `json:"ServiceName"`
+	RequiredSpaces int    `json:"RequiredSpaces"`
+}
+
+// searchedProcedures lee los resultados de la búsqueda que se le mostraron al paciente.
+func searchedProcedures(sess *session.Session) ([]searchedProcedure, error) {
+	var procs []searchedProcedure
+	err := json.Unmarshal([]byte(sess.GetContext("search_procedures_json")), &procs)
+	return procs, err
+}
+
+// procedureReturnOptions son los procedimientos de la lista que vio el paciente, más buscar de
+// nuevo (la salida cuando la lista no está). El Data es el ID de la fila, que
+// selectProcedureHandler solo acepta como postback (llega así, Tarea 5); un ID que ya no está en la
+// sesión deja el token desconocido.
+func procedureReturnOptions(sess *session.Session) []sm.ReturnOption {
+	searchAgain := sm.ReturnOption{
+		Label: "Buscar de nuevo", Value: "buscar_procedimiento", Target: sm.StateAskManualCups, NoInput: true,
+	}
+	if sess == nil {
+		return []sm.ReturnOption{searchAgain}
+	}
+	procs, err := searchedProcedures(sess)
+	if err != nil {
+		return []sm.ReturnOption{searchAgain}
+	}
+	options := make([]sm.ReturnOption, 0, len(procs)+1)
+	for _, p := range procs {
+		id := strconv.Itoa(p.ID)
+		options = append(options, sm.ReturnOption{Label: p.Code + " — " + p.Name, Value: "proc_" + id, Data: id})
+	}
+	return append(options, searchAgain)
 }
 
 // ocrSpecialtyMismatch detecta cuando el nombre leído por el OCR indica una especialidad médica
@@ -1001,7 +1685,7 @@ func ocrSpecialtyMismatch(ocrName, catalogName string) bool {
 	// Se chequea en ambas direcciones para cubrir OCR correcto con código erróneo.
 	specificKeywords := []string{
 		"TRASLUCENCIA", "TRANSLUCENCIA", // ecografía obstétrica semana 11-14
-		"DETALLE ANATOMICO",             // ecografía semana 22-24
+		"DETALLE ANATOMICO", // ecografía semana 22-24
 	}
 	for _, kw := range specificKeywords {
 		ocrHas := strings.Contains(ocr, kw)

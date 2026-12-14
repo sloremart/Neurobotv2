@@ -13,7 +13,16 @@ import (
 // RegisterPostActionHandlers registra los handlers de post-acción y estados terminales (Fase 11).
 func RegisterPostActionHandlers(m *sm.Machine, birdClient *bird.Client) {
 	m.Register(sm.StatePostActionMenu, postActionMenuHandler(birdClient))
+	sm.RegisterStaticReturnMenu(sm.StatePostActionMenu,
+		payloadOption("Consultar mis citas", "ver_citas"),
+		payloadOption("Ir al menú principal", "menu_principal"),
+		payloadOption("Terminar el chat", "terminar_chat"),
+	)
 	m.Register(sm.StateFallbackMenu, fallbackMenuHandler())
+	sm.RegisterStaticReturnMenu(sm.StateFallbackMenu,
+		payloadOption("Volver al inicio", "action:restart"),
+		payloadOption("Terminar el chat", "action:end"),
+	)
 	m.Register(sm.StateFarewell, farewellHandler())
 	m.Register(sm.StateTerminated, terminatedHandler())
 }
@@ -55,7 +64,7 @@ func postActionMenuHandler(birdClient *bird.Client) sm.StateHandler {
 
 		// Accept "agente" as free-text input (case insensitive)
 		if strings.EqualFold(strings.TrimSpace(payload), "agente") {
-			if birdClient != nil && !birdClient.HasAvailableAgents() {
+			if birdClient != nil && !birdClient.HasAvailableAgentsFor(sess.PhoneNumber, sess.ConversationID) { //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				r := sm.NewResult(sess.CurrentState).
 					WithEvent("agent_unavailable", nil)
 				r.Messages = append(r.Messages, buildPostActionList("En este momento no hay agentes disponibles. Por favor selecciona una opción."))
@@ -63,10 +72,12 @@ func postActionMenuHandler(birdClient *bird.Client) sm.StateHandler {
 			}
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithText(sm.EscalationNoticeText).
+				WithContext(sm.CtxPatientAskedForAgent, "1").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonPatientAsked).
 				WithEvent("post_action_selected", map[string]interface{}{"action": "escalate"}), nil
 		}
 
-		agentsAvailable := birdClient != nil && birdClient.HasAvailableAgents()
+		agentsAvailable := birdClient != nil && birdClient.HasAvailableAgentsFor(sess.PhoneNumber, sess.ConversationID) //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 
 		result, selected := sm.ValidateButtonResponse(sess, msg,
 			"ver_citas", "menu_principal", "terminar_chat")
@@ -89,7 +100,8 @@ func postActionMenuHandler(birdClient *bird.Client) sm.StateHandler {
 				WithEvent("post_action_selected", map[string]interface{}{"action": "consult_appointments"}), nil
 
 		case "menu_principal":
-			return sm.NewResult(sm.StateGreeting).
+			// Por el horario, como «menú» (revisión final M3).
+			return sm.NewResult(sm.StateCheckBusinessHours).
 				WithEvent("post_action_selected", map[string]interface{}{"action": "main_menu"}), nil
 
 		case "terminar_chat":
@@ -113,7 +125,8 @@ func fallbackMenuHandler() sm.StateHandler {
 		switch payload {
 		case "action:restart", "1":
 			sess.RetryCount = 0
-			return sm.NewResult(sm.StateGreeting).
+			// Por el horario, como «menú» (revisión final M3).
+			return sm.NewResult(sm.StateCheckBusinessHours).
 				WithClearCtx("__all__").
 				WithEvent("fallback_restart", nil), nil
 		case "action:end", "2":
@@ -144,7 +157,9 @@ func farewellHandler() sm.StateHandler {
 func terminatedHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		sess.Status = session.StatusCompleted
+		// Fin de sesión: los datos del flujo de resultados no se quedan en ella.
 		return sm.NewResult(sm.StateTerminated).
+			WithClearCtx(resultsFlowKeys...).
 			WithEvent("session_completed", nil), nil
 	}
 }

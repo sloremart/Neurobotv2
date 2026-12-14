@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -144,7 +145,8 @@ func sanitasBloqueoEscalation(sess *session.Session, cup, source string) *sm.Sta
 			Attrs:  map[string]interface{}{"cups_code": cup, "source": source},
 		})
 	return sm.NewResult(sm.StateEscalateToAgent).
-		WithText("Tu orden incluye un *bloqueo*, que se agenda directamente con un asesor. Te comunico con un agente para gestionar tu cita.").
+		WithEscalationText("Tu orden incluye un *bloqueo*, que se agenda directamente con un asesor.", "Te comunico con un agente para gestionar tu cita.").
+		WithContext(sm.CtxEscalationReason, sm.EscalationReasonSanitasBlock).
 		WithEvent("bloqueo_sanitas_escalated", map[string]interface{}{"cups_code": cup, "source": source})
 }
 
@@ -351,45 +353,109 @@ func waitingListDedup(ctx context.Context, wlRepo WaitingListCreator, patientID 
 	return false, supersedeIDs
 }
 
-// advanceToNextProcedure checks if there are more procedure groups to process.
-// If yes, returns a result that transitions to the next group. If no, returns nil.
-func advanceToNextProcedure(sess *session.Session) *sm.StateResult {
+// procedureGroupContextKeys son las claves que pertenecen a UN grupo de procedimientos y no pueden
+// pasar a otro. Las borra advanceToNextProcedure al seguir con el siguiente grupo, y las borra el
+// campo de CUPS del agente en SEARCH_SLOTS y CHECK_SPECIAL_CUPS, donde lo escrito reemplaza la
+// orden ya agrupada.
+var procedureGroupContextKeys = []string{
+	"is_contrasted", "is_sedated", "is_pregnant",
+	"gfr_creatinine", "gfr_height_cm", "gfr_weight_kg",
+	"gfr_disease_type", "gfr_calculated",
+	// Vigencia del examen de creatinina: sin borrarla, el grupo siguiente (aun sin contraste)
+	// recibía el aviso de repetir el examen al elegir horario.
+	"gfr_exam_date", "gfr_creatinine_limit",
+	// Ventana de embarazo de la ecografía obstétrica: sin borrarla, recortaba los cupos del
+	// siguiente procedimiento.
+	"gestational_min_date", "gestational_max_date",
+	"selected_slot_id", "available_slots_json", "slots_after_date", "slots_seen_keys",
+	"preferred_doctor_doc", "ocr_is_sedated", "ocr_is_contrasted",
+	"_prompted_contrast", "_prompted_sedation", "_prompted_pregnancy", "_prompted_weeks",
+	"cups_preparation", "cups_video_url", "cups_audio_url", "cups_maps_url",
+	"alternative_cups_codes", "created_appointment_id",
+	// «Sin convenio» detectado al agendar el horario elegido de ESTE grupo.
+	"coverage_from_booking",
+	// La entrada de lista de espera pertenece al procedimiento ANTERIOR (el que se quedó sin
+	// slots); no debe propagarse al siguiente, o al agendarlo createAppointmentHandler marcaría
+	// esa entrada como 'scheduled' por error y la sacaría de la lista. Solo el flujo de
+	// notificación (notifications/waiting_list.go) setea esta clave para el CUPS correcto.
+	"waiting_list_entry_id",
+}
+
+// nextProcedureValue es el token de la salida «seguir con el siguiente procedimiento».
+const nextProcedureValue = "siguiente_procedimiento"
+
+// nextProcedureClosingText es el cierre cuando el agente dio por gestionado el último grupo.
+const nextProcedureClosingText = "Tu solicitud quedó gestionada por nuestro equipo."
+
+// nextProcedureGroup devuelve el grupo de procedimientos que sigue al actual, si queda uno con
+// CUPS. Lo comparten advanceToNextProcedure y la opción del agente, para que el botón solo
+// aparezca cuando de verdad hay a dónde seguir.
+func nextProcedureGroup(sess *session.Session) (int, services.CUPSGroup, bool) {
 	totalProc, _ := strconv.Atoi(sess.GetContext("total_procedures"))
 	currentIdx, _ := strconv.Atoi(sess.GetContext("current_procedure_idx"))
-
 	if currentIdx+1 >= totalProc {
-		return nil
+		return 0, services.CUPSGroup{}, false
 	}
-
 	nextIdx := currentIdx + 1
 	var groups []services.CUPSGroup
 	if err := json.Unmarshal([]byte(sess.GetContext("procedures_json")), &groups); err != nil {
-		return nil
+		return 0, services.CUPSGroup{}, false
 	}
 	if nextIdx >= len(groups) || len(groups[nextIdx].Cups) == 0 {
+		return 0, services.CUPSGroup{}, false
+	}
+	return nextIdx, groups[nextIdx], true
+}
+
+// nextProcedureOption es la salida del agente de Néctar que da por gestionado el procedimiento
+// actual (lo agendó él, o no procede) y deja que el bot siga con el siguiente grupo de la orden.
+// Sin ella, cerrar el caso perdía los grupos restantes. Solo existe si queda un grupo.
+func nextProcedureOption(sess *session.Session) []sm.ReturnOption {
+	if sess == nil {
 		return nil
 	}
+	_, next, ok := nextProcedureGroup(sess)
+	if !ok {
+		return nil
+	}
+	return []sm.ReturnOption{{
+		Label:  "Ya quedó gestionado: seguir con " + next.Cups[0].Name,
+		Value:  nextProcedureValue,
+		Target: sm.StateAdvanceNextProcedure, NoInput: true,
+		// Es una decisión nueva: si el siguiente grupo necesita su propia escalación (estudio del
+		// sueño, bloqueo, tope), un `__resume__` haría que el anti-bucle se la tragara.
+		FreshTurn: true,
+	}}
+}
 
-	nextGroup := groups[nextIdx]
+// ADVANCE_NEXT_PROCEDURE (automático) — el agente dejó gestionado el procedimiento actual: se
+// sigue con el siguiente grupo o, si ya no queda, se cierra la sesión.
+func advanceNextProcedureHandler() sm.StateHandler {
+	return func(_ context.Context, sess *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
+		if next := advanceToNextProcedure(sess); next != nil {
+			observability.Emit(observability.TraceSession(sess.ID), "escalacion", "siguiente_procedimiento",
+				observability.EmitOpts{Phone: sess.PhoneNumber})
+			return next, nil
+		}
+		return buildAutoCloseResult(nextProcedureClosingText), nil
+	}
+}
+
+// advanceToNextProcedure checks if there are more procedure groups to process.
+// If yes, returns a result that transitions to the next group. If no, returns nil.
+func advanceToNextProcedure(sess *session.Session) *sm.StateResult {
+	nextIdx, nextGroup, ok := nextProcedureGroup(sess)
+	if !ok {
+		return nil
+	}
 	r := sm.NewResult(sm.StateCheckSpecialCups).
+		WithChainReset(). // el grupo nuevo repasa los mismos pasos automáticos (R8.4)
 		WithText(fmt.Sprintf("Ahora procesaremos el siguiente procedimiento:\n*%s*", nextGroup.Cups[0].Name)).
 		WithContext("current_procedure_idx", fmt.Sprintf("%d", nextIdx)).
 		WithContext("cups_code", nextGroup.Cups[0].Code).
 		WithContext("cups_name", nextGroup.Cups[0].Name).
 		WithContext("espacios", fmt.Sprintf("%d", nextGroup.Espacios)).
-		WithClearCtx("is_contrasted", "is_sedated", "is_pregnant",
-			"gfr_creatinine", "gfr_height_cm", "gfr_weight_kg",
-			"gfr_disease_type", "gfr_calculated",
-			"selected_slot_id", "available_slots_json", "slots_after_date",
-			"preferred_doctor_doc", "ocr_is_sedated", "ocr_is_contrasted",
-			"_prompted_contrast", "_prompted_sedation", "_prompted_pregnancy",
-			"cups_preparation", "cups_video_url", "cups_audio_url",
-			"alternative_cups_codes", "created_appointment_id",
-			// La entrada de lista de espera pertenece al procedimiento ANTERIOR (el que se quedó sin
-			// slots); no debe propagarse al siguiente, o al agendarlo createAppointmentHandler marcaría
-			// esa entrada como 'scheduled' por error y la sacaría de la lista. Solo el flujo de
-			// notificación (notifications/waiting_list.go) setea esta clave para el CUPS correcto.
-			"waiting_list_entry_id")
+		WithClearCtx(procedureGroupContextKeys...)
 
 	// Propagate OCR sedation/contrast detection for next group
 	for _, c := range nextGroup.Cups {
@@ -420,11 +486,47 @@ func RegisterSlotHandlers(
 	birdClient *bird.Client,
 ) {
 	m.Register(sm.StateSearchSlots, searchSlotsHandler(slotSvc, apptSvc, procRepo, priceRepo, entityRepo))
+	// SEARCH_SLOTS es automático y escala de forma determinista: devolverlo tal cual lo re-ejecuta y
+	// vuelve a escalar (P1-5). La salida que reanuda lleva los CUPS que el agente escribió (C6), y
+	// si el agente ya gestionó este procedimiento, el bot sigue con el siguiente grupo.
+	sm.RegisterReturnInput(sm.StateSearchSlots, agentCupsReplaceOrderInput())
+	sm.RegisterResumeLabel(sm.StateSearchSlots, agentCupsResumeLabel)
+	sm.RegisterReturnMenu(sm.StateSearchSlots, nextProcedureOption)
+	// Queda una cita por agendar: el candado de Resolver espera la cita.
+	sm.RegisterResolveGuard(sm.StateSearchSlots, sm.ResolveGuardPendingAppointment)
+	m.Register(sm.StateAdvanceNextProcedure, advanceNextProcedureHandler())
 	m.Register(sm.StateCoverageNoConvenio, coverageNoConvenioHandler())
+	// Salidas del agente cuando el contrato no cubre el procedimiento: seguir como particular
+	// (el payload del botón del paciente), volver al menú principal o corregir la entidad por el
+	// flujo CHECK_ENTITY (el `/bot resume CHECK_ENTITY` de Bird, que actualiza la entidad en
+	// SIESA), olvidando el contrato ya elegido.
+	sm.RegisterStaticReturnMenu(sm.StateCoverageNoConvenio,
+		sm.ReturnOption{Label: "Continuar como particular", Value: "cov_particular", Data: "cov_particular"},
+		sm.ReturnOption{Label: "Volver al menú", Value: "cov_menu", Target: sm.StateMainMenu},
+		sm.ReturnOption{
+			Label: "Corregir la entidad con el paciente", Value: "cov_entidad", Target: sm.StateCheckEntity,
+			Clear: []string{"patient_contract", "coverage_from_booking"},
+		},
+	)
 	m.Register(sm.StateSlotSearchRetry, slotSearchRetryHandler())
+	sm.RegisterStaticReturnMenu(sm.StateSlotSearchRetry,
+		payloadOption("Reintentar la búsqueda", "retry"),
+		payloadOption("Volver al menú", "menu"),
+	)
 	m.Register(sm.StateShowSlots, showSlotsHandler(addrMapper))
+	sm.RegisterReturnMenu(sm.StateShowSlots, slotReturnOptions)
 	m.Register(sm.StateNoSlotsAvailable, noSlotsHandler(waitingListRepo))
 	m.Register(sm.StateOfferWaitingList, offerWaitingListHandler(waitingListRepo))
+	sm.RegisterStaticReturnMenu(sm.StateOfferWaitingList,
+		payloadOption("Agregar a la lista de espera", "wl_yes"),
+		payloadOption("No agregar", "wl_no"),
+		sm.ReturnOption{Label: "Buscar horarios de nuevo", Value: "buscar_horarios", Target: sm.StateSearchSlots},
+	)
+	sm.RegisterStaticReturnMenu(sm.StateConfirmBooking,
+		payloadOption("Confirmar la reserva", "booking_confirm"),
+		payloadOption("Cambiar el horario", "booking_change"),
+		sm.ReturnOption{Label: "Buscar horarios de nuevo", Value: "buscar_horarios", Target: sm.StateSearchSlots},
+	)
 	m.RegisterWithConfig(sm.StateConfirmBooking, sm.HandlerConfig{
 		InputType: sm.InputButton,
 		Options:   []string{"booking_confirm", "booking_change"},
@@ -450,7 +552,21 @@ func RegisterSlotHandlers(
 		Handler: confirmBookingHandler(),
 	})
 	m.Register(sm.StateReconfirmBooking, reconfirmBookingHandler(addrMapper))
+	// «No, volver» no lleva a los horarios (N5): en una reprogramación deja la cita actual (aviso
+	// de la cita) y en una cita nueva vuelve al resumen con «Confirmar cita»/«Elegir otro horario».
+	sm.RegisterReturnMenu(sm.StateReconfirmBooking, func(sess *session.Session) []sm.ReturnOption {
+		back := payloadOption("No, volver al resumen de la cita", "reconfirm_no")
+		if sess != nil && sess.GetContext("reschedule_appt_id") != "" {
+			back = payloadOption("No, mantener la cita actual", "reconfirm_no")
+		}
+		return []sm.ReturnOption{payloadOption("Sí, confirmar definitivamente", "reconfirm_yes"), back}
+	})
 	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, priceRepo, entityRepo, procRepo, waitingListRepo))
+	// CREATE_APPOINTMENT no tiene campo: devolverlo tal cual repetiría la misma creación fallida y
+	// la misma escalación, así que esa salida se oculta (P1-5).
+	sm.HidePlainResume(sm.StateCreateAppointment)
+	sm.RegisterReturnMenu(sm.StateCreateAppointment, nextProcedureOption)
+	sm.RegisterResolveGuard(sm.StateCreateAppointment, sm.ResolveGuardPendingAppointment)
 	m.Register(sm.StateBookingSuccess, bookingSuccessHandler(addrMapper))
 	m.Register(sm.StateBookingFailed, bookingFailedHandler())
 }
@@ -461,30 +577,13 @@ func RegisterSlotHandlers(
 // paciente, fix GAP-3). Devuelve error cuando el chequeo no se pudo completar — el caller hace
 // fail-open (no bloquear el agendamiento por un fallo técnico).
 func isCupCovered(ctx context.Context, priceRepo repository.PriceRepository, entityRepo repository.EntityRepository, sess *session.Session, cup string) (bool, error) {
-	if priceRepo == nil || entityRepo == nil {
-		return false, fmt.Errorf("repos no disponibles")
-	}
 	// Contrato efectivo: para SANITAS MRC, la cobertura se evalúa con Evento cuando el CUP no es de un
 	// grupo MRC (así un CUP no-MRC no se marca "sin convenio" por buscarlo con el manual MRC).
 	lookupCode := effectiveContract(sess)
 	if lookupCode == "" {
 		lookupCode = sess.GetContext("patient_entity")
 	}
-	if lookupCode == "" {
-		return false, fmt.Errorf("sin contrato/entidad en sesión")
-	}
-	entityData, err := entityRepo.FindByCode(ctx, lookupCode)
-	if err != nil {
-		return false, fmt.Errorf("entidad: %w", err)
-	}
-	if entityData == nil || entityData.PriceType == "" {
-		return false, fmt.Errorf("entidad sin manual")
-	}
-	price, err := priceRepo.FindPrice(ctx, cup, entityData.PriceType)
-	if err != nil {
-		return false, fmt.Errorf("findprice: %w", err)
-	}
-	return price != nil && *price > 0, nil
+	return services.CupCoveredByContract(ctx, priceRepo, entityRepo, lookupCode, cup)
 }
 
 // anyCupCovered devuelve true si CUALQUIER código del grupo tiene convenio (L1). Solo concluye
@@ -505,19 +604,74 @@ func anyCupCovered(ctx context.Context, priceRepo repository.PriceRepository, en
 	return false, lastErr
 }
 
+// coverageGateQuestion es la pregunta de COVERAGE_NO_CONVENIO cuando el «sin convenio» se detecta
+// antes de mostrar horarios.
+func coverageGateQuestion(cupsName string) *sm.ButtonMessage {
+	return &sm.ButtonMessage{
+		Text: fmt.Sprintf("Tu EPS/contrato *no tiene convenio* para *%s*. Puedes agendarlo como *particular*, que tiene un costo.\n\n¿Cómo deseas continuar?", cupsName),
+		Buttons: []sm.Button{
+			{Text: "Continuar particular", Payload: "cov_particular"},
+			{Text: "Hablar con agente", Payload: "cov_agente"},
+		},
+	}
+}
+
+// coverageBookingQuestion es la pregunta de COVERAGE_NO_CONVENIO cuando el «sin convenio» se
+// detecta al agendar el horario elegido (slot, si se conoce): se ofrece particular para ESE horario.
+func coverageBookingQuestion(cupsName string, slot *services.AvailableSlot) *sm.ButtonMessage {
+	slotWhen := ""
+	if slot != nil {
+		if d, perr := time.Parse("2006-01-02", slot.Date); perr == nil {
+			slotWhen = fmt.Sprintf(" para el *%s a las %s*", d.Format("02/01/2006"), services.FormatTimeSlot(slot.TimeSlot))
+		}
+	}
+	return &sm.ButtonMessage{
+		Text: fmt.Sprintf("Tu EPS/contrato *no tiene convenio* para *%s*. Como *particular* tiene un costo.\n\n¿Deseas agendarlo como particular%s?", cupsName, slotWhen),
+		Buttons: []sm.Button{
+			{Text: "Sí, particular", Payload: "cov_particular"},
+			{Text: "Hablar con agente", Payload: "cov_agente"},
+		},
+	}
+}
+
+// coverageNoConvenioQuestion rearma, con la sesión, la pregunta con la que se llegó a
+// COVERAGE_NO_CONVENIO (coverage_from_booking dice cuál de las dos fue).
+func coverageNoConvenioQuestion(sess *session.Session) *sm.ButtonMessage {
+	if sess.GetContext("coverage_from_booking") == "1" {
+		return coverageBookingQuestion(coverageCupsName(sess), findSelectedSlot(sess))
+	}
+	return coverageGateQuestion(coverageCupsName(sess))
+}
+
+// coverageCupsName es el procedimiento que nombra la pregunta de COVERAGE_NO_CONVENIO: su nombre,
+// o el código si la sesión no lo trae.
+func coverageCupsName(sess *session.Session) string {
+	if name := sess.GetContext("cups_name"); name != "" {
+		return name
+	}
+	return sess.GetContext("cups_code")
+}
+
 // COVERAGE_NO_CONVENIO (interactivo) — el contrato del paciente no cubre el CUP; ofrece continuar
 // como particular (que sí tiene tarifa) o escalar a un agente.
 func coverageNoConvenioHandler() sm.StateHandler {
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "cov_particular", "cov_agente")
 		if result != nil {
+			// El reintento (del paciente o el retorno sin dato del agente) repite la pregunta con sus
+			// botones, no el «selecciona una opción» suelto (N17). La escalación conserva su aviso.
+			if result.NextState == sess.CurrentState {
+				result.Messages = []sm.OutboundMessage{coverageNoConvenioQuestion(sess)}
+			}
 			return result, nil // input inválido (retry) o escalamiento, ya resuelto
 		}
 		if selected == "cov_agente" {
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "coverage_escalated",
 				observability.EmitOpts{Phone: sess.PhoneNumber})
 			return sm.NewResult(sm.StateEscalateToAgent).
-				WithText("Te comunicamos con un agente para gestionar tu cita.").
+				WithEscalationText("", "Te comunicamos con un agente para gestionar tu cita.").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonNoCoverage).
+				WithContext(sm.CtxPatientAskedForAgent, "1").
 				WithEvent("coverage_escalate_agent", nil), nil
 		}
 		// cov_particular → cambiar a PARTICULAR (siempre tiene tarifa > 0, así el gate no se re-dispara).
@@ -589,16 +743,9 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 		// Fail-OPEN: si el chequeo falla por un error técnico, se continúa normal (no bloquear).
 		if sess.GetContext("slots_after_date") == "" {
 			if covered, checkErr := anyCupCovered(ctx, priceRepo, entityRepo, sess, cupsCodesToTry); checkErr == nil && !covered {
-				cupsName := sess.GetContext("cups_name")
-				if cupsName == "" {
-					cupsName = cupsCode
-				}
+				q := coverageGateQuestion(coverageCupsName(sess))
 				return sm.NewResult(sm.StateCoverageNoConvenio).
-					WithButtons(
-						fmt.Sprintf("Tu EPS/contrato *no tiene convenio* para *%s*. Puedes agendarlo como *particular*, que tiene un costo.\n\n¿Cómo deseas continuar?", cupsName),
-						sm.Button{Text: "Continuar particular", Payload: "cov_particular"},
-						sm.Button{Text: "Hablar con agente", Payload: "cov_agente"},
-					).
+					WithButtons(q.Text, q.Buttons...).
 					WithEvent("coverage_no_convenio", map[string]interface{}{"cup": cupsCode}), nil
 			} else if checkErr != nil {
 				slog.Warn("coverage_check_failed_fail_open", "cup", cupsCode, "error", checkErr)
@@ -608,6 +755,9 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 		var slots []services.AvailableSlot
 		var err error
 		var successfulCupsCode string
+		// Lo que la búsqueda decide y el turno siguiente necesita va en el resultado: sess.SetContext no
+		// se persiste (revisión final I3: el médico preferido del bloqueo se perdía).
+		persist := map[string]string{}
 
 		for _, code := range cupsCodesToTry {
 			// Look up procedure details from Antares: address, preparation, video only.
@@ -640,6 +790,7 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 						slog.Warn("bloqueo_last_doctor_lookup_error", "patient_id", patientID, "error", err)
 					} else if lastDoc != "" {
 						sess.SetContext("preferred_doctor_doc", lastDoc)
+						persist["preferred_doctor_doc"] = lastDoc
 						slog.Debug("bloqueo_preferred_doctor_set", "patient_id", patientID, "doctor_doc", lastDoc)
 					}
 				}
@@ -725,12 +876,14 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "no_slots",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": cupsCode}})
 			return sm.NewResult(sm.StateNoSlotsAvailable).
+				WithContextMap(persist).
 				WithEvent("no_slots_found", map[string]interface{}{"cups_code": cupsCode}), nil
 		}
 
 		// Update cups_code in session to the one that actually found slots
 		if successfulCupsCode != "" && successfulCupsCode != cupsCode {
 			sess.SetContext("cups_code", successfulCupsCode)
+			persist["cups_code"] = successfulCupsCode
 		}
 
 		slotsJSON, _ := json.Marshal(slots)
@@ -738,28 +891,10 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 
 		slog.Debug("search_slots_saving_json", "slots_count", len(slots), "json_length", len(slotsJSON))
 
-		// Build numbered text list for SHOW_SLOTS
-		var msgText strings.Builder
-		msgText.WriteString(fmt.Sprintf("Horarios disponibles para *%s*:\n\n", cupsName))
-
-		for i, slot := range slots {
-			optionNum := i + 1
-			dateStr := utils.FormatFriendlyDateShortStr(slot.Date)
-			doctorInfo := ""
-			if slot.DoctorName != "" {
-				doctorInfo = fmt.Sprintf(" con Dr. %s", slot.DoctorName)
-			}
-			msgText.WriteString(fmt.Sprintf("%d. %s a las %s%s\n", optionNum, dateStr, slot.TimeDisplay, doctorInfo))
-		}
-
-		if len(slots) >= 5 {
-			msgText.WriteString(fmt.Sprintf("\n%d. Ver más horarios\n", len(slots)+1))
-		}
-		msgText.WriteString("\n💬 Escribe el número de tu opción:")
-
 		result := sm.NewResult(sm.StateShowSlots).
+			WithContextMap(persist).
 			WithContext("available_slots_json", string(slotsJSON)).
-			WithText(msgText.String()).
+			WithText(slotListText(cupsName, slots)).
 			WithEvent("slots_found", map[string]interface{}{"count": len(slots)})
 		observability.Emit(observability.TraceSession(sess.ID), "agendar", "slots_found",
 			observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"count": len(slots)}})
@@ -785,6 +920,138 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 
 		return result, nil
 	}
+}
+
+// slotListText es la lista numerada de horarios que el paciente ve en SHOW_SLOTS.
+func slotListText(cupsName string, slots []services.AvailableSlot) string {
+	var msgText strings.Builder
+	fmt.Fprintf(&msgText, "Horarios disponibles para *%s*:\n\n", cupsName)
+
+	for i, slot := range slots {
+		optionNum := i + 1
+		dateStr := utils.FormatFriendlyDateShortStr(slot.Date)
+		fmt.Fprintf(&msgText, "%d. %s a las %s%s\n", optionNum, dateStr, slot.TimeDisplay, slotDoctorInfo(slot))
+	}
+
+	if moreSlotsOffered(len(slots)) {
+		fmt.Fprintf(&msgText, "\n%d. Ver más horarios\n", len(slots)+1)
+		fmt.Fprintf(&msgText, "%d. %s\n", noneFitOptionNumber(len(slots)), noneFitLabel)
+	} else {
+		fmt.Fprintf(&msgText, "\n%d. %s\n", noneFitOptionNumber(len(slots)), noneFitLabel)
+	}
+	msgText.WriteString("\n💬 Escribe el número de tu opción:")
+	return msgText.String()
+}
+
+// maxExcludedSlotKeys acota los horarios vistos que se guardan (contexto y excluded_slots de la
+// lista de espera): de sobra para las páginas que un paciente recorre con «Ver más».
+const maxExcludedSlotKeys = 200
+
+// shownSlotKeys son las claves (slotKey) de los horarios que el paciente vio en esta búsqueda: la
+// lista actual y, si llegó con «Ver más» (slots_after_date), las páginas anteriores guardadas en
+// slots_seen_keys. En una primera página slots_seen_keys no cuenta (podría quedar de otra búsqueda).
+func shownSlotKeys(sess *session.Session, current []services.AvailableSlot) []string {
+	var keys []string
+	if sess.GetContext("slots_after_date") != "" {
+		_ = json.Unmarshal([]byte(sess.GetContext("slots_seen_keys")), &keys)
+	}
+	for i := range current {
+		keys = append(keys, slotKey(&current[i]))
+	}
+	if len(keys) > maxExcludedSlotKeys {
+		keys = keys[len(keys)-maxExcludedSlotKeys:]
+	}
+	return keys
+}
+
+// encodeSlotKeys guarda una lista de claves de slot en el contexto (arreglo JSON).
+func encodeSlotKeys(keys []string) string {
+	b, _ := json.Marshal(keys)
+	return string(b)
+}
+
+// noneFitLabel es la última opción de la lista de horarios: ninguno le sirve al paciente.
+const noneFitLabel = "Ninguno me sirve"
+
+// noneFitOptionNumber es el número de «Ninguno me sirve»: siempre la última opción (después de
+// «Ver más horarios» cuando se ofrece).
+func noneFitOptionNumber(n int) int {
+	if moreSlotsOffered(n) {
+		return n + 2
+	}
+	return n + 1
+}
+
+// waitingListNoneFitQuestion es la pregunta de lista de espera cuando hay horarios pero ninguno le sirve.
+func waitingListNoneFitQuestion(cupsName string) string {
+	return fmt.Sprintf("¿Quieres que te avisemos si se libera otro horario para *%s*?", cupsName)
+}
+
+// moreSlotsOffered dice si la lista de horarios ofrece «Ver más horarios» como opción N+1.
+func moreSlotsOffered(n int) bool { return n >= 5 }
+
+// slotDoctorInfo es el « con Dr. X» de una línea de horario; vacío si el horario no trae médico.
+func slotDoctorInfo(slot services.AvailableSlot) string {
+	if slot.DoctorName == "" {
+		return ""
+	}
+	return fmt.Sprintf(" con Dr. %s", slot.DoctorName)
+}
+
+// slotReturnToken es el token de un horario en el menú del agente: identifica EL HORARIO (la misma
+// clave que selected_slot_id, slotKey), no su posición en la lista. Lleva la hora legible y un
+// hash corto de la clave para quedar dentro de [a-z0-9_].
+func slotReturnToken(slot *services.AvailableSlot) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(slotKey(slot)))
+	return fmt.Sprintf("slot_%s_%08x", returnTokenPart(slot.TimeSlot), h.Sum32())
+}
+
+// returnTokenPart deja un dato de sesión en la forma de token del menú ([a-z0-9_]): minúsculas,
+// y cualquier otro carácter como «_».
+func returnTokenPart(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		}
+		return '_'
+	}, s)
+}
+
+// slotReturnOptions son los horarios que el paciente ve en SHOW_SLOTS, más «ver más» donde él lo
+// ve y buscar de nuevo. El token identifica el horario y el Data es su número ACTUAL en la lista
+// (lo que el paciente escribiría): el menú se reconstruye con la sesión al volver, así que si ese
+// horario ya no está, el token es desconocido, el bot reanuda sin decisión y el paso re-pregunta;
+// nunca propone otro horario en su lugar.
+func slotReturnOptions(sess *session.Session) []sm.ReturnOption {
+	searchAgain := sm.ReturnOption{Label: "Buscar horarios de nuevo", Value: "buscar_horarios", Target: sm.StateSearchSlots}
+	if sess == nil {
+		return []sm.ReturnOption{searchAgain}
+	}
+	var slots []services.AvailableSlot
+	if err := json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &slots); err != nil {
+		return []sm.ReturnOption{searchAgain}
+	}
+	options := make([]sm.ReturnOption, 0, len(slots)+2)
+	for i, slot := range slots {
+		n := strconv.Itoa(i + 1)
+		options = append(options, sm.ReturnOption{
+			Label: utils.FormatFriendlyDateShortStr(slot.Date) + " " + slot.TimeDisplay + slotDoctorInfo(slot),
+			Value: slotReturnToken(&slots[i]), Data: n,
+		})
+	}
+	if moreSlotsOffered(len(slots)) {
+		options = append(options, sm.ReturnOption{
+			Label: "Ver más horarios", Value: "slot_mas", Data: strconv.Itoa(len(slots) + 1),
+		})
+	}
+	options = append(options, sm.ReturnOption{
+		Label: noneFitLabel, Value: "slot_ninguno", Data: strconv.Itoa(noneFitOptionNumber(len(slots))),
+	})
+	return append(options, searchAgain)
 }
 
 // SLOT_SEARCH_RETRY (interactivo) — ofrece reintentar búsqueda o volver al menú.
@@ -817,9 +1084,26 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		input := strings.TrimSpace(msg.Text)
 
+		// Retorno sin dato del agente de Néctar (también el de un horario que ya no está en la
+		// sesión): el paciente no escribió nada, se le vuelve a mostrar la lista actual.
+		if sm.IsAgentResumeTurn(sess) && sm.IsReservedKeyword(input) {
+			var slots []services.AvailableSlot
+			if err := json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &slots); err == nil && len(slots) > 0 {
+				return sm.NewResult(sess.CurrentState).
+					WithText(slotListText(sess.GetContext("cups_name"), slots)).
+					WithEvent("agent_resume_reprompt", map[string]interface{}{"state": sess.CurrentState}), nil
+			}
+		}
+
 		// Parse number from input
 		optionNum, err := strconv.Atoi(input)
 		if err != nil || optionNum < 1 {
+			// Texto libre: se vuelve a mostrar la lista completa (sin gastar reintento ni escalar).
+			var listed []services.AvailableSlot
+			if json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &listed) == nil && len(listed) > 0 {
+				return sm.NewResult(sess.CurrentState).
+					WithText(slotListText(sess.GetContext("cups_name"), listed)), nil
+			}
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor escribe solo el número de tu opción (ejemplo: 1, 2, 3...)"), nil
 		}
@@ -848,20 +1132,35 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 
 		// Check if user wants "Ver más"
 		// #17 (auditoría): "Ver más" (opción N+1) solo es válida si se ofreció — y solo se ofrece con
-		// len(slots) >= 5 (ver línea ~445). Con menos, N+1 es una opción inválida, no "ver más".
-		moreOffered := len(slots) >= 5
+		// moreSlotsOffered (el mismo umbral que la lista de SEARCH_SLOTS). Con menos, N+1 es una
+		// opción inválida, no "ver más".
+		moreOffered := moreSlotsOffered(len(slots))
 		if moreOffered && optionNum == len(slots)+1 {
 			lastSlot := slots[len(slots)-1]
 			return sm.NewResult(sm.StateSearchSlots).
 				WithContext("slots_after_date", lastSlot.Date).
+				WithContext("slots_seen_keys", encodeSlotKeys(shownSlotKeys(sess, slots))).
 				WithClearCtx("available_slots_json").
 				WithEvent("more_slots_requested", nil), nil
 		}
 
 		// Validate selection
-		maxOption := len(slots)
-		if moreOffered {
-			maxOption = len(slots) + 1
+		maxOption := noneFitOptionNumber(len(slots))
+		if optionNum == maxOption {
+			// Reprogramación propia con la cita original vigente (Cambio 12b): como sin horarios,
+			// no hay lista de espera (una entrada nunca avisaría: la cita futura la marca
+			// duplicada); se ofrece Confirmar/Reprogramar/Cancelar.
+			if sess.GetContext("reschedule_appt_id") != "" && sess.GetContext("reschedule_skip_cancel") != "1" {
+				return rescheduleActiveFallback(sess, "slots_none_fit_reschedule_active"), nil
+			}
+			return sm.NewResult(sm.StateOfferWaitingList).
+				WithButtons(
+					waitingListNoneFitQuestion(sess.GetContext("cups_name")),
+					sm.Button{Text: "Sí, avisarme", Payload: "wl_yes"},
+					sm.Button{Text: "No, gracias", Payload: "wl_no"},
+				).
+				WithContext("wl_offer_reason", "none_fit").
+				WithEvent("slots_none_fit", map[string]interface{}{"cups_code": sess.GetContext("cups_code")}), nil
 		}
 		if optionNum > maxOption {
 			return sm.NewResult(sess.CurrentState).
@@ -881,7 +1180,8 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 				if sd, err2 := time.Parse("2006-01-02", selected.Date); err2 == nil && sd.After(ld) {
 					summary += fmt.Sprintf(
 						"\n\n⚠️ *Recuerda:* esta cita (%s) queda *después* de la vigencia de tu examen de creatinina (%s). Deberás llevar un examen *actualizado* (máximo 30 días) el día de la cita.",
-						sd.Format("02/01/2006"), ld.Format("02/01/2006"))
+						sd.Format("02/01/2006"), ld.Format("02/01/2006"),
+					)
 				}
 			}
 		}
@@ -908,7 +1208,8 @@ func noSlotsHandler(wlRepo WaitingListCreator) sm.StateHandler {
 		// ofrece de nuevo, solo se informa que aún no hay agenda (sigue en espera).
 		if sess.GetContext("from_waiting_list") == "1" {
 			return buildAutoCloseResult(fmt.Sprintf(
-				"Aún no hay horarios disponibles para *%s*.\n\nSigues en nuestra *lista de espera*; te avisaremos por WhatsApp apenas se abra un cupo.", cupsName)).
+				"Aún no hay horarios disponibles para *%s*.\n\nSigues en nuestra *lista de espera*; te avisaremos por WhatsApp apenas se abra un cupo.", cupsName,
+			)).
 				WithEvent("no_slots_from_waiting_list", map[string]interface{}{"cups_code": sess.GetContext("cups_code")}), nil
 		}
 
@@ -920,17 +1221,7 @@ func noSlotsHandler(wlRepo WaitingListCreator) sm.StateHandler {
 		// Cambio 12b: Self-reschedule from active appointment (confirmation/reschedule template).
 		// The old appointment is still active → offer Confirmar/Cancelar (not WL).
 		if sess.GetContext("reschedule_appt_id") != "" {
-			return sm.NewResult(sm.StateNotifRescheduleFallback).
-				WithButtons(
-					fmt.Sprintf("No hay horarios disponibles para *%s* en otra fecha.\n\nTu cita original sigue vigente. ¿Qué deseas hacer?", cupsName),
-					sm.Button{Text: "Confirmar cita", Payload: "confirm"},
-					sm.Button{Text: "Reprogramar", Payload: "reschedule"},
-					sm.Button{Text: "Cancelar cita", Payload: "cancel"},
-				).
-				WithEvent("no_slots_reschedule_active", map[string]interface{}{
-					"cups_code":          sess.GetContext("cups_code"),
-					"reschedule_appt_id": sess.GetContext("reschedule_appt_id"),
-				}), nil
+			return rescheduleActiveFallback(sess, "no_slots_reschedule_active"), nil
 		}
 
 		return sm.NewResult(sm.StateOfferWaitingList).
@@ -939,8 +1230,43 @@ func noSlotsHandler(wlRepo WaitingListCreator) sm.StateHandler {
 				sm.Button{Text: "Sí, avisarme", Payload: "wl_yes"},
 				sm.Button{Text: "No, gracias", Payload: "wl_no"},
 			).
+			WithClearCtx("wl_offer_reason").
 			WithEvent("no_slots_available", map[string]interface{}{"cups_code": sess.GetContext("cups_code")}), nil
 	}
+}
+
+// rescheduleActiveFallback es la salida de una reprogramación propia (Cambio 12b) que no termina
+// en un horario: la cita original sigue vigente, así que no se ofrece lista de espera sino
+// Confirmar/Reprogramar/Cancelar (NOTIF_RESCHEDULE_FALLBACK). La usan noSlotsHandler y «Ninguno me
+// sirve».
+func rescheduleActiveFallback(sess *session.Session, event string) *sm.StateResult {
+	return sm.NewResult(sm.StateNotifRescheduleFallback).
+		WithButtons(
+			rescheduleFallbackQuestion(sess.GetContext("cups_name")),
+			rescheduleFallbackButtons()...,
+		).
+		WithEvent(event, map[string]interface{}{
+			"cups_code":          sess.GetContext("cups_code"),
+			"reschedule_appt_id": sess.GetContext("reschedule_appt_id"),
+		})
+}
+
+// waitingListPhone es el teléfono que guarda una entrada nueva de lista de espera. En Bird, el de la
+// sesión, como siempre. En Néctar la sesión se llama "nectar:<id>", que no sirve para avisar al
+// paciente semanas después: se guarda el teléfono del contacto de la conversación (D2); sin él, el
+// teléfono de SIESA ya cargado en la sesión; sin ninguno, la clave como hasta ahora, y el envío
+// resuelve el teléfono de SIESA al avisar. Es solo el DATO guardado: el flujo no cambia.
+func waitingListPhone(sess *session.Session) string {
+	if !session.IsNectarSession(sess.PhoneNumber) {
+		return sess.PhoneNumber
+	}
+	if p := session.ContactPhoneOf(sess); p != "" {
+		return p
+	}
+	if p := utils.ParseColombianPhone(sess.GetContext("patient_phone")); p != "" {
+		return p
+	}
+	return sess.PhoneNumber
 }
 
 // autoAddToWaitingList adds the patient to the waiting list without asking (cancellation flow).
@@ -985,7 +1311,7 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 
 	entry := &domain.WaitingListEntry{
 		ID:             uuid.New().String(),
-		PhoneNumber:    sess.PhoneNumber,
+		PhoneNumber:    waitingListPhone(sess),
 		PatientID:      patientID,
 		PatientDoc:     sess.GetContext("patient_doc"),
 		PatientName:    sess.GetContext("patient_name"),
@@ -1050,6 +1376,19 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 
 // OFFER_WAITING_LIST (interactivo) — usuario decide unirse o no a la lista de espera.
 func offerWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
+	inner := offerWaitingListStep(wlRepo)
+	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		res, err := inner(ctx, sess, msg)
+		// «wl_offer_reason» (none_fit) solo vale mientras se está en esta oferta: al salir se borra, para
+		// que una oferta posterior sin horarios muestre su texto de siempre.
+		if res != nil && res.NextState != sm.StateOfferWaitingList {
+			res.WithClearCtx("wl_offer_reason")
+		}
+		return res, err
+	}
+}
+
+func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "wl_yes", "wl_no")
 		if result != nil {
@@ -1057,8 +1396,12 @@ func offerWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 				return result, nil
 			}
 			cupsName := sess.GetContext("cups_name")
+			question := fmt.Sprintf("No hay horarios disponibles para *%s*.\n\n¿Deseas que te avisemos cuando haya disponibilidad?", cupsName)
+			if sess.GetContext("wl_offer_reason") == "none_fit" {
+				question = waitingListNoneFitQuestion(cupsName)
+			}
 			result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
-				Text: fmt.Sprintf("No hay horarios disponibles para *%s*.\n\n¿Deseas que te avisemos cuando haya disponibilidad?", cupsName),
+				Text: question,
 				Buttons: []sm.Button{
 					{Text: "Sí, avisarme", Payload: "wl_yes"},
 					{Text: "No, gracias", Payload: "wl_no"},
@@ -1111,7 +1454,7 @@ func offerWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 
 			entry := &domain.WaitingListEntry{
 				ID:             uuid.New().String(),
-				PhoneNumber:    sess.PhoneNumber,
+				PhoneNumber:    waitingListPhone(sess),
 				PatientID:      patientID,
 				PatientDoc:     sess.GetContext("patient_doc"),
 				PatientName:    sess.GetContext("patient_name"),
@@ -1143,6 +1486,14 @@ func offerWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 			entry.IsPregnant = sess.GetContext("is_pregnant") == "1"
 			entry.BabyWeightCat = sess.GetContext("baby_weight_cat")
 			entry.PreferredDoctorDoc = sess.GetContext("preferred_doctor_doc")
+			// «Ninguno me sirve» (migración 052): los horarios que vio y descartó no deben volver
+			// en el aviso; la entrada solo se avisa por OTRO horario. Las demás entradas, sin
+			// exclusiones.
+			if sess.GetContext("wl_offer_reason") == "none_fit" {
+				var shown []services.AvailableSlot
+				_ = json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &shown)
+				entry.ExcludedSlots = shownSlotKeys(sess, shown)
+			}
 
 			// Guardar en BD
 			if wlRepo != nil {
@@ -1157,10 +1508,13 @@ func offerWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 			}
 
 			if wlRepo != nil {
+				attrs := map[string]interface{}{"cups": cupsCode, "espacios": entry.Espacios, "trigger": "manual"}
+				if sess.GetContext("wl_offer_reason") == "none_fit" {
+					// Había horarios y ninguno le sirvió: no es una inscripción por falta de cupos.
+					attrs["offer_reason"] = "none_fit"
+				}
 				observability.Emit(observability.TraceWaitingList(entry.ID), "lista_espera", "enrolled",
-					observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{
-						"cups": cupsCode, "espacios": entry.Espacios, "trigger": "manual",
-					}})
+					observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: attrs})
 			}
 
 			wlMsg := "Te hemos inscrito en la *lista de espera*.\n\n" +
@@ -1214,12 +1568,7 @@ func confirmBookingHandler() sm.StateHandler {
 			// Reprogramación: se mantiene la SEGUNDA confirmación, porque al confirmar se CANCELA la
 			// cita vigente (consecuencia destructiva → el aviso extra se justifica).
 			if sess.GetContext("reschedule_appt_id") != "" {
-				return sm.NewResult(sm.StateReconfirmBooking).
-					WithButtons(
-						"⚠️ Al confirmar, tu cita actual será *cancelada* y se asignará este nuevo horario.\n\n¿Deseas continuar con la reprogramación?",
-						sm.Button{Text: "Sí, confirmar", Payload: "reconfirm_yes"},
-						sm.Button{Text: "No, volver", Payload: "reconfirm_no"},
-					).
+				return reconfirmBookingQuestion(sm.NewResult(sm.StateReconfirmBooking), sess).
 					WithEvent("booking_reconfirm_requested", nil), nil
 			}
 			// Cita NUEVA: un solo toque "Confirmar cita" → crear directamente. La doble confirmación
@@ -1228,13 +1577,38 @@ func confirmBookingHandler() sm.StateHandler {
 				WithEvent("booking_confirmed", nil), nil
 
 		case "booking_change":
+			// Vuelve a la lista que el paciente tenía abierta (también una página de «Ver más»), sin
+			// buscar de nuevo; solo sin lista guardada busca desde el principio (menor de las pruebas
+			// del flujo completo, 2026-11-30).
+			var listed []services.AvailableSlot
+			if json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &listed) == nil && len(listed) > 0 {
+				return sm.NewResult(sm.StateShowSlots).
+					WithClearCtx("selected_slot_id").
+					WithText(slotListText(sess.GetContext("cups_name"), listed)).
+					WithEvent("booking_change_requested", nil), nil
+			}
 			return sm.NewResult(sm.StateSearchSlots).
-				WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date").
+				WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date", "slots_seen_keys").
 				WithEvent("booking_change_requested", nil), nil
 		}
 
 		return nil, fmt.Errorf("unreachable")
 	}
+}
+
+// reconfirmBookingQuestion es la pregunta de RECONFIRM_BOOKING, la misma al llegar y en el reintento:
+// en una reprogramación repite el aviso de que la cita actual se cancela (menor de las pruebas del
+// flujo completo, 2026-11-30: el reintento lo perdía).
+func reconfirmBookingQuestion(r *sm.StateResult, sess *session.Session) *sm.StateResult {
+	body := "¿Estás seguro de *confirmar* esta cita?"
+	if sess.GetContext("reschedule_appt_id") != "" {
+		body = "⚠️ Al confirmar, tu cita actual será *cancelada* y se asignará este nuevo horario.\n\n¿Deseas continuar con la reprogramación?"
+	}
+	return r.WithButtons(
+		body,
+		sm.Button{Text: "Sí, confirmar", Payload: "reconfirm_yes"},
+		sm.Button{Text: "No, volver", Payload: "reconfirm_no"},
+	)
 }
 
 // RECONFIRM_BOOKING (interactivo) — segunda confirmación antes de crear la cita.
@@ -1246,12 +1620,7 @@ func reconfirmBookingHandler(addrMapper *services.AddressMapper) sm.StateHandler
 				return result, nil
 			}
 			result.Messages = nil
-			return sm.NewResult(sess.CurrentState).
-				WithButtons(
-					"¿Estás seguro de *confirmar* esta cita?",
-					sm.Button{Text: "Sí, confirmar", Payload: "reconfirm_yes"},
-					sm.Button{Text: "No, volver", Payload: "reconfirm_no"},
-				), nil
+			return reconfirmBookingQuestion(sm.NewResult(sess.CurrentState), sess), nil
 		}
 
 		switch selected {
@@ -1268,15 +1637,26 @@ func reconfirmBookingHandler(addrMapper *services.AddressMapper) sm.StateHandler
 		case "reconfirm_no":
 			// Reschedule: volver al menú principal de notificación
 			if sess.GetContext("reschedule_appt_id") != "" {
-				return sm.NewResult(sm.StateNotifPending).
-					WithButtons(
-						fmt.Sprintf("Entendido, tu cita actual no será modificada.\n\n📅 *Fecha:* %s\n🕐 *Hora:* %s\n💊 *Procedimiento:* %s\n\n¿Qué deseas hacer?",
-							sess.GetContext("notif_appt_date"), sess.GetContext("notif_appt_time"), sess.GetContext("notif_cups_name")),
-						sm.Button{Text: "Confirmar cita", Payload: "confirm"},
-						sm.Button{Text: "Reprogramar", Payload: "reschedule"},
-						sm.Button{Text: "Cancelar cita", Payload: "cancel"},
-					).
-					WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date").
+				r := sm.NewResult(sm.StateNotifPending)
+				date, hour, procedure := sess.GetContext("notif_appt_date"), sess.GetContext("notif_appt_time"), sess.GetContext("notif_cups_name")
+				// La reprogramación desde «Citas programadas» no trae los datos de una notificación
+				// (E2): salen de la cita que se reprogramaba y quedan para los pasos del aviso.
+				if date == "" {
+					if d, h, p, ok := rescheduledAppointmentFacts(sess); ok {
+						date, hour, procedure = d, h, p
+						r.WithContext("notif_appt_date", d).
+							WithContext("notif_appt_time", h).
+							WithContext("notif_cups_name", p)
+					}
+				}
+				return r.WithButtons(
+					fmt.Sprintf("Entendido, tu cita actual no será modificada.\n\n📅 *Fecha:* %s\n🕐 *Hora:* %s\n💊 *Procedimiento:* %s\n\n¿Qué deseas hacer?",
+						date, hour, procedure),
+					sm.Button{Text: "Confirmar cita", Payload: "confirm"},
+					sm.Button{Text: "Reprogramar", Payload: "reschedule"},
+					sm.Button{Text: "Cancelar cita", Payload: "cancel"},
+				).
+					WithClearCtx("selected_slot_id", "available_slots_json", "slots_after_date", "slots_seen_keys").
 					WithEvent("reschedule_declined_at_reconfirm", nil), nil
 			}
 			// Cita nueva: volver al resumen con Confirmar/Elegir otro
@@ -1554,23 +1934,12 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 				"entity", entity,
 				"contract", sess.GetContext("patient_contract"),
 			)
-			cupsName := sess.GetContext("cups_name")
-			if cupsName == "" {
-				cupsName = sess.GetContext("cups_code")
-			}
 			// Se detectó "sin convenio" AL AGENDAR (ya hay slot elegido). Se conserva ese horario: se
 			// ofrece particular PARA EL MISMO slot (no se re-busca). coverage_from_booking lo indica.
-			slotWhen := ""
-			if d, perr := time.Parse("2006-01-02", slot.Date); perr == nil {
-				slotWhen = fmt.Sprintf(" para el *%s a las %s*", d.Format("02/01/2006"), services.FormatTimeSlot(slot.TimeSlot))
-			}
+			q := coverageBookingQuestion(coverageCupsName(sess), slot)
 			return sm.NewResult(sm.StateCoverageNoConvenio).
 				WithContext("coverage_from_booking", "1").
-				WithButtons(
-					fmt.Sprintf("Tu EPS/contrato *no tiene convenio* para *%s*. Como *particular* tiene un costo.\n\n¿Deseas agendarlo como particular%s?", cupsName, slotWhen),
-					sm.Button{Text: "Sí, particular", Payload: "cov_particular"},
-					sm.Button{Text: "Hablar con agente", Payload: "cov_agente"},
-				).
+				WithButtons(q.Text, q.Buttons...).
 				WithEvent("coverage_no_convenio", map[string]interface{}{"cup": sess.GetContext("cups_code"), "from_booking": true}), nil
 		}
 
@@ -1867,11 +2236,9 @@ func bookingFailedHandler() sm.StateHandler {
 
 // --- Helpers ---
 
-// slotKey identifica un slot de forma ÚNICA. La sola hora (TimeSlot) NO basta: dos médicos del
-// mismo asunto pueden tener libre la misma fecha+hora, y emparejar solo por hora agendaría con el
-// médico/agenda equivocado (H1). La agenda (id_programacion) + médico + hora sí son únicos.
+// slotKey identifica un slot de forma ÚNICA (services.SlotKey): agenda + médico + hora.
 func slotKey(s *services.AvailableSlot) string {
-	return fmt.Sprintf("%d|%s|%s", s.AgendaID, s.DoctorSiesaCode, s.TimeSlot)
+	return services.SlotKey(s)
 }
 
 // findSelectedSlot retrieves the selected slot from session context.

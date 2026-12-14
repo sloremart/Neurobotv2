@@ -7,6 +7,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/notifications"
 	"github.com/neuro-bot/neuro-bot/internal/worker"
 )
 
@@ -44,5 +45,80 @@ func TestHandleWhatsApp_InboundMessageResetsDeliveryFailures(t *testing.T) {
 		t.Errorf("un mensaje ENTRANTE prueba que el numero tiene WhatsApp y debe resetear el contador; "+
 			"se registro %d veces (%v) — sin esto, un paciente que nunca escribe queda sin recordatorios para siempre",
 			len(tracker.successes), tracker.successes)
+	}
+}
+
+// Recordatorio fallido (pending Unsent bajo el teléfono): en Bird el texto libre del paciente sigue
+// el flujo normal —va al worker— y el pending queda intacto para el IVR (regla del dueño).
+func TestHandleWhatsApp_UnsentPendingTextGoesToWorker(t *testing.T) {
+	const secret = "test-secret"
+	const phone = "+573001234567"
+	birdClient := &bird.Client{WebhookSecret: secret}
+	pool := worker.NewMessageWorkerPool(1, 10)
+	nm := notifications.NewNotificationManager(birdClient, nil, &config.Config{})
+	nm.RegisterPending(notifications.PendingNotification{Type: "confirmation", Phone: phone, AppointmentID: "APT001", Unsent: true})
+	t.Cleanup(func() {
+		if p, ok := nm.LoadPendingForTest(phone); ok {
+			p.Timer.Stop()
+		}
+	})
+	h := NewWebhookHandler(birdClient, pool, nm, &config.Config{})
+
+	event := bird.WebhookEvent{
+		Payload: bird.WebhookPayload{
+			ID:        "msg-in-unsent-1",
+			Direction: "inbound",
+			Sender:    bird.SenderInfo{Contacts: []bird.Contact{{IdentifierValue: phone}}},
+			Body:      bird.MessageBody{Type: "text", Text: bird.TextBody{Text: "Hola"}},
+		},
+	}
+	body, _ := json.Marshal(event)
+	h.HandleWhatsApp(httptest.NewRecorder(), signedRequest("POST", "/api/webhooks/whatsapp", body, secret))
+
+	if size, _ := pool.QueueStats(); size != 1 {
+		t.Fatalf("el texto libre va al worker, encolados=%d", size)
+	}
+	p, ok := nm.LoadPendingForTest(phone)
+	if !ok || p.InvalidInputs != 0 {
+		t.Fatalf("el pending sigue intacto: %+v %v", p, ok)
+	}
+	if ivr := nm.GetPendingForIVR(); len(ivr) != 1 {
+		t.Fatalf("y el IVR lo sigue viendo: %+v", ivr)
+	}
+}
+
+// Recordatorio fallido + postback de OTRA plantilla («Agendar» de una lista de espera): en Bird no se
+// lo come HandleResponse (handleConfirmation no tiene caso y perdería la cita del IVR); va al worker.
+func TestHandleWhatsApp_UnsentPendingOtherTemplatePostbackGoesToWorker(t *testing.T) {
+	const secret = "test-secret"
+	const phone = "+573001234567"
+	birdClient := &bird.Client{WebhookSecret: secret}
+	pool := worker.NewMessageWorkerPool(1, 10)
+	nm := notifications.NewNotificationManager(birdClient, nil, &config.Config{})
+	nm.RegisterPending(notifications.PendingNotification{Type: "confirmation", Phone: phone, AppointmentID: "APT001", Unsent: true})
+	t.Cleanup(func() {
+		if p, ok := nm.LoadPendingForTest(phone); ok {
+			p.Timer.Stop()
+		}
+	})
+	h := NewWebhookHandler(birdClient, pool, nm, &config.Config{})
+
+	body := []byte(`{"payload":{"id":"msg-in-unsent-2","direction":"incoming",
+	  "sender":{"contacts":[{"identifierValue":"` + phone + `"}]},
+	  "body":{"type":"text","text":{"text":"Agendar","actions":[{"type":"postback","postback":{"payload":"wl_schedule"}}]}}}}`)
+	var ev bird.WebhookEvent
+	if err := json.Unmarshal(body, &ev); err != nil {
+		t.Fatal(err)
+	}
+	if m := bird.ParseInboundMessage(ev); !m.IsPostback || m.PostbackPayload != "wl_schedule" {
+		t.Fatalf("la premisa: es un postback de notificación, got %+v", m)
+	}
+	h.HandleWhatsApp(httptest.NewRecorder(), signedRequest("POST", "/api/webhooks/whatsapp", body, secret))
+
+	if size, _ := pool.QueueStats(); size != 1 {
+		t.Fatalf("va al worker, encolados=%d", size)
+	}
+	if ivr := nm.GetPendingForIVR(); len(ivr) != 1 || ivr[0].Phone != phone {
+		t.Fatalf("el pending sigue para el IVR: %+v", ivr)
 	}
 }

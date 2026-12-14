@@ -6,15 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	localrepo "github.com/neuro-bot/neuro-bot/internal/repository/local"
+	"github.com/neuro-bot/neuro-bot/internal/scheduler"
 )
 
 // --- local mock for AppointmentRepository ---
@@ -29,6 +34,7 @@ type mockApptRepoAPI struct {
 	cancelBatchBlockFn      func(ctx context.Context, ids []string, reason, channel, channelID string) error
 	RescheduleDayOfAgendaFn func(ctx context.Context, in domain.RescheduleDayInput) (domain.RescheduleDayResult, error)
 	doctorAgendasOnDateFn   func(ctx context.Context, doctor, date string) ([]domain.DoctorAgendaOnDate, error)
+	confirmBatchFn          func(ctx context.Context, ids []string, channel, channelID string) error
 }
 
 func (m *mockApptRepoAPI) FindDoctorAgendasOnDate(ctx context.Context, doctor, date string) ([]domain.DoctorAgendaOnDate, error) {
@@ -94,6 +100,9 @@ func (m *mockApptRepoAPI) Cancel(ctx context.Context, id, reason, ch, chID strin
 }
 
 func (m *mockApptRepoAPI) ConfirmBatch(ctx context.Context, ids []string, channel, channelID string) error {
+	if m.confirmBatchFn != nil {
+		return m.confirmBatchFn(ctx, ids, channel, channelID)
+	}
 	return nil
 }
 
@@ -177,6 +186,14 @@ type mockEventKPIReader struct {
 	funnelFn       func(ctx context.Context, from, to time.Time) (*localrepo.FunnelData, error)
 	countCreatedFn func(ctx context.Context, from, to time.Time) (int, error)
 	findByPhoneFn  func(ctx context.Context, phone string, from, to time.Time, eventType string, maxRows int) ([]localrepo.ChatEvent, error)
+	reminderFn     func(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error)
+}
+
+func (m *mockEventKPIReader) ReminderRescheduledAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error) {
+	if m.reminderFn != nil {
+		return m.reminderFn(ctx, apptIDs, since)
+	}
+	return map[string]bool{}, nil
 }
 
 func (m *mockEventKPIReader) GetFunnel(ctx context.Context, from, to time.Time) (*localrepo.FunnelData, error) {
@@ -207,6 +224,14 @@ type mockWaitingListReader struct {
 	getWaitingByCupsFn func(ctx context.Context, cupsCode string, limit int) ([]domain.WaitingListEntry, error)
 	listFn             func(ctx context.Context, filters domain.WaitingListFilters, page, pageSize int) ([]domain.WaitingListEntry, int, error)
 	countWLBookingsFn  func(ctx context.Context, apptIDs []string) (int, error)
+	wlBookedFn         func(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error)
+}
+
+func (m *mockWaitingListReader) WLBookedAppointments(ctx context.Context, apptIDs []string, since time.Time) (map[string]bool, error) {
+	if m.wlBookedFn != nil {
+		return m.wlBookedFn(ctx, apptIDs, since)
+	}
+	return map[string]bool{}, nil
 }
 
 func (m *mockWaitingListReader) CountWLBookings(ctx context.Context, apptIDs []string) (int, error) {
@@ -673,15 +698,55 @@ func TestIsoWeekMonday(t *testing.T) {
 
 type mockSiesaAnalyticsReader struct {
 	botCreatedFn      func(ctx context.Context, botCedula, from, to string) ([]domain.BotCreatedRow, error)
-	botAppointmentsFn func(ctx context.Context, botCedula string, days int) ([]domain.BotAppointmentCup, error)
+	botAppointmentsFn func(ctx context.Context, botCedula, from, to string) ([]domain.BotAppointmentCup, error)
 	citasEstadoFn     func(ctx context.Context, from, to string) ([]domain.AppointmentStateRow, error)
 	noShowFn          func(ctx context.Context, from, to string) ([]domain.NoShowRow, error)
-	slotRecoveryFn    func(ctx context.Context, days int) (domain.SlotRecoveryData, error)
+	slotRecoveryFn    func(ctx context.Context, from, to string) (domain.SlotRecoveryData, error)
+	opportunityFn     func(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
+	citaValuesFn      func(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error)
+	occupancyFn       func(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error)
+	outcomesFn        func(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaOutcome, error)
+	patientDatesFn    func(ctx context.Context, citaIDs []string) (map[string]domain.PatientDate, error)
 }
 
-func (m *mockSiesaAnalyticsReader) SlotRecovery(ctx context.Context, days int) (domain.SlotRecoveryData, error) {
+func (m *mockSiesaAnalyticsReader) CitaOutcomes(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaOutcome, error) {
+	if m.outcomesFn != nil {
+		return m.outcomesFn(ctx, botCedula, from, to, today)
+	}
+	return nil, nil
+}
+
+func (m *mockSiesaAnalyticsReader) CitaPatientDates(ctx context.Context, citaIDs []string) (map[string]domain.PatientDate, error) {
+	if m.patientDatesFn != nil {
+		return m.patientDatesFn(ctx, citaIDs)
+	}
+	return map[string]domain.PatientDate{}, nil
+}
+
+func (m *mockSiesaAnalyticsReader) CitaValues(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error) {
+	if m.citaValuesFn != nil {
+		return m.citaValuesFn(ctx, botCedula, from, to, today)
+	}
+	return nil, nil
+}
+
+func (m *mockSiesaAnalyticsReader) PeriodOccupancy(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error) {
+	if m.occupancyFn != nil {
+		return m.occupancyFn(ctx, botCedula, from, to)
+	}
+	return domain.PeriodOccupancy{}, nil
+}
+
+func (m *mockSiesaAnalyticsReader) OpportunityHistogram(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error) {
+	if m.opportunityFn != nil {
+		return m.opportunityFn(ctx, botCedula, from, to)
+	}
+	return domain.OpportunityData{}, nil
+}
+
+func (m *mockSiesaAnalyticsReader) SlotRecovery(ctx context.Context, from, to string) (domain.SlotRecoveryData, error) {
 	if m.slotRecoveryFn != nil {
-		return m.slotRecoveryFn(ctx, days)
+		return m.slotRecoveryFn(ctx, from, to)
 	}
 	return domain.SlotRecoveryData{}, nil
 }
@@ -719,9 +784,9 @@ func (m *mockSiesaAnalyticsReader) CreatedByDay(_ context.Context, _, _ string) 
 	return nil, nil
 }
 
-func (m *mockSiesaAnalyticsReader) BotAppointmentsWithCups(ctx context.Context, botCedula string, days int) ([]domain.BotAppointmentCup, error) {
+func (m *mockSiesaAnalyticsReader) BotAppointmentsWithCups(ctx context.Context, botCedula, from, to string) ([]domain.BotAppointmentCup, error) {
 	if m.botAppointmentsFn != nil {
-		return m.botAppointmentsFn(ctx, botCedula, days)
+		return m.botAppointmentsFn(ctx, botCedula, from, to)
 	}
 	return nil, nil
 }
@@ -806,7 +871,7 @@ func TestHandleSiesaConciliacion_CountsDistinctCitas(t *testing.T) {
 		{CitaID: 200, CodMedi: 9, Cups: "X", Fecha: "2026-06-28"},
 	}
 	analytics := &mockSiesaAnalyticsReader{
-		botAppointmentsFn: func(_ context.Context, _ string, _ int) ([]domain.BotAppointmentCup, error) {
+		botAppointmentsFn: func(_ context.Context, _, _, _ string) ([]domain.BotAppointmentCup, error) {
 			return rows, nil
 		},
 	}
@@ -1183,4 +1248,176 @@ func TestIsClientAbort(t *testing.T) {
 
 func (m *mockSiesaAnalyticsReader) MRCGroupMonthlyConsumption(_ context.Context, _ []string, _, _ int, _ string) (int, int, error) {
 	return 0, 0, nil
+}
+
+// Con el puente de Néctar cableado, las métricas por agente viven allá: 409 agents_in_nectar,
+// aunque no haya cliente de Bird.
+func TestHandleBirdAgents_409WhenNectar(t *testing.T) {
+	h := &InternalHandler{cfg: &config.Config{NectarBaseURL: "https://nectar.example.com"}}
+	h.SetAgentsInNectar(true)
+	w := httptest.NewRecorder()
+	h.HandleBirdAgents(w, httptest.NewRequest(http.MethodGet, "/api/internal/agents/bird", nil))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, esperaba 409", w.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["reason"] != "agents_in_nectar" {
+		t.Errorf("cuerpo = %q (%v)", w.Body.String(), err)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("Content-Type = %q", ct)
+	}
+}
+
+// Con el puente encendido pero AGENTS_SOURCE=bird (la transición: la mayoría de agentes sigue en
+// Bird), main no marca agentsInNectar y el informe lee Bird: 200 con sus agentes, nunca 409.
+func TestHandleBirdAgents_BridgeOnAgentsInBirdListsBird(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/agents") {
+			t.Errorf("ruta inesperada %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"id":"ag-1","name":"Agente Uno","teams":[{"id":"t1","name":"Citas"}],` +
+			`"availability":{"status":"active","activity":"available"},"rootItemAssignedCount":2}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &config.Config{NectarBaseURL: "https://nectar.example.com", AgentsSource: config.AgentsSourceBird}
+	h := &InternalHandler{cfg: cfg, birdClient: bird.NewClientForTest(srv.URL)}
+	bridgeOn := true
+	h.SetAgentsInNectar(bridgeOn && cfg.AgentsInNectar()) // la misma conjunción que main
+	w := httptest.NewRecorder()
+	h.HandleBirdAgents(w, httptest.NewRequest(http.MethodGet, "/api/internal/agents/bird", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, esperaba 200 (cuerpo %q)", w.Code, w.Body.String())
+	}
+	var body struct {
+		Agents []struct {
+			ID        string   `json:"id"`
+			OpenItems int      `json:"open_items"`
+			Teams     []string `json:"teams"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("cuerpo = %q: %v", w.Body.String(), err)
+	}
+	if len(body.Agents) != 1 || body.Agents[0].ID != "ag-1" || body.Agents[0].OpenItems != 2 ||
+		len(body.Agents[0].Teams) != 1 || body.Agents[0].Teams[0] != "Citas" {
+		t.Errorf("agentes = %+v", body.Agents)
+	}
+}
+
+// NECTAR_BASE_URL puesta pero sin puente (config a medias): el bot sigue en Bird, así que el
+// endpoint se comporta como siempre (aquí 503 por no haber cliente de Bird), nunca 409.
+func TestHandleBirdAgents_NoBridgeKeepsBirdBehavior(t *testing.T) {
+	h := &InternalHandler{cfg: &config.Config{NectarBaseURL: "https://nectar.example.com"}}
+	w := httptest.NewRecorder()
+	h.HandleBirdAgents(w, httptest.NewRequest(http.MethodGet, "/api/internal/agents/bird", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, esperaba 503", w.Code)
+	}
+}
+
+// fakeReminderRunner simula la tarea de recordatorios: running dice si hay corrida en curso; err es lo
+// que devuelve el disparo; done avisa que terminó.
+type fakeReminderRunner struct {
+	running bool
+	err     error
+	calls   atomic.Int32
+	done    chan struct{}
+}
+
+func (f *fakeReminderRunner) SendWhatsAppReminders(context.Context) error {
+	f.calls.Add(1)
+	defer close(f.done)
+	return f.err
+}
+
+func (f *fakeReminderRunner) RemindersRunning() bool { return f.running }
+
+// Con una corrida en curso el disparo manual responde 409, no dispara nada y no deja error (que el
+// AlertHandler subiría a Telegram).
+func TestHandleSendReminders_AlreadyRunning(t *testing.T) {
+	logs := captureHandlerLogs(t)
+	runner := &fakeReminderRunner{running: true, done: make(chan struct{})}
+	h := &InternalHandler{cfg: &config.Config{}}
+	h.SetReminderRunner(runner)
+
+	rec := httptest.NewRecorder()
+	h.HandleSendReminders(rec, httptest.NewRequest(http.MethodPost, "/api/internal/send-reminders", nil))
+
+	if rec.Code != http.StatusConflict {
+		t.Errorf("status = %d, want 409", rec.Code)
+	}
+	if runner.calls.Load() != 0 {
+		t.Error("con una corrida en curso no se dispara otra")
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("no es un error: %s", logs.String())
+	}
+}
+
+// Si otra corrida empieza entre la comprobación y el disparo, el choque queda en Warn, no en Error; un
+// fallo de verdad sigue siendo Error.
+func TestHandleSendReminders_RaceWithRunningIsNotAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		wantError bool
+		logLine   string // la línea que deja el disparo al terminar
+	}{
+		{"chocó con una corrida", fmt.Errorf("x: %w", scheduler.ErrRemindersRunning), false, "chocó con una corrida"},
+		{"fallo de verdad", errors.New("siesa down"), true, "manual send-reminders failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureHandlerLogs(t)
+			runner := &fakeReminderRunner{err: tc.err, done: make(chan struct{})}
+			h := &InternalHandler{cfg: &config.Config{}}
+			h.SetReminderRunner(runner)
+
+			rec := httptest.NewRecorder()
+			h.HandleSendReminders(rec, httptest.NewRequest(http.MethodPost, "/api/internal/send-reminders", nil))
+			<-runner.done
+			// El log sale después de que el disparo devuelve.
+			for deadline := time.Now().Add(2 * time.Second); !strings.Contains(logs.String(), tc.logLine); {
+				if time.Now().After(deadline) {
+					t.Fatalf("falta la línea %q: %s", tc.logLine, logs.String())
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+
+			if rec.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200", rec.Code)
+			}
+			if got := strings.Contains(logs.String(), "level=ERROR"); got != tc.wantError {
+				t.Errorf("error en el log = %v, want %v: %s", got, tc.wantError, logs.String())
+			}
+		})
+	}
+}
+
+// handlerLogSink guarda lo que el handler escribe en slog, seguro para la goroutine del disparo.
+type handlerLogSink struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *handlerLogSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *handlerLogSink) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func captureHandlerLogs(t *testing.T) *handlerLogSink {
+	t.Helper()
+	sink := &handlerLogSink{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return sink
 }

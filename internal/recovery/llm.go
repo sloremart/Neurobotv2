@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// Constantes fijas de la capa de recuperación (no configurables por env, son detalles internos):
-// el modelo (decisión fija, distinto al del OCR) y el tope de tokens de salida (JSON corto).
+// Constantes de la capa de recuperación: el modelo por defecto (el de verdad sale de AI_RECOVERY_MODEL,
+// config.AIRecoveryModel) y el tope de tokens de salida (JSON corto).
 const (
-	DefaultModel           = "gpt-4.1-nano"
+	DefaultModel           = "gpt-4.1-mini"
 	DefaultMaxOutputTokens = 200
 )
 
