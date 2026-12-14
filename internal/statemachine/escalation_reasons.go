@@ -97,6 +97,9 @@ const (
 	// EscalationReasonSIAU: el paciente eligió «Atención al usuario (SIAU)» en el menú (consulta,
 	// sugerencia o queja); la atiende el equipo SIAU.
 	EscalationReasonSIAU = "siau"
+	// EscalationReasonResultsName: el documento y la fecha de nacimiento se verificaron, pero el nombre
+	// de los estudios no es el de SIESA; un agente confirma de quién son antes de entregarlos.
+	EscalationReasonResultsName = "resultados_nombre_distinto"
 )
 
 // EscalationReasons lista TODOS los motivos de cable: las notificaciones y los del flujo.
@@ -112,7 +115,7 @@ func EscalationReasons() []string {
 		EscalationReasonMedicationError, EscalationReasonMedicationIntravenous, EscalationReasonEmgConsolidationFailed,
 		EscalationReasonEmgAskedForAgent, EscalationReasonBotDisabled, EscalationReasonAgentInputRejected,
 		EscalationReasonRescheduleNoSlots, EscalationReasonQuantityOutOfRange, EscalationReasonOCRFailedReads,
-		EscalationReasonCupsPossibleMisread, EscalationReasonSIAU,
+		EscalationReasonCupsPossibleMisread, EscalationReasonSIAU, EscalationReasonResultsName,
 	}
 }
 
@@ -132,6 +135,7 @@ var escalationReasonFromPatient = map[string]bool{
 	EscalationReasonSIAU:                true, // lo pidió el paciente desde el menú
 
 	EscalationReasonOCRNoCode:              false,
+	EscalationReasonResultsName:            false,
 	EscalationReasonOCRFailedReads:         false,
 	EscalationReasonCupsPossibleMisread:    false,
 	EscalationReasonQuantityOutOfRange:     false,

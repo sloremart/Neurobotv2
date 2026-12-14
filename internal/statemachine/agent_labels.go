@@ -175,6 +175,7 @@ var escalationReasonLabels = map[string]string{
 	"ocr_lecturas_fallidas":         "La orden no se pudo leer después de varios intentos",
 	"cups_posible_mala_lectura":     "Un código de la orden pudo leerse mal",
 	"siau":                          "Atención al usuario (SIAU)",
+	"resultados_nombre_distinto":    "Hay resultados, pero con un nombre distinto al de SIESA",
 }
 
 // StepForAgent es el paso como lo lee el asesor: «Menú principal (MAIN_MENU)». El código va entre

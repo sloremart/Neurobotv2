@@ -651,26 +651,49 @@ func TestResults_FiltersByVerifiedName(t *testing.T) {
 		t.Fatalf("listas=%d descargas=%v docs=%d", len(lists(r)), rig.searcher.files, len(rig.sender.docs))
 	}
 
-	// Ninguno coincide: el texto de «no encontramos» y results_name_mismatch; nada se baja ni envía.
+	// Ninguno coincide: lo revisa un asesor (hay resultados, no se le dice que no existen); nada se baja
+	// ni se envía.
 	rig = newResultsRig()
 	r, sess := verifyWith(t, rig, []results.Study{
 		studyOn("MARIA GOMEZ", "TAC", "x.pdf", 20),
-		studyOn("JUANA PEREZ", "RX", "y.pdf", 21),
+		studyOn("JUAN TORRES", "RX", "y.pdf", 21),
 	})
-	if got := texts(r); len(got) != 1 || got[0] != resultsNoneWant(rig.cfg) {
+	if got := texts(r); len(got) != 1 || got[0] != resultsNameMismatchText(rig.cfg)+" "+resultsNameMismatchPromise ||
+		!strings.Contains(got[0], rig.cfg.ResultsURL) {
 		t.Fatalf("texto = %q", got)
 	}
-	if _, ok := eventData(r, "results_name_mismatch"); !ok {
-		t.Fatalf("falta results_name_mismatch: %+v", r.Events)
+	data, ok := eventData(r, "results_name_mismatch")
+	if !ok || data["reason"] != results.MismatchOnlyGivenName {
+		t.Fatalf("results_name_mismatch = %v %v", data, ok)
+	}
+	if sess.Context[sm.CtxEscalationReason] != sm.EscalationReasonResultsName || sess.Context["escalation_note"] != resultsNameMismatchNote {
+		t.Fatalf("motivo=%q nota=%q", sess.Context[sm.CtxEscalationReason], sess.Context["escalation_note"])
+	}
+	for _, k := range resultsFlowKeys {
+		if _, left := sess.Context[k]; left {
+			t.Errorf("%s sigue en el contexto", k)
+		}
 	}
 	if _, ok := eventData(r, "results_none"); ok {
 		t.Fatal("el sin-coincidencia no es results_none")
 	}
-	if len(rig.searcher.files) != 0 || len(rig.sendLog.log) != 0 || r.NextState != sm.StateTerminated {
+	if len(rig.searcher.files) != 0 || len(rig.sendLog.log) != 0 || r.NextState != sm.StateEscalateToAgent {
 		t.Fatalf("descargas=%v envíos=%v estado=%s", rig.searcher.files, rig.sendLog.log, r.NextState)
 	}
 	if _, ok := sess.Context[ctxResultsStudies]; ok {
 		t.Fatal("results_studies sigue en el contexto")
+	}
+}
+
+// Con un error de escritura o solo el segundo apellido, el estudio sigue siendo suyo y sale el PDF.
+func TestResults_FlexibleNameStillSendsPDF(t *testing.T) {
+	for _, api := range []string{"PERES, JUAN", "LOPEZ JUAN", "JUAN CARLOS TORRES"} {
+		rig := newResultsRig()
+		rig.patient.SecondName, rig.patient.SecondSurname = "Carlos", "López"
+		r, _ := verifyWith(t, rig, []results.Study{studyOn(api, "EMG", "suyo.pdf", 10)})
+		if len(rig.sender.docs) != 1 || r.NextState != sm.StateTerminated {
+			t.Errorf("%q: docs=%d estado=%s", api, len(rig.sender.docs), r.NextState)
+		}
 	}
 }
 

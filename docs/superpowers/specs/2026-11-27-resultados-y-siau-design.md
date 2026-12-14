@@ -266,6 +266,7 @@ Los estados nuevos registran su menú de regreso para el asesor («Reanudar», �
      las palabras del `nombre` de la API.
    - Si ninguno coincide: «no encontramos resultados» con el enlace al portal, y el evento
      `results_name_mismatch`. Nunca se envía un estudio cuyo nombre no coincide.
+     Cambio del 2026-12-13 (dueño): la regla de nombres es más flexible y el caso sin coincidencia pasa a un agente; ver `CLAUDE.md`.
 3. **Nombre del pie del mensaje:** el primer nombre del paciente en SIESA, no el de la API.
 4. **Reintento:** tras un fallo, se vuelve a pedir desde el tipo de documento.
 5. **Duración del turno.**

@@ -29,7 +29,7 @@ var chatEventTrace = map[string]chatEventMirror{
 	"results_sent":                {flow: "resultados", step: "pdf_enviado"},
 	"results_fallback_link":       {flow: "resultados", step: "enlace_portal", reasonKey: "reason"},
 	"results_none":                {flow: "resultados", step: "sin_resultados"},
-	"results_name_mismatch":       {flow: "resultados", step: "sin_resultados", fixedReason: "name_mismatch"},
+	"results_name_mismatch":       {flow: "resultados", step: "nombre_distinto", reasonKey: "reason"},
 	"results_restarted":           {flow: "resultados", step: "reiniciado", reasonKey: "reason"},
 	"results_shown":               {flow: "resultados", step: "enlace_resultados"},
 	"ooh_results_shown":           {flow: "resultados", step: "enlace_resultados", fixedReason: "ooh"},
