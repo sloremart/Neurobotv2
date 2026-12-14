@@ -2,19 +2,18 @@
 
 Diseño: `docs/superpowers/specs/2026-12-14-voz-bird-sin-flujo-design.md`.
 
-## Encender (primero el 608, después el 300)
+## Encender el 300
 
-Fuera del horario de atención:
+Fuera del horario de atención, en la carpeta del bot en el servidor. El script no muestra claves.
 
-1. En el `.env` del servidor: `BIRD_INBOUND_ENABLED=true`, `BIRD_INBOUND_CHANNEL_IDS` (canal de voz; varios con
-   coma), `BIRD_INBOUND_QUEUE_ID`, `BIRD_INBOUND_HOURS_ID` y `BIRD_INBOUND_WEBHOOK_SECRET` (`openssl rand -hex 32`).
-2. `docker compose up -d bot`. `/health` debe decir `"inbound_voice":"bot"`.
-3. Registrar en Bird el aviso `voice.inbound` (servicio `channels`) de ese canal hacia
-   `https://app.colibrixa.com/api/webhooks/bird/voice-inbound`, con la misma clave. Un aviso por canal.
-4. Apagar el flujo de ese número en Bird. Mientras siga encendido, atiende el flujo y el bot no toca la llamada.
-5. Llamar y contestar.
+1. `bash scripts/voz-bird-entrante.sh preparar <cola> <horario>`: escribe las variables en el `.env` (copia anterior en
+   `.env.antes-voz`), incluida la opción de WhatsApp.
+2. `docker compose up -d --build bot`. `/health` debe decir `"inbound_voice":"bot"`.
+3. `bash scripts/voz-bird-entrante.sh registrar`: crea el aviso en Bird. Debe decir «Avisos registrados: 1».
+4. Apagar el flujo del 300 en Bird. Mientras siga encendido, atiende el flujo.
+5. Llamar, contestar, y en otra llamada oprimir 1.
 
-Si el paso 3 falta, el bot igual atiende, pero tarda hasta 10 segundos más en contestar.
+Sin el paso 3 el bot igual atiende, pero tarda hasta 10 segundos más en contestar.
 
 ## La opción de WhatsApp (tecla 1)
 
@@ -28,7 +27,7 @@ Para quitarla: dejar vacía `VOICE_AGENT_TEMPLATE_PROJECT_ID`. Los textos vuelve
 ## Volver al flujo
 
 1. Encender el flujo del número en Bird.
-2. `BIRD_INBOUND_ENABLED=false` y `docker compose up -d bot`.
+2. `bash scripts/voz-bird-entrante.sh quitar` y `docker compose up -d bot`.
 
 Con el bot caído basta el paso 1.
 

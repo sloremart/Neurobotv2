@@ -65,3 +65,7 @@ voz de Bird. La voz sale de Bird en unos meses: esto es un puente, no una plataf
 - WhatsApp comprobado en vivo (2026-12-14): 608 → tecla 1 → Néctar (canal 7) → plantilla aceptada en 1 segundo. Néctar
   busca la plantilla por idioma exacto (`VOICE_AGENT_TEMPLATE_LOCALE`, `es-CO`). Si el paciente ya tiene un chat con un
   asesor no se le escribe.
+- Revisión independiente (2026-12-14), ya corregido: un asesor que habla y no sale en la lista de conferencias no se
+  toca (margen de 30 minutos por lo que esperó el paciente); una caída larga de Bird no abandona la llamada; una que
+  Bird rechaza cede el turno 30 segundos tras 3 fallos; tras un reinicio no se toca a quien ya tiene un asesor en la
+  línea; el tiempo de «trabado» no depende del reloj del servidor.

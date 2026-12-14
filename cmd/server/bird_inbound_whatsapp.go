@@ -10,6 +10,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/repository/local"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -60,7 +61,9 @@ func (w *voiceWhatsApp) send(ctx context.Context, callID, phone string) {
 		}
 	}
 	_, recent := w.last[phone]
-	w.last[phone] = now
+	if !recent {
+		w.last[phone] = now
+	}
 	w.mu.Unlock()
 	if recent {
 		log.Info("voz entrante: ya se le había escrito hace poco; no se repite")
@@ -72,6 +75,11 @@ func (w *voiceWhatsApp) send(ctx context.Context, callID, phone string) {
 		return
 	}
 	if err != nil {
+		if nectar.NotSent(err) { // seguro que no salió: si vuelve a pedirlo, se intenta
+			w.mu.Lock()
+			delete(w.last, phone)
+			w.mu.Unlock()
+		}
 		log.Error("voz entrante: no salió el WhatsApp a quien oprimió 1", "error_types", voiceagent.ErrorTypes(err))
 		return
 	}

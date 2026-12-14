@@ -86,11 +86,14 @@ type call struct {
 	quietUntil        time.Time // Bird aún dice la oferta o espera la tecla: no se timbra ni se habla encima
 	offerUntil        time.Time // hasta aquí Bird puede despedir y colgar por la tecla
 	hungByBot         bool      // la colgó el motor, no la tecla
+	failures          int       // fallos seguidos de Bird con ella
+	skipUntil         time.Time // hasta aquí cede el turno (con el candado del motor)
 	ended             chan struct{}
+	endedAt           time.Time // cuándo se supo (reloj del servidor); se lee tras cerrarse ended
 	endOnce           sync.Once
 }
 
-func (c *call) end() { c.endOnce.Do(func() { close(c.ended) }) }
+func (c *call) end() { c.endOnce.Do(func() { c.endedAt = time.Now(); close(c.ended) }) }
 
 func (c *call) isEnded() bool {
 	select {
@@ -219,6 +222,11 @@ func (e *Engine) admit(ctx context.Context, ev Event, resumed bool) {
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
+		defer func() {
+			if r := recover(); r != nil { // un fallo del motor no puede tumbar también WhatsApp
+				slog.Error("voz entrante: pánico atendiendo una llamada", "call_id", c.id, "panic", r)
+			}
+		}()
 		func() {
 			defer e.leave(c)
 			e.run(ctx, c)
@@ -227,19 +235,25 @@ func (e *Engine) admit(ctx context.Context, ev Event, resumed bool) {
 	}()
 }
 
-// maxTries acota cuántas veces se vuelve a tomar una llamada que falló por un error de Bird.
-const maxTries = 5
+// alertTries es en qué intento se avisa; maxSkips, cuántos fallos seguidos hacen ceder el turno.
+const (
+	alertTries = 5
+	maxSkips   = 3
+)
 
 // retryLater suelta la llamada para que el repaso la vuelva a tomar: un fallo pasajero de Bird no puede dejar
-// a un paciente en línea sin nadie que lo atienda.
+// a un paciente en línea sin nadie que lo atienda. Insiste mientras la llamada siga viva, hasta pasado de largo el
+// tope de espera.
 func (e *Engine) retryLater(c *call, log *slog.Logger) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if c.isEnded() {
 		return
 	}
-	if e.tries[c.id]++; e.tries[c.id] >= maxTries {
-		log.Error("voz entrante: no se pudo atender una llamada tras varios intentos")
+	if e.tries[c.id]++; e.tries[c.id] == alertTries {
+		log.Error("voz entrante: no se pudo atender una llamada tras varios intentos; se sigue intentando")
+	}
+	if e.tries[c.id] > alertTries && time.Since(c.created) > 2*e.opt.MaxWait {
 		return
 	}
 	delete(e.seen, c.id)
@@ -302,15 +316,39 @@ func (e *Engine) ahead(c *call) int {
 	return 0
 }
 
-// takeTurn da el turno de timbrar solo a la primera de la fila y si nadie más timbra.
+// failed cuenta un fallo de Bird con la llamada: a los maxSkips seguidos cede el turno un rato sin perder su puesto,
+// para que una que Bird rechaza no frene a las demás.
+func (e *Engine) failed(c *call) {
+	if c.failures++; c.failures >= maxSkips {
+		c.failures = 0
+		e.skip(c)
+	}
+}
+
+func (e *Engine) skip(c *call) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c.skipUntil = time.Now().Add(e.opt.RingFor)
+}
+
+// takeTurn da el turno de timbrar solo a la primera de la fila (sin contar las que lo cedieron) y si nadie más
+// timbra.
 func (e *Engine) takeTurn(c *call) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.ringing != nil || len(e.waiting) == 0 || e.waiting[0] != c {
+	if e.ringing != nil {
 		return false
 	}
-	e.ringing = c
-	return true
+	for _, w := range e.waiting {
+		if time.Now().Before(w.skipUntil) {
+			continue
+		}
+		if w == c {
+			e.ringing = c
+		}
+		return w == c
+	}
+	return false
 }
 
 func (e *Engine) releaseTurn(c *call) {
@@ -342,6 +380,9 @@ func (e *Engine) run(ctx context.Context, c *call) {
 	default:
 		musicAt = e.talk(ctx, c, log, greetingText)
 	}
+	if c.resumed && !c.greet {
+		musicAt = time.Now() // el reinicio pudo caer antes de ponerla
+	}
 
 	announceAt := time.Now().Add(e.opt.Announce)
 	var ringAfter, nobodySince, lookedAt time.Time
@@ -372,6 +413,11 @@ func (e *Engine) run(ctx context.Context, c *call) {
 			case v == gone:
 			case v == unknown: // sin saber cómo está no se le habla ni se le cuelga
 				e.releaseTurn(c)
+				e.failed(c)
+			case c.resumed && !c.rung && conf.agentOnIt():
+				// Tras un reinicio: un asesor la tiene (en espera, o aún timbrando de antes). Ni se le habla ni se cuelga.
+				e.releaseTurn(c)
+				e.skip(c)
 			case tooLong:
 				e.farewell(ctx, c, log, "max_wait", maxWaitText)
 				return
@@ -403,6 +449,7 @@ func (e *Engine) run(ctx context.Context, c *call) {
 }
 
 func (e *Engine) connected(ctx context.Context, c *call, log *slog.Logger) {
+	e.agents.invalidate() // ese asesor ya no está libre para la siguiente
 	log.Info("voz entrante: contestó un asesor", "waited_sec", int(time.Since(c.created).Seconds()))
 	// Contestó mientras Bird despedía a quien oprimió 1 en el último segundo: la llamada se cortará sola y hay que
 	// verlo para escribirle.
@@ -441,9 +488,13 @@ func (e *Engine) offer(ctx context.Context, c *call, log *slog.Logger, text stri
 	return true
 }
 
-// checkKey escribe por WhatsApp si la llamada terminó por la tecla: la colgó una orden que no fue del motor.
+// checkKey escribe por WhatsApp si la llamada terminó por la tecla: la colgó, durante la oferta, una orden que no
+// fue del motor. El margen cubre un aviso de fin perdido (lo ve el repaso).
 func (e *Engine) checkKey(ctx context.Context, c *call) {
 	if c.offerUntil.IsZero() || c.hungByBot || !c.isEnded() {
+		return
+	}
+	if c.endedAt.After(c.offerUntil.Add(2 * e.opt.Reconcile)) {
 		return
 	}
 	log := slog.With("call_id", c.id)
@@ -548,7 +599,11 @@ func (e *Engine) ring(ctx context.Context, c *call, log *slog.Logger, before Con
 	}
 	start := time.Now()
 	c.rung = true
-	if err := e.api.RingQueue(ctx, c.channel, c.conf, e.opt.RingFor); err != nil {
+	err := e.api.RingQueue(ctx, c.channel, c.conf, e.opt.RingFor)
+	if err == nil {
+		c.failures = 0
+	} else {
+		e.failed(c)
 		if c.isEnded() || ctx.Err() != nil {
 			return false
 		}
@@ -635,18 +690,16 @@ func (e *Engine) farewell(ctx context.Context, c *call, log *slog.Logger, reason
 	if !e.sleep(ctx, c, wait) {
 		return
 	}
-	// Si ya se les había timbrado, un asesor pudo contestar durante la despedida.
-	if c.rung || c.resumed {
-		v, _ := e.look(ctx, c)
-		for i := 0; i < 3 && v == unknown && e.sleep(ctx, c, e.opt.Tick); i++ {
-			v, _ = e.look(ctx, c)
-		}
-		if v == unknown {
-			e.retryLater(c, log)
-		}
-		if v != waiting {
-			return
-		}
+	// Un asesor pudo tomarla durante la despedida.
+	v, _ := e.look(ctx, c)
+	for i := 0; i < 3 && v == unknown && e.sleep(ctx, c, e.opt.Tick); i++ {
+		v, _ = e.look(ctx, c)
+	}
+	if v == unknown {
+		e.retryLater(c, log)
+	}
+	if v != waiting {
+		return
 	}
 	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -699,9 +752,7 @@ func (e *Engine) reconcile(ctx context.Context) {
 			ev := Event{CallID: k.ID, ChannelID: ch, Type: k.Type, Direction: k.Direction, Status: k.Status, CreatedAt: k.CreatedAt}
 			switch k.Status {
 			case "starting", "ringing":
-				if time.Since(k.CreatedAt) > 3*time.Second { // recién entrada: su aviso viene en camino
-					e.admit(ctx, ev, false)
-				}
+				e.admit(ctx, ev, false) // si su aviso viene en camino, admit descarta el repetido
 			case "ongoing":
 				e.admit(ctx, ev, true)
 			}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -91,5 +92,16 @@ func TestVoiceWhatsApp_FailureKeepsThePhoneOutOfTheLog(t *testing.T) {
 	voiceWhatsAppFromConfig(&cfg, s, st).send(context.Background(), "c1", "+573000000000")
 	if len(s.phones) != 1 || len(st.rows) != 0 || strings.Contains(buf.String(), "573000") || !strings.Contains(buf.String(), "ERROR") {
 		t.Errorf("envíos %d, filas %d, log %s", len(s.phones), len(st.rows), buf.String())
+	}
+}
+
+func TestVoiceWhatsApp_TriesAgainIfItSurelyWasNotSent(t *testing.T) {
+	cfg := voiceWhatsAppConfig()
+	s := &fakeVoiceSender{err: &net.OpError{Op: "dial", Err: errors.New("rechazada")}}
+	w := voiceWhatsAppFromConfig(&cfg, s, &fakeVoiceStore{})
+	w.send(context.Background(), "c1", "+573000000000")
+	w.send(context.Background(), "c2", "+573000000000")
+	if len(s.phones) != 2 {
+		t.Errorf("envíos %d", len(s.phones))
 	}
 }

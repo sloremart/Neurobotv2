@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -29,6 +30,7 @@ type fakeBird struct {
 	noRing     bool                           // el timbre no llega al navegador
 	agentErr   error
 	legs       []Call
+	rejected   string         // llamada cuyo timbre Bird rechaza siempre
 	fail       map[string]int // operación → fallos que quedan
 }
 
@@ -152,6 +154,9 @@ func (f *fakeBird) RingQueue(_ context.Context, _, id string, _ time.Duration) e
 	f.rings = append(f.rings, strings.TrimPrefix(id, "conf-"))
 	if f.onRing != nil {
 		f.onRing(f, id)
+	}
+	if id == "conf-"+f.rejected {
+		return &StatusError{Op: "ring", Code: 422}
 	}
 	return f.failing("ring")
 }
@@ -347,7 +352,6 @@ func TestEngine_CallerHangsUpWhileRinging(t *testing.T) {
 
 func TestEngine_LeavesForeignCallsAlone(t *testing.T) {
 	f := newFake(agent("a1", "available", 0))
-	e := startEngine(t, f, func(o *Options) { o.Reconcile = time.Hour })
 	byFlow := f.incoming("flujo", "ringing", 0)
 	f.confs["conf-flujo"].FlowRun = []byte(`{"id":"x"}`)
 	taken := f.incoming("tomada", "ringing", 0)
@@ -355,7 +359,9 @@ func TestEngine_LeavesForeignCallsAlone(t *testing.T) {
 	other := f.incoming("otro-canal", "ringing", 0)
 	other.ChannelID = "otro"
 	out := f.incoming("saliente", "ringing", 0)
-	out.Direction = "outgoing"
+	out.Direction, f.calls["saliente"].Direction = "outgoing", "outgoing"
+	delete(f.calls, "otro-canal") // el repaso solo lista las del canal del bot
+	e := startEngine(t, f, func(o *Options) { o.Reconcile = time.Hour })
 	for _, ev := range []Event{byFlow, taken, other, out} {
 		e.HandleEvent(ev)
 	}
@@ -819,4 +825,98 @@ func TestEngine_AnnouncesEvenIfRingingNeverWorks(t *testing.T) {
 	e := startEngine(t, f, func(o *Options) { o.Announce = 5 * time.Millisecond })
 	e.HandleEvent(f.incoming("c1", "ringing", 0))
 	eventually(t, "mensaje", func() bool { return strings.Contains(f.saidTo("c1"), BusyText) })
+}
+
+// --- hallazgos de la revisión del 2026-12-14 ---
+
+// El paciente esperó 10 minutos antes de que contestaran: su conferencia es más vieja que el estado del asesor.
+func TestAgents_TalkingAgentOffTheListIsNotTouched(t *testing.T) {
+	f := newFake(chosen(agent("a1", "in-call", 25*time.Minute), "available"))
+	for i := 0; i < conferencesPage; i++ {
+		id := fmt.Sprintf("v%d", i)
+		f.confs[id] = &Conference{ID: id, Status: "ended", CreatedAt: time.Now().Add(-30 * time.Minute)}
+	}
+	if got := newAgentBoard(f, 20*time.Second).state(context.Background()); got != busy || len(f.set) != 0 {
+		t.Errorf("presencia %v, cambios %v", got, f.set)
+	}
+}
+
+// Con el reloj del servidor atrasado, el estado de Bird parece del futuro.
+func TestAgents_RepairsWithTheServerClockBehind(t *testing.T) {
+	f := newFake(chosen(agent("a1", "in-call", -time.Minute), "available"))
+	b := newAgentBoard(f, 20*time.Millisecond)
+	if b.state(context.Background()) != busy {
+		t.Fatal("recién visto no está trabado")
+	}
+	time.Sleep(25 * time.Millisecond)
+	b.invalidate()
+	if b.state(context.Background()) != free {
+		t.Error("no se liberó")
+	}
+}
+
+func TestEngine_LongOutageDoesNotAbandonTheCall(t *testing.T) {
+	for _, op := range []string{"answer", "confs"} {
+		f := newFake(agent("a1", "available", 0))
+		f.onRing = connect
+		f.fail[op] = 60
+		e := startEngine(t, f, nil)
+		e.HandleEvent(f.incoming("c1", "ringing", 0))
+		eventually(t, op+": timbra al volver Bird", func() bool { return len(f.ringsOf()) == 1 })
+	}
+}
+
+func TestEngine_RejectedCallDoesNotBlockTheRest(t *testing.T) {
+	f := newFake(agent("a1", "available", 0))
+	f.rejected = "mala"
+	f.onRing = func(f *fakeBird, conf string) {
+		if conf != "conf-mala" {
+			connect(f, conf)
+		}
+	}
+	e := startEngine(t, f, func(o *Options) { o.RingFor = 300 * time.Millisecond })
+	e.HandleEvent(f.incoming("mala", "ringing", 5*time.Second))
+	e.HandleEvent(f.incoming("buena", "ringing", 0))
+	eventually(t, "timbra la segunda", func() bool { return strings.Contains(strings.Join(f.ringsOf(), ","), "buena") })
+	before := len(f.ringsOf())
+	eventually(t, "la primera vuelve a intentarlo", func() bool { return len(f.ringsOf()) > before })
+}
+
+func TestEngine_NextCallWaitsWhenTheOnlyAgentAnswers(t *testing.T) {
+	f := newFake(agent("a1", "available", 0))
+	f.onRing = func(f *fakeBird, conf string) {
+		connect(f, conf)
+		f.agents[0].Availability.Activity, f.agents[0].Availability.UpdatedAt = "in-call", time.Now()
+	}
+	e := startEngine(t, f, nil)
+	e.HandleEvent(f.incoming("c1", "ringing", time.Second))
+	e.HandleEvent(f.incoming("c2", "ringing", 0))
+	eventually(t, "saludada la segunda", func() bool { return f.saidTo("c2") != "" })
+	time.Sleep(80 * time.Millisecond)
+	if got := strings.Join(f.ringsOf(), ","); got != "c1" {
+		t.Errorf("timbres %s", got)
+	}
+}
+
+// Tras un reinicio, quien ya tiene un asesor en la línea no se despide aunque haya pasado el tope.
+func TestEngine_ResumedWithAnAgentIsLeftAlone(t *testing.T) {
+	f := newFake(agent("a1", "available", 0))
+	f.incoming("c1", "ongoing", time.Hour)
+	f.confs["conf-c1"].Participants = append(f.confs["conf-c1"].Participants, Participant{ID: "p", Type: "agent", Status: "active"})
+	startEngine(t, f, nil)
+	time.Sleep(120 * time.Millisecond)
+	if f.saidTo("c1") != "" || f.isHung("c1") || len(f.ringsOf()) != 0 {
+		t.Errorf("dicho %q, colgada %v, timbres %v", f.saidTo("c1"), f.isHung("c1"), f.ringsOf())
+	}
+}
+
+func TestEngine_EndedByAPILongAfterTheOfferIsNotKeyOne(t *testing.T) {
+	var sent atomic.Int32
+	e := NewEngine(newFake(), Options{WhatsApp: func(context.Context, string, string) { sent.Add(1) }})
+	c := &call{id: "c1", phone: "+573000000000", offerUntil: time.Now().Add(-time.Hour), ended: make(chan struct{})}
+	c.end()
+	e.checkKey(context.Background(), c)
+	if sent.Load() != 0 {
+		t.Error("escribió a quien no lo pidió")
+	}
 }

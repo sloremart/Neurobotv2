@@ -62,6 +62,16 @@ type Conference struct {
 	WaitingMusic string          `json:"waitingMusic"` // ya puesta: sigue sola tras cada mensaje
 }
 
+// agentOnIt dice si un asesor tiene una pata abierta (hablando o timbrando).
+func (c Conference) agentOnIt() bool {
+	for _, p := range c.Participants {
+		if p.Type == "agent" && p.Status != "ended" {
+			return true
+		}
+	}
+	return false
+}
+
 // ByFlow dice si la llamada la atiende el flujo de Bird.
 func (c Conference) ByFlow() bool {
 	s := strings.TrimSpace(string(c.FlowRun))

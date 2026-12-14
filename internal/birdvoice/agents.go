@@ -42,6 +42,7 @@ type agentBoard struct {
 	ghosts   map[string]*ghost
 	alerted  map[string]time.Time // asesor → estado ya avisado (updatedAt)
 	repaired map[string]time.Time // asesor → estado que ya se intentó corregir (updatedAt)
+	states   map[string]seenState
 	counted  map[string]time.Time // timbres ya contados: el margen de reloj los trae repetidos
 }
 
@@ -49,6 +50,7 @@ func newAgentBoard(api API, stuckAfter time.Duration) *agentBoard {
 	return &agentBoard{
 		api: api, stuckAfter: stuckAfter, value: free,
 		ghosts: map[string]*ghost{}, alerted: map[string]time.Time{}, repaired: map[string]time.Time{}, counted: map[string]time.Time{},
+		states: map[string]seenState{},
 	}
 }
 
@@ -78,6 +80,7 @@ func (b *agentBoard) state(ctx context.Context) presence {
 	defer cancel()
 	agents, err := b.api.ListAgents(rctx)
 	var inCall map[string]bool
+	b.noteStates(agents)
 	if err == nil && b.anyLongCall(agents) {
 		inCall = b.agentsInCall(rctx, agents)
 		for i := range agents {
@@ -109,7 +112,20 @@ func (b *agentBoard) invalidate() {
 }
 
 func (b *agentBoard) longCall(a Agent) bool {
-	return a.Availability.Activity == "in-call" && time.Since(a.Availability.UpdatedAt) >= b.stuckAfter
+	return a.Availability.Activity == "in-call" &&
+		(time.Since(a.Availability.UpdatedAt) >= b.stuckAfter || time.Since(b.states[a.ID].seen) >= b.stuckAfter)
+}
+
+// seenState es el estado de un asesor y cuándo lo vio el bot por primera vez: el reloj del servidor puede ir
+// atrasado respecto al de Bird. Solo lo toca quien tiene la lectura en curso.
+type seenState struct{ updated, seen time.Time }
+
+func (b *agentBoard) noteStates(agents []Agent) {
+	for _, a := range agents {
+		if !b.states[a.ID].updated.Equal(a.Availability.UpdatedAt) || b.states[a.ID].seen.IsZero() {
+			b.states[a.ID] = seenState{a.Availability.UpdatedAt, time.Now()}
+		}
+	}
 }
 
 func (b *agentBoard) anyLongCall(agents []Agent) bool {
@@ -162,6 +178,9 @@ func (b *agentBoard) repair(ctx context.Context, a *Agent) {
 // aparece en ninguna no está hablando.
 const maxCall = 3 * time.Hour
 
+// callerWait es cuánto antes que el asesor pudo entrar el paciente: la conferencia nace con él.
+const callerWait = 30 * time.Minute
+
 // agentsInCall dice de cada asesor si tiene una llamada abierta. Falta el asesor del que no se puede saber (no se
 // pudo leer, o la lista no llega hasta cuando empezó su llamada): nadie se da por trabado a ciegas.
 func (b *agentBoard) agentsInCall(ctx context.Context, agents []Agent) map[string]bool {
@@ -177,7 +196,7 @@ func (b *agentBoard) agentsInCall(ctx context.Context, agents []Agent) map[strin
 		}
 	}
 	for _, a := range agents {
-		from := a.Availability.UpdatedAt
+		from := a.Availability.UpdatedAt.Add(-callerWait)
 		if limit := time.Now().Add(-maxCall); from.Before(limit) {
 			from = limit
 		}
