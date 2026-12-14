@@ -243,6 +243,8 @@ func main() {
 	statemachine.RegisterInterceptors(machine)
 	// El acuse de la orden fuera de horario nombra el horario VIGENTE (el mismo de los gates).
 	machine.SetBusinessHoursText(func() string { return cfg.Hours().DescribeEmphasized() })
+	// Botón «Seguir con mi cita» del WhatsApp que envía el agente de voz (VOICE_AGENT_PROVIDER vacía = no hace nada).
+	machine.AddInterceptor(handlers.VoiceHandoffInterceptor(cfg, handlers.VoiceHandoffAccepted(localrepo.NewVoiceAgentRepo(localDB))))
 
 	// Location repo (local DB)
 	locationRepo := localrepo.NewLocationRepo(localDB)

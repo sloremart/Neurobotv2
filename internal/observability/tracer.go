@@ -356,6 +356,19 @@ var catalog = map[string]stepSpec{
 	"medicamentos/endovenosa_escalada":       {LvOutcome, "escalated", ""},
 	"medicamentos/agendar":                   {LvMilestone, "ok", ""},
 
+	// Agente de voz (internal/voiceagent) — trace sess:voz-<32 hex>.
+	"voz/call_started":          {LvMilestone, "info", ""},
+	"voz/handoff_sent":          {LvMilestone, "ok", ""},  // salió el WhatsApp para seguir por chat
+	"voz/handoff_accepted":      {LvOutcome, "ok", ""},    // el paciente tocó el botón
+	"voz/handoff_failed":        {LvOutcome, "error", ""}, // reason = motivo
+	"voz/identified":            {LvMilestone, "ok", ""},
+	"voz/identification_failed": {LvMilestone, "retry", ""},
+	"voz/order_mismatch":        {LvMilestone, "retry", ""}, // el código dictado no coincide con el nombre
+	"voz/booking_success":       {LvOutcome, "ok", "cita"},
+	"voz/appt_confirmed":        {LvOutcome, "ok", "cita"},
+	"voz/appt_cancelled":        {LvOutcome, "ok", "cita"},
+	"voz/call_ended":            {LvOutcome, "info", ""}, // reason = desenlace; siempre cierra la traza
+
 	// Reconciliación de invariantes (§4) — anomalía de "mal comportamiento silencioso".
 	"invariante/anomaly": {LvError, "error", ""},
 }

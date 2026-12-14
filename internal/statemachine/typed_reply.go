@@ -39,7 +39,7 @@ func typedReplyAsPostback(sess *session.Session, msg bird.InboundMessage) bird.I
 	if json.Unmarshal([]byte(raw), &shown) != nil || shown.State != sess.CurrentState {
 		return msg
 	}
-	payload, ok := shown.Buttons[normalizeButtonTitle(msg.Text)]
+	payload, ok := shown.Buttons[NormalizeButtonTitle(msg.Text)]
 	if !ok || payload == "" {
 		return msg
 	}
@@ -80,7 +80,7 @@ func rememberShownReplies(sess *session.Session, result *StateResult) {
 	shown := shownButtons{State: result.NextState, Buttons: make(map[string]string, len(options))}
 	ambiguous := make(map[string]bool)
 	for _, o := range options {
-		t := normalizeButtonTitle(o[0])
+		t := NormalizeButtonTitle(o[0])
 		if t == "" || o[1] == "" || ambiguous[t] {
 			continue
 		}
@@ -98,9 +98,9 @@ func rememberShownReplies(sess *session.Session, result *StateResult) {
 	result.WithContext(CtxShownButtons, string(data))
 }
 
-// normalizeButtonTitle deja un título o lo escrito comparable: minúsculas, sin tildes ni emojis,
+// NormalizeButtonTitle deja un título o lo escrito comparable: minúsculas, sin tildes ni emojis,
 // espacios colapsados y sin la puntuación final.
-func normalizeButtonTitle(s string) string {
+func NormalizeButtonTitle(s string) string {
 	repl := strings.NewReplacer("á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "ü", "u")
 	s = repl.Replace(strings.ToLower(s))
 	// Los emojis y símbolos decorativos («💉 Aplicar medicamentos») no se escriben: fuera.

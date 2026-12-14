@@ -1068,6 +1068,8 @@ type fakeNectarNotifier struct {
 	unsent map[string]bool
 	// rejectPostback: claves cuyo AcceptsPostback dice que no (recordatorio fallido + otra plantilla).
 	rejectPostback map[string]bool
+	// letThrough: claves que el toque del botón de la llamada marcó (LetMessagesThrough).
+	letThrough []string
 }
 
 func newFakeNectarNotifier(pending ...string) *fakeNectarNotifier {
@@ -1118,6 +1120,14 @@ func (f *fakeNectarNotifier) AcceptsPostback(phone, _ string) bool {
 	defer f.mu.Unlock()
 	return !f.rejectPostback[phone]
 }
+
+func (f *fakeNectarNotifier) LetMessagesThrough(phone string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.letThrough = append(f.letThrough, phone)
+}
+
+func (f *fakeNectarNotifier) PassesPostback(string, string) bool { return false }
 
 func (f *fakeNectarNotifier) waitResponse(t *testing.T) [3]string {
 	t.Helper()

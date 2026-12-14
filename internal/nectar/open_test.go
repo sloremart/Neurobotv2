@@ -620,8 +620,8 @@ func TestNotSent(t *testing.T) {
 		{"eof", io.EOF, false},
 	}
 	for _, tc := range cases {
-		if got := notSent(&transportError{err: tc.err}); got != tc.want {
-			t.Errorf("%s: notSent = %v, quiero %v", tc.name, got, tc.want)
+		if got := NotSent(&transportError{err: tc.err}); got != tc.want {
+			t.Errorf("%s: NotSent = %v, quiero %v", tc.name, got, tc.want)
 		}
 	}
 }
@@ -700,4 +700,61 @@ func TestOpenConversation_429IsTransient(t *testing.T) {
 			t.Fatalf("llamadas=%d esperas=%v", f.calls(), *waits)
 		}
 	})
+}
+
+func TestOpenConversation_PhoneInvalidIsRecipientRejected(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnprocessableEntity} {
+		f := newFakeOpen(t, scriptedReply{status: status, body: `{"error":"x","reason":"phone_invalid"}`})
+		c, _ := newOpenClient(f)
+		_, err := c.OpenConversation(context.Background(), 7, OpenRecipient{Phone: "573001112233"}, openTmpl, "")
+		if !errors.Is(err, ErrRecipientRejected) || !errors.Is(err, bird.ErrPermanentSend) || bird.IsProactiveConfigError(err) {
+			t.Fatalf("%d: quiero ErrRecipientRejected permanente, tengo %v", status, err)
+		}
+		if !strings.Contains(err.Error(), "phone_invalid") || !strings.Contains(err.Error(), fmt.Sprint(status)) {
+			t.Errorf("el texto perdió el estado o el motivo: %v", err)
+		}
+	}
+}
+
+func TestOpenConversation_OtherClientErrorsAreNotRecipientRejected(t *testing.T) {
+	f := newFakeOpen(t, scriptedReply{status: http.StatusBadRequest, body: `{"error":"x","reason":"otra_cosa"}`})
+	c, _ := newOpenClient(f)
+	_, err := c.OpenConversation(context.Background(), 7, OpenRecipient{Phone: "573001112233"}, openTmpl, "")
+	if errors.Is(err, ErrRecipientRejected) || !errors.Is(err, bird.ErrPermanentSend) {
+		t.Fatalf("un 4xx ajeno al número: %v", err)
+	}
+}
+
+func TestNotSent_RawErrors(t *testing.T) {
+	if !NotSent(&net.OpError{Op: "dial", Err: errors.New("refused")}) || !NotSent(&net.DNSError{Err: "no such host"}) {
+		t.Error("dial y DNS sin envolver no salieron")
+	}
+	if NotSent(errors.New("connection reset")) {
+		t.Error("un reset sí pudo salir")
+	}
+}
+
+// La plantilla sin nombre de Meta se reconoce con errors.Is, con el texto de siempre, y no cuenta como error de
+// configuración ni permanente: las tandas de recordatorios siguen reaccionando igual.
+func TestBridge_TemplateNotMappedIsRecognizable(t *testing.T) {
+	f := newFakeOpen(t)
+	c, _ := newOpenClient(f)
+	b := NewBridge(c, nil)
+	b.ChannelID = 7
+	_, _, openErr := b.OpenWithTemplate(context.Background(), "573001112233", bird.TemplateConfig{ProjectID: "p"})
+	_, sendErr := b.SendTemplate(context.Background(), 1, bird.TemplateConfig{ProjectID: "p"})
+	for _, err := range []error{openErr, sendErr} {
+		if !errors.Is(err, ErrTemplateNotMapped) {
+			t.Fatalf("err = %v", err)
+		}
+		if want := `nectar: plantilla sin nombre de Meta configurado para project_id "p" (NECTAR_TEMPLATE_NAMES)`; err.Error() != want {
+			t.Errorf("texto = %q, quería %q", err, want)
+		}
+		if bird.IsProactiveConfigError(err) || errors.Is(err, bird.ErrPermanentSend) {
+			t.Errorf("no debe cambiar cómo reaccionan los demás: %v", err)
+		}
+	}
+	if f.calls() != 0 {
+		t.Errorf("nada sale a Néctar: %d llamadas", f.calls())
+	}
 }

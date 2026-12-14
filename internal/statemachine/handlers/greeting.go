@@ -239,24 +239,28 @@ func checkBusinessHoursHandler(cfg *config.Config) sm.StateHandler {
 	}
 }
 
+// welcomeText presenta al bot y da el aviso de tratamiento de datos (Ley 1581 de 2012). Lo comparten el saludo,
+// el menú fuera de horario y el paso desde una llamada (VoiceHandoffInterceptor), que se salta el saludo.
+func welcomeText(cfg *config.Config) string {
+	return fmt.Sprintf("Soy *%s*, tu asistente virtual de *%s*.\n\n"+
+		"Antes de continuar, ten en cuenta que al seguir conversando aceptas "+
+		"el tratamiento de tus datos personales conforme a nuestra Política de "+
+		"Protección de Datos (Ley 1581 de 2012), disponibles en www.neuroelectrodx.com. "+
+		"También podemos usar inteligencia artificial para ayudarte a completar tus datos.\n\n"+
+		"Podrás ejercer tus derechos de acceso, rectificación o supresión en cualquier momento.",
+		cfg.BotName, cfg.CenterName)
+}
+
 // OUT_OF_HOURS (automático) — muestra bienvenida fuera de horario con menú interactivo (3 opciones).
 // Bird V2: list with Consultar Resultados + Ubicacion + Ayuda (no agendar/consultar citas fuera de horario).
 func outOfHoursHandler(cfg *config.Config) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		welcomeText := fmt.Sprintf("Soy *%s*, tu asistente virtual de *%s*.\n\n"+
-			"Antes de continuar, ten en cuenta que al seguir conversando aceptas "+
-			"el tratamiento de tus datos personales conforme a nuestra Política de "+
-			"Protección de Datos (Ley 1581 de 2012), disponibles en www.neuroelectrodx.com. "+
-			"También podemos usar inteligencia artificial para ayudarte a completar tus datos.\n\n"+
-			"Podrás ejercer tus derechos de acceso, rectificación o supresión en cualquier momento.",
-			cfg.BotName, cfg.CenterName)
-
 		r := sm.NewResult(sm.StateOutOfHoursMenu)
 		if announcement := announcementFor(cfg, sess); announcement != "" {
 			r.WithText(announcement)
 		}
 		return r.
-			WithList(welcomeText+"\n\n"+outOfHoursNotice(cfg)+"\n\n¿En qué puedo ayudarte hoy?", "Ver opciones",
+			WithList(welcomeText(cfg)+"\n\n"+outOfHoursNotice(cfg)+"\n\n¿En qué puedo ayudarte hoy?", "Ver opciones",
 				sm.ListSection{
 					Title: "Opciones disponibles",
 					Rows:  buildOutOfHoursRows(cfg),
@@ -407,14 +411,7 @@ func greetingHandler(cfg *config.Config) sm.StateHandler {
 		list := buildMainMenuList(cfg)
 
 		if sess.GetContext("post_confirmed") != "1" {
-			welcomeText := fmt.Sprintf("Soy *%s*, tu asistente virtual de *%s*.\n\n"+
-				"Antes de continuar, ten en cuenta que al seguir conversando aceptas "+
-				"el tratamiento de tus datos personales conforme a nuestra Política de "+
-				"Protección de Datos (Ley 1581 de 2012), disponibles en www.neuroelectrodx.com. "+
-				"También podemos usar inteligencia artificial para ayudarte a completar tus datos.\n\n"+
-				"Podrás ejercer tus derechos de acceso, rectificación o supresión en cualquier momento.",
-				cfg.BotName, cfg.CenterName)
-			list.Body = welcomeText + "\n\n" + list.Body
+			list.Body = welcomeText(cfg) + "\n\n" + list.Body
 			if announcement := announcementFor(cfg, sess); announcement != "" {
 				r.WithText(announcement)
 			}
