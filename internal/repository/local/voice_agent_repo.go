@@ -70,7 +70,7 @@ func (r *VoiceAgentRepo) Create(ctx context.Context, c VoiceCall) error {
 	return err
 }
 
-// Save actualiza la fila de la llamada (la que Create dejó) con el estado actual.
+// Save actualiza la fila de la llamada (la que Create dejó) con el estado actual; si no existe, no es error (nil).
 func (r *VoiceAgentRepo) Save(ctx context.Context, c VoiceCall) error {
 	created, confirmed, cancelled, err := marshalVoiceLists(c)
 	if err != nil {
@@ -164,12 +164,12 @@ func (r *VoiceAgentRepo) MarkHandoffClosed(ctx context.Context, id int64, now ti
 	return err
 }
 
-// ApplyRetention vacía el contexto de las llamadas terminadas hace más de 24 h y enmascara el teléfono de
+// ApplyRetention vacía el contexto de las llamadas terminadas hace más de 24 h (o, sin fin registrado, iniciadas hace más) y enmascara el teléfono de
 // las de hace más de 30 días, sin borrar filas (el teléfono con la regla de utils.MaskPhoneAlways).
 func (r *VoiceAgentRepo) ApplyRetention(ctx context.Context, now time.Time) error {
 	if _, err := r.db.ExecContext(ctx,
 		`UPDATE voice_agent_calls SET context_json = NULL, step_json = NULL
-		 WHERE ended_at IS NOT NULL AND ended_at < ? AND (context_json IS NOT NULL OR step_json IS NOT NULL)`,
+		 WHERE COALESCE(ended_at, started_at) < ? AND (context_json IS NOT NULL OR step_json IS NOT NULL)`,
 		now.Add(-voiceContextRetention)); err != nil {
 		return err
 	}

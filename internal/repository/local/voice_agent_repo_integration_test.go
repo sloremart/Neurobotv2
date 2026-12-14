@@ -150,8 +150,9 @@ func TestVoiceAgentRepo_ApplyRetention(t *testing.T) {
 	n := time.Now().UnixNano()
 	now := time.Now().Truncate(time.Second)
 	recent, old, ancient := fmt.Sprintf("v3:itest-ret-a-%d", n), fmt.Sprintf("v3:itest-ret-b-%d", n), fmt.Sprintf("v3:itest-ret-c-%d", n)
+	noEndOld, noEndRecent := fmt.Sprintf("v3:itest-ret-d-%d", n), fmt.Sprintf("v3:itest-ret-e-%d", n)
 	t.Cleanup(func() {
-		_, _ = db.ExecContext(ctx, "DELETE FROM voice_agent_calls WHERE call_id IN (?, ?, ?)", recent, old, ancient)
+		_, _ = db.ExecContext(ctx, "DELETE FROM voice_agent_calls WHERE call_id IN (?, ?, ?, ?, ?)", recent, old, ancient, noEndOld, noEndRecent)
 	})
 	mk := func(id string, endedAgo time.Duration) {
 		end := now.Add(-endedAgo)
@@ -166,6 +167,14 @@ func TestVoiceAgentRepo_ApplyRetention(t *testing.T) {
 	mk(recent, time.Hour)
 	mk(old, 25*time.Hour)
 	mk(ancient, 31*24*time.Hour)
+
+	// Sin fin registrado (caída del proceso, colgado perdido): cuenta desde el inicio.
+	for id, ago := range map[string]time.Duration{noEndOld: 26 * time.Hour, noEndRecent: time.Hour} {
+		c := VoiceCall{CallID: id, Provider: "telnyx", Phone: "+573000000000", StartedAt: now.Add(-ago), StepJSON: `{"s":1}`, ContextJSON: `{"c":1}`}
+		if err := repo.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	if err := repo.ApplyRetention(ctx, now); err != nil {
 		t.Fatal(err)
@@ -182,6 +191,12 @@ func TestVoiceAgentRepo_ApplyRetention(t *testing.T) {
 	}
 	if c := get(recent); c.ContextJSON == "" || c.StepJSON == "" || c.Phone != "+573000000000" {
 		t.Errorf("reciente intacta: %+v", c)
+	}
+	if c := get(noEndOld); c.ContextJSON != "" || c.StepJSON != "" {
+		t.Errorf("sin fin y vieja: se vacía el contexto: %+v", c)
+	}
+	if c := get(noEndRecent); c.ContextJSON == "" || c.StepJSON == "" {
+		t.Errorf("sin fin y reciente: se conserva: %+v", c)
 	}
 	if c := get(old); c.ContextJSON != "" || c.StepJSON != "" || c.Phone != "+573000000000" || c.Outcome != "ok" {
 		t.Errorf("a las 24 h solo se vacía el contexto: %+v", c)

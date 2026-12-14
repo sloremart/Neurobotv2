@@ -1,8 +1,9 @@
 -- Migration 054: agente de voz con IA (docs/superpowers/specs/2026-12-14-agente-voz-design.md).
 --
 -- voice_agent_calls: una fila por llamada; el contexto de la sesión se vacía a las 24 h de terminar y el
--- teléfono se enmascara a los 30 días (la fila se conserva). session_id es el de la sesión virtual
--- de la llamada (sess:voz-…). created/confirmed/cancelled: arreglos JSON de ids de cita.
+-- teléfono se enmascara a los 30 días (la fila se conserva). session_id es el
+-- id pelado de la sesión virtual de la llamada ("voz-" + 32 hex, 36 caracteres).
+-- created/confirmed/cancelled: arreglos JSON de ids de cita.
 -- voice_agent_actions: una fila por acción del agente, sin argumentos.
 -- voice_agent_handoffs: un WhatsApp enviado al pasar a chat; una llamada puede tener dos.
 CREATE TABLE IF NOT EXISTS voice_agent_calls (
