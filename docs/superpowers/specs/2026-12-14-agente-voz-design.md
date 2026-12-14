@@ -1,6 +1,6 @@
 # Agente de voz con IA para agendar citas — diseño (etapas 1 y 2)
 
-Fecha: 2026-12-14. Rama: `feat/agente-voz` (desde `main`). Estado: borrador, pendiente de aprobación del dueño.
+Fecha: 2026-12-14. Rama: `feat/agente-voz` (desde `main`). Estado: aprobado por el dueño el 2026-12-14.
 
 Marcas: **[Dueño]** = decidido por el dueño. **[Propuesta]** = criterio de quien escribe, corregible al revisar.
 
