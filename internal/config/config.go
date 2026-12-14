@@ -302,6 +302,17 @@ type Config struct {
 	// está encendido y la mayoría de agentes sigue en Bird. Se lee con AgentsInNectar().
 	AgentsSource string
 
+	// Llamadas entrantes de Bird sin su flujo (docs/superpowers/specs/2026-12-14-voz-bird-sin-flujo-design.md).
+	BirdInboundEnabled         bool     // BIRD_INBOUND_ENABLED (default false: atiende el flujo de Bird)
+	BirdInboundChannelIDs      []string // BIRD_INBOUND_CHANNEL_IDS: canales de voz que atiende el bot
+	BirdInboundQueueID         string   // BIRD_INBOUND_QUEUE_ID: cola de asesores que timbra
+	BirdInboundHoursID         string   // BIRD_INBOUND_HOURS_ID: horario de atención de Bird
+	BirdInboundWebhookSecret   string   // BIRD_INBOUND_WEBHOOK_SECRET: firma del aviso voice.inbound
+	BirdInboundMaxQueue        int      // BIRD_INBOUND_MAX_QUEUE: esperando a la vez (default 10)
+	BirdInboundMaxWaitMin      int      // BIRD_INBOUND_MAX_WAIT_MIN: espera máxima (default 10)
+	BirdInboundAnnounceSec     int      // BIRD_INBOUND_ANNOUNCE_SEC: mensaje en la espera (default 120)
+	BirdInboundHoursRefreshMin int      // BIRD_INBOUND_HOURS_REFRESH_MIN: releer el horario (default 5)
+
 	// IVR por Telnyx (2026-12-02, docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md).
 	// IVRProvider (IVR_PROVIDER): "bird" (default) o "telnyx"; otro valor tumba el arranque.
 	IVRProvider         string
@@ -541,6 +552,15 @@ func Load() *Config {
 		log.Fatalf("IVR_PROVIDER inválida: %v", err)
 	}
 	cfg.IVRProvider = ivrProvider
+	cfg.BirdInboundEnabled = getEnvBool("BIRD_INBOUND_ENABLED", false)
+	cfg.BirdInboundChannelIDs = parseCSVList(os.Getenv("BIRD_INBOUND_CHANNEL_IDS"))
+	cfg.BirdInboundQueueID = os.Getenv("BIRD_INBOUND_QUEUE_ID")
+	cfg.BirdInboundHoursID = os.Getenv("BIRD_INBOUND_HOURS_ID")
+	cfg.BirdInboundWebhookSecret = os.Getenv("BIRD_INBOUND_WEBHOOK_SECRET")
+	cfg.BirdInboundMaxQueue = getEnvInt("BIRD_INBOUND_MAX_QUEUE", 10)
+	cfg.BirdInboundMaxWaitMin = getEnvInt("BIRD_INBOUND_MAX_WAIT_MIN", 10)
+	cfg.BirdInboundAnnounceSec = getEnvInt("BIRD_INBOUND_ANNOUNCE_SEC", 120)
+	cfg.BirdInboundHoursRefreshMin = getEnvInt("BIRD_INBOUND_HOURS_REFRESH_MIN", 5)
 	cfg.TelnyxAPIKey = os.Getenv("TELNYX_API_KEY")
 	cfg.TelnyxPublicKey = os.Getenv("TELNYX_PUBLIC_KEY")
 	cfg.TelnyxConnectionID = os.Getenv("TELNYX_CONNECTION_ID")
@@ -956,6 +976,27 @@ func parseIVRProvider(raw string) (string, error) {
 	default:
 		return "", fmt.Errorf("proveedor %q desconocido (valores: bird, telnyx)", raw)
 	}
+}
+
+// BirdInboundMissing nombra las variables que faltan para atender las llamadas entrantes de Bird.
+func (c *Config) BirdInboundMissing() []string {
+	var missing []string
+	for _, v := range []struct {
+		name  string
+		empty bool
+	}{
+		{"BIRD_WORKSPACE_ID", c.BirdWorkspaceID == ""},
+		{"BIRD_API_KEY_VOICE", c.BirdAPIKeyVoice == ""},
+		{"BIRD_INBOUND_CHANNEL_IDS", len(c.BirdInboundChannelIDs) == 0},
+		{"BIRD_INBOUND_QUEUE_ID", c.BirdInboundQueueID == ""},
+		{"BIRD_INBOUND_HOURS_ID", c.BirdInboundHoursID == ""},
+		{"BIRD_INBOUND_WEBHOOK_SECRET", c.BirdInboundWebhookSecret == ""},
+	} {
+		if v.empty {
+			missing = append(missing, v.name)
+		}
+	}
+	return missing
 }
 
 // TelnyxConfigured dice si están las cuatro variables sin las que no se puede llamar por Telnyx.

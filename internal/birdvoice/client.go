@@ -1,0 +1,257 @@
+// Package birdvoice atiende las llamadas ENTRANTES de Bird Voice sin el flujo de Bird (que se cobra por
+// llamada): el bot contesta, lleva la fila por orden de llegada y le pide a Bird que haga timbrar la cola
+// de asesores. Spec: docs/superpowers/specs/2026-12-14-voz-bird-sin-flujo-design.md.
+package birdvoice
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Call es una llamada (pata) de un canal de voz.
+type Call struct {
+	ID        string          `json:"id"`
+	Type      string          `json:"type"`      // pstn (paciente) | webrtc (asesor)
+	Direction string          `json:"direction"` // incoming | outgoing
+	Status    string          `json:"status"`
+	To        string          `json:"to"`
+	CreatedAt time.Time       `json:"createdAt"`
+	RingingAt *time.Time      `json:"ringingAt"`
+	EndedAt   *time.Time      `json:"endedAt"`
+	CallFlow  json.RawMessage `json:"callFlow"`
+}
+
+// HasCallFlow dice si alguien (el flujo de Bird o este bot) ya le dio órdenes a la llamada.
+func (c Call) HasCallFlow() bool {
+	s := strings.TrimSpace(string(c.CallFlow))
+	return s != "" && s != "null" && s != "{}"
+}
+
+// Participant es una pata dentro de la conferencia.
+type Participant struct {
+	ID         string `json:"id"`
+	Type       string `json:"type"` // contact | agent
+	Status     string `json:"status"`
+	Identifier struct {
+		Agent struct {
+			ID string `json:"id"`
+		} `json:"agent"`
+	} `json:"identifier"`
+}
+
+// Conference agrupa al paciente y a los asesores de una llamada. Su id es también el del feed item.
+type Conference struct {
+	ID           string          `json:"id"`
+	ChannelID    string          `json:"channelId"`
+	Status       string          `json:"status"`
+	Connected    bool            `json:"connected"`
+	FlowRun      json.RawMessage `json:"flowRun"`
+	Participants []Participant   `json:"participants"`
+}
+
+// ByFlow dice si la llamada la atiende el flujo de Bird.
+func (c Conference) ByFlow() bool {
+	s := strings.TrimSpace(string(c.FlowRun))
+	return s != "" && s != "null" && s != "{}"
+}
+
+// Agent es un asesor de Bird y su estado.
+type Agent struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Availability struct {
+		Activity  string    `json:"activity"` // available | in-call | not-available
+		UpdatedAt time.Time `json:"updatedAt"`
+	} `json:"availability"`
+}
+
+// API es lo que el motor necesita de Bird (Client; en las pruebas, un doble).
+type API interface {
+	Answer(ctx context.Context, channelID, callID string) error
+	Hangup(ctx context.Context, channelID, callID string) error
+	GetCall(ctx context.Context, channelID, callID string) (Call, error)
+	ListCalls(ctx context.Context, channelID string) ([]Call, error)
+	ListConferences(ctx context.Context) ([]Conference, error)
+	GetConference(ctx context.Context, id string) (Conference, error)
+	Say(ctx context.Context, conferenceID, text string) error
+	Music(ctx context.Context, conferenceID string) error
+	HangupConference(ctx context.Context, conferenceID string) error
+	RingQueue(ctx context.Context, channelID, conferenceID string, ringFor time.Duration) error
+	ListAgents(ctx context.Context) ([]Agent, error)
+}
+
+// StatusError es una respuesta 4xx/5xx de Bird. Sin el cuerpo: puede traer el teléfono del paciente.
+type StatusError struct {
+	Op   string
+	Code int
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("bird voice: %s: status %d", e.Op, e.Code) }
+
+// Client habla con la API de voz de Bird (workspaces/{ws}/…).
+type Client struct {
+	http    *http.Client
+	base    string
+	key     string
+	queueID string
+	hoursID string
+}
+
+// NewClient arma el cliente; baseURL sin /workspaces (https://api.bird.com).
+func NewClient(baseURL, workspaceID, accessKey, queueID, hoursID string) *Client {
+	return &Client{
+		http:    &http.Client{Timeout: 10 * time.Second},
+		base:    strings.TrimRight(baseURL, "/") + "/workspaces/" + url.PathEscape(workspaceID) + "/",
+		key:     accessKey,
+		queueID: queueID,
+		hoursID: hoursID,
+	}
+}
+
+func (c *Client) do(ctx context.Context, op, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("bird voice: %s: %w", op, err)
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	if err != nil {
+		return fmt.Errorf("bird voice: %s: %w", op, err)
+	}
+	req.Header.Set("Authorization", "AccessKey "+c.key)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("bird voice: %s: %w", op, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return &StatusError{Op: op, Code: resp.StatusCode}
+	}
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
+		return fmt.Errorf("bird voice: %s: respuesta ilegible: %w", op, err)
+	}
+	return nil
+}
+
+func callPath(channelID, callID string) string {
+	return "channels/" + url.PathEscape(channelID) + "/calls/" + url.PathEscape(callID)
+}
+
+// Answer contesta la llamada.
+func (c *Client) Answer(ctx context.Context, channelID, callID string) error {
+	return c.do(ctx, "answer", http.MethodPost, callPath(channelID, callID)+"/answer", struct{}{}, nil)
+}
+
+// Hangup cuelga la pata del paciente.
+func (c *Client) Hangup(ctx context.Context, channelID, callID string) error {
+	return c.do(ctx, "hangup", http.MethodPost, callPath(channelID, callID)+"/hangup", struct{}{}, nil)
+}
+
+// GetCall lee una llamada.
+func (c *Client) GetCall(ctx context.Context, channelID, callID string) (Call, error) {
+	var out Call
+	err := c.do(ctx, "get call", http.MethodGet, callPath(channelID, callID), nil, &out)
+	return out, err
+}
+
+// ListCalls da las llamadas recientes del canal, de la más nueva a la más vieja: las 100 últimas y, si todas
+// son de hace poco, más páginas (cada timbre crea una pata por asesor y taparía a quien sigue esperando).
+func (c *Client) ListCalls(ctx context.Context, channelID string) ([]Call, error) {
+	const maxPages, window = 5, 15 * time.Minute
+	var all []Call
+	token := ""
+	for page := 0; page < maxPages; page++ {
+		var out struct {
+			Results       []Call `json:"results"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		path := "channels/" + url.PathEscape(channelID) + "/calls?limit=100"
+		if token != "" {
+			path += "&pageToken=" + url.QueryEscape(token)
+		}
+		if err := c.do(ctx, "list calls", http.MethodGet, path, nil, &out); err != nil {
+			return all, err
+		}
+		all = append(all, out.Results...)
+		token = out.NextPageToken
+		if token == "" || len(out.Results) == 0 || time.Since(out.Results[len(out.Results)-1].CreatedAt) > window {
+			break
+		}
+	}
+	return all, nil
+}
+
+// ListConferences da las conferencias más recientes de la cuenta (todos los canales).
+func (c *Client) ListConferences(ctx context.Context) ([]Conference, error) {
+	var out struct {
+		Results []Conference `json:"results"`
+	}
+	err := c.do(ctx, "list conferences", http.MethodGet, "conferences?limit=100", nil, &out)
+	return out.Results, err
+}
+
+// GetConference lee una conferencia.
+func (c *Client) GetConference(ctx context.Context, id string) (Conference, error) {
+	var out Conference
+	err := c.do(ctx, "get conference", http.MethodGet, "conferences/"+url.PathEscape(id), nil, &out)
+	return out, err
+}
+
+// Say dice un texto en la conferencia.
+func (c *Client) Say(ctx context.Context, conferenceID, text string) error {
+	in := map[string]any{"say": map[string]string{"locale": "es-MX", "voice": "female", "text": text}}
+	return c.do(ctx, "say", http.MethodPost, "conferences/"+url.PathEscape(conferenceID)+"/audio-message", in, nil)
+}
+
+// Music pone la música de espera.
+func (c *Client) Music(ctx context.Context, conferenceID string) error {
+	in := map[string]string{"waitingMusic": "music:default"}
+	return c.do(ctx, "music", http.MethodPost, "conferences/"+url.PathEscape(conferenceID)+"/waiting-music", in, nil)
+}
+
+// HangupConference termina la conferencia entera.
+func (c *Client) HangupConference(ctx context.Context, conferenceID string) error {
+	return c.do(ctx, "hangup conference", http.MethodPost, "conferences/"+url.PathEscape(conferenceID)+"/hangup", struct{}{}, nil)
+}
+
+// RingQueue hace timbrar a la vez a todos los asesores libres de la cola.
+func (c *Client) RingQueue(ctx context.Context, channelID, conferenceID string, ringFor time.Duration) error {
+	secs := int(ringFor.Seconds())
+	in := map[string]any{"queue": map[string]any{"queueId": c.queueID, "ringFor": secs, "ringPerAgent": secs, "rule": "simultaneous"}}
+	path := "feeds/" + url.PathEscape("channel:"+channelID) + "/items/" + url.PathEscape(conferenceID) + "/call-routes"
+	return c.do(ctx, "ring queue", http.MethodPost, path, in, nil)
+}
+
+// ListAgents da los asesores con su estado.
+func (c *Client) ListAgents(ctx context.Context) ([]Agent, error) {
+	var out struct {
+		Results []Agent `json:"results"`
+	}
+	err := c.do(ctx, "list agents", http.MethodGet, "agents?limit=100", nil, &out)
+	return out.Results, err
+}
+
+// BusinessHours lee el horario de atención que usa el flujo de Bird.
+func (c *Client) BusinessHours(ctx context.Context) (Hours, error) {
+	var out Hours
+	err := c.do(ctx, "business hours", http.MethodGet, "business-hours/"+url.PathEscape(c.hoursID), nil, &out)
+	return out, err
+}

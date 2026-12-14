@@ -704,6 +704,15 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   Traza `notif:<appointment_id>` con `ivr_answered`, `ivr_no_key`, `ivr_recording_saved`, `ivr_recording_failed` (la tarea pasa
   `appointment_id` en los params de la llamada; Bird lo ignora).
 
+## LLAMADAS ENTRANTES DE BIRD SIN FLUJO (2026-12-14; spec `docs/superpowers/specs/2026-12-14-voz-bird-sin-flujo-design.md`, guía `docs/GUIA-VOZ-BIRD-SIN-FLUJO.md`)
+
+- `BIRD_INBOUND_ENABLED` (por defecto false = atiende el flujo de Bird); a medias = apagada + error. Con ella, `internal/birdvoice` contesta los canales
+  de `BIRD_INBOUND_CHANNEL_IDS`, lleva la fila (orden de llegada, una llamada timbra a la vez a toda la cola `BIRD_INBOUND_QUEUE_ID`; 10 esperando, 10 min,
+  mensaje cada 2) y despide con invitación a WhatsApp. Sin menú: la API de Bird no entrega la tecla. `/health` añade `"inbound_voice":"bot"`.
+- Horario: el de Bird (`BIRD_INBOUND_HOURS_ID`), en memoria y releído cada 5 min; falla → último bueno, y antes del primero el del bot. `TESTING_ALWAYS_OPEN` lo salta.
+- Webhook firmado `POST /api/webhooks/bird/voice-inbound`; además repasa cada 10 s las llamadas abiertas (avisos perdidos, reinicios). Si el flujo atiende la
+  llamada (`flowRun`/`callFlow`), el bot no la toca. Asesor «in-call» sin llamada abierta = trabado: no cuenta y un ERROR a Telegram.
+
 ## RESULTADOS Y SIAU (2026-11-27; spec `docs/superpowers/specs/2026-11-27-resultados-y-siau-design.md`)
 
 - Variables (`.env.example` ya las trae): `RESULTS_API_URL` (base sin barra final; vacía = apagada), `RESULTS_API_KEY` (opcional, va en el
