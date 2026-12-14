@@ -124,20 +124,23 @@ const CtxContactIdentifier = "contact_identifier"
 // y no en statemachine/handlers porque el cierre por inactividad también las borra y este paquete
 // no puede importar a statemachine (ciclo).
 const (
-	CtxResultsDocType      = "results_doc_type"
-	CtxResultsDoc          = "results_doc"
-	CtxResultsDocHash      = "results_doc_hash"
-	CtxResultsFirstName    = "results_first_name"
-	CtxResultsFirstSurname = "results_first_surname"
-	CtxResultsStudies      = "results_studies"
-	CtxResultsChoice       = "results_choice"
+	CtxResultsDocType       = "results_doc_type"
+	CtxResultsDoc           = "results_doc"
+	CtxResultsDocHash       = "results_doc_hash"
+	CtxResultsFirstName     = "results_first_name"
+	CtxResultsFirstSurname  = "results_first_surname"
+	CtxResultsSecondName    = "results_second_name"
+	CtxResultsSecondSurname = "results_second_surname"
+	CtxResultsStudies       = "results_studies"
+	CtxResultsChoice        = "results_choice"
 )
 
 // ResultsFlowKeys son todas las claves del flujo de resultados: se borran al salir de él, al
 // escalar y al cerrar la sesión.
 var ResultsFlowKeys = []string{
 	CtxResultsDocType, CtxResultsDoc, CtxResultsDocHash,
-	CtxResultsFirstName, CtxResultsFirstSurname, CtxResultsStudies, CtxResultsChoice,
+	CtxResultsFirstName, CtxResultsFirstSurname, CtxResultsSecondName, CtxResultsSecondSurname,
+	CtxResultsStudies, CtxResultsChoice,
 }
 
 // ContactPhoneOf devuelve el teléfono del paciente de una sesión de Néctar en la forma de

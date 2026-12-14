@@ -720,9 +720,11 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   verifica sin tope). Eventos sin PII: `results_verification_failed` (solo `attempt`), `results_verified`, `results_fallback_link`
   (`locked`, `siesa_down`, `attempts_down`…).
 - Lista y envío: `RESULTS_LOOKUP` busca por número en la API (`internal/results`: 400 y 404 = vacío, error = «sin resultados»; búsqueda 10 s,
-  descarga 20 s, PDF ≤ 16 MiB; no sigue redirecciones: un 3xx es error y `X-API-Key` no sale del anfitrión). Filtra por nombre ANTES de listar (`results.NameMatches`: primer nombre y
-  primer apellido de SIESA como palabras completas; el mismo número con otro tipo de documento es otra persona) y ordena/deduplica
-  (`SortAndDedupe`); sin coincidencias da el mismo texto que sin resultados (solo cambia el evento `results_name_mismatch`). Máx. 10 más
+  descarga 20 s, PDF ≤ 16 MiB; no sigue redirecciones: un 3xx es error y `X-API-Key` no sale del anfitrión). Filtra por nombre ANTES de listar (`results.PatientName.Matches`, regla del
+  dueño 2026-12-13: basta un apellido de SIESA, o sus dos nombres; sin importar orden ni signos, con Ñ dañada y una letra de
+  diferencia en palabras de 4+; el mismo número con otro tipo de documento es otra persona) y ordena/deduplica
+  (`SortAndDedupe`); con estudios pero ninguno a su nombre escala (`resultados_nombre_distinto`, no suma al tope; evento
+  `results_name_mismatch` con `reason` sin nombres), nunca «no encontramos». Máx. 10 más
   recientes (si hay más, enlace al portal para los anteriores); 1 → se envía directo; varios → lista (`result_N`, título = tipo de estudio ≤24).
   `RESULTS_SEND`: texto de espera directo, baja el PDF a memoria y lo envía por Néctar (`bird.Client.SendDocumentCtx` → `Bridge.SendDocument`:
   `POST /api/bot/uploads` multipart con clave determinista UUID v5 de conversación+nombre+SHA-256, luego mensaje `type=attachment`, contrato

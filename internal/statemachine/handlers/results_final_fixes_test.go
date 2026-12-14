@@ -163,6 +163,7 @@ func TestResultsFlowKeys_MatchSessionList(t *testing.T) {
 	want := []string{
 		ctxResultsDocType, ctxResultsDoc, ctxResultsDocHash, ctxResultsFirstName,
 		ctxResultsFirstSurname, ctxResultsStudies, ctxResultsChoice,
+		ctxResultsSecondName, ctxResultsSecondSurname,
 	}
 	for _, k := range want {
 		if !slices.Contains(session.ResultsFlowKeys, k) {

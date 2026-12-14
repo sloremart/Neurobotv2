@@ -25,21 +25,3 @@ func TestSortAndDedupe(t *testing.T) {
 		}
 	}
 }
-
-func TestNameMatches(t *testing.T) {
-	cases := []struct {
-		first, surname, api string
-		want                bool
-	}{
-		{"Ana", "Pérez", "ANA MARIA PEREZ GOMEZ", true},
-		{"Ana", "Perez", "ANAMARIA PEREZ", false},
-		{"", "Perez", "PEREZ", false},
-		{"Ana", "", "ANA", false},
-		{"Ana", "Perez", "ANA GOMEZ", false},
-	}
-	for _, c := range cases {
-		if got := NameMatches(c.first, c.surname, c.api); got != c.want {
-			t.Errorf("NameMatches(%q,%q,%q) = %v, want %v", c.first, c.surname, c.api, got, c.want)
-		}
-	}
-}

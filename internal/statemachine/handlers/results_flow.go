@@ -33,13 +33,15 @@ import (
 // salir del flujo. results_studies guarda solo los estudios listados (ya filtrados por nombre) y
 // results_choice el índice del elegido.
 const (
-	ctxResultsDocType      = session.CtxResultsDocType
-	ctxResultsDoc          = session.CtxResultsDoc
-	ctxResultsDocHash      = session.CtxResultsDocHash
-	ctxResultsFirstName    = session.CtxResultsFirstName
-	ctxResultsFirstSurname = session.CtxResultsFirstSurname
-	ctxResultsStudies      = session.CtxResultsStudies
-	ctxResultsChoice       = session.CtxResultsChoice
+	ctxResultsDocType       = session.CtxResultsDocType
+	ctxResultsDoc           = session.CtxResultsDoc
+	ctxResultsDocHash       = session.CtxResultsDocHash
+	ctxResultsFirstName     = session.CtxResultsFirstName
+	ctxResultsFirstSurname  = session.CtxResultsFirstSurname
+	ctxResultsSecondName    = session.CtxResultsSecondName
+	ctxResultsSecondSurname = session.CtxResultsSecondSurname
+	ctxResultsStudies       = session.CtxResultsStudies
+	ctxResultsChoice        = session.CtxResultsChoice
 )
 
 // resultsFlowKeys son todas las claves del flujo: se borran al salir de él, al escalar y al cerrar
@@ -304,6 +306,8 @@ func resultsBirthDateHandler(cfg *config.Config, patients repository.PatientRepo
 		return sm.NewResult(sm.StateResultsLookup).
 			WithContext(ctxResultsFirstName, patient.FirstName).
 			WithContext(ctxResultsFirstSurname, patient.FirstSurname).
+			WithContext(ctxResultsSecondName, patient.SecondName).
+			WithContext(ctxResultsSecondSurname, patient.SecondSurname).
 			WithEvent("results_verified", nil), nil
 	}
 }
@@ -334,8 +338,9 @@ func resultsContextLost() *sm.StateResult {
 
 // RESULTS_LOOKUP (automático) — consulta la API de resultados con el documento verificado y deja
 // solo los estudios cuyo nombre coincide con el paciente de SIESA (el número puede ser de otra
-// persona con otro tipo de documento). Un error de la API cuenta como «sin resultados». Ninguno →
-// cierra; uno → se envía directo; varios → lista. El número deja el contexto aquí.
+// persona con otro tipo de documento). Un error de la API cuenta como «sin resultados». Sin estudios →
+// cierra; con estudios pero ninguno a su nombre → un agente; uno → se envía directo; varios → lista.
+// El número deja el contexto aquí.
 func resultsLookupHandler(cfg *config.Config, searcher resultsSearcher) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
 		if resultsMissingDoc(sess) {
@@ -349,15 +354,17 @@ func resultsLookupHandler(cfg *config.Config, searcher resultsSearcher) sm.State
 		if len(found) == 0 {
 			return resultsNoneResult(cfg, "results_none"), nil
 		}
-		firstName, firstSurname := sess.GetContext(ctxResultsFirstName), sess.GetContext(ctxResultsFirstSurname)
+		patient := resultsVerifiedName(sess)
+		apiNames := make([]string, 0, len(found))
 		var matching []results.Study
 		for _, st := range results.SortAndDedupe(found) {
-			if results.NameMatches(firstName, firstSurname, st.PatientName) {
+			apiNames = append(apiNames, st.PatientName)
+			if patient.Matches(st.PatientName) {
 				matching = append(matching, st)
 			}
 		}
 		if len(matching) == 0 {
-			return resultsNoneResult(cfg, "results_name_mismatch"), nil
+			return resultsNameMismatchResult(cfg, patient.MismatchReason(apiNames)), nil
 		}
 
 		listed := matching[:min(len(matching), resultsListMax)]
@@ -381,17 +388,48 @@ func resultsLookupHandler(cfg *config.Config, searcher resultsSearcher) sm.State
 	}
 }
 
+// resultsVerifiedName es el nombre de SIESA del paciente verificado.
+func resultsVerifiedName(sess *session.Session) results.PatientName {
+	return results.PatientName{
+		First: sess.GetContext(ctxResultsFirstName), Second: sess.GetContext(ctxResultsSecondName),
+		FirstSurname: sess.GetContext(ctxResultsFirstSurname), SecondSurname: sess.GetContext(ctxResultsSecondSurname),
+	}
+}
+
+// Escalación por nombre distinto: el texto para el paciente (el enlace se conserva aunque no haya
+// asesores y la promesa se quite) y la nota para el agente.
+const (
+	resultsNameMismatchPromise = "Te comunico con un asesor para revisarlo. 🧑‍💼"
+	resultsNameMismatchNote    = "El paciente verificó documento y fecha de nacimiento, pero el nombre de los estudios en el servicio de resultados no coincide con el de SIESA. " +
+		"Pídele el documento y confirma de quién son antes de entregarlos; si es un error de registro, corrígelo."
+)
+
+func resultsNameMismatchText(cfg *config.Config) string {
+	return "Necesitamos confirmar un dato de tu registro antes de entregarte los resultados por aquí. " +
+		resultsPortalText(cfg, "También puedes consultarlos en %s")
+}
+
+// resultsNameMismatchResult pasa a un agente: hay estudios con ese número, pero ninguno a nombre del
+// paciente. reason dice por qué no coincidió, sin nombres.
+func resultsNameMismatchResult(cfg *config.Config, reason string) *sm.StateResult {
+	return sm.NewResult(sm.StateEscalateToAgent).
+		WithClearCtx(resultsFlowKeys...).
+		WithContext(sm.CtxEscalationReason, sm.EscalationReasonResultsName).
+		WithContext("escalation_note", resultsNameMismatchNote).
+		WithEscalationText(resultsNameMismatchText(cfg), resultsNameMismatchPromise).
+		WithEvent("results_name_mismatch", map[string]interface{}{"reason": reason})
+}
+
 // resultsListMax es el tope de filas de una lista de WhatsApp.
 const resultsListMax = 10
 
-// resultsNoneText es el mensaje de n8n cuando no hay resultados (o ninguno es del paciente).
+// resultsNoneText es el mensaje de n8n cuando no hay resultados.
 func resultsNoneText(cfg *config.Config) string {
 	return "No encontramos resultados para ese documento. 🔍\nPuede que aún no estén disponibles; intenta mañana.\n\n" +
 		resultsPortalText(cfg, "También puedes consultarlos en %s")
 }
 
-// resultsNoneResult cierra sin resultados. El sin-coincidencia de nombre da el mismo texto que el
-// sin-resultados: solo el evento los distingue.
+// resultsNoneResult cierra sin resultados.
 func resultsNoneResult(cfg *config.Config, event string) *sm.StateResult {
 	return buildAutoCloseResult(resultsNoneText(cfg)).
 		WithClearCtx(resultsFlowKeys...).
@@ -534,9 +572,8 @@ func resultsSendHandler(cfg *config.Config, searcher resultsSearcher, sender res
 			return resultsSendFallback(cfg, "list_lost"), nil
 		}
 		study := studies[choice]
-		firstName := sess.GetContext(ctxResultsFirstName)
 		// Defensa: nunca sale un estudio cuyo nombre no es el del paciente verificado.
-		if !results.NameMatches(firstName, sess.GetContext(ctxResultsFirstSurname), study.PatientName) {
+		if !resultsVerifiedName(sess).Matches(study.PatientName) {
 			return resultsSendFallback(cfg, "name_mismatch"), nil
 		}
 		if sender == nil {
@@ -560,7 +597,7 @@ func resultsSendHandler(cfg *config.Config, searcher resultsSearcher, sender res
 			return resultsSendFallback(cfg, "not_pdf"), nil
 		}
 		if _, err := sender.SendDocumentCtx(sendCtx, sess.PhoneNumber, resultsFilename(study),
-			data, resultsCaption(firstName, study.StudyType)); err != nil {
+			data, resultsCaption(sess.GetContext(ctxResultsFirstName), study.StudyType)); err != nil {
 			slog.Warn("results_document_send_failed", "error", err)
 			return resultsSendFallback(cfg, resultsUploadReason(err)), nil
 		}

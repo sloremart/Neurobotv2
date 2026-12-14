@@ -3,7 +3,6 @@ package results
 
 import (
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -40,32 +39,4 @@ func SortAndDedupe(studies []Study) []Study {
 		out = append(out, s)
 	}
 	return out
-}
-
-var accentReplacer = strings.NewReplacer(
-	"á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "ü", "u", "ñ", "n",
-)
-
-func foldWords(s string) []string {
-	return strings.Fields(accentReplacer.Replace(strings.ToLower(s)))
-}
-
-// NameMatches indica si todas las palabras completas del primer nombre y del
-// primer apellido de SIESA están en el nombre de la API, sin tildes ni
-// mayúsculas. Si alguna de las dos viene vacía devuelve false.
-func NameMatches(firstName, firstSurname, apiName string) bool {
-	first, surname := foldWords(firstName), foldWords(firstSurname)
-	if len(first) == 0 || len(surname) == 0 {
-		return false
-	}
-	have := make(map[string]bool)
-	for _, w := range foldWords(apiName) {
-		have[w] = true
-	}
-	for _, w := range append(first, surname...) {
-		if !have[w] {
-			return false
-		}
-	}
-	return true
 }
