@@ -49,7 +49,7 @@ func TestVoiceCallRepo_CallsAreIdempotentAndKeepWhatIsKnown(t *testing.T) {
 	end := at.Add(time.Minute)
 	done := *row
 	done.Status, done.EndedAt, done.AgentID, done.AgentName, done.AgentAnsweredAt = "completed", &end, "a1", "Ana", &end
-	done.Outcome, done.Price, done.Note = "answered", 0.01234, voicelog.Note{GreetingMs: 12000}
+	done.ByFlow, done.Outcome, done.Price, done.Note = true, "answered", 0.01234, voicelog.Note{GreetingMs: 12000}
 	ring.CallID, ring.AgentName, ring.Status = "c1", "Ana", "completed"
 	if err := r.SaveCalls(ctx, []*voicelog.Row{&done}, []voicelog.Ring{ring}); err != nil {
 		t.Fatal(err)
@@ -67,9 +67,10 @@ func TestVoiceCallRepo_CallsAreIdempotentAndKeepWhatIsKnown(t *testing.T) {
 	var n int
 	var phone, agent, outcome, ringCall string
 	var greeting int
-	err = db.QueryRow(`SELECT COUNT(*), MAX(phone), MAX(agent_name), MAX(outcome), MAX(greeting_ms), (SELECT call_id FROM voice_rings) FROM voice_calls`).
-		Scan(&n, &phone, &agent, &outcome, &greeting, &ringCall)
-	if err != nil || n != 1 || phone != "***0000" || agent != "Ana" || outcome != "answered" || greeting != 12000 || ringCall != "c1" {
+	var byFlow bool
+	err = db.QueryRow(`SELECT COUNT(*), MAX(phone), MAX(agent_name), MAX(outcome), MAX(greeting_ms), MAX(by_flow), (SELECT call_id FROM voice_rings) FROM voice_calls`).
+		Scan(&n, &phone, &agent, &outcome, &greeting, &byFlow, &ringCall)
+	if err != nil || n != 1 || phone != "***0000" || agent != "Ana" || outcome != "answered" || greeting != 12000 || !byFlow || ringCall != "c1" {
 		t.Errorf("%d %s %s %s %d %s %v", n, phone, agent, outcome, greeting, ringCall, err)
 	}
 	if _, open, _ := r.Progress(ctx, at.Add(-time.Minute)); open != nil {

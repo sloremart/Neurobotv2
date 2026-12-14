@@ -90,14 +90,14 @@ func (r *VoiceCallRepo) SaveCalls(ctx context.Context, rows []*voicelog.Row, rin
 		for _, c := range part {
 			args = append(args, c.CallID, c.ChannelID, c.Direction, c.Phone, c.PhoneHash, c.Status, c.HangupSource,
 				c.CreatedAt, c.AnsweredAt, c.EndedAt, c.AgentID, c.AgentName, c.AgentAnsweredAt, c.Note.GreetingMs,
-				c.Note.WhatsAppStatus, c.Price, c.Currency, c.Outcome)
+				c.Note.WhatsAppStatus, c.Price, c.Currency, c.ByFlow, c.Outcome)
 		}
 		//nolint:gosec // G202: solo se repiten marcadores fijos; los valores van en args
 		_, err := r.db.ExecContext(ctx, `INSERT INTO voice_calls (call_id, channel_id, direction, phone, phone_hash, status,
 			hangup_source, created_at, answered_at, ended_at, agent_id, agent_name, agent_answered_at, greeting_ms,
-			whatsapp_status, price, currency, outcome) VALUES `+rowPlaceholders(len(part),
+			whatsapp_status, price, currency, by_flow, outcome) VALUES `+rowPlaceholders(len(part),
 			`(?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, 0),
-			NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, ''))`)+`
+			NULLIF(?, ''), ?, NULLIF(?, ''), ?, NULLIF(?, ''))`)+`
 			ON DUPLICATE KEY UPDATE status = VALUES(status), hangup_source = VALUES(hangup_source),
 				phone_hash = COALESCE(phone_hash, VALUES(phone_hash)),
 				answered_at = VALUES(answered_at), ended_at = VALUES(ended_at),
@@ -105,7 +105,8 @@ func (r *VoiceCallRepo) SaveCalls(ctx context.Context, rows []*voicelog.Row, rin
 				agent_answered_at = COALESCE(VALUES(agent_answered_at), agent_answered_at),
 				greeting_ms = COALESCE(VALUES(greeting_ms), greeting_ms),
 				whatsapp_status = COALESCE(VALUES(whatsapp_status), whatsapp_status),
-				price = VALUES(price), currency = VALUES(currency), outcome = COALESCE(VALUES(outcome), outcome)`, args...)
+				price = VALUES(price), currency = VALUES(currency), by_flow = by_flow OR VALUES(by_flow),
+				outcome = COALESCE(VALUES(outcome), outcome)`, args...)
 		return err
 	})
 	if err != nil {

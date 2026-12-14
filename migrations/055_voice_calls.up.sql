@@ -1,7 +1,8 @@
 -- Migration 055: llamadas del canal de voz de Bird (docs/superpowers/specs/2026-12-14-metricas-de-voz-design.md).
 --
 -- voice_calls: una fila por llamada con un paciente, entrante o saliente. Todas las horas son de Bird. outcome es
--- NULL mientras la llamada no esté cerrada. phone se enmascara a los 30 días; phone_hash (HMAC) queda.
+-- NULL mientras la llamada no esté cerrada. by_flow: la atendió el flujo de Bird, sin motivo de las perdidas: no
+-- entra en el porcentaje de atención. phone se enmascara a los 30 días; phone_hash (HMAC) queda.
 -- voice_call_notes: lo que solo sabe el bot (motivo, tecla 1, WhatsApp). Tabla aparte: la escribe el motor y el
 -- repaso solo la lee, así ninguno pisa al otro.
 -- voice_rings: un timbre a un asesor. voice_recordings: audio con copia en el servidor.
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS voice_calls (
     whatsapp_status   VARCHAR(20)   NULL,
     price             DECIMAL(12,5) NULL,
     currency          CHAR(3)       NULL,
+    by_flow           TINYINT(1)    NOT NULL DEFAULT 0,
     outcome           VARCHAR(20)   NULL,
     INDEX idx_voice_calls_created (created_at, direction),
     INDEX idx_voice_calls_hash (phone_hash, created_at)
@@ -66,9 +68,10 @@ CREATE TABLE IF NOT EXISTS voice_recordings (
     INDEX idx_voice_recordings_pending (downloaded_at, recorded_at)
 );
 
--- El buzón del IVR solo constaba en flow_events, que se borra a los 45 días.
+-- El buzón del IVR solo constaba en flow_events, que se borra a los 45 días. COLLATE: las tablas restauradas de un respaldo
+-- pueden tener otro cotejamiento, y la comparación fallaría.
 ALTER TABLE communication_calls ADD COLUMN voicemail TINYINT(1) NOT NULL DEFAULT 0;
 UPDATE communication_calls c
-  JOIN flow_events f ON f.trace_id = CONCAT('notif:', c.appointment_id) AND f.flow = 'notif_recordatorio'
+  JOIN flow_events f ON f.trace_id COLLATE utf8mb4_bin = CONCAT('notif:', c.appointment_id) COLLATE utf8mb4_bin AND f.flow = 'notif_recordatorio'
    AND f.step = 'ivr_voicemail' AND f.created_at BETWEEN c.created_at AND DATE_ADD(c.created_at, INTERVAL 5 MINUTE)
    SET c.voicemail = 1;
