@@ -374,7 +374,7 @@ func (h *WebhookHandler) handleOutbound(event bird.WebhookEvent) {
 	// del teléfono; delivered/read lo resetea. Con >=2 fallos consecutivos, los templates
 	// programados a ese número se suprimen (se cobraban sin llegar). Corre POR EVENTO (los
 	// estados difieren); todo lo demás de este handler corre una vez por mensaje (dedupe abajo).
-	h.recordDeliveryStatus(event.Payload.ID, phone, event.Payload.Status)
+	h.recordDeliveryStatus(context.Background(), event.Payload.ID, phone, event.Payload.Status)
 
 	// Cache conversationId from ALL outbound messages and persist to DB
 	if event.Payload.ConversationID != "" && phone != "" {
@@ -527,7 +527,7 @@ func (h *WebhookHandler) sweepDeliverySeen() {
 
 // recordDeliveryStatus registra fallos/éxitos de ENTREGA del webhook outbound. Solo estados
 // finales; los intermedios (accepted/sent) no dicen nada de si el número tiene WhatsApp.
-func (h *WebhookHandler) recordDeliveryStatus(msgID, phone, status string) {
+func (h *WebhookHandler) recordDeliveryStatus(parent context.Context, msgID, phone, status string) {
 	if h.deliveryTracker == nil || phone == "" || status == "" {
 		return
 	}
@@ -545,7 +545,7 @@ func (h *WebhookHandler) recordDeliveryStatus(msgID, phone, status string) {
 			h.sweepDeliverySeen()
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	switch strings.ToLower(status) {
 	case "delivery_failed", "failed", "rejected", "undeliverable", "sending_failed":

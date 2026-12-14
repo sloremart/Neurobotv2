@@ -314,6 +314,41 @@ func nectarContactIdentifier(c bird.NectarContact) string {
 	return c.BSUID
 }
 
+// metaUndeliverable es el código de Meta para «no se puede entregar a este número».
+const metaUndeliverable = "131026"
+
+// recordNectarDelivery lleva el estado de entrega de Néctar al contador que suspende los recordatorios
+// a un teléfono. De los fallos cuenta solo metaUndeliverable: los demás (plantilla mal armada, ventana
+// cerrada, topes de Meta, sin código) no dicen nada del número y bloquearían a pacientes que sí reciben.
+func (h *WebhookHandler) recordNectarDelivery(ctx context.Context, n nectar.Notice) {
+	d := n.Delivery
+	if d == nil {
+		return
+	}
+	level := slog.LevelDebug // uno por transición de cada mensaje: más alto llenaría el log
+	if d.Status == "failed" {
+		level = slog.LevelInfo
+	}
+	slog.Log(ctx, level, "nectar: estado de entrega", "event_id", n.EventID, "conversation_id", n.ConversationID,
+		"message_id", string(d.MessageID), "status", d.Status, "reason", d.Reason, "meta_error_code", string(d.MetaErrorCode))
+
+	if h.deliveryTracker == nil {
+		return
+	}
+	switch d.Status {
+	case "delivered", "read":
+	case "failed":
+		if string(d.MetaErrorCode) != metaUndeliverable {
+			return
+		}
+	default:
+		return
+	}
+	if contact := h.nectarContact(ctx, n.ConversationID); contact.Identifier != "" {
+		h.recordDeliveryStatus(ctx, "nectar:"+string(d.MessageID), "+"+contact.Identifier, d.Status)
+	}
+}
+
 // SetNectarSink sustituye el destino de los avisos (por defecto, el pool de workers). Existe
 // para que las pruebas cuenten lo que llegó a la cola sin arrancar workers.
 func (h *WebhookHandler) SetNectarSink(sink nectarDispatcher) {
@@ -668,13 +703,7 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 			"se acusa y se ignora", "event_id", n.EventID, "conversation_id", n.ConversationID)
 		observability.Emit(observability.TraceSession(key), "apertura", "replay_perdida", observability.EmitOpts{})
 	case nectar.KindDeliveryStatus:
-		// Estado de entrega (lote 11c): hoy solo se registra, sin actuar ni avisar (uno por
-		// transición de cada mensaje del bot: un Warn por aviso llenaría el log). Sin PII: solo
-		// ids, estado y motivo.
-		if d := n.Delivery; d != nil {
-			slog.Debug("nectar: estado de entrega", "event_id", n.EventID, "conversation_id", n.ConversationID,
-				"message_id", string(d.MessageID), "status", d.Status, "reason", d.Reason)
-		}
+		h.recordNectarDelivery(ctx, n)
 	default:
 		slog.Warn("nectar: kind desconocido, acusado e ignorado", "kind", n.Kind, "event_id", n.EventID)
 	}
