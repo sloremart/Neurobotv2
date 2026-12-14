@@ -17,7 +17,7 @@ import (
 //     readContrast, cups_contrast.go) → se asigna.
 //  2. Si no, hasta maxNameCandidates candidatos por parecido amplio de palabras; un modelo de solo texto
 //     elige uno, y se acepta solo con confianza alta, si está en la lista y si es el ÚNICO de los
-//     parecidos que ENCAJA con el leído (candidateFits): las mismas palabras de contenido en los dos
+//     parecidos que ENCAJA con el leído (rowFits): las mismas palabras de contenido en los dos
 //     sentidos —salvo palabras vacías y anotaciones del catálogo— y lo mismo en cada grupo de
 //     calificadores. El modelo solo confirma o desempata lo que ya coincide; cuando el leído no distingue
 //     entre dos candidatos, la elección sería una adivinanza.
@@ -276,7 +276,7 @@ func CupsNameKey(name string) string { return canonicalOrderName(name) }
 //     contraste leído (nunca DESCONOCIDO). Los calificadores y la modalidad también son palabras, así que
 //     callar uno no vale por decirlo: «RX TORAX» no es «TORAX», ni «SIMPLE Y CONTRASTE» es «CONTRASTE».
 //   - CupsNamesByPrefix (duda, va al agente): coinciden solo por prefijo, o encajan salvo un calificador en
-//     silencio (candidateFits sirve para sospechar, no para descartar), o solo los separa un contraste que
+//     silencio (rowFits sirve para sospechar, no para descartar), o solo los separa un contraste que
 //     puede ser el mismo estudio (contrastsMayMatch).
 //   - CupsNamesDiffer (se conserva sin código): lo demás, también un nombre sin palabras que lo distingan:
 //     «CONSULTA ESPECIALISTA» no dice con qué comparar.
@@ -785,7 +785,7 @@ func CupsNamesConflict(read, catalog string) bool {
 	return false
 }
 
-// candidateFits es la comparación estricta para aceptar un candidato elegido por el modelo (canonRead ya
+// rowFits es la comparación estricta para aceptar un candidato elegido por el modelo (canonRead ya
 // canónico; candName, el nombre del catálogo tal cual). Encaja si:
 //   - toda palabra de contenido del leído tiene su par en el candidato (igual, en plural, o por una
 //     abreviatura o sinónimo de orderAbbreviations; una palabra cortada, NEURO, no es la entera): ANGIOTAC,
@@ -796,11 +796,8 @@ func CupsNamesConflict(read, catalog string) bool {
 //   - en cada grupo de calificadores los dos dicen lo mismo: el leído puede precisar el lado o
 //     superior/inferior, el silencio en el contraste vale SIMPLE y en la pediatría, adultos. El contraste
 //     que no se entendió no está en ningún candidato: no encaja con ninguno.
-func candidateFits(canonRead, candName string) bool {
-	return rowFits(newReadSide(canonRead), newCatalogRow(candName))
-}
-
-// rowFits es candidateFits con las formas de la lectura y del candidato ya calculadas.
+//
+// Recibe las formas de la lectura y del candidato ya calculadas.
 func rowFits(read *readSide, cand *catalogRow) bool {
 	if levelsContradictRegion(read.canon + " " + cand.canon) {
 		return false

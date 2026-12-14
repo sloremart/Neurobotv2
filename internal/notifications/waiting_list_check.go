@@ -544,7 +544,7 @@ func (m *NotificationManager) sendWaitingNotification(ctx context.Context, entry
 	}
 
 	msgID := proactive.MessageID
-	convID := m.birdClient.ProactiveConversationID(entry.PhoneNumber, proactive)
+	convID := m.birdClient.ProactiveConversationID(entry.PhoneNumber, proactive) //nolint:contextcheck // la consulta lleva su propio plazo a propósito; no hereda el del llamador.
 
 	// L12: si el pending NO se almacena (timeout del lock), la respuesta del paciente se perdería
 	// (HandleResponse no encontraría pending). Error transitorio → el caller revierte el claim a

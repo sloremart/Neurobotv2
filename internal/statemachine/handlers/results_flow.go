@@ -158,7 +158,7 @@ func RegisterResultsFlowHandlers(m *sm.Machine, cfg *config.Config, patients rep
 	}
 
 	m.Register(sm.StateResultsLookup, gate(resultsLookupHandler(cfg, searcher)))
-	m.Register(sm.StateResultsList, gate(resultsListHandler(cfg)))
+	m.Register(sm.StateResultsList, gate(resultsListHandler()))
 	// La lista se resuelve eligiendo: el agente reanuda (se repite la lista) o vuelve al menú.
 	sm.RegisterStaticReturnMenu(sm.StateResultsList, resultsBackToMenu())
 	m.Register(sm.StateResultsSend, gate(resultsSendHandler(cfg, searcher, sender, resultsSendBudget)))
@@ -434,7 +434,7 @@ func resultsStoredStudies(sess *session.Session) []results.Study {
 }
 
 // RESULTS_LIST (interactivo) — el paciente elige un estudio de la lista.
-func resultsListHandler(cfg *config.Config) sm.StateHandler {
+func resultsListHandler() sm.StateHandler {
 	return func(_ context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		studies := resultsStoredStudies(sess)
 		if len(studies) == 0 {

@@ -377,7 +377,7 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 		slog.Info("reminder template sent", "phone", utils.MaskPhone(phone), "bird_msg_id", msgID)
 
 		// Conversación del pending: la de Néctar, o la de Bird para el Inbox
-		convID := t.BirdClient.ProactiveConversationID(phone, proactive)
+		convID := t.BirdClient.ProactiveConversationID(phone, proactive) //nolint:contextcheck // la consulta lleva su propio plazo a propósito; no hereda el del llamador.
 
 		// Register pending notification with 6h timer
 		t.NotifyManager.RegisterPending(notifications.PendingNotification{
@@ -600,7 +600,7 @@ func (t *Tasks) sendSameDayReminders(ctx context.Context) error {
 		}
 		msgID := proactive.MessageID
 
-		convID := t.BirdClient.ProactiveConversationID(phone, proactive)
+		convID := t.BirdClient.ProactiveConversationID(phone, proactive) //nolint:contextcheck // la consulta lleva su propio plazo a propósito; no hereda el del llamador.
 
 		//nolint:contextcheck // RegisterPending no toma ctx por diseño (crea su propio timeout acotado; mismo patrón que waiting_list_check)
 		t.NotifyManager.RegisterPending(notifications.PendingNotification{

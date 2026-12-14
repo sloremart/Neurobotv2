@@ -899,6 +899,8 @@ func mountProtected(mux *http.ServeMux, guard func(http.Handler) http.Handler, d
 // healthHandler responde el estado del bot. nectarBaseURL se publica como `nectar_host` (SOLO el host:
 // ni claves ni ruta), o "none". legacyArmed (opcional) publica `nectar_legacy: armed` solo cuando la
 // línea vieja de Néctar quedó armada; sin ella el cuerpo es el de siempre.
+//
+//nolint:unparam // nectarBaseURL: las pruebas la pasan vacía; main usa healthHandlerWith.
 func healthHandler(localDB, externalDB *sql.DB, nectarBaseURL string, legacyArmed ...bool) http.HandlerFunc {
 	return healthHandlerWith(localDB, externalDB, nectarBaseURL, len(legacyArmed) > 0 && legacyArmed[0], "")
 }

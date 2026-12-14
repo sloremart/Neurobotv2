@@ -160,7 +160,7 @@ func newRateLimiter(maxRequests int, window time.Duration, proxies *TrustedProxi
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ip := clientIP(r, proxies)
+			ip := clientIP(r, proxies) //nolint:contextcheck // la consulta lleva su propio plazo a propósito; no hereda el del llamador.
 			key := rateLimitKey(ip)
 
 			mu.Lock()

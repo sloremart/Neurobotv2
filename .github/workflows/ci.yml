@@ -41,9 +41,10 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.11.0
-          # En pull requests, solo falla por problemas NUEVOS (baseline para legacy).
-          # En push a main corre completo.
-          only-new-issues: true
+          # Solo falla por problemas NUEVOS (baseline para legacy), comparando con git y no con la API:
+          # GitHub no entrega la diferencia de un PR de más de 300 archivos y la acción lintaba todo.
+          # En un PR compara con su base; en un push, con el commit que había antes.
+          args: --new-from-rev=${{ github.event.pull_request.base.sha || github.event.before }}
 
       - name: Tests + race detector + cobertura
         run: go test ./... -race -coverprofile=coverage.out -covermode=atomic

@@ -119,7 +119,7 @@ func (h *IVRHandler) HandleRecording(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if ok {
 		w.Header().Set("Content-Type", "audio/mpeg")
-		http.ServeFile(w, r, path)
+		http.ServeFile(w, r, path) //nolint:gosec // G703: la ruta sale de la BD y el nombre es un hash del call_id, no texto del cliente.
 		return
 	}
 	row, err := h.recs.Recording(r.Context(), callID)
@@ -132,7 +132,7 @@ func (h *IVRHandler) HandleRecording(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "recording unavailable", http.StatusBadGateway)
 		return
 	}
-	http.Redirect(w, r, url, http.StatusFound)
+	http.Redirect(w, r, url, http.StatusFound) //nolint:gosec // G710: el enlace lo entrega la API de Telnyx, no el cliente.
 }
 
 func writeJSON(w http.ResponseWriter, v interface{}) {

@@ -1804,7 +1804,7 @@ func (p *MessageWorkerPool) PreEscalationFlush(_ context.Context, sess *session.
 		if i > 0 {
 			time.Sleep(300 * time.Millisecond)
 		}
-		if _, err := p.sendMessage(sess.PhoneNumber, sess.ConversationID, m); err != nil {
+		if _, err := p.sendMessage(sess.PhoneNumber, sess.ConversationID, m); err != nil { //nolint:contextcheck // la consulta lleva su propio plazo a propósito; no hereda el del llamador.
 			slog.Error("pre-escalation send error", "phone", utils.MaskPhone(sess.PhoneNumber),
 				"session_id", sess.ID, "type", m.Type(), "error", err)
 		}
