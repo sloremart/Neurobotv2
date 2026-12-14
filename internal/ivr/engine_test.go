@@ -63,6 +63,11 @@ func (f *fakeAPI) Speak(_ context.Context, id, payload, _, clientState, _ string
 	return f.speakErr
 }
 
+func (f *fakeAPI) GatherStop(_ context.Context, id, _ string) error {
+	f.add(cmd{kind: "gather_stop", callID: id})
+	return nil
+}
+
 func (f *fakeAPI) Hangup(_ context.Context, id, _ string) error {
 	f.add(cmd{kind: "hangup", callID: id})
 	return nil

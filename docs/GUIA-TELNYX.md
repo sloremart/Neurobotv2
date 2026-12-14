@@ -42,6 +42,8 @@ Cómo poner en marcha la llamada IVR del recordatorio (13:00) por Telnyx en vez 
 | `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_CONNECTION_ID`, `TELNYX_FROM_NUMBER` | Las del paso 2 (las cuatro; si falta una, el IVR queda apagado y el arranque da un error) |
 | `TELNYX_VOICE` | Vacía (`AWS.Polly.Mia-Neural`) o la voz elegida en las pruebas (p. ej. `Azure.es-CO-SalomeNeural`) |
 | `TELNYX_MAX_CONCURRENT` | `2` con la cuenta nueva; `10` cuando Telnyx la verifique |
+| `TELNYX_VOICEMAIL_DETECTION` | `true` (por defecto): detecta el buzón y deja un mensaje corto sin nombre, hora ni dirección. Telnyx cobra 0,0065 USD por llamada (tarifa publicada en 2026). `false` = sin detección |
+| `CONFIRMATION_FOLLOWUP_2_HOURS` | Con `CONFIRMATION_FOLLOWUP_ENABLED=true` debe ser `2`: con `3` los pacientes quedan listos para la llamada DESPUÉS de las 13:00 (7:00 + 3 h + 3 h) y la tarea no llama casi a nadie |
 | `TELNYX_ACCOUNT_VERIFIED` | `true` solo cuando Telnyx confirme el KYC (si no, el arranque avisa) |
 | `IVR_RECORDINGS_DIR`, `IVR_RECORDING_TELNYX_DAYS`, `IVR_RECORDING_LOCAL_DAYS` | Por defecto `/data/ivr-recordings`, 30 y 365 |
 
@@ -64,7 +66,7 @@ Aplicar con `docker compose up -d bot` (el volumen `ivr-recordings` se crea solo
 - `GET /api/internal/ivr/recordings/{call_id}`: el audio (copia del servidor o, si aún no está, enlace temporal de
   Telnyx). Cada acceso queda en el log.
 - Traza de la cita (`/api/internal/flow-trace?trace_id=notif:<appointment_id>`): `ivr_placed`, `ivr_answered`,
-  `ivr_no_key`, `ivr_recording_saved` / `ivr_recording_failed`, y `confirmed` / `cancelled`.
+  `ivr_no_key`, `ivr_voicemail` (contestó el buzón), `ivr_recording_saved` / `ivr_recording_failed`, y `confirmed` / `cancelled`.
 
 ## Llamar a una sola cita (flujo real)
 

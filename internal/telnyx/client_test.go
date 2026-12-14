@@ -195,3 +195,26 @@ func TestRecordings_GetAndDelete(t *testing.T) {
 		t.Fatalf("rutas: %+v", reqs)
 	}
 }
+
+// La detección de buzón solo se pide (y se cobra) con DetectMachine.
+func TestDial_MachineDetection(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		var got map[string]interface{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			_, _ = w.Write([]byte(`{"data":{"call_control_id":"v3:x"}}`))
+		}))
+		_, err := NewClient(srv.URL, "k", srv.Client()).Dial(context.Background(), DialRequest{To: "+57300", DetectMachine: want})
+		srv.Close()
+		if err != nil || (got["answering_machine_detection"] == "premium") != want {
+			t.Fatalf("DetectMachine=%v: %v %v", want, got, err)
+		}
+	}
+}
+
+func TestParseEvent_MachineResult(t *testing.T) {
+	e, err := ParseEvent([]byte(`{"data":{"event_type":"call.machine.premium.detection.ended","payload":{"result":"machine"}}}`))
+	if err != nil || e.Result != "machine" {
+		t.Fatalf("%+v %v", e, err)
+	}
+}

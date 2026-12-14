@@ -304,18 +304,20 @@ type Config struct {
 
 	// IVR por Telnyx (2026-12-02, docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md).
 	// IVRProvider (IVR_PROVIDER): "bird" (default) o "telnyx"; otro valor tumba el arranque.
-	IVRProvider            string
-	TelnyxAPIKey           string // TELNYX_API_KEY: llave de API v2 (Bearer)
-	TelnyxPublicKey        string // TELNYX_PUBLIC_KEY: llave pública Ed25519 (base64) de los webhooks
-	TelnyxConnectionID     string // TELNYX_CONNECTION_ID: id de la Call Control Application
-	TelnyxFromNumber       string // TELNYX_FROM_NUMBER: número de origen (E.164)
-	TelnyxVoice            string // TELNYX_VOICE: voz de speak (default AWS.Polly.Mia-Neural)
-	TelnyxBaseURL          string // TELNYX_BASE_URL: solo para pruebas con un stub (default https://api.telnyx.com)
-	TelnyxMaxConcurrent    int    // TELNYX_MAX_CONCURRENT: llamadas abiertas a la vez (default 2)
-	TelnyxAccountVerified  bool   // TELNYX_ACCOUNT_VERIFIED: la cuenta pasó el KYC (sin él, aviso en inglés)
-	IVRRecordingsDir       string // IVR_RECORDINGS_DIR: carpeta de las grabaciones (default /data/ivr-recordings)
-	IVRRecordingTelnyxDays int    // IVR_RECORDING_TELNYX_DAYS: días de la copia en Telnyx (default 30)
-	IVRRecordingLocalDays  int    // IVR_RECORDING_LOCAL_DAYS: días de la copia local (default 365)
+	IVRProvider         string
+	TelnyxAPIKey        string // TELNYX_API_KEY: llave de API v2 (Bearer)
+	TelnyxPublicKey     string // TELNYX_PUBLIC_KEY: llave pública Ed25519 (base64) de los webhooks
+	TelnyxConnectionID  string // TELNYX_CONNECTION_ID: id de la Call Control Application
+	TelnyxFromNumber    string // TELNYX_FROM_NUMBER: número de origen (E.164)
+	TelnyxVoice         string // TELNYX_VOICE: voz de speak (default AWS.Polly.Mia-Neural)
+	TelnyxBaseURL       string // TELNYX_BASE_URL: solo para pruebas con un stub (default https://api.telnyx.com)
+	TelnyxMaxConcurrent int    // TELNYX_MAX_CONCURRENT: llamadas abiertas a la vez (default 2)
+	// TELNYX_VOICEMAIL_DETECTION (default true): detecta el buzón y deja un mensaje corto sin datos del paciente
+	TelnyxVoicemailDetection bool
+	TelnyxAccountVerified    bool   // TELNYX_ACCOUNT_VERIFIED: la cuenta pasó el KYC (sin él, aviso en inglés)
+	IVRRecordingsDir         string // IVR_RECORDINGS_DIR: carpeta de las grabaciones (default /data/ivr-recordings)
+	IVRRecordingTelnyxDays   int    // IVR_RECORDING_TELNYX_DAYS: días de la copia en Telnyx (default 30)
+	IVRRecordingLocalDays    int    // IVR_RECORDING_LOCAL_DAYS: días de la copia local (default 365)
 
 	// Scaling — configurable pool sizes and DB connections for load profiles
 	ScalingProfile    string // "normal" or "high-load" (informational, for monitoring alerts)
@@ -546,6 +548,7 @@ func Load() *Config {
 	cfg.TelnyxVoice = getEnv("TELNYX_VOICE", "AWS.Polly.Mia-Neural")
 	cfg.TelnyxBaseURL = getEnv("TELNYX_BASE_URL", "https://api.telnyx.com")
 	cfg.TelnyxMaxConcurrent = getEnvInt("TELNYX_MAX_CONCURRENT", 2)
+	cfg.TelnyxVoicemailDetection = getEnvBool("TELNYX_VOICEMAIL_DETECTION", true)
 	cfg.TelnyxAccountVerified = getEnvBool("TELNYX_ACCOUNT_VERIFIED", false)
 	cfg.IVRRecordingsDir = getEnv("IVR_RECORDINGS_DIR", "/data/ivr-recordings")
 	cfg.IVRRecordingTelnyxDays = getEnvInt("IVR_RECORDING_TELNYX_DAYS", 30)

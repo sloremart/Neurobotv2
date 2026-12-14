@@ -31,9 +31,16 @@ func (e *Engine) process(ev telnyx.Event) {
 	case "call.gather.ended":
 		e.onGatherEnded(ev)
 	case "call.speak.ended":
-		if isFinal(ev.ClientState) {
+		switch {
+		case isFinal(ev.ClientState):
 			e.hangup(ev.CallControlID)
+		case ev.ClientState == noticeClientState:
+			e.onNoticeEnded(ev)
 		}
+	case evDetection:
+		e.onDetection(ev)
+	case evGreetingEnded:
+		e.onGreetingEnded(ev)
 	case "call.hangup":
 		e.onHangup(ev)
 	case "call.recording.saved":
@@ -58,11 +65,11 @@ func (e *Engine) onAnswered(ev telnyx.Event) {
 		return
 	}
 	c.answeredAt = time.Now()
-	c.stage, c.tries = stageMenu, 1
-	e.gather(c.id, openingText(c.greet))
-	trace(c.apptID, "ivr_answered", c.id)
-	answered := c.answeredAt
-	go e.track(c.id, notifications.CallDetails{AnsweredAt: &answered})
+	if e.cfg.DetectVoicemail {
+		e.startDetecting(c)
+		return
+	}
+	e.startMenu(c, openingText(c.greet))
 }
 
 // digitOf devuelve la tecla del evento; "" si fue silencio o no vino una tecla válida.
@@ -214,6 +221,12 @@ func (e *Engine) onHangup(ev telnyx.Event) {
 		}
 		c.slotOnce.Do(func() { <-e.slots })
 		c.mu.Lock()
+		stopTimer(c.waitTimer)
+		if c.stage == stageDetecting && !c.answeredAt.IsZero() {
+			// Colgó antes del recordatorio: contestó, aunque no se alcanzó a registrar.
+			answered := c.answeredAt
+			d.AnsweredAt = &answered
+		}
 		applying = c.stage == stageApplying || c.stage == stageFinal
 		if !c.answeredAt.IsZero() {
 			secs := int(time.Since(c.answeredAt).Seconds())

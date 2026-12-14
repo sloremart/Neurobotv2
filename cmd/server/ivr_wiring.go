@@ -36,6 +36,8 @@ func telnyxEngineFromConfig(cfg *config.Config, guard ivr.Guard) (*ivr.Engine, *
 		From:          cfg.TelnyxFromNumber,
 		Voice:         cfg.TelnyxVoice,
 		MaxConcurrent: cfg.TelnyxMaxConcurrent,
+
+		DetectVoicemail: cfg.TelnyxVoicemailDetection,
 	})
 	return engine, client
 }

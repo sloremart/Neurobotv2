@@ -58,6 +58,8 @@ type DialRequest struct {
 	ConnectionID, To, From, ClientState, CommandID string
 	TimeoutSecs, TimeLimitSecs                     int
 	Record                                         bool
+	// DetectMachine pide la detección avanzada de buzón (Premium AMD; se cobra por llamada).
+	DetectMachine bool
 }
 
 // Dial crea la llamada saliente y devuelve su call_control_id.
@@ -79,6 +81,11 @@ func (c *Client) Dial(ctx context.Context, r DialRequest) (string, error) {
 		body["record"] = "record-from-answer"
 		body["record_format"] = "mp3"
 		body["record_channels"] = "single"
+	}
+	if r.DetectMachine {
+		body["answering_machine_detection"] = "premium"
+		// El plazo cubre también la espera del tono; el veredicto llega apenas lo hay.
+		body["answering_machine_detection_config"] = map[string]interface{}{"total_analysis_time_millis": 30000}
 	}
 	var out struct {
 		Data struct {
@@ -124,6 +131,13 @@ func (c *Client) Speak(ctx context.Context, callControlID, payload, voice, clien
 	setIf(body, "client_state", clientState)
 	setIf(body, "command_id", commandID)
 	return c.do(ctx, http.MethodPost, actionPath(callControlID, "speak"), body, nil)
+}
+
+// GatherStop corta la recolección en curso y lo que esté diciendo.
+func (c *Client) GatherStop(ctx context.Context, callControlID, commandID string) error {
+	body := map[string]interface{}{}
+	setIf(body, "command_id", commandID)
+	return c.do(ctx, http.MethodPost, actionPath(callControlID, "gather_stop"), body, nil)
 }
 
 // Hangup cuelga la llamada.

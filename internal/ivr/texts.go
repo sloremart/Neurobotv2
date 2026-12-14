@@ -11,7 +11,7 @@ const (
 	ConfirmedText     = "¡Gracias! Tu cita quedó confirmada. Hasta pronto."
 	CancelledText     = "Listo, tu cita fue cancelada. Para agendar de nuevo, escríbenos por WhatsApp."
 	ErrorText         = "No pudimos registrar tu respuesta en este momento. Te contactaremos por WhatsApp. Hasta pronto."
-	NoKeyText         = "No recibimos tu respuesta. Te escribiremos por WhatsApp. Hasta pronto."
+	NoKeyText         = "No recibimos tu respuesta. Puedes confirmar o cancelar tu cita escribiéndonos por WhatsApp. Hasta pronto."
 )
 
 // greeting arma el recordatorio con los mismos datos y la misma frase que la llamada de Bird.
@@ -22,6 +22,12 @@ func greeting(params map[string]string) string {
 	}
 	return fmt.Sprintf("Hola %s, te hablamos desde %s para recordarte tu cita el día %s a las %s.",
 		params["patient_name"], params["clinic_name"], params["appointment_date"], params["appointment_time"])
+}
+
+// voicemailText es el mensaje para el buzón: sin el nombre, la hora ni la dirección, que podría oír otra persona.
+func voicemailText(params map[string]string) string {
+	return fmt.Sprintf("Hola, te hablamos desde %s para recordarte tu cita del día %s. Por favor confírmala por WhatsApp. Gracias.",
+		params["clinic_name"], params["appointment_date"])
 }
 
 // openingText es lo primero que oye el paciente: aviso de grabación, recordatorio y menú.
