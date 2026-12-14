@@ -686,6 +686,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   recordatorio de siempre. Buzón → espera el tono (25 s, `BeepWait`), deja `voicemailText` (sin nombre, hora ni dirección) y cuelga; la cita
   queda como «no contestada» (`HandleVoiceCallCompleted`) con el paso `ivr_voicemail`. Un veredicto tardío corta el menú (`gather_stop`)
   salvo que ya haya tecla; un tono con el menú en curso no cuenta.
+- La tarea de las 13:00 tiene tope propio de 2 h (`voiceRemindersTimeout`; las demás, 1 h) y antes de cada llamada comprueba que el
+  recordatorio siga pendiente: a quien ya respondió por WhatsApp no se le llama.
 - `POST /api/internal/ivr/call-appointment` (`{"appointment_id"}` o `{"document","document_type"}`, por defecto CC = su próxima cita sin confirmar) llama YA a esa
   sola cita con el flujo REAL (`Tasks.CallAppointment`, mismas funciones que la tarea de las 13:00): la tecla confirma o cancela en SIESA, se graba y
   queda en el registro. 409 si la cita no se puede llamar, si el teléfono tiene pendiente el aviso de otra cita o con
