@@ -50,9 +50,10 @@ func (r *CallRepo) UpdateCallDetails(ctx context.Context, callID string, d notif
 			dtmf_keys = COALESCE(NULLIF(?, ''), dtmf_keys),
 			hangup_cause = COALESCE(NULLIF(?, ''), hangup_cause),
 			answered_at = COALESCE(?, answered_at),
-			duration_sec = COALESCE(?, duration_sec)
+			duration_sec = COALESCE(?, duration_sec),
+			voicemail = voicemail OR ?
 		 WHERE bird_call_id = ?`,
-		d.Provider, d.Keys, d.HangupCause, answered, duration, callID)
+		d.Provider, d.Keys, d.HangupCause, answered, duration, d.Voicemail, callID)
 	return err
 }
 

@@ -389,9 +389,12 @@ func main() {
 	voiceCaller, ivrProvider := voiceCallerFor(cfg, birdClient, telnyxEngine)
 	// Llamadas entrantes de Bird sin su flujo (BIRD_INBOUND_ENABLED); nil = las atiende el flujo.
 	voiceHandoffs := localrepo.NewVoiceAgentRepo(localDB)
-	birdInbound, birdInboundHours := birdInboundFromConfig(cfg, voiceWhatsAppFromConfig(cfg, birdClient, voiceHandoffs))
+	birdInbound, birdInboundHours, voiceCalls := birdInboundFromConfig(cfg, voiceWhatsAppFromConfig(cfg, birdClient, voiceHandoffs),
+		localrepo.NewVoiceCallRepo(localDB))
 	if birdInbound != nil {
 		safeGo("bird-inbound", func() { runBirdInbound(ctx, birdInbound, birdInboundHours) })
+		safeGo("voice-calls", func() { voiceCalls.Run(ctx) })
+		safeGo("voice-notes", func() { voiceCalls.RunNotes(ctx) })
 	}
 	var recordings *ivr.RecordingService
 	if telnyxEngine != nil {
@@ -714,6 +717,9 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/ivr/calls", ivrHandler.HandleCalls)
 		internalMux.HandleFunc("GET /api/internal/ivr/calls/summary", ivrHandler.HandleSummary)
 		internalMux.HandleFunc("GET /api/internal/ivr/recordings/{call_id}", ivrHandler.HandleRecording)
+		if voiceCalls != nil {
+			internalMux.HandleFunc("GET /api/internal/voice/recordings/{recording_id}", api.VoiceRecordingHandler(voiceCalls.AudioFile))
+		}
 		internalMux.HandleFunc("GET /api/internal/flow-events", internalHandler.HandleFlowEvents)
 		internalMux.HandleFunc("GET /api/internal/anomalies", internalHandler.HandleAnomalies)
 		internalMux.HandleFunc("GET /api/internal/flow-stats", internalHandler.HandleFlowStats)
@@ -805,6 +811,7 @@ func main() {
 	// Las llamadas en espera no se cuelgan: siguen con música y el bot las retoma al volver.
 	if birdInbound != nil {
 		birdInbound.Wait(time.Second)
+		voiceCalls.Flush(time.Second)
 	}
 	<-schedDone
 

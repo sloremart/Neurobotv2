@@ -1,0 +1,262 @@
+package voicelog
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/birdvoice"
+)
+
+type fakeSource struct {
+	legs   []birdvoice.Call
+	confs  []birdvoice.Conference
+	recs   []birdvoice.Recording
+	since  time.Time
+	fail   string
+	audio  string
+	downld int
+}
+
+func (f *fakeSource) err(op string) error {
+	if f.fail == op {
+		return errors.New("falla " + op)
+	}
+	return nil
+}
+
+func (f *fakeSource) CallsSince(_ context.Context, _ string, since time.Time) ([]birdvoice.Call, error) {
+	f.since = since
+	return f.legs, f.err("calls")
+}
+
+func (f *fakeSource) ConferencesSince(context.Context, time.Time) ([]birdvoice.Conference, error) {
+	return f.confs, f.err("confs")
+}
+
+func (f *fakeSource) RecordingsSince(context.Context, time.Time) ([]birdvoice.Recording, error) {
+	return f.recs, f.err("recs")
+}
+
+func (f *fakeSource) ListAgents(context.Context) ([]birdvoice.Agent, error) {
+	return []birdvoice.Agent{{ID: "a1", Name: "Ana"}}, f.err("agents")
+}
+
+func (f *fakeSource) DownloadRecording(_ context.Context, _ string, _ int64, w io.Writer) (int64, error) {
+	f.downld++
+	if err := f.err("audio"); err != nil {
+		return 0, err
+	}
+	n, err := io.WriteString(w, f.audio)
+	return int64(n), err
+}
+
+// fakeStore solo guarda lo que las pruebas miran; lo demás lo cubre la prueba con MySQL.
+type fakeStore struct {
+	Store
+	newest, open *time.Time
+	notes        map[string]Note
+	saved        map[string]birdvoice.Note
+	rows         []*Row
+	audios       map[string]*Audio
+	failed       []string
+	deleted      []string
+	saves        int
+	before       time.Time
+}
+
+func (f *fakeStore) Progress(context.Context, time.Time) (newest, open *time.Time, err error) {
+	return f.newest, f.open, nil
+}
+func (f *fakeStore) Notes(context.Context, time.Time) (map[string]Note, error) { return f.notes, nil }
+func (f *fakeStore) SaveNote(_ context.Context, id string, n birdvoice.Note) error {
+	f.saved[id] = n
+	return nil
+}
+
+func (f *fakeStore) SaveCalls(_ context.Context, rows []*Row, _ []Ring) error {
+	f.rows, f.saves = rows, f.saves+1
+	return nil
+}
+
+func (f *fakeStore) SaveAudios(_ context.Context, list []Audio) error {
+	for _, a := range list {
+		f.audios[a.ID] = &a
+	}
+	return nil
+}
+
+func (f *fakeStore) PendingAudios(context.Context, int, int) ([]Audio, error) {
+	var out []Audio
+	for _, a := range f.audios {
+		if a.LocalPath == "" {
+			out = append(out, *a)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) AudioSaved(_ context.Context, id, path string, _ int64) error {
+	f.audios[id].LocalPath = path
+	return nil
+}
+
+func (f *fakeStore) AudioFailed(_ context.Context, id, text string) error {
+	f.failed = append(f.failed, id+" "+text)
+	return nil
+}
+
+func (f *fakeStore) Audio(_ context.Context, id string) (*Audio, error) { return f.audios[id], nil }
+func (f *fakeStore) MaskPhones(_ context.Context, before time.Time) error {
+	f.before = before
+	return nil
+}
+
+func (f *fakeStore) DueAudios(context.Context, time.Time) ([]Audio, error) {
+	var out []Audio
+	for _, a := range f.audios {
+		out = append(out, *a)
+	}
+	return out, nil
+}
+
+func (f *fakeStore) AudioDeleted(_ context.Context, id string) error {
+	f.deleted = append(f.deleted, id)
+	return nil
+}
+
+var testNow = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+
+func newService(t *testing.T, src *fakeSource) (*Service, *fakeStore) {
+	st := &fakeStore{saved: map[string]birdvoice.Note{}, audios: map[string]*Audio{}}
+	s := New(src, st, Config{Channels: []string{"ch"}, Dir: t.TempDir(), AudioDays: 365, HashSecret: "clave"})
+	s.now = func() time.Time { return testNow }
+	return s, st
+}
+
+func ago(d time.Duration) *time.Time { v := testNow.Add(-d); return &v }
+
+func TestSync_HowFarBackItReads(t *testing.T) {
+	for name, c := range map[string]struct {
+		newest, open *time.Time
+		want         time.Duration
+	}{
+		"primera vez: 30 días":             {nil, nil, history},
+		"al día: con margen":               {ago(time.Minute), nil, time.Minute + overlap},
+		"una abierta más vieja":            {ago(time.Minute), ago(5 * time.Hour), 5*time.Hour + time.Minute},
+		"tras un apagón largo: 30 días":    {ago(60 * 24 * time.Hour), nil, history},
+		"reloj del servidor atrás de Bird": {ago(-time.Minute), nil, overlap},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := &fakeSource{}
+			s, st := newService(t, src)
+			st.newest, st.open = c.newest, c.open
+			if err := s.Sync(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := testNow.Sub(src.since); got != c.want {
+				t.Errorf("leyó %v atrás, quería %v", got, c.want)
+			}
+		})
+	}
+}
+
+// Con una lectura a medias no se guarda nada: una llamada sin su conferencia quedaría cerrada con otro resultado.
+func TestSync_PartialReadSavesNothing(t *testing.T) {
+	for _, op := range []string{"calls", "confs", "agents"} {
+		s, st := newService(t, &fakeSource{fail: op})
+		if err := s.Sync(context.Background()); err == nil || st.saves != 0 {
+			t.Errorf("%s: err=%v, guardados=%d", op, err, st.saves)
+		}
+	}
+}
+
+func TestSync_JoinsTheNoteAndHashesThePhone(t *testing.T) {
+	src := &fakeSource{legs: []birdvoice.Call{
+		{ID: "c1", Type: "pstn", Direction: Incoming, From: "+573000000000", CreatedAt: *ago(time.Hour), AnsweredAt: ago(time.Hour), EndedAt: ago(50 * time.Minute), HangupSource: "api"},
+		{ID: "c2", Type: "pstn", Direction: Incoming, From: "anonymous", CreatedAt: *ago(time.Hour)},
+		{ID: "c3", Type: "pstn", Direction: Outgoing, To: "3000000000", CreatedAt: *ago(time.Hour)},
+	}}
+	s, st := newService(t, src)
+	st.notes = map[string]Note{"c1": {Reason: MaxWait}}
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st.rows[0].Outcome != MaxWait || len(st.rows[0].PhoneHash) != 64 || strings.Contains(st.rows[0].PhoneHash, "3000000000") {
+		t.Errorf("%+v", st.rows[0])
+	}
+	if st.rows[1].PhoneHash != "" {
+		t.Error("dos anónimos contarían como la misma persona")
+	}
+	if st.rows[2].PhoneHash != st.rows[0].PhoneHash {
+		t.Error("el mismo número con y sin +57 debe ser la misma persona")
+	}
+}
+
+func TestAudios_OnlyOursAreSavedAndServed(t *testing.T) {
+	src := &fakeSource{audio: "mp3", recs: []birdvoice.Recording{
+		{ID: "r1", CallID: "c1", ChannelID: "ch", Status: "available", CreatedAt: *ago(time.Hour)},
+		{ID: "r2", CallID: "c2", ChannelID: "otro", Status: "available"},
+		{ID: "r3", CallID: "c3", ChannelID: "ch", Status: "failed"},
+	}}
+	s, st := newService(t, src)
+	ctx := context.Background()
+	if err := s.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.downloadAudios(ctx)
+	if len(st.audios) != 1 || src.downld != 1 {
+		t.Fatalf("audios %d, descargas %d", len(st.audios), src.downld)
+	}
+	path, err := s.AudioFile(ctx, "r1")
+	if b, rErr := os.ReadFile(path); err != nil || rErr != nil || string(b) != "mp3" {
+		t.Errorf("%q %v %v", b, err, rErr)
+	}
+	s.clean(ctx, testNow)
+	if path, _ := s.AudioFile(ctx, "r1"); path != "" || len(st.deleted) != 1 || !st.before.Equal(testNow.Add(-history)) {
+		t.Errorf("vencido: ruta %q, borrados %v, enmascara antes de %v", path, st.deleted, st.before)
+	}
+}
+
+// Un audio que falla cuenta un intento y espera al próximo repaso: no se reintenta en bucle.
+func TestAudios_FailureWaitsForTheNextRound(t *testing.T) {
+	src := &fakeSource{fail: "audio"}
+	s, st := newService(t, src)
+	for i := range downloadsBatch { // una tanda llena pediría otra
+		id := strconv.Itoa(i)
+		st.audios[id] = &Audio{ID: id}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	s.downloadAudios(ctx)
+	if src.downld != downloadsBatch || len(st.failed) != downloadsBatch {
+		t.Errorf("descargas %d, intentos %d", src.downld, len(st.failed))
+	}
+}
+
+func TestNote_NeverBlocksAndFlushes(t *testing.T) {
+	s, st := newService(t, &fakeSource{})
+	done := make(chan struct{})
+	go func() {
+		s.Note("c0", birdvoice.Note{Taken: true}) // eso lo cuenta Bird: no ocupa la cola
+		s.Note("c1", birdvoice.Note{Reason: Closed})
+		for range notesQueue * 2 {
+			s.Note("c2", birdvoice.Note{KeyOne: true, WhatsApp: "sent"})
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("una base lenta frenaría la llamada")
+	}
+	s.Flush(time.Second)
+	if _, ok := st.saved["c0"]; ok || st.saved["c1"].Reason != Closed || !st.saved["c2"].KeyOne {
+		t.Errorf("%+v", st.saved)
+	}
+}

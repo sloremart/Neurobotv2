@@ -18,16 +18,23 @@ import (
 
 // Call es una llamada (pata) de un canal de voz.
 type Call struct {
-	ID        string          `json:"id"`
-	Type      string          `json:"type"`      // pstn (paciente) | webrtc (asesor)
-	Direction string          `json:"direction"` // incoming | outgoing
-	Status    string          `json:"status"`
-	From      string          `json:"from"` // el teléfono de quien llama: nunca a un log
-	To        string          `json:"to"`
-	CreatedAt time.Time       `json:"createdAt"`
-	RingingAt *time.Time      `json:"ringingAt"`
-	EndedAt   *time.Time      `json:"endedAt"`
-	CallFlow  json.RawMessage `json:"callFlow"`
+	ID        string     `json:"id"`
+	Type      string     `json:"type"`      // pstn (paciente) | webrtc (asesor)
+	Direction string     `json:"direction"` // incoming | outgoing
+	Status    string     `json:"status"`
+	From      string     `json:"from"` // el teléfono de quien llama: nunca a un log
+	To        string     `json:"to"`
+	CreatedAt time.Time  `json:"createdAt"`
+	RingingAt *time.Time `json:"ringingAt"`
+	EndedAt   *time.Time `json:"endedAt"`
+	// AnsweredAt, ParentID y Price solo las usan las métricas. ParentID: en una saliente, la pata del asesor.
+	AnsweredAt *time.Time `json:"answeredAt"`
+	ParentID   string     `json:"parentId"`
+	Price      struct {
+		Amount   string `json:"amount"`
+		Currency string `json:"currencyCode"`
+	} `json:"price"`
+	CallFlow json.RawMessage `json:"callFlow"`
 	// HangupSource: "caller" = colgó el paciente; "api" = la colgó una orden (Hangup u Offer).
 	HangupSource string `json:"hangupSource"`
 }
@@ -123,6 +130,7 @@ func (e *StatusError) Error() string { return fmt.Sprintf("bird voice: %s: statu
 // Client habla con la API de voz de Bird (workspaces/{ws}/…).
 type Client struct {
 	http    *http.Client
+	files   *http.Client // audios: tardan más que una orden
 	base    string
 	key     string
 	queueID string
@@ -133,6 +141,7 @@ type Client struct {
 func NewClient(baseURL, workspaceID, accessKey, queueID, hoursID string) *Client {
 	return &Client{
 		http:    &http.Client{Timeout: 10 * time.Second},
+		files:   &http.Client{Timeout: 2 * time.Minute},
 		base:    strings.TrimRight(baseURL, "/") + "/workspaces/" + url.PathEscape(workspaceID) + "/",
 		key:     accessKey,
 		queueID: queueID,

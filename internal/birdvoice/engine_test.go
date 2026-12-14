@@ -559,10 +559,11 @@ func (h *handoffs) on(o *Options) {
 		}
 		return ""
 	}
-	o.WhatsApp = func(_ context.Context, id, phone string) {
+	o.WhatsApp = func(_ context.Context, id, phone string) string {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.got = append(h.got, id+" "+phone)
+		return "sent"
 	}
 }
 
@@ -968,11 +969,76 @@ func TestEngine_ResumedWithAnAgentIsLeftAlone(t *testing.T) {
 
 func TestEngine_EndedByAPILongAfterTheOfferIsNotKeyOne(t *testing.T) {
 	var sent atomic.Int32
-	e := NewEngine(newFake(), Options{WhatsApp: func(context.Context, string, string) { sent.Add(1) }})
+	e := NewEngine(newFake(), Options{WhatsApp: func(context.Context, string, string) string { sent.Add(1); return "sent" }})
 	c := &call{id: "c1", phone: "+573000000000", offerUntil: time.Now().Add(-time.Hour), ended: make(chan struct{})}
 	c.end()
 	e.checkKey(context.Background(), c)
 	if sent.Load() != 0 {
 		t.Error("escribió a quien no lo pidió")
 	}
+}
+
+// Lo que el motor anota es lo único que distingue después una despedida de otra.
+func TestEngine_NotesWhatBirdDoesNotSay(t *testing.T) {
+	notes := func(t *testing.T, f *fakeBird, source string, mod func(*Options)) string {
+		var mu sync.Mutex
+		var got []string
+		h := &handoffs{}
+		e := startEngine(t, f, func(o *Options) {
+			h.on(o)
+			o.Note = func(id string, n Note) {
+				mu.Lock()
+				defer mu.Unlock()
+				if n.Greeting > 0 {
+					n.Greeting = 1
+				}
+				got = append(got, fmt.Sprintf("%s%+v", id, n))
+			}
+			if mod != nil {
+				mod(o)
+			}
+		})
+		ev := f.incoming("c1", "ringing", 0)
+		f.from("c1", testMobile)
+		e.HandleEvent(ev)
+		if source != "" {
+			eventually(t, "oferta", func() bool { return f.offeredTo("c1") != "" })
+			f.finish(e, ev, source)
+		}
+		list := func() string { mu.Lock(); defer mu.Unlock(); return strings.Join(got, "\n") }
+		last := ""
+		eventually(t, "notas quietas", func() bool {
+			prev := last
+			last = list()
+			time.Sleep(60 * time.Millisecond)
+			return last != "" && last == prev
+		})
+		return last
+	}
+	has := func(t *testing.T, got string, want ...Note) {
+		for _, n := range want {
+			if !strings.Contains(got, fmt.Sprintf("c1%+v", n)) {
+				t.Errorf("falta %+v en:\n%s", n, got)
+			}
+		}
+	}
+	t.Run("fuera de horario", func(t *testing.T) {
+		got := notes(t, newFake(agent("a1", "available", 0)), "", func(o *Options) { o.Open = func(time.Time) bool { return false } })
+		has(t, got, Note{Taken: true}, Note{Reason: "closed"})
+	})
+	t.Run("sin asesores", func(t *testing.T) {
+		has(t, notes(t, newFake(), "", nil), Note{Taken: true}, Note{Reason: "no_agents"})
+	})
+	t.Run("contestada", func(t *testing.T) {
+		f := newFake(agent("a1", "available", 0))
+		f.onRing = connect
+		got := notes(t, f, "", nil)
+		has(t, got, Note{Taken: true}, Note{Greeting: 1}, Note{Answered: true})
+		if strings.Contains(got, "KeyOne:true") {
+			t.Error(got)
+		}
+	})
+	t.Run("tecla 1", func(t *testing.T) {
+		has(t, notes(t, newFake(agent("a1", "in-call", 0)), "api", nil), Note{KeyOne: true, WhatsApp: "sent"})
+	})
 }

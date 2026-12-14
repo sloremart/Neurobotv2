@@ -28,8 +28,20 @@ type Options struct {
 	KeyWait    time.Duration              // espera de la tecla tras ofrecer WhatsApp (5 s)
 	// Mobile deja el teléfono de quien llama listo para WhatsApp, o "" si no puede recibirlo (un fijo).
 	Mobile func(string) string
-	// WhatsApp escribe a quien oprimió 1. nil = no se ofrece la tecla.
-	WhatsApp func(ctx context.Context, callID, phone string)
+	// WhatsApp escribe a quien oprimió 1 y dice qué pasó (va en Note.WhatsApp). nil = no se ofrece la tecla.
+	WhatsApp func(ctx context.Context, callID, phone string) string
+	// Note recibe lo que solo el motor sabe de la llamada, para las métricas. No debe bloquear. nil = no se anota.
+	Note func(callID string, n Note)
+}
+
+// Note es un hecho que Bird no cuenta. Cada una trae un solo campo lleno.
+type Note struct {
+	Taken    bool          // el bot contestó y la atiende
+	Answered bool          // contestó un asesor
+	Reason   string        // por qué se despidió: closed, queue_full, no_agents, max_wait
+	Greeting time.Duration // cuánto duró el saludo, antes del cual no se timbra
+	KeyOne   bool          // eligió seguir por WhatsApp
+	WhatsApp string        // qué pasó con ese mensaje (con KeyOne)
 }
 
 func (o *Options) defaults() {
@@ -55,6 +67,9 @@ func (o *Options) defaults() {
 	setDur(&o.KeyWait, 5*time.Second)
 	if o.Open == nil {
 		o.Open = func(time.Time) bool { return true }
+	}
+	if o.Note == nil {
+		o.Note = func(string, Note) {}
 	}
 	if o.Hours == nil {
 		o.Hours = func() string { return "" }
@@ -369,6 +384,7 @@ func (e *Engine) run(ctx context.Context, c *call) {
 	if !e.pickUp(ctx, c, log) {
 		return
 	}
+	e.opt.Note(c.id, Note{Taken: true})
 	var musicAt time.Time
 	switch {
 	case !e.opt.Open(time.Now()):
@@ -388,6 +404,7 @@ func (e *Engine) run(ctx context.Context, c *call) {
 		if c.quietUntil.Before(musicAt) { // el asesor no contesta antes de que se oiga que se graba
 			c.quietUntil = musicAt
 		}
+		e.opt.Note(c.id, Note{Greeting: max(0, time.Until(c.quietUntil))})
 	}
 	if c.resumed && !c.greet {
 		musicAt = time.Now() // el reinicio pudo caer antes de ponerla
@@ -462,6 +479,7 @@ func (e *Engine) run(ctx context.Context, c *call) {
 }
 
 func (e *Engine) connected(ctx context.Context, c *call, log *slog.Logger) {
+	e.opt.Note(c.id, Note{Answered: true})
 	e.agents.invalidate() // ese asesor ya no está libre para la siguiente
 	log.Info("voz entrante: contestó un asesor", "waited_sec", int(time.Since(c.created).Seconds()))
 	// Contestó mientras Bird despedía a quien oprimió 1 en el último segundo: la llamada se cortará sola y hay que
@@ -518,7 +536,7 @@ func (e *Engine) checkKey(ctx context.Context, c *call) {
 		if err == nil && cur.EndedAt != nil {
 			if cur.HangupSource == "api" {
 				log.Info("voz entrante: eligió seguir por WhatsApp")
-				e.opt.WhatsApp(ctx, c.id, c.phone)
+				e.opt.Note(c.id, Note{KeyOne: true, WhatsApp: e.opt.WhatsApp(ctx, c.id, c.phone)})
 			}
 			return
 		}
@@ -693,6 +711,7 @@ func (e *Engine) music(ctx context.Context, c *call, log *slog.Logger, conf Conf
 // bot se apaga a mitad no cuelga: la retoma al volver.
 func (e *Engine) farewell(ctx context.Context, c *call, log *slog.Logger, reason string, t message) {
 	e.leave(c)
+	e.opt.Note(c.id, Note{Reason: reason})
 	log.Info("voz entrante: despedida", "reason", reason, "waited_sec", int(time.Since(c.created).Seconds()))
 	wait := e.opt.TalkTime(t.plain)
 	if e.offer(ctx, c, log, t.offer) {

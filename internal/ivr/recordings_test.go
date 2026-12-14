@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/recfile"
 	localrepo "github.com/neuro-bot/neuro-bot/internal/repository/local"
 	"github.com/neuro-bot/neuro-bot/internal/telnyx"
 )
@@ -259,7 +260,7 @@ func TestLocalFile(t *testing.T) {
 
 // Revisión final M5: un error de descarga trae el enlace firmado de S3; no va al log ni a la BD.
 func TestRecordingError_StripsSignedURL(t *testing.T) {
-	err := sanitizeErr(errors.New(`Get "https://s3.amazonaws.com/rec.mp3?X-Amz-Signature=abc&X-Amz-Expires=600": dial tcp: timeout`))
+	err := recfile.ErrText(errors.New(`Get "https://s3.amazonaws.com/rec.mp3?X-Amz-Signature=abc&X-Amz-Expires=600": dial tcp: timeout`))
 	if strings.Contains(err, "Signature") || strings.Contains(err, "X-Amz") || !strings.Contains(err, "s3.amazonaws.com/rec.mp3") {
 		t.Fatalf("error saneado: %q", err)
 	}

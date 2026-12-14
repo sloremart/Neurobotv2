@@ -1,0 +1,164 @@
+//go:build integration
+
+// Llamadas del canal de voz (migración 055) contra MySQL real. Correr con: make test-integration (LOCAL_TEST_DSN).
+package local
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/birdvoice"
+	"github.com/neuro-bot/neuro-bot/internal/notifications"
+	"github.com/neuro-bot/neuro-bot/internal/voicelog"
+)
+
+func cleanVoiceCalls(t *testing.T, db *sql.DB) {
+	clean := func() {
+		for _, tb := range []string{"voice_calls", "voice_call_notes", "voice_rings", "voice_recordings", "voice_agent_handoffs"} {
+			if _, err := db.Exec("DELETE FROM " + tb); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	clean()
+	t.Cleanup(clean)
+}
+
+func TestVoiceCallRepo_CallsAreIdempotentAndKeepWhatIsKnown(t *testing.T) {
+	db, ctx := openLocalTestDB(t), context.Background()
+	cleanVoiceCalls(t, db)
+	r := NewVoiceCallRepo(db)
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if newest, open, err := r.Progress(ctx, at); err != nil || newest != nil || open != nil {
+		t.Fatalf("vacía: %v %v %v", newest, open, err)
+	}
+
+	row := &voicelog.Row{CallID: "c1", ChannelID: "ch", Direction: "incoming", Phone: "+573000000000", PhoneHash: "h", Status: "ongoing", CreatedAt: at}
+	ring := voicelog.Ring{LegID: "l1", AgentID: "a1", Status: "ringing", CreatedAt: at}
+	if err := r.SaveCalls(ctx, []*voicelog.Row{row}, []voicelog.Ring{ring}); err != nil {
+		t.Fatal(err)
+	}
+	newest, open, err := r.Progress(ctx, at.Add(-time.Minute))
+	if err != nil || newest == nil || open == nil || !newest.Equal(at) || !open.Equal(at) {
+		t.Fatalf("una abierta: %v %v %v", newest, open, err)
+	}
+
+	end := at.Add(time.Minute)
+	done := *row
+	done.Status, done.EndedAt, done.AgentID, done.AgentName, done.AgentAnsweredAt = "completed", &end, "a1", "Ana", &end
+	done.Outcome, done.Price, done.Note = "answered", 0.01234, voicelog.Note{GreetingMs: 12000}
+	ring.CallID, ring.AgentName, ring.Status = "c1", "Ana", "completed"
+	if err := r.SaveCalls(ctx, []*voicelog.Row{&done}, []voicelog.Ring{ring}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.MaskPhones(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// El repaso vuelve a traerla completa, y otra vez sin la conferencia.
+	row.Status, row.EndedAt = "completed", &end
+	for _, again := range []*voicelog.Row{&done, row} {
+		if err := r.SaveCalls(ctx, []*voicelog.Row{again}, []voicelog.Ring{{LegID: "l1", AgentID: "a1", Status: "completed", CreatedAt: at}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	var phone, agent, outcome, ringCall string
+	var greeting int
+	err = db.QueryRow(`SELECT COUNT(*), MAX(phone), MAX(agent_name), MAX(outcome), MAX(greeting_ms), (SELECT call_id FROM voice_rings) FROM voice_calls`).
+		Scan(&n, &phone, &agent, &outcome, &greeting, &ringCall)
+	if err != nil || n != 1 || phone != "***0000" || agent != "Ana" || outcome != "answered" || greeting != 12000 || ringCall != "c1" {
+		t.Errorf("%d %s %s %s %d %s %v", n, phone, agent, outcome, greeting, ringCall, err)
+	}
+	if _, open, _ := r.Progress(ctx, at.Add(-time.Minute)); open != nil {
+		t.Error("una cerrada sigue contando como abierta")
+	}
+}
+
+func TestVoiceCallRepo_ManyRowsInBatches(t *testing.T) {
+	db, ctx := openLocalTestDB(t), context.Background()
+	cleanVoiceCalls(t, db)
+	rows := make([]*voicelog.Row, voiceCallsBatch*2+1)
+	for i := range rows {
+		rows[i] = &voicelog.Row{CallID: fmt.Sprint("c", i), ChannelID: "ch", Direction: "incoming", Status: "completed", CreatedAt: time.Now()}
+	}
+	if err := NewVoiceCallRepo(db).SaveCalls(ctx, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if _ = db.QueryRow(`SELECT COUNT(*) FROM voice_calls`).Scan(&n); n != len(rows) {
+		t.Errorf("%d de %d", n, len(rows))
+	}
+}
+
+func TestVoiceCallRepo_NotesAddUp(t *testing.T) {
+	db, ctx := openLocalTestDB(t), context.Background()
+	cleanVoiceCalls(t, db)
+	r := NewVoiceCallRepo(db)
+	for _, n := range []birdvoice.Note{{Greeting: 9 * time.Second}, {Reason: "max_wait"}, {KeyOne: true, WhatsApp: "recent"}, {Greeting: 0}} {
+		if err := r.SaveNote(ctx, "c1", n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO voice_agent_handoffs (handoff_key, call_id, sent_at) VALUES ('nectar:1', 'c2', NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Notes(ctx, time.Now().Add(-time.Minute))
+	want := voicelog.Note{Reason: "max_wait", KeyOne: true, WhatsAppStatus: "recent", GreetingMs: 9000}
+	if err != nil || got["c1"] != want {
+		t.Errorf("%+v %v", got["c1"], err)
+	}
+	if got["c2"] != (voicelog.Note{KeyOne: true, WhatsAppStatus: "sent"}) {
+		t.Errorf("un WhatsApp enviado prueba la tecla 1: %+v", got["c2"])
+	}
+}
+
+func TestVoiceCallRepo_Audios(t *testing.T) {
+	db, ctx := openLocalTestDB(t), context.Background()
+	cleanVoiceCalls(t, db)
+	r := NewVoiceCallRepo(db)
+	at := time.Now().Add(-time.Hour)
+	list := []voicelog.Audio{{ID: "nuevo", CallID: "c2", RecordedAt: at.Add(time.Minute)}, {ID: "viejo", CallID: "c1", RecordedAt: at, DurationSec: 30}}
+	for range 2 {
+		if err := r.SaveAudios(ctx, list); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending, err := r.PendingAudios(ctx, 2, 10)
+	if err != nil || len(pending) != 2 || pending[0].ID != "viejo" {
+		t.Fatalf("%+v %v", pending, err)
+	}
+	_ = r.AudioFailed(ctx, "nuevo", "x")
+	_ = r.AudioFailed(ctx, "nuevo", "x")
+	_ = r.AudioSaved(ctx, "viejo", "/a.mp3", 5)
+	if pending, _ = r.PendingAudios(ctx, 2, 10); len(pending) != 0 {
+		t.Errorf("agotado o ya bajado sigue pendiente: %+v", pending)
+	}
+	if a, err := r.Audio(ctx, "viejo"); err != nil || a == nil || a.LocalPath != "/a.mp3" {
+		t.Errorf("%+v %v", a, err)
+	}
+	if due, _ := r.DueAudios(ctx, time.Now()); len(due) != 1 {
+		t.Errorf("vencidos: %+v", due)
+	}
+	_ = r.AudioDeleted(ctx, "viejo")
+	if a, _ := r.Audio(ctx, "viejo"); a != nil {
+		t.Error("borrado y se seguiría ofreciendo")
+	}
+}
+
+func TestCallRepo_VoicemailStays(t *testing.T) {
+	db, ctx := openLocalTestDB(t), context.Background()
+	repo, id := NewCallRepo(db), fmt.Sprintf("itest-vm-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _, _ = db.Exec("DELETE FROM communication_calls WHERE bird_call_id = ?", id) })
+	if err := repo.InsertCall(ctx, id, "+573000000000", "APT"); err != nil {
+		t.Fatal(err)
+	}
+	_ = repo.UpdateCallDetails(ctx, id, notifications.CallDetails{Voicemail: true})
+	_ = repo.UpdateCallDetails(ctx, id, notifications.CallDetails{HangupCause: "normal"})
+	var vm bool
+	if err := db.QueryRow(`SELECT voicemail FROM communication_calls WHERE bird_call_id = ?`, id).Scan(&vm); err != nil || !vm {
+		t.Errorf("%v %v", vm, err)
+	}
+}

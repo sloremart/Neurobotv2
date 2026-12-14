@@ -1,0 +1,713 @@
+{
+ "now": "2026-12-14T14:00:00.000Z",
+ "legs": [
+  {
+   "id": "answered-second-agent",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "callee",
+   "createdAt": "2026-12-14T13:00:00.000Z",
+   "ringingAt": "2026-12-14T13:00:00.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:00:01.000Z",
+   "endedAt": "2026-12-14T13:03:20.000Z"
+  },
+  {
+   "id": "r1",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "outgoing",
+   "status": "no-answer",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:00:20.000Z",
+   "ringingAt": "2026-12-14T13:00:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "client:a1",
+   "endedAt": "2026-12-14T13:00:50.000Z"
+  },
+  {
+   "id": "r2",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "outgoing",
+   "status": "completed",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:00:54.000Z",
+   "ringingAt": "2026-12-14T13:00:54.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "client:b2",
+   "answeredAt": "2026-12-14T13:01:00.000Z",
+   "endedAt": "2026-12-14T13:03:20.000Z"
+  },
+  {
+   "id": "agent-then-key-one",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "api",
+   "createdAt": "2026-12-14T13:05:00.000Z",
+   "ringingAt": "2026-12-14T13:05:00.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:05:01.000Z",
+   "endedAt": "2026-12-14T13:06:40.000Z"
+  },
+  {
+   "id": "r3",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "outgoing",
+   "status": "completed",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:05:20.000Z",
+   "ringingAt": "2026-12-14T13:05:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "client:a1",
+   "answeredAt": "2026-12-14T13:05:30.000Z",
+   "endedAt": "2026-12-14T13:06:40.000Z"
+  },
+  {
+   "id": "key-one",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "api",
+   "createdAt": "2026-12-14T13:08:20.000Z",
+   "ringingAt": "2026-12-14T13:08:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:08:21.000Z",
+   "endedAt": "2026-12-14T13:09:20.000Z"
+  },
+  {
+   "id": "closed",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "api",
+   "createdAt": "2026-12-14T13:10:00.000Z",
+   "ringingAt": "2026-12-14T13:10:00.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:10:01.000Z",
+   "endedAt": "2026-12-14T13:10:30.000Z"
+  },
+  {
+   "id": "closed-hangs-early",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "caller",
+   "createdAt": "2026-12-14T13:11:40.000Z",
+   "ringingAt": "2026-12-14T13:11:40.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:11:41.000Z",
+   "endedAt": "2026-12-14T13:11:45.000Z"
+  },
+  {
+   "id": "short",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "caller",
+   "createdAt": "2026-12-14T13:13:20.000Z",
+   "ringingAt": "2026-12-14T13:13:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:13:21.000Z",
+   "endedAt": "2026-12-14T13:13:26.000Z"
+  },
+  {
+   "id": "abandoned",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "caller",
+   "createdAt": "2026-12-14T13:15:00.000Z",
+   "ringingAt": "2026-12-14T13:15:00.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:15:01.000Z",
+   "endedAt": "2026-12-14T13:16:00.000Z"
+  },
+  {
+   "id": "r4",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "outgoing",
+   "status": "cancelled",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:15:20.000Z",
+   "ringingAt": "2026-12-14T13:15:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "client:a1",
+   "endedAt": "2026-12-14T13:15:50.000Z"
+  },
+  {
+   "id": "not-taken",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "no-answer",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:16:40.000Z",
+   "ringingAt": "2026-12-14T13:16:40.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "endedAt": "2026-12-14T13:17:20.000Z"
+  },
+  {
+   "id": "by-flow",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "caller",
+   "createdAt": "2026-12-14T13:18:20.000Z",
+   "ringingAt": "2026-12-14T13:18:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:18:21.000Z",
+   "endedAt": "2026-12-14T13:18:25.000Z"
+  },
+  {
+   "id": "lost-reason",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "api",
+   "createdAt": "2026-12-14T13:20:00.000Z",
+   "ringingAt": "2026-12-14T13:20:00.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:20:01.000Z",
+   "endedAt": "2026-12-14T13:21:30.000Z"
+  },
+  {
+   "id": "no-conference",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "callee",
+   "createdAt": "2026-12-14T13:21:40.000Z",
+   "ringingAt": "2026-12-14T13:21:40.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:21:41.000Z",
+   "endedAt": "2026-12-14T13:23:20.000Z"
+  },
+  {
+   "id": "r5",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "outgoing",
+   "status": "completed",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:21:50.000Z",
+   "ringingAt": "2026-12-14T13:21:50.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "client:a1",
+   "answeredAt": "2026-12-14T13:22:00.000Z",
+   "endedAt": "2026-12-14T13:23:21.000Z"
+  },
+  {
+   "id": "still-talking",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "ongoing",
+   "hangupSource": "",
+   "createdAt": "2026-12-14T13:58:20.000Z",
+   "ringingAt": "2026-12-14T13:58:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:58:21.000Z"
+  },
+  {
+   "id": "just-ended",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "caller",
+   "createdAt": "2026-12-14T13:58:20.000Z",
+   "ringingAt": "2026-12-14T13:58:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000",
+   "answeredAt": "2026-12-14T13:58:21.000Z",
+   "endedAt": "2026-12-14T13:59:50.000Z"
+  },
+  {
+   "id": "p-out-answered",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "caller",
+   "createdAt": "2026-12-14T13:33:20.000Z",
+   "ringingAt": "2026-12-14T13:33:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "client:a1",
+   "to": "+573000000000",
+   "answeredAt": "2026-12-14T13:33:30.000Z",
+   "endedAt": "2026-12-14T13:35:00.000Z"
+  },
+  {
+   "id": "out-answered",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "outgoing",
+   "status": "completed",
+   "hangupSource": "caller",
+   "createdAt": "2026-12-14T13:33:20.000Z",
+   "ringingAt": "2026-12-14T13:33:20.000Z",
+   "price": {
+    "amount": "0.010",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "+573000000000",
+   "answeredAt": "2026-12-14T13:33:30.000Z",
+   "endedAt": "2026-12-14T13:35:00.000Z",
+   "parentId": "p-out-answered"
+  },
+  {
+   "id": "p-out-no-answer",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "incoming",
+   "status": "cancelled",
+   "hangupSource": "timeout",
+   "createdAt": "2026-12-14T13:36:40.000Z",
+   "ringingAt": "2026-12-14T13:36:40.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "client:a1",
+   "to": "+573000000000",
+   "endedAt": "2026-12-14T13:37:10.000Z"
+  },
+  {
+   "id": "out-no-answer",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "outgoing",
+   "status": "cancelled",
+   "hangupSource": "timeout",
+   "createdAt": "2026-12-14T13:36:40.000Z",
+   "ringingAt": "2026-12-14T13:36:40.000Z",
+   "price": {
+    "amount": "0.010",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "+573000000000",
+   "endedAt": "2026-12-14T13:37:10.000Z",
+   "parentId": "p-out-no-answer"
+  },
+  {
+   "id": "p-out-agent-hung-up",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "incoming",
+   "status": "cancelled",
+   "hangupSource": "caller",
+   "createdAt": "2026-12-14T13:38:20.000Z",
+   "ringingAt": "2026-12-14T13:38:20.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "client:a1",
+   "to": "+573000000000",
+   "endedAt": "2026-12-14T13:38:25.000Z"
+  },
+  {
+   "id": "out-agent-hung-up",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "outgoing",
+   "status": "cancelled",
+   "hangupSource": "caller",
+   "createdAt": "2026-12-14T13:38:20.000Z",
+   "ringingAt": "2026-12-14T13:38:20.000Z",
+   "price": {
+    "amount": "0.010",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "+573000000000",
+   "endedAt": "2026-12-14T13:38:25.000Z",
+   "parentId": "p-out-agent-hung-up"
+  },
+  {
+   "id": "p-out-busy",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "incoming",
+   "status": "busy",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:40:00.000Z",
+   "ringingAt": "2026-12-14T13:40:00.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "client:a1",
+   "to": "+573000000000",
+   "endedAt": "2026-12-14T13:40:02.000Z"
+  },
+  {
+   "id": "out-busy",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "outgoing",
+   "status": "busy",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:40:00.000Z",
+   "ringingAt": "2026-12-14T13:40:00.000Z",
+   "price": {
+    "amount": "0.010",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "+573000000000",
+   "endedAt": "2026-12-14T13:40:02.000Z",
+   "parentId": "p-out-busy"
+  },
+  {
+   "id": "p-out-failed",
+   "channelId": "ch",
+   "type": "webrtc",
+   "direction": "incoming",
+   "status": "failed",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:41:40.000Z",
+   "ringingAt": "2026-12-14T13:41:40.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "client:a1",
+   "to": "+573000000000",
+   "endedAt": "2026-12-14T13:41:41.000Z"
+  },
+  {
+   "id": "out-failed",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "outgoing",
+   "status": "failed",
+   "hangupSource": "none",
+   "createdAt": "2026-12-14T13:41:40.000Z",
+   "ringingAt": "2026-12-14T13:41:40.000Z",
+   "price": {
+    "amount": "0.010",
+    "currencyCode": "EUR"
+   },
+   "from": "+576000000000",
+   "to": "+573000000000",
+   "endedAt": "2026-12-14T13:41:41.000Z",
+   "parentId": "p-out-failed"
+  },
+  {
+   "id": "short-by-api",
+   "channelId": "ch",
+   "type": "pstn",
+   "direction": "incoming",
+   "status": "completed",
+   "hangupSource": "api",
+   "createdAt": "2026-12-14T13:25:00.000Z",
+   "answeredAt": "2026-12-14T13:25:01.000Z",
+   "endedAt": "2026-12-14T13:25:05.000Z",
+   "price": {
+    "amount": "0.004",
+    "currencyCode": "EUR"
+   },
+   "from": "+573000000000",
+   "to": "+576000000000"
+  }
+ ],
+ "conferences": [
+  {
+   "id": "f-answered-second-agent",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:00:00.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "answered-second-agent",
+     "type": "contact",
+     "status": "ended"
+    },
+    {
+     "id": "r1",
+     "type": "agent",
+     "status": "ended"
+    },
+    {
+     "id": "r2",
+     "type": "agent",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-agent-then-key-one",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:05:00.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "agent-then-key-one",
+     "type": "contact",
+     "status": "ended"
+    },
+    {
+     "id": "r3",
+     "type": "agent",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-key-one",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:08:20.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "key-one",
+     "type": "contact",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-closed",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:10:00.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "closed",
+     "type": "contact",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-closed-hangs-early",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:11:40.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "closed-hangs-early",
+     "type": "contact",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-short",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:13:20.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "short",
+     "type": "contact",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-abandoned",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:15:00.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "abandoned",
+     "type": "contact",
+     "status": "ended"
+    },
+    {
+     "id": "r4",
+     "type": "agent",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-by-flow",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:18:20.000Z",
+   "flowRun": {
+    "id": "x"
+   },
+   "participants": [
+    {
+     "id": "by-flow",
+     "type": "contact",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-lost-reason",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:20:00.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "lost-reason",
+     "type": "contact",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-still-talking",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:58:20.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "still-talking",
+     "type": "contact",
+     "status": "ended"
+    }
+   ]
+  },
+  {
+   "id": "f-just-ended",
+   "channelId": "ch",
+   "status": "ended",
+   "createdAt": "2026-12-14T13:58:20.000Z",
+   "flowRun": null,
+   "participants": [
+    {
+     "id": "just-ended",
+     "type": "contact",
+     "status": "ended"
+    }
+   ]
+  }
+ ],
+ "notes": {
+  "agent-then-key-one": {
+   "KeyOne": true
+  },
+  "key-one": {
+   "KeyOne": true,
+   "Reason": "max_wait",
+   "WhatsAppStatus": "sent"
+  },
+  "closed": {
+   "Reason": "closed"
+  },
+  "closed-hangs-early": {
+   "Reason": "closed"
+  }
+ }
+}

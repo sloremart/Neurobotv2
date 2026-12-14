@@ -183,6 +183,7 @@ func TestCatalog_AllEmittedStepsRegistered(t *testing.T) {
 		"voz": {
 			"call_started", "handoff_sent", "handoff_accepted", "handoff_failed", "identified", "identification_failed",
 			"order_mismatch", "booking_success", "appt_confirmed", "appt_cancelled", "call_ended",
+			"inbound_received", "inbound_answered", "inbound_dismissed", "inbound_whatsapp",
 		},
 	}
 	for flow, steps := range emitted {

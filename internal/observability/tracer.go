@@ -357,10 +357,15 @@ var catalog = map[string]stepSpec{
 	"medicamentos/agendar":                   {LvMilestone, "ok", ""},
 
 	// Agente de voz (internal/voiceagent) — trace sess:voz-<32 hex>.
-	"voz/call_started":          {LvMilestone, "info", ""},
-	"voz/handoff_sent":          {LvMilestone, "ok", ""},  // salió el WhatsApp para seguir por chat
-	"voz/handoff_accepted":      {LvOutcome, "ok", ""},    // el paciente tocó el botón
-	"voz/handoff_failed":        {LvOutcome, "error", ""}, // reason = motivo
+	"voz/call_started": {LvMilestone, "info", ""},
+	"voz/handoff_sent": {LvMilestone, "ok", ""}, // salió el WhatsApp para seguir por chat
+	// Entrantes de Bird (internal/voicelog, traza call:<id>); call_ended ya es del agente de IA.
+	"voz/inbound_received":      {LvMilestone, "ok", "call"},
+	"voz/inbound_answered":      {LvOutcome, "ok", "call"},
+	"voz/inbound_dismissed":     {LvOutcome, "ok", "call"}, // reason: closed, queue_full, no_agents, max_wait
+	"voz/inbound_whatsapp":      {LvOutcome, "ok", "call"}, // reason: qué pasó con el mensaje
+	"voz/handoff_accepted":      {LvOutcome, "ok", ""},     // el paciente tocó el botón
+	"voz/handoff_failed":        {LvOutcome, "error", ""},  // reason = motivo
 	"voz/identified":            {LvMilestone, "ok", ""},
 	"voz/identification_failed": {LvMilestone, "retry", ""},
 	"voz/order_mismatch":        {LvMilestone, "retry", ""}, // el código dictado no coincide con el nombre
