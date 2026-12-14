@@ -309,15 +309,28 @@ Consulta interna: `GET /api/internal/voice/calls?from&to` y `/summary`, con las 
 | `VOICE_AGENT_WHATSAPP_NUMBER` | — | WhatsApp que dicta |
 | `VOICE_AGENT_TEMPLATE_PROJECT_ID` | — | Clave de la plantilla en `NECTAR_TEMPLATE_NAMES` |
 | `VOICE_AGENT_FORWARDED_NUMBERS` | — | El 324 y otros que no son el paciente |
-| `TELNYX_AGENT_CONNECTION_ID`, `TELNYX_AGENT_ASSISTANT_ID`, `TELNYX_AGENT_TOOL_SECRET`, `TELNYX_AGENT_VOICE` | — | Solo del adaptador |
+| `TELNYX_AGENT_CONNECTION_ID`, `TELNYX_AGENT_ASSISTANT_ID`, `TELNYX_AGENT_TOOL_SECRET`, `TELNYX_AGENT_VOICE`, `TELNYX_AGENT_MODEL` | — | Solo del adaptador |
 
 Configuración a medias = agente apagado y un error al arrancar, sin valores (como el IVR). `/health` publica
 `voice_agent` (`off`, `telnyx`). El IVR y el agente son independientes: se puede tener uno sin el otro.
 
-## Horario [Propuesta, por confirmar]
+## Horario
 
-La misma regla de WhatsApp, que fuera de horario no ofrece agendar: el agente contesta siempre, pero fuera de horario y en
-festivos (`cfg.Hours()`) informa el horario y no agenda ni pasa a WhatsApp. Confirmar y cancelar sí, a cualquier hora.
+Solo se agenda en horario de atención. [Dueño, 2026-12-14] Es la misma regla de WhatsApp, que fuera de horario no ofrece agendar: el agente contesta siempre, pero fuera de horario y en
+festivos (`cfg.Hours()`) informa el horario y no agenda ni pasa a WhatsApp. Confirmar y cancelar sí, a cualquier hora. [Propuesta]
+
+## Modelo de IA [Propuesta]
+
+El modelo solo conversa y elige acciones; no decide reglas. Es configuración del adaptador (`TELNYX_AGENT_MODEL`), no del núcleo.
+Se elige midiendo con las conversaciones de referencia, no por catálogo. Datos de las páginas de cada proveedor al 2026-12-14:
+
+| Camino | Candidatos a medir | Costo publicado |
+|---|---|---|
+| Telnyx AI | `zai-org/GLM-5.2` (recomendado para muchas acciones) y `zai-org/GLM-5.3-Flash` (el de por defecto) | US$0,05/min de voz + modelo por tokens + telefonía |
+| ElevenLabs | Claude Haiku 5.5 y Gemini 3.8 Flash; no publica uno recomendado para acciones | US$0,08/min + modelo + telefonía |
+| Propio | `gpt-realtime-2.1` y `gpt-realtime-2.1-mini` (voz a voz) | Por tokens de audio + telefonía; las teclas las recoge el bot |
+
+Voz a texto en Telnyx: `deepgram/flux` en español, que Telnyx recomienda cuando se dictan números; se compara con `deepgram/nova-3`.
 
 ## Puesta en marcha
 
@@ -351,6 +364,12 @@ de tratamiento de datos de salud (Ley 1581).
 - **Contrato (`agenttest`):** la misma batería para cualquier adaptador: inicio, acción, repetición, token malo, fin. Un adaptador
   falso demuestra que el núcleo funciona sin Telnyx.
 - **Simulador por texto:** conversación completa por consola, con el modelo real y sin llamada, para ajustar instrucciones.
+- **Conversaciones de referencia (golden) [Propuesta]:** unas 40 en `testdata`, con datos ficticios. Cada una fija lo que dice el
+  paciente, las acciones esperadas con sus argumentos, el desenlace y lo que nunca debe decirse; no la redacción. Un modelo no responde siempre
+  igual, así que cada una corre 5 veces. Se exige el 100 % en las de seguridad (antimetas, identidad, contraste, emergencia) y
+  95 % en las demás. Corren con el simulador al cambiar instrucciones, acciones, modelo o proveedor; no en cada commit, porque
+  cuestan. Cada falla real que aparezca en producción se agrega, sin datos del paciente. Miden la conversación; la comprensión del audio
+  la miden las llamadas de la fase 0.
 - **Integración:** agendar, confirmar y cancelar contra la réplica de SIESA.
 
 ## A criterio de quien construye
