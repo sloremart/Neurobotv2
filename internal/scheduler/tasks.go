@@ -172,6 +172,7 @@ func (t *Tasks) RegisterAll(s *Scheduler) {
 			time.Thursday, time.Friday, time.Saturday,
 		},
 		Fn:      t.sendVoiceReminders,
+		Timeout: voiceRemindersTimeout,
 		Catchup: CatchupNever, // L14: el IVR NO se recupera — solo corre a su hora tras el WA matutino
 	})
 
@@ -910,6 +911,10 @@ func (t *Tasks) voiceCaller() notifications.VoiceCaller {
 	return t.BirdClient
 }
 
+// voiceRemindersTimeout: las llamadas salen de a pocas (TELNYX_MAX_CONCURRENT) y no caben en el tope
+// general de 1 h. Hasta las 15:00, cuando quien no fue llamado empieza a pasar a un asesor.
+const voiceRemindersTimeout = 2 * time.Hour
+
 func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 	if t.Cfg != nil && !t.Cfg.IVRNotificationsEnabled {
 		slog.Info("voice reminders skipped — IVR notifications disabled (IVR_NOTIFICATIONS_ENABLED=false)")
@@ -938,6 +943,14 @@ func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 		}
 		pending, appt := call.pending, call.appt
 		dialPhone := pending.DialPhone()
+
+		// La lista es de las 13:00: quien respondió (o ya pasó a un asesor) mientras tanto no se llama.
+		//nolint:contextcheck // PendingForContact no toma ctx por diseño (plazo propio)
+		if now, ok := t.NotifyManager.PendingForContact(pending.Phone); !ok || now.AppointmentID != pending.AppointmentID ||
+			now.Type != pending.Type || now.RetryCount != pending.RetryCount {
+			slog.Info("voice reminders: ya no está pendiente, sin llamada", "appointment_id", pending.AppointmentID)
+			continue
+		}
 
 		callID, err := t.placeReminderCall(ctx, dialPhone, appt)
 		if err != nil {

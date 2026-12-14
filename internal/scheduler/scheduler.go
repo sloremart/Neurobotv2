@@ -92,6 +92,8 @@ type ScheduledTask struct {
 	Weekdays []time.Weekday // nil = every day
 	Fn       func(ctx context.Context) error
 	Catchup  CatchupMode // política de recuperación al arranque (L14); zero-value = CatchupAlways
+	// Timeout es el tope propio de la tarea; 0 = el general (defaultTaskTimeout).
+	Timeout time.Duration
 }
 
 // catchupAllowed decide si una tarea perdida puede recuperarse a la hora dada (L14).
@@ -176,6 +178,9 @@ func (s *Scheduler) runTask(ctx context.Context, task ScheduledTask, runAt time.
 		// N-39: timeout por-ejecución como backstop. Hereda la cancelación del ctx de la app,
 		// así que en el apagado la tarea para rápido (sleeps cancelables, N-38).
 		timeout := s.taskTimeout
+		if task.Timeout > 0 {
+			timeout = task.Timeout
+		}
 		if timeout <= 0 {
 			timeout = defaultTaskTimeout // robustez ante construcción por literal
 		}
