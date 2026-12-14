@@ -3,6 +3,7 @@ package birdvoice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -11,22 +12,24 @@ import (
 
 // fakeBird imita lo que se vio de Bird en las pruebas con el número 608.
 type fakeBird struct {
-	mu       sync.Mutex
-	calls    map[string]*Call
-	confs    map[string]*Conference
-	agents   []Agent
-	said     map[string][]string
-	offered  map[string][]string
-	hung     map[string]bool
-	rings    []string
-	answered []string
-	musicErr int
-	confHung []string
-	onRing   func(f *fakeBird, conf string) // con el candado tomado
-	noRing   bool                           // el timbre no llega al navegador
-	agentErr error
-	legs     []Call
-	fail     map[string]int // operación → fallos que quedan
+	mu         sync.Mutex
+	calls      map[string]*Call
+	confs      map[string]*Conference
+	agents     []Agent
+	said       map[string][]string
+	offered    map[string][]string
+	hung       map[string]bool
+	rings      []string
+	answered   []string
+	musicErr   int
+	musicAsked int
+	set        []string // cambios de estado de asesores
+	confHung   []string
+	onRing     func(f *fakeBird, conf string) // con el candado tomado
+	noRing     bool                           // el timbre no llega al navegador
+	agentErr   error
+	legs       []Call
+	fail       map[string]int // operación → fallos que quedan
 }
 
 func (f *fakeBird) failing(op string) error {
@@ -127,12 +130,14 @@ func (f *fakeBird) Say(_ context.Context, id, text string) error {
 	return nil
 }
 
-func (f *fakeBird) Music(context.Context, string) error {
+func (f *fakeBird) Music(_ context.Context, id string) error {
 	defer f.lock()()
 	if f.musicErr > 0 {
 		f.musicErr--
 		return &StatusError{Op: "music", Code: 500}
 	}
+	f.musicAsked++
+	f.confs[id].WaitingMusic = "music:default"
 	return nil
 }
 
@@ -154,6 +159,30 @@ func (f *fakeBird) RingQueue(_ context.Context, _, id string, _ time.Duration) e
 func (f *fakeBird) ListAgents(context.Context) ([]Agent, error) {
 	defer f.lock()()
 	return append([]Agent(nil), f.agents...), f.agentErr
+}
+
+func (f *fakeBird) GetAvailability(_ context.Context, id string) (Availability, error) {
+	defer f.lock()()
+	for _, a := range f.agents {
+		if a.ID == id {
+			return a.Availability, nil
+		}
+	}
+	return Availability{}, &StatusError{Op: "get availability", Code: 404}
+}
+
+func (f *fakeBird) SetAvailability(_ context.Context, id, status, activity string) error {
+	defer f.lock()()
+	if err := f.failing("set"); err != nil {
+		return err
+	}
+	f.set = append(f.set, id+" "+status+" "+activity)
+	for i := range f.agents {
+		if f.agents[i].ID == id {
+			f.agents[i].Availability.Activity, f.agents[i].Availability.UpdatedAt = activity, time.Now()
+		}
+	}
+	return nil
 }
 
 func (f *fakeBird) ringsOf() []string { defer f.lock()(); return append([]string(nil), f.rings...) }
@@ -669,4 +698,68 @@ func TestEngine_OffersAgainWhileWaiting(t *testing.T) {
 	f.from("c1", testMobile)
 	e.HandleEvent(ev)
 	eventually(t, "segunda oferta", func() bool { return strings.Contains(f.offeredTo("c1"), busyText.offer) })
+}
+
+func chosen(a Agent, activity string) Agent {
+	a.Availability.LastActivitySet, a.Availability.LastStatusSet = activity, "active"
+	return a
+}
+
+// Bird deja a veces al asesor «en llamada» tras un timbre sin respuesta: se le devuelve lo que él eligió.
+func TestAgents_RepairsTheStuckOne(t *testing.T) {
+	stuck := func(activity string) Agent { return chosen(agent("a1", "in-call", time.Hour), activity) }
+	full := func(age time.Duration) func(*fakeBird) {
+		return func(f *fakeBird) {
+			for i := 0; i < conferencesPage; i++ {
+				id := fmt.Sprintf("v%d", i)
+				f.confs[id] = &Conference{ID: id, Status: "ended", CreatedAt: time.Now().Add(-age)}
+			}
+		}
+	}
+	talking := func(f *fakeBird) {
+		p := Participant{ID: "p", Type: "agent", Status: "active"}
+		p.Identifier.Agent.ID = "a1"
+		f.confs["x"] = &Conference{ID: "x", Status: "active", CreatedAt: time.Now().Add(-time.Hour), Participants: []Participant{p}}
+	}
+	for name, tc := range map[string]struct {
+		a    Agent
+		prep func(*fakeBird)
+		set  string
+		want presence
+	}{
+		"trabado y disponible":                 {stuck("available"), nil, "a1 active available", free},
+		"trabado pero había elegido Ausente":   {stuck("not-available"), nil, "a1 active not-available", nobody},
+		"de verdad en llamada":                 {stuck("available"), talking, "", busy},
+		"acaba de entrar en llamada":           {chosen(agent("a1", "in-call", time.Second), "available"), nil, "", busy},
+		"la lista no llega hasta su llamada":   {stuck("available"), full(time.Minute), "", busy},
+		"lista llena, pero llega hasta allá":   {stuck("available"), full(2 * time.Hour), "a1 active available", free},
+		"Bird no guarda lo que eligió":         {stuck(""), nil, "", nobody},
+		"Bird rechaza el cambio: no se cuenta": {stuck("available"), func(f *fakeBird) { f.fail["set"] = 1 }, "", nobody},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(tc.a)
+			if tc.prep != nil {
+				tc.prep(f)
+			}
+			b := newAgentBoard(f, 20*time.Second)
+			got := b.state(context.Background())
+			b.invalidate()
+			again := b.state(context.Background()) // el intento no se repite
+			if got != tc.want || again != tc.want || strings.Join(f.set, ",") != tc.set {
+				t.Errorf("presencia %v y %v, cambios %q", got, again, f.set)
+			}
+		})
+	}
+}
+
+func TestEngine_MusicIsNotAskedTwice(t *testing.T) {
+	f := newFake(agent("a1", "in-call", 0))
+	e := startEngine(t, f, func(o *Options) { o.Announce = 15 * time.Millisecond })
+	e.HandleEvent(f.incoming("c1", "ringing", 0))
+	eventually(t, "dos avisos", func() bool { return strings.Count(f.saidTo("c1"), BusyText) >= 2 })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.musicAsked != 1 {
+		t.Errorf("música pedida %d veces", f.musicAsked)
+	}
 }

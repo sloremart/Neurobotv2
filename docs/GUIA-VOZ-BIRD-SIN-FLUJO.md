@@ -34,7 +34,7 @@ Con el bot caído basta el paso 1.
 
 ## Avisos por Telegram
 
-- «asesor trabado «en llamada»»: que pase a Ausente y vuelva a Disponible.
+- «asesor trabado «en llamada»»: el bot no pudo liberarlo solo; que pase a Ausente y vuelva a Disponible.
 - «no se pudo contestar una llamada» o «Bird no hizo timbrar a los asesores»: si se repite, volver al flujo.
 - «faltan variables»: el bot no está atendiendo; encender el flujo.
 

@@ -34,19 +34,20 @@ type agentBoard struct {
 	api        API
 	stuckAfter time.Duration
 
-	mu      sync.Mutex // nunca se retiene durante una consulta a Bird
-	at      time.Time
-	loading chan struct{} // lectura en curso; se cierra al terminar
-	value   presence
-	ghosts  map[string]*ghost
-	alerted map[string]time.Time // asesor → estado ya avisado (updatedAt)
-	counted map[string]time.Time // timbres ya contados: el margen de reloj los trae repetidos
+	mu       sync.Mutex // nunca se retiene durante una consulta a Bird
+	at       time.Time
+	loading  chan struct{} // lectura en curso; se cierra al terminar
+	value    presence
+	ghosts   map[string]*ghost
+	alerted  map[string]time.Time // asesor → estado ya avisado (updatedAt)
+	repaired map[string]time.Time // asesor → estado que ya se intentó corregir (updatedAt)
+	counted  map[string]time.Time // timbres ya contados: el margen de reloj los trae repetidos
 }
 
 func newAgentBoard(api API, stuckAfter time.Duration) *agentBoard {
 	return &agentBoard{
 		api: api, stuckAfter: stuckAfter, value: free,
-		ghosts: map[string]*ghost{}, alerted: map[string]time.Time{}, counted: map[string]time.Time{},
+		ghosts: map[string]*ghost{}, alerted: map[string]time.Time{}, repaired: map[string]time.Time{}, counted: map[string]time.Time{},
 	}
 }
 
@@ -77,7 +78,12 @@ func (b *agentBoard) state(ctx context.Context) presence {
 	agents, err := b.api.ListAgents(rctx)
 	var inCall map[string]bool
 	if err == nil && b.anyLongCall(agents) {
-		inCall = b.agentsInCall(rctx)
+		inCall = b.agentsInCall(rctx, agents)
+		for i := range agents {
+			if b.stuck(agents[i], inCall) {
+				b.repair(ctx, &agents[i])
+			}
+		}
 	}
 
 	b.mu.Lock()
@@ -114,13 +120,70 @@ func (b *agentBoard) anyLongCall(agents []Agent) bool {
 	return false
 }
 
-// agentsInCall da los asesores con una llamada abierta; nil si no se pudo leer (nadie se da por trabado).
-func (b *agentBoard) agentsInCall(ctx context.Context) map[string]bool {
+// stuck dice si figura «en llamada» sin tener ninguna abierta.
+func (b *agentBoard) stuck(a Agent, inCall map[string]bool) bool {
+	open, known := inCall[a.ID]
+	return known && !open && b.longCall(a)
+}
+
+// repair devuelve al asesor trabado el estado que él mismo había elegido (Bird lo conserva). Pasa cuando un timbre
+// termina sin respuesta y Bird no lo libera: hasta que cambia de estado a mano no le entra ninguna llamada.
+// Autorizado por el dueño el 2026-12-14. Un intento por cada vez que se traba; si falla, queda el aviso de alertStuck.
+func (b *agentBoard) repair(ctx context.Context, a *Agent) {
+	since := a.Availability.UpdatedAt
+	if b.repaired[a.ID].Equal(since) { // solo toca este mapa quien tiene la lectura en curso
+		return
+	}
+	b.repaired[a.ID] = since
+	ctx, cancel := context.WithTimeout(ctx, agentsRead)
+	defer cancel()
+	cur, err := b.api.GetAvailability(ctx, a.ID)
+	if err != nil {
+		slog.Warn("voz entrante: estado del asesor trabado", "asesor", a.Name, "error", err)
+		return
+	}
+	if cur.Activity != "in-call" || !cur.UpdatedAt.Equal(since) { // ya cambió solo
+		a.Availability = cur
+		return
+	}
+	if cur.LastActivitySet == "" || cur.LastActivitySet == "in-call" || cur.LastStatusSet == "" {
+		return // no se sabe qué había elegido
+	}
+	if err := b.api.SetAvailability(ctx, a.ID, cur.LastStatusSet, cur.LastActivitySet); err != nil {
+		slog.Warn("voz entrante: no se pudo liberar al asesor trabado", "asesor", a.Name, "error", err)
+		return
+	}
+	a.Availability.Activity = cur.LastActivitySet
+	slog.Info("voz entrante: asesor trabado «en llamada» liberado", "asesor", a.Name, "estado", cur.LastActivitySet)
+}
+
+// maxCall es la llamada más larga que se espera: si las conferencias leídas llegan hasta ahí, un asesor que no
+// aparece en ninguna no está hablando.
+const maxCall = 3 * time.Hour
+
+// agentsInCall dice de cada asesor si tiene una llamada abierta. Falta el asesor del que no se puede saber (no se
+// pudo leer, o la lista no llega hasta cuando empezó su llamada): nadie se da por trabado a ciegas.
+func (b *agentBoard) agentsInCall(ctx context.Context, agents []Agent) map[string]bool {
 	confs, err := b.api.ListConferences(ctx)
 	if err != nil {
 		return nil
 	}
 	out := map[string]bool{}
+	oldest := time.Now()
+	for _, c := range confs {
+		if c.CreatedAt.Before(oldest) {
+			oldest = c.CreatedAt
+		}
+	}
+	for _, a := range agents {
+		from := a.Availability.UpdatedAt
+		if limit := time.Now().Add(-maxCall); from.Before(limit) {
+			from = limit
+		}
+		if len(confs) < conferencesPage || oldest.Before(from) {
+			out[a.ID] = false
+		}
+	}
 	for _, c := range confs {
 		if c.Status == "ended" {
 			continue
@@ -143,7 +206,7 @@ func (b *agentBoard) evaluate(agents []Agent, inCall map[string]bool) presence {
 				value = free
 			}
 		case "in-call":
-			if inCall != nil && b.longCall(a) && !inCall[a.ID] {
+			if b.stuck(a, inCall) {
 				b.alertStuck(a)
 				continue
 			}

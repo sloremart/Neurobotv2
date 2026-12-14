@@ -33,6 +33,7 @@ func TestClient_Requests(t *testing.T) {
 	_ = c.Offer(ctx, "ch", "c1", "oprime uno", "listo", 5*time.Second)
 	_ = c.Say(ctx, "f1", "hola")
 	_ = c.Music(ctx, "f1")
+	_ = c.SetAvailability(ctx, "a1", "active", "available")
 	_ = c.RingQueue(ctx, "ch", "f1", 30*time.Second)
 	if _, err := c.BusinessHours(ctx); err != nil {
 		t.Fatal(err)
@@ -40,11 +41,12 @@ func TestClient_Requests(t *testing.T) {
 	want := []string{
 		`POST /workspaces/ws/channels/ch/calls/c1/answer {}`,
 		`PATCH /workspaces/ws/channels/ch/calls/c1 {"callFlow":[` +
-			`{"command":"gather","options":{"input":"dtmf","maxNumKeys":1,"retries":0,"say":{"locale":"es-MX","text":"oprime uno","voice":"female"},"timeout":5}},` +
+			`{"command":"gather","options":{"input":"dtmf","maxNumKeys":1,"retries":1,"say":{"locale":"es-MX","text":"oprime uno","voice":"female"},"timeout":5}},` +
 			`{"command":"say","conditions":[{"operator":"eq","value":"1","variable":"keys"}],"options":{"locale":"es-MX","text":"listo","voice":"female"}},` +
 			`{"command":"hangup","conditions":[{"operator":"eq","value":"1","variable":"keys"}]}]}`,
 		`POST /workspaces/ws/conferences/f1/audio-message {"say":{"locale":"es-MX","text":"hola","voice":"female"}}`,
 		`POST /workspaces/ws/conferences/f1/waiting-music {"waitingMusic":"music:default"}`,
+		`PATCH /workspaces/ws/agents/a1/availability {"activity":"available","status":"active"}`,
 		`POST /workspaces/ws/feeds/channel:ch/items/f1/call-routes {"queue":{"queueId":"q1","ringFor":30,"ringPerAgent":30,"rule":"simultaneous"}}`,
 		`GET /workspaces/ws/business-hours/h `,
 	}

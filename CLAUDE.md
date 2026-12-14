@@ -714,7 +714,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   debe marcar `hungByBot`, o se le escribiría a quien no eligió. La plantilla sale una vez, máx. una cada 10 min por celular (`cmd/server/bird_inbound_whatsapp.go`).
 - Horario: el de Bird (`BIRD_INBOUND_HOURS_ID`), en memoria y releído cada 5 min; falla → último bueno, y antes del primero el del bot. `TESTING_ALWAYS_OPEN` lo salta.
 - Webhook firmado `POST /api/webhooks/bird/voice-inbound`; además repasa cada 10 s las llamadas abiertas (avisos perdidos, reinicios). Si el flujo atiende la
-  llamada (`flowRun`/`callFlow`), el bot no la toca. Asesor «in-call» sin llamada abierta = trabado: no cuenta y un ERROR a Telegram.
+  llamada (`flowRun`/`callFlow`), el bot no la toca. Asesor «in-call» sin llamada abierta 20 s = trabado: el bot le devuelve su `lastActivitySet` (autorizado 2026-12-14); si no puede, no cuenta y un ERROR a Telegram.
 
 ## RESULTADOS Y SIAU (2026-11-27; spec `docs/superpowers/specs/2026-11-27-resultados-y-siau-design.md`)
 

@@ -22,7 +22,7 @@ type Options struct {
 	NoAgents   time.Duration              // sin nadie conectado durante la espera antes de despedir (1 min)
 	Tick       time.Duration              // paso del bucle de cada llamada (1 s)
 	Reconcile  time.Duration              // repaso de llamadas cuyo aviso se perdió (10 s)
-	StuckAfter time.Duration              // «en llamada» sin llamada abierta (3 min)
+	StuckAfter time.Duration              // «en llamada» sin llamada abierta (20 s)
 	TalkTime   func(string) time.Duration // cuánto tarda en decirse un texto
 	KeyWait    time.Duration              // espera de la tecla tras ofrecer WhatsApp (5 s)
 	// Mobile deja el teléfono de quien llama listo para WhatsApp, o "" si no puede recibirlo (un fijo).
@@ -50,7 +50,7 @@ func (o *Options) defaults() {
 	setDur(&o.NoAgents, time.Minute)
 	setDur(&o.Tick, time.Second)
 	setDur(&o.Reconcile, 10*time.Second)
-	setDur(&o.StuckAfter, 3*time.Minute)
+	setDur(&o.StuckAfter, 20*time.Second)
 	setDur(&o.KeyWait, 5*time.Second)
 	if o.Open == nil {
 		o.Open = func(time.Time) bool { return true }
@@ -142,8 +142,8 @@ func (e *Engine) Start(ctx context.Context) {
 		defer t.Stop()
 		for n := 0; ; n++ {
 			e.reconcile(ctx)
-			if n%30 == 0 && e.opt.Open(time.Now()) {
-				e.agents.state(ctx) // cada 5 min: avisa del asesor trabado aunque no haya llamadas
+			if n%6 == 0 && e.opt.Open(time.Now()) {
+				e.agents.state(ctx) // cada minuto: corrige al asesor trabado aunque no haya llamadas
 			}
 			select {
 			case <-ctx.Done():
@@ -388,12 +388,12 @@ func (e *Engine) run(ctx context.Context, c *call) {
 				musicAt = e.talk(ctx, c, log, busyText)
 				announceAt = time.Now().Add(e.opt.Announce)
 			case musicDue:
-				musicAt = e.music(ctx, c, log)
+				musicAt = e.music(ctx, c, log, conf)
 			}
 		}
 		if !e.sleep(ctx, c, e.opt.Tick) {
 			if c.isEnded() {
-				log.Info("voz entrante: colgó esperando", "waited_sec", int(time.Since(c.created).Seconds()))
+				log.Info("voz entrante: terminó mientras esperaba", "waited_sec", int(time.Since(c.created).Seconds()))
 			}
 			return
 		}
@@ -414,7 +414,7 @@ func (e *Engine) connected(ctx context.Context, c *call, log *slog.Logger) {
 func (e *Engine) talk(ctx context.Context, c *call, log *slog.Logger, t message) time.Time {
 	pos := positionText(e.ahead(c))
 	if e.offer(ctx, c, log, t.offer+pos) {
-		return c.quietUntil
+		return c.quietUntil.Add(-e.opt.KeyWait) // suena mientras se espera la tecla: en silencio parecería cortada
 	}
 	e.say(ctx, c, log, t.plain+pos)
 	return time.Now().Add(e.opt.TalkTime(t.plain + pos))
@@ -581,7 +581,7 @@ func (e *Engine) ring(ctx context.Context, c *call, log *slog.Logger, before Con
 		}
 		// La música entra al terminar el saludo aunque ya esté timbrando.
 		if !musicAt.IsZero() && time.Now().After(*musicAt) {
-			*musicAt = e.music(ctx, c, log)
+			*musicAt = e.music(ctx, c, log, conf)
 		}
 		rang, live := false, false
 		for _, p := range conf.Participants {
@@ -605,9 +605,12 @@ func (e *Engine) say(ctx context.Context, c *call, log *slog.Logger, text string
 	}
 }
 
-// music pone la música y dice cuándo insistir (cero = quedó puesta). Bird responde 500 a veces al ponerla de
-// nuevo: sin insistir, el paciente quedaría en silencio hasta el siguiente mensaje.
-func (e *Engine) music(ctx context.Context, c *call, log *slog.Logger) time.Time {
+// music pone la música y dice cuándo insistir (cero = quedó puesta). Se pone una sola vez: vuelve sola tras cada
+// mensaje, y Bird responde 500 a quien la pide de nuevo.
+func (e *Engine) music(ctx context.Context, c *call, log *slog.Logger, conf Conference) time.Time {
+	if conf.WaitingMusic != "" {
+		return time.Time{}
+	}
 	err := e.api.Music(ctx, c.conf)
 	if err == nil || c.isEnded() || ctx.Err() != nil {
 		return time.Time{}

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,6 +58,8 @@ type Conference struct {
 	Connected    bool            `json:"connected"`
 	FlowRun      json.RawMessage `json:"flowRun"`
 	Participants []Participant   `json:"participants"`
+	CreatedAt    time.Time       `json:"createdAt"`
+	WaitingMusic string          `json:"waitingMusic"` // ya puesta: sigue sola tras cada mensaje
 }
 
 // ByFlow dice si la llamada la atiende el flujo de Bird.
@@ -67,12 +70,18 @@ func (c Conference) ByFlow() bool {
 
 // Agent es un asesor de Bird y su estado.
 type Agent struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Availability struct {
-		Activity  string    `json:"activity"` // available | in-call | not-available
-		UpdatedAt time.Time `json:"updatedAt"`
-	} `json:"availability"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+
+	Availability Availability `json:"availability"`
+}
+
+// Availability es el estado de un asesor: el de ahora y el último que él eligió.
+type Availability struct {
+	Activity        string    `json:"activity"` // available | in-call | not-available
+	LastActivitySet string    `json:"lastActivitySet"`
+	LastStatusSet   string    `json:"lastStatusSet"` // active | away | out-of-office
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 // API es lo que el motor necesita de Bird (Client; en las pruebas, un doble).
@@ -89,6 +98,8 @@ type API interface {
 	HangupConference(ctx context.Context, conferenceID string) error
 	RingQueue(ctx context.Context, channelID, conferenceID string, ringFor time.Duration) error
 	ListAgents(ctx context.Context) ([]Agent, error)
+	GetAvailability(ctx context.Context, agentID string) (Availability, error)
+	SetAvailability(ctx context.Context, agentID, status, activity string) error
 }
 
 // StatusError es una respuesta 4xx/5xx de Bird. Sin el cuerpo: puede traer el teléfono del paciente.
@@ -179,7 +190,7 @@ func (c *Client) Offer(ctx context.Context, channelID, callID, text, accepted st
 	pressed := []map[string]string{{"variable": "keys", "operator": "eq", "value": "1"}}
 	in := map[string]any{"callFlow": []map[string]any{
 		{"command": "gather", "options": map[string]any{
-			"input": "dtmf", "maxNumKeys": 1, "timeout": int(keyWait.Seconds()), "retries": 0, "say": say(text),
+			"input": "dtmf", "maxNumKeys": 1, "timeout": int(keyWait.Seconds()), "retries": 1, "say": say(text), // con 0 Bird no dice el texto
 		}},
 		{"command": "say", "options": say(accepted), "conditions": pressed},
 		{"command": "hangup", "conditions": pressed}, // sin options: Bird lo rechaza
@@ -221,12 +232,15 @@ func (c *Client) ListCalls(ctx context.Context, channelID string) ([]Call, error
 	return all, nil
 }
 
+// conferencesPage es el máximo de conferencias por consulta.
+const conferencesPage = 100
+
 // ListConferences da las conferencias más recientes de la cuenta (todos los canales).
 func (c *Client) ListConferences(ctx context.Context) ([]Conference, error) {
 	var out struct {
 		Results []Conference `json:"results"`
 	}
-	err := c.do(ctx, "list conferences", http.MethodGet, "conferences?limit=100", nil, &out)
+	err := c.do(ctx, "list conferences", http.MethodGet, "conferences?limit="+strconv.Itoa(conferencesPage), nil, &out)
 	return out.Results, err
 }
 
@@ -269,6 +283,19 @@ func (c *Client) ListAgents(ctx context.Context) ([]Agent, error) {
 	}
 	err := c.do(ctx, "list agents", http.MethodGet, "agents?limit=100", nil, &out)
 	return out.Results, err
+}
+
+// GetAvailability lee el estado de un asesor.
+func (c *Client) GetAvailability(ctx context.Context, agentID string) (Availability, error) {
+	var out Availability
+	err := c.do(ctx, "get availability", http.MethodGet, "agents/"+url.PathEscape(agentID)+"/availability", nil, &out)
+	return out, err
+}
+
+// SetAvailability cambia el estado de un asesor.
+func (c *Client) SetAvailability(ctx context.Context, agentID, status, activity string) error {
+	in := map[string]string{"status": status, "activity": activity}
+	return c.do(ctx, "set availability", http.MethodPatch, "agents/"+url.PathEscape(agentID)+"/availability", in, nil)
 }
 
 // BusinessHours lee el horario de atención que usa el flujo de Bird.
