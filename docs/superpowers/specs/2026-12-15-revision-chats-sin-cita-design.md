@@ -38,13 +38,16 @@ cada posible bug hasta concluir «bug» o «lógica correcta», y corregir los b
 
 - **Intentó agendar**: la conversación eligió «agendar» en el menú (`chat_events.menu_selected` con
   `option=agendar`) o entró por foto con intención de agendar (`agendar/photo_intent_scheduling`,
-  `agendar/photo_first_message`), por la lista de espera hacia agendar, o es una **reprogramación**
+  `agendar/photo_first_message`), desde una llamada que pasó a WhatsApp (`voice_handoff_resumed`, que abre
+  el flujo de agendar sin `menu_selected`), por el aviso de la lista de espera (`lista_espera/response_schedule`)
+  o la lista de espera elegida antes de la orden (`waiting_list_selected`), o es una **reprogramación**
   (desde el recordatorio o desde «consultar cita»: `appointment_reschedule_started`, `notif_reschedule_*`;
   decisión del dueño 2026-12-15: entran).
 - **Sin cita**: al menos un procedimiento de la orden de esa conversación quedó sin cita (decisión del
-  dueño 2026-12-15). Una orden de varios CUPS emite `booking_success` al agendar el primero
-  (`advanceToNextProcedure`); si el siguiente termina en «no hay agenda», duda o escalación, la
-  conversación ENTRA. Sin ningún `booking_success`/`waiting_list_booking_success`, entra siempre.
+  dueño 2026-12-15). Verificado en `slots.go`: cada `booking_success` lleva `next_procedure` (`true` si
+  quedan procedimientos por agendar, `advanceToNextProcedure`). La conversación ENTRA si no tiene ningún
+  `booking_success` ni `waiting_list_booking_success`, o si su último `booking_success` tiene
+  `next_procedure: true`.
 - **Abandono normal (se descarta)**: el último mensaje del bot fue una pregunta corriente del flujo y el
   paciente no respondió.
 - **Finales previstos (incluidos por ahora, decisión del dueño 2026-12-15)**: terminar inscrito en la lista
@@ -88,19 +91,24 @@ Por conversación devuelve:
 | `started_at`, `last_activity_at` | inicio y última actividad |
 | `status` | estado de la sesión (`active`, `abandoned`, `completed`, `escalated`…) |
 | `final_state` | paso donde quedó (`sessions.current_state`; si cerró por inactividad, el `state` de `session_closed_inactivity`) |
-| `entry` | `menu` / `foto` / `lista_espera` / `reprogramar` |
+| `entry` | `menu` / `foto` / `voz` / `lista_espera` / `reprogramar` |
 | `cups_total`, `cups_booked`, `cups_pending` | procedimientos de la orden, cuántos se agendaron y los CUPS que quedaron sin cita (códigos, no PII) |
 | `booked_later_same_day` | el mismo contacto tuvo `booking_success` en otra sesión del mismo día |
-| `last_bot_msg` | `session_context.last_bot_msg` con `utils.MaskDigitRuns`; vacío si no existe. NO se devuelve (y `last_bot_msg_omitted: true`) si `final_state` es un paso que puede llevar datos del paciente: identificación y confirmación del paciente, registro de paciente nuevo y CONFIRM_OCR_RESULT (nombres leídos de la orden, que pueden traer el diagnóstico). La lista de pasos vive en el handler y tiene prueba |
+| `last_bot_msg` | `session_context.last_bot_msg` con `utils.MaskDigitRuns`; vacío si no existe. NO se devuelve (y `last_bot_msg_omitted: true`) si `final_state` es un paso que puede llevar datos del paciente: ASK_DOCUMENT_TYPE, ASK_DOCUMENT, PATIENT_LOOKUP, CONFIRM_IDENTITY (muestra el nombre, `identification.go`), todo el registro de paciente nuevo (REGISTRATION_START … CONFIRM_REGISTRATION, CREATE_PATIENT: correo, municipio, dirección) y CONFIRM_OCR_RESULT (nombres leídos de la orden, que pueden traer el diagnóstico). La lista de pasos vive en el handler y tiene prueba |
 | `last_events` | los últimos 10 `chat_events` de la sesión: `type`, `created_at`, `state_from`/`state_to` si los trae, y SOLO las claves de `event_data` de una lista permitida (motivos, códigos de evento, CUPS, conteos; nunca texto del paciente) |
 | `agendar_events` | los `flow_events` de la sesión con `flow` en agendar/identificacion/entidad/escalacion: `flow`, `step`, `outcome`, `reason` |
 | `escalation` | si hubo: `reason` (`escalations.escalation_reason`), y si se entregó, fue a «no hay asesores» o falló |
 
 Orden: por `last_activity_at`. Tope: 500 conversaciones por llamada (`truncated: true` si hubo más).
 
-El bot NO guarda en otro lugar el último mensaje: `last_bot_msg` lo reescribe el worker en cada envío y el
-cierre por inactividad no lo borra (solo borra las claves del flujo de resultados). Se pierde únicamente con
-el reinicio de un agente (`ClearAllContext`); en ese caso la conversación siguió y el bot volvió a escribir.
+El bot NO guarda en otro lugar el último mensaje. Verificado en `worker/pool.go`: tras cada turno de la
+máquina el worker guarda en `last_bot_msg` el ÚLTIMO texto de ese turno (recortado a 600 caracteres), y el
+cierre por inactividad no lo borra (solo borra las claves del flujo de resultados). Límites que la skill debe
+conocer: (1) en un turno de varios mensajes solo queda el último (p. ej. «no hay asesores… menú» tapa el
+rechazo anterior); (2) lo que no sale de un turno de la máquina no cuenta: el aviso de inactividad, los
+acuses de escalación y lo que escribe un asesor; (3) se borra con el reinicio de un agente
+(`ClearAllContext`), tras el cual el bot vuelve a escribir. Por eso la skill clasifica con los EVENTOS y usa
+el último mensaje solo como apoyo.
 
 Implementación: un método de lectura en `local.EventRepo` (o un repo propio) con pocas consultas por rango
 (no una por sesión) y el handler en `internal_handler.go`, registrado junto a `GET /api/internal/sessions`.
@@ -169,8 +177,8 @@ Entrada: un id de caso (`session_id` o id corto) de un archivo del día.
 - La lista permitida exacta de claves de `event_data` (partiendo de `allowedAttrKeys` del tracer y de las
   claves de PII que quita `chat_events_pii_retention`).
 - Cómo sacar `entry` y la lista de espera hacia agendar a partir de los eventos que ya existen.
-- Cómo saber qué CUPS de la orden se agendaron (eventos de `booking_success` y `ocr_cups_json`/progreso
-  del grupo de procedimientos).
+- Cómo contar `cups_total`/`cups_booked`/`cups_pending` (`booking_success` trae el `cups_code` del grupo;
+  la orden completa está en `ocr_cups_json`).
 
 ## Decisiones mías (para revisar)
 
