@@ -371,6 +371,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   hora, médico, plantilla, dato y motivo, sin valor ni teléfono. Reenvío MANUAL de los que no salieron:
   `POST /api/internal/send-reminders?resend_unsent=true` (`Tasks.ResendUnsentReminders`; reclama el Unsent intacto de la cita de mañana con
   `ClaimUnsentForResend`, que cierra primero en la BD; no reenvía con el IVR llamando; si falla, vuelve el Unsent). El cron nunca reenvía.
+  Re-corrida del mismo día: quien YA recibió hoy la plantilla de esa cita (chat_events `notification_sent` type `confirmation` desde las
+  00:00, `EventRepo.RemindersSentSince`) no la recibe otra vez aunque su pending se haya cerrado al confirmar (2026-12-15: 4 duplicados);
+  si la consulta falla se envía sin ese filtro con UN error. NUNCA filtrar por el estado de SIESA: el recordatorio del día antes va a todos,
+  confirmados o no (regla del dueño); el IVR solo a los que no confirmaron.
 - Recordatorio del día antes que no salió → pending de confirmación `Unsent` bajo el teléfono (`+57…`, migración 046) para el IVR:
   solo un botón de esa plantilla (Confirmar/Reprogramar/Cancelar) cuenta como respuesta (con Néctar lo adopta por el contacto, `AdoptPhonePending`, no si la sesión está
   escalada); cualquier otro mensaje sigue el flujo normal y el pending queda para el IVR.

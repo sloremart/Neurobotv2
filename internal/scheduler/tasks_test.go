@@ -1595,6 +1595,16 @@ type mockNotifHistory struct {
 	notified bool
 	err      error
 	calls    atomic.Int32
+	// sent / sentErr: lo que contesta RemindersSentSince (citas con recordatorio de día antes ya
+	// enviado hoy); since anota desde cuándo se preguntó.
+	sent    map[string]bool
+	sentErr error
+	since   time.Time
+}
+
+func (m *mockNotifHistory) RemindersSentSince(_ context.Context, since time.Time) (map[string]bool, error) {
+	m.since = since
+	return m.sent, m.sentErr
 }
 
 func (m *mockNotifHistory) WasAppointmentNotified(_ context.Context, _ string) (bool, error) {

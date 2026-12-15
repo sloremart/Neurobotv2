@@ -47,6 +47,9 @@ type InboxCleaner interface {
 // fue notificado ayer no recibe un segundo mensaje.
 type NotificationHistory interface {
 	WasAppointmentNotified(ctx context.Context, appointmentID string) (bool, error)
+	// RemindersSentSince devuelve las citas a las que ya salió la plantilla del recordatorio de día
+	// antes (notification_sent, type confirmation) desde since. Idempotencia de las re-corridas.
+	RemindersSentSince(ctx context.Context, since time.Time) (map[string]bool, error)
 }
 
 // ReengageSource entrega los telefonos candidatos al re-enganche matutino (par.8.1 #9).
@@ -250,6 +253,8 @@ func (t *Tasks) runWhatsAppReminders(ctx context.Context, resendUnsent bool) err
 	// Group by patient
 	patientGroups := groupAppointmentsByPatient(appointments)
 
+	sentToday := t.remindersSentToday(ctx)
+
 	slog.Info("whatsapp reminders", "date", tomorrow, "slots", len(appointments), "patients", len(patientGroups))
 	if len(appointments) == 0 {
 		return nil
@@ -290,6 +295,16 @@ func (t *Tasks) runWhatsAppReminders(ctx context.Context, resendUnsent bool) err
 
 		if !t.Cfg.IsPhoneWhitelisted(phone) {
 			skipped++
+			continue
+		}
+
+		// Re-corrida del mismo día (reenvío manual, reintento tras un corte): quien YA recibió hoy la
+		// plantilla de esta cita no la recibe otra vez, aunque su pending se haya cerrado al confirmar
+		// (2026-12-15: 4 duplicados). Sale de lo que el bot registró, nunca del estado de SIESA: el
+		// recordatorio del día antes va a todos, confirmados o no (regla del dueño).
+		if sentToday[firstAppt.ID] {
+			skipped++
+			slog.Debug("skip reminder - ya recibió hoy la plantilla de esta cita", "appointment_id", firstAppt.ID)
 			continue
 		}
 
@@ -804,6 +819,22 @@ func (t *Tasks) logTemplateParamRejected(run string, appt domain.Appointment, er
 		"plantilla", pe.Template,
 		"dato", pe.Placeholder,
 		"motivo", pe.Reason)
+}
+
+// remindersSentToday son las citas a las que ya salió hoy (desde las 00:00 locales) la plantilla del
+// recordatorio de día antes. Si la consulta falla se envía como siempre (solo arriesga un duplicado en una
+// re-corrida; no enviar dejaría a todos sin recordatorio) con UN error a Telegram.
+func (t *Tasks) remindersSentToday(ctx context.Context) map[string]bool {
+	if t.NotifHistory == nil {
+		return nil
+	}
+	y, m, d := time.Now().Date()
+	sent, err := t.NotifHistory.RemindersSentSince(ctx, time.Date(y, m, d, 0, 0, 0, 0, time.Now().Location()))
+	if err != nil {
+		slog.Error("recordatorios: no se pudo leer a quién ya se le envió hoy; se envía sin ese filtro", "error", err)
+		return nil
+	}
+	return sent
 }
 
 // registerUnsentReminder deja el pending de confirmación de un recordatorio de día-antes que NO salió
