@@ -194,6 +194,36 @@ asesor; `services.AgentCupsQuantityProblem` sigue aplicando). Si no, pasa a pers
 Nota: el diseño del agente de voz dice «la IA conversa; el bot decide» y no elige códigos. Este diseño lo cambia SOLO en
 el chat y SOLO con las tres condiciones; la voz no cambia.
 
+## Refutación final contra el código (2026-12-15)
+
+Revisado contra `main` 6a1a86a; cada punto corrige o precisa el diseño:
+
+1. **Orden en `escalateHandler`** (`handlers/escalation.go`): corte `__resume__` → tope de 3 → recuperación IA →
+   disponibilidad (`HasAvailableAgentsFor`) → escalar. El asistente entra después del tope y ANTES de la recuperación IA y
+   de la disponibilidad. Con el asistente activo para ese motivo, la recuperación IA NO corre (sería dos IA seguidas
+   ante el mismo tropiezo); sin asistente (apagado, motivo no elegible, tercera vez) sigue como hoy. [Propuesta]
+2. **Devolver al bot = el mismo camino que el asesor.** El retorno no vive en la máquina sino en el worker
+   (`worker.AgentCommand` → `applyAgentReturn`, `internal/worker/agent_return.go`: validación, comandos de CUPS y
+   orden, rechazo con re-escalación). La acción `devolver_al_bot` construye un `AgentCommand` (valor del menú y
+   valores v1) y lo encola como un aviso de devolución más; no hay un segundo validador. Un rechazo
+   (`reescalateRejectedAgentInput`) vuelve al asistente con el motivo en vez de re-escalar, contando como un intento.
+3. **Interceptores en `AI_AGENT`** (`statemachine/interceptors.go`): las palabras de escalación, «ayuda», «menú», el
+   título de botón escrito (`typed_reply`) y la recuperación IA NO deben actuar como en un paso del flujo. En `AI_AGENT`:
+   «asesor/persona/humano» = la acción pasar a persona (con su validación de disponibilidad, no una escalación nueva);
+   «menú» = salir al menú (válvula del paciente, se mantiene); lo demás va al asistente. El tope de 3
+   (`EscalationCapInterceptor`) sigue primero.
+4. **Plazo del turno**: cada mensaje del paciente se procesa bajo el candado por teléfono y con el plazo del turno; una
+   respuesta del modelo con acciones puede tardar. Tope por turno del asistente (p. ej. 25 s y 4 acciones); al pasarlo,
+   un mensaje breve («dame un momento…» no: se responde lo que haya o se pasa a persona). El valor exacto se mide en
+   fase 0. [Propuesta]
+5. **`availability` no mide carga** (ver «Pasar a una persona»): la protección real es la retoma al vencer la cola o no
+   responder el asesor (`worker/escalation_retake.go`, `ESCALATION_RETAKE`), que gana la opción del asistente.
+   `has_free_capacity` llegará en el plan de Néctar (aprobado por el dueño, sin fecha).
+6. **Contador por paso**: se guarda en el contexto de la sesión (`ai_agent_entries`, JSON paso→veces, y el total); el
+   paso es el estado previo a la escalación (`preState`), el mismo que el menú de retorno.
+7. **Foto de la orden**: el invariante de VALIDATE_OCR (`cups_resolve.go`) se conserva; la URL se copia a una clave
+   propia del asistente (`ai_agent_order_url`) solo cuando el motivo es de orden, y se borra al salir de `AI_AGENT`.
+
 ## Datos
 
 Migración nueva (siguiente libre al crear):
