@@ -278,15 +278,18 @@ var catalog = map[string]stepSpec{
 	// Asistente virtual con IA (spec 2026-12-15-agente-ia-escalacion) — trace sess:<id>. Atiende al
 	// paciente en AI_AGENT en lugar de un asesor. Desenlaces (LvOutcome): volvió al bot, pasó a una
 	// persona, una persona lo tomó en Néctar, o terminó (menú, apagado). Lo demás son hitos.
-	"asistente/entered":          {LvMilestone, "info", ""},    // entró en lugar de escalar
-	"asistente/returned_to_bot":  {LvOutcome, "ok", ""},        // devolvió al paso del bot
-	"asistente/return_rejected":  {LvMilestone, "retry", ""},   // el paso rechazó la devolución: sigue el asistente
-	"asistente/handed_to_person": {LvOutcome, "escalated", ""}, // pasó a una persona
-	"asistente/human_took_over":  {LvOutcome, "escalated", ""}, // una persona tomó la conversación en Néctar
-	"asistente/cap_reached":      {LvMilestone, "blocked", ""}, // tope de turnos o minutos; le sigue handed_to_person
-	"asistente/model_error":      {LvError, "error", ""},       // el modelo falló; le sigue handed_to_person
-	"asistente/code_decided":     {LvMilestone, "ok", ""},      // segunda lectura decidió el código de la orden
-	"asistente/ended":            {LvOutcome, "info", ""},      // terminó sin persona ni devolución (menú, apagado)
+	"asistente/entered":               {LvMilestone, "info", ""},    // entró en lugar de escalar
+	"asistente/returned_to_bot":       {LvOutcome, "ok", ""},        // devolvió al paso del bot
+	"asistente/return_rejected":       {LvMilestone, "retry", ""},   // el paso rechazó la devolución: sigue el asistente
+	"asistente/return_requested":      {LvMilestone, "info", ""},    // pidió devolver; el worker la aplica (returned_to_bot) o la rechaza
+	"asistente/return_dropped":        {LvMilestone, "info", ""},    // la devolución llegó con la sesión ya fuera del asistente
+	"asistente/return_rejected_twice": {LvMilestone, "blocked", ""}, // segundo rechazo; le sigue handed_to_person
+	"asistente/handed_to_person":      {LvOutcome, "escalated", ""}, // pasó a una persona
+	"asistente/human_took_over":       {LvOutcome, "escalated", ""}, // una persona tomó la conversación en Néctar
+	"asistente/cap_reached":           {LvMilestone, "blocked", ""}, // tope de turnos o minutos; le sigue handed_to_person
+	"asistente/model_error":           {LvError, "error", ""},       // el modelo falló; le sigue handed_to_person
+	"asistente/code_decided":          {LvMilestone, "ok", ""},      // segunda lectura decidió el código de la orden
+	"asistente/ended":                 {LvOutcome, "info", ""},      // terminó sin persona ni devolución (menú, apagado)
 
 	// Tareas del scheduler (§3A) — trace task:<name>:<date>
 	"scheduler/task_completed": {LvOutcome, "ok", ""},

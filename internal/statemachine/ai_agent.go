@@ -60,7 +60,16 @@ const (
 	// CtxAIAgentHandoff ("1") marca que el asistente pasó el caso a una persona: la escalación que
 	// sigue no vuelve a ofrecerle el caso al asistente. La escalación la borra en su salida.
 	CtxAIAgentHandoff = session.CtxAIAgentHandoff
+	// CtxAIAgentReturnRejected es el motivo por el que el worker no aceptó la última devolución del
+	// asistente; CtxAIAgentReturnRejections, cuántas rechazó en la estancia.
+	CtxAIAgentReturnRejected   = session.CtxAIAgentReturnRejected
+	CtxAIAgentReturnRejections = session.CtxAIAgentReturnRejections
 )
+
+// AIAgentReturnRejectedText es el texto del mensaje virtual con que el worker le entrega al
+// asistente una devolución rechazada (el motivo va en CtxAIAgentReturnRejected): el asistente
+// responde en el acto, porque el paciente no escribió nada y nadie más movería la conversación.
+const AIAgentReturnRejectedText = "__ai_return_rejected__"
 
 // aiAgentEntriesTotal es la clave del total dentro de CtxAIAgentEntries.
 const aiAgentEntriesTotal = "_total"

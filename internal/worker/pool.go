@@ -279,6 +279,9 @@ type MessageWorkerPool struct {
 	// retakeOpen dice si el centro está abierto para que el bot retome con «¿Qué prefieres?» un caso
 	// que nadie tomó (escalation_retake.go). nil = nunca: se cierra o vuelve al paso como siempre.
 	retakeOpen func() bool
+	// aiAgentReturnHook cierra la bitácora del asistente cuando su devolución se aplica de verdad.
+	// nil = sin asistente.
+	aiAgentReturnHook AIAgentReturnHook
 }
 
 func NewMessageWorkerPool(workers, queueSize int) *MessageWorkerPool {
@@ -1088,6 +1091,11 @@ func (p *MessageWorkerPool) processAgentCommand(parentCtx context.Context, cmd A
 		keepPending = true
 		return
 	}
+	// La devolución del asistente virtual: su sesión está ACTIVA en AI_AGENT, no escalada.
+	if cmd.Source == SourceAIAgent {
+		p.processAIAgentReturn(parentCtx, sess, cmd)
+		return
+	}
 	if sess == nil || sess.Status != session.StatusEscalated {
 		slog.Warn("agent command but no escalated session", "phone", utils.MaskPhone(cmd.Phone), "action", cmd.Action)
 		return
@@ -1582,30 +1590,14 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 	}
 
 	// 1. Call OCR service with text description
-	result, err := p.ocrService.AnalyzeText(ctx, cmd.Data)
-	if err != nil || !result.Success {
-		errMsg := "No se pudieron extraer procedimientos de la descripcion."
-		if err != nil {
-			errMsg += " Error: " + err.Error()
-		} else if result != nil && result.Error != "" {
-			errMsg += " Detalle: " + result.Error
-		}
-		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, errMsg)
-		return "No se pudieron extraer procedimientos de la descripción; revísela o escriba los códigos CUPS."
-	}
-
-	// Un procedimiento sin código CUPS no se retoma con el paciente: la asignación por nombre de
-	// VALIDATE_OCR podría dejarlo en duda y la sesión volvería a escalar justo después de que el agente
-	// la devolvió. El agente ve la orden: se le rechaza el dato pidiéndole el código.
-	if missing := cupsWithoutCode(result.Cups); len(missing) > 0 {
-		problem := "La descripción trae procedimientos sin código CUPS (" + strings.Join(missing, "; ") +
-			"). Escriba el código CUPS de cada uno."
-		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, problem)
+	orderCups, note, problem := p.agentOrderCups(ctx, cmd.Data)
+	if problem != "" {
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, note)
 		return problem
 	}
 
 	// 2. Serialize CUPS to JSON and store in session
-	cupsJSON, _ := json.Marshal(result.Cups)
+	cupsJSON, _ := json.Marshal(orderCups)
 	sess.SetContext("ocr_cups_json", string(cupsJSON))
 
 	// 3. Resume at VALIDATE_OCR (same flow as image OCR success)
@@ -1627,7 +1619,7 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 	// 4. Send confirmation to agent (internal only)
 	var summary strings.Builder
 	summary.WriteString("Procedimientos extraidos:\n")
-	for _, c := range result.Cups {
+	for _, c := range orderCups {
 		fmt.Fprintf(&summary, "- %s: %s (x%d)\n", c.Code, c.Name, c.Quantity)
 	}
 	summary.WriteString("\nProcesando con el paciente...")
@@ -1655,11 +1647,36 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 
 	if p.tracker != nil {
 		p.tracker.LogEvent(ctx, sess.ID, cmd.Phone, "agent_orden_processed", map[string]interface{}{
-			"cups_count":  len(result.Cups),
+			"cups_count":  len(orderCups),
 			"description": cmd.Data,
 		})
 	}
 	return ""
+}
+
+// agentOrderCups lee los procedimientos de la orden ESCRITA (comando orden del asesor, o el campo
+// de la orden del menú de retornos) con el servicio de OCR. Sin procedimientos, o con alguno sin
+// código CUPS, devuelve la nota interna para el asesor y el motivo del rechazo. Un procedimiento
+// sin código CUPS no se retoma con el paciente: la asignación por nombre de VALIDATE_OCR podría
+// dejarlo en duda y la sesión volvería a escalar justo después de devolverla. Quien escribió ve la
+// orden: se le rechaza el dato pidiéndole el código.
+func (p *MessageWorkerPool) agentOrderCups(ctx context.Context, data string) (cups []services.CUPSEntry, note, problem string) {
+	result, err := p.ocrService.AnalyzeText(ctx, data)
+	if err != nil || !result.Success {
+		note = "No se pudieron extraer procedimientos de la descripcion."
+		if err != nil {
+			note += " Error: " + err.Error()
+		} else if result != nil && result.Error != "" {
+			note += " Detalle: " + result.Error
+		}
+		return nil, note, "No se pudieron extraer procedimientos de la descripción; revísela o escriba los códigos CUPS."
+	}
+	if missing := cupsWithoutCode(result.Cups); len(missing) > 0 {
+		problem = "La descripción trae procedimientos sin código CUPS (" + strings.Join(missing, "; ") +
+			"). Escriba el código CUPS de cada uno."
+		return nil, problem, problem
+	}
+	return result.Cups, "", ""
 }
 
 // cupsWithoutCode son los nombres de los procedimientos leídos sin código CUPS.
@@ -1689,40 +1706,16 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 		return "No se escribió ningún código CUPS."
 	}
 
-	// Cada token: "883141" o "883141:2". La gramática vive en services.ParseAgentCups, que
-	// también valida el campo de CUPS del menú de retornos. El nombre queda vacío: VALIDATE_OCR
-	// lo completa desde el catálogo de procedimientos.
-	cups := services.ParseAgentCups(cmd.Data)
-
-	if len(cups) == 0 {
-		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, "No se encontraron codigos CUPS validos en el comando.")
-		return services.AgentCupsNoCodesProblem
-	}
-	// Mismo tope que el campo de CUPS de Néctar: se le rechaza al asesor y la sesión sigue con él.
-	if problem := services.AgentCupsQuantityProblem(cups); problem != "" {
-		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, problem)
+	// En Néctar, desde UPLOAD_EMG_ORDER lo escrito se suma a los dependientes de la EMG.
+	cups, cupsJSON, mergeEmg, note, problem := agentCupsInput(sess, cmd.Data,
+		sess.GetContext("pre_escalation_state"))
+	if problem != "" {
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, note)
 		return problem
 	}
-
-	// En Néctar, en UPLOAD_EMG_ORDER lo escrito es la orden de EMG: se SUMA a los dependientes de
-	// la 1ª orden, como hace el handler con la foto (C5). En Bird, y fuera de ese paso, lo escrito
-	// reemplaza, como siempre.
-	depCupsJSON := sess.GetContext("emg_dep_cups_json")
-	mergeEmg := session.IsNectarSession(sess.PhoneNumber) &&
-		sess.GetContext("pre_escalation_state") == statemachine.StateUploadEmgOrder && depCupsJSON != ""
+	sess.SetContext("ocr_cups_json", cupsJSON)
 	if mergeEmg {
-		mergedJSON, _, _ := services.MergeEmgAndDependentCups(cups, depCupsJSON)
-		sess.SetContext("ocr_cups_json", mergedJSON)
 		delete(sess.Context, "emg_dep_cups_json")
-		// El resumen al agente lista lo que de verdad se va a validar: lo escrito más los
-		// dependientes.
-		var merged []services.CUPSEntry
-		if err := json.Unmarshal([]byte(mergedJSON), &merged); err == nil {
-			cups = merged
-		}
-	} else {
-		cupsJSON, _ := json.Marshal(cups)
-		sess.SetContext("ocr_cups_json", string(cupsJSON))
 	}
 
 	if err := p.sessionManager.ResumeFromEscalation(ctx, sess, statemachine.StateValidateOCR); err != nil {
@@ -1787,6 +1780,43 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 		})
 	}
 	return ""
+}
+
+// agentCupsInput lee los CUPS ESCRITOS (comando cups del asesor, o el campo de CUPS del menú de
+// retornos) para validarlos en VALIDATE_OCR: los CUPS (para el resumen), su JSON para
+// ocr_cups_json y si se sumaron a los dependientes de la EMG. Sin códigos, o con una cantidad fuera
+// de rango, devuelve la nota interna para el asesor y el motivo del rechazo. No toca la sesión.
+//
+// En Néctar, desde UPLOAD_EMG_ORDER (step) lo escrito es la orden de EMG: se SUMA a los
+// dependientes de la 1ª orden, como hace el handler con la foto (C5). En Bird, y fuera de ese paso,
+// lo escrito reemplaza, como siempre.
+func agentCupsInput(sess *session.Session, data, step string) (cups []services.CUPSEntry, cupsJSON string,
+	mergeEmg bool, note, problem string,
+) {
+	// Cada token: "883141" o "883141:2". La gramática vive en services.ParseAgentCups, que
+	// también valida el campo de CUPS del menú de retornos. El nombre queda vacío: VALIDATE_OCR
+	// lo completa desde el catálogo de procedimientos.
+	cups = services.ParseAgentCups(data)
+	if len(cups) == 0 {
+		return nil, "", false, "No se encontraron codigos CUPS validos en el comando.", services.AgentCupsNoCodesProblem
+	}
+	// Mismo tope que el campo de CUPS de Néctar: se le rechaza a quien lo escribió.
+	if problem = services.AgentCupsQuantityProblem(cups); problem != "" {
+		return nil, "", false, problem, problem
+	}
+	depCupsJSON := sess.GetContext("emg_dep_cups_json")
+	mergeEmg = session.IsNectarSession(sess.PhoneNumber) && step == statemachine.StateUploadEmgOrder && depCupsJSON != ""
+	if !mergeEmg {
+		raw, _ := json.Marshal(cups)
+		return cups, string(raw), false, "", ""
+	}
+	mergedJSON, _, _ := services.MergeEmgAndDependentCups(cups, depCupsJSON)
+	// El resumen lista lo que de verdad se va a validar: lo escrito más los dependientes.
+	var merged []services.CUPSEntry
+	if err := json.Unmarshal([]byte(mergedJSON), &merged); err == nil {
+		cups = merged
+	}
+	return cups, mergedJSON, true, "", ""
 }
 
 // PreEscalationFlush es el gancho de statemachine.Machine para Néctar: manda los mensajes

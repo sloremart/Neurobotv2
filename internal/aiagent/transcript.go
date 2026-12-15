@@ -19,6 +19,8 @@ const (
 	rolePatient   = "paciente"
 	roleBot       = "bot"
 	roleAssistant = "asistente"
+	// roleSystem son las notas del bot para el asistente (p. ej. una devolución rechazada).
+	roleSystem = "sistema"
 )
 
 // entry es un mensaje de la transcripción.

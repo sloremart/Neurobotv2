@@ -442,15 +442,18 @@ func TestCatalog_AsistenteSteps(t *testing.T) {
 		level   Level
 		outcome string
 	}{
-		"entered":          {LvMilestone, "info"},
-		"returned_to_bot":  {LvOutcome, "ok"},
-		"return_rejected":  {LvMilestone, "retry"},
-		"handed_to_person": {LvOutcome, "escalated"},
-		"human_took_over":  {LvOutcome, "escalated"},
-		"cap_reached":      {LvMilestone, "blocked"},
-		"model_error":      {LvError, "error"},
-		"code_decided":     {LvMilestone, "ok"},
-		"ended":            {LvOutcome, "info"},
+		"entered":               {LvMilestone, "info"},
+		"returned_to_bot":       {LvOutcome, "ok"},
+		"return_rejected":       {LvMilestone, "retry"},
+		"return_requested":      {LvMilestone, "info"},
+		"return_dropped":        {LvMilestone, "info"},
+		"return_rejected_twice": {LvMilestone, "blocked"},
+		"handed_to_person":      {LvOutcome, "escalated"},
+		"human_took_over":       {LvOutcome, "escalated"},
+		"cap_reached":           {LvMilestone, "blocked"},
+		"model_error":           {LvError, "error"},
+		"code_decided":          {LvMilestone, "ok"},
+		"ended":                 {LvOutcome, "info"},
 	}
 	for step, w := range want {
 		spec, ok := catalog["asistente/"+step]

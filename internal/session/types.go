@@ -155,13 +155,18 @@ const (
 	CtxAIAgentConvID     = "ai_agent_conv_id"
 	CtxAIAgentOrderURL   = "ai_agent_order_url"
 	CtxAIAgentHandoff    = "ai_agent_handoff"
+	// CtxAIAgentReturnRejected es el motivo por el que el worker no aceptó la última devolución del
+	// asistente (devolver_al_bot); el asistente lo lee como nota del sistema y lo borra.
+	CtxAIAgentReturnRejected = "ai_agent_return_rejected"
+	// CtxAIAgentReturnRejections cuenta las devoluciones rechazadas en la estancia.
+	CtxAIAgentReturnRejections = "ai_agent_return_rejections"
 )
 
 // AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries
 // (el contador que limita las entradas). Se borran al salir de AI_AGENT y al cerrar la sesión.
 var AIAgentFlowKeys = []string{
 	CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
-	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentHandoff,
+	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentHandoff, CtxAIAgentReturnRejected, CtxAIAgentReturnRejections,
 }
 
 // ContactPhoneOf devuelve el teléfono del paciente de una sesión de Néctar en la forma de

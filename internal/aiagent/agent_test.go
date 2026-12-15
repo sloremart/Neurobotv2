@@ -352,8 +352,112 @@ func TestTurn_ReturnToBotCallsPort(t *testing.T) {
 	if r.NextState != sm.StateAIAgent {
 		t.Fatalf("la sesión espera la devolución del worker en AI_AGENT: %s", r.NextState)
 	}
-	if !hasEvent(r, "ai_agent_returned_to_bot") || len(store.finished) != 1 || store.finished[0] != outcomeReturned {
+	// La bitácora se cierra como devuelta cuando el worker APLICA la devolución (ReturnApplied),
+	// no al pedirla: el paso puede rechazarla y la conversación sigue con el asistente.
+	if !hasEvent(r, "ai_agent_return_requested") || len(store.finished) != 0 {
 		t.Fatalf("eventos %v, cierres %v", r.Events, store.finished)
+	}
+}
+
+func TestReturnApplied_FinishesReturnedToBot(t *testing.T) {
+	a, _, store := newTestAgent(&llmtest.Fake{})
+	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "77")
+	if len(store.finished) != 1 || store.finished[0] != outcomeReturned {
+		t.Fatalf("cierres = %v", store.finished)
+	}
+	// Sin id de bitácora no hay nada que cerrar.
+	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "")
+	if len(store.finished) != 1 {
+		t.Fatalf("cierres = %v", store.finished)
+	}
+}
+
+// rejectedMsg es el mensaje virtual con que el worker entrega una devolución rechazada.
+func rejectedMsg() bird.InboundMessage {
+	return bird.InboundMessage{
+		ID: "ai-return-rejected-x-1", Phone: "nectar:42", MessageType: "text",
+		Text: sm.AIAgentReturnRejectedText,
+	}
+}
+
+// El primer rechazo llega al modelo como nota del sistema, en el acto, y queda en la transcripción.
+func TestTurn_ReturnRejectedFeedsModel(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{{Text: "¿Me confirmas tu número de documento?"}}}
+	a, _, store := newTestAgent(fake)
+	sess := agentSession("max_reintentos")
+	sess.SetContext(sm.CtxAIAgentReturnRejected, "El documento no es válido.")
+	sess.SetContext(sm.CtxAIAgentReturnRejections, "1")
+
+	r, err := a.Turn(context.Background(), sess, rejectedMsg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState != sm.StateAIAgent || len(assistantTexts(t, r)) != 1 {
+		t.Fatalf("el asistente responde y sigue: %s %#v", r.NextState, r.Messages)
+	}
+	if len(fake.Requests) != 1 || !strings.Contains(fake.Requests[0].Messages[0].Text, "El documento no es válido.") {
+		t.Fatalf("el modelo debe ver el motivo: %#v", fake.Requests)
+	}
+	if !clears(r, sm.CtxAIAgentReturnRejected) {
+		t.Fatal("el motivo se borra una vez leído")
+	}
+	if !strings.Contains(r.UpdateCtx[sm.CtxAIAgentTranscript], "El documento no es válido.") {
+		t.Fatalf("la nota queda en la transcripción: %q", r.UpdateCtx[sm.CtxAIAgentTranscript])
+	}
+	if len(store.finished) != 0 {
+		t.Fatalf("la bitácora sigue abierta: %v", store.finished)
+	}
+}
+
+// El segundo rechazo de la estancia pasa el caso a una persona con el motivo original, sin modelo.
+func TestAIAgentReturn_SecondRejectionHandsOff(t *testing.T) {
+	fake := &llmtest.Fake{}
+	a, _, store := newTestAgent(fake)
+	sess := agentSession("max_reintentos")
+	sess.SetContext(sm.CtxAIAgentReturnRejected, "No sirve.")
+	sess.SetContext(sm.CtxAIAgentReturnRejections, "2")
+
+	r, err := a.Turn(context.Background(), sess, rejectedMsg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHandOff(t, r, "max_reintentos")
+	if len(fake.Requests) != 0 {
+		t.Fatal("sin llamada al modelo")
+	}
+	if len(store.finished) != 1 || store.finished[0] != outcomePerson {
+		t.Fatalf("cierres = %v", store.finished)
+	}
+}
+
+// El texto del rechazo sin motivo guardado (p. ej. escrito por el paciente) no hace nada.
+func TestTurn_ReturnRejectedWithoutReasonIgnored(t *testing.T) {
+	fake := &llmtest.Fake{}
+	a, _, _ := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), rejectedMsg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState != sm.StateAIAgent || len(r.Messages) != 0 || len(fake.Requests) != 0 {
+		t.Fatalf("debe ignorarse: %#v", r)
+	}
+}
+
+// Si una persona tomó la conversación mientras el worker rechazaba, el asistente calla.
+func TestTurn_ReturnRejectedHumanOwnsStaysSilent(t *testing.T) {
+	fake := &llmtest.Fake{}
+	a, ports, _ := newTestAgent(fake)
+	ports.owns = []bool{true}
+	sess := agentSession("max_reintentos")
+	sess.SetContext(sm.CtxAIAgentReturnRejected, "No sirve.")
+	sess.SetContext(sm.CtxAIAgentReturnRejections, "1")
+
+	r, err := a.Turn(context.Background(), sess, rejectedMsg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState != sm.StateEscalated || len(r.Messages) != 0 || len(fake.Requests) != 0 {
+		t.Fatalf("debe callar: %#v", r)
 	}
 }
 

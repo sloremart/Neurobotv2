@@ -59,7 +59,15 @@ type AgentCommand struct {
 	// que el paso de destino necesite no la debe cortar el anti-bucle. Un comando de Bird no la
 	// trae.
 	FreshTurn bool
+
+	// Source dice quién devolvió la conversación: vacío = una persona (Néctar o Bird);
+	// SourceAIAgent = el asistente virtual con IA (devolver_al_bot), que entra por el mismo camino
+	// de validación y despacho pero sin nada de lo que supone una persona (processAIAgentReturn).
+	Source string
 }
+
+// SourceAIAgent marca la devolución que pidió el asistente virtual con IA.
+const SourceAIAgent = "ai_agent"
 
 // ChosenOption es el TOKEN que el agente eligió, venga por donde venga: la `opcion` del retorno
 // v1 si lo hay, y si no el `return_value` del dialecto. Existe para los sitios que preguntan por

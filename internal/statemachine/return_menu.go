@@ -430,6 +430,12 @@ func ReturnInputRequired(step string) bool {
 	return ok && in.Required
 }
 
+// ReturnInputOffered dice si el paso registró un campo para escribir la respuesta (requerido o no).
+func ReturnInputOffered(step string) bool {
+	_, ok := returnInputFor(step)
+	return ok
+}
+
 // ReturnInputEmptyProblem es el motivo de un campo requerido que volvió vacío o sin `valores`.
 const ReturnInputEmptyProblem = "Se devolvió el campo vacío."
 

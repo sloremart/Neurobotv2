@@ -58,6 +58,9 @@ const (
 	entriesTotalKey = "_total"
 	// maxSummaryRunes es el largo máximo del resumen que el asistente deja a la persona.
 	maxSummaryRunes = 500
+	// maxReturnRejections: a la segunda devolución que el paso rechaza en la misma estancia, el caso
+	// va a una persona.
+	maxReturnRejections = 2
 	// maxInvalidActions: a la segunda acción inválida (desconocida, JSON roto, opción que no existe)
 	// el caso va a una persona.
 	maxInvalidActions = 2
@@ -162,6 +165,14 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 // (callar), Néctar lo apagó (menú), «menú» (menú), «asesor/persona/humano» (persona), topes
 // (persona) y, por último, el modelo.
 func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+	// El worker rechazó la devolución: el asistente lo atiende en el acto (el paciente no escribió).
+	// Sin motivo guardado no hay rechazo que atender: se ignora como cualquier mensaje virtual.
+	if msg.Text == sm.AIAgentReturnRejectedText {
+		if sess.GetContext(sm.CtxAIAgentReturnRejected) == "" {
+			return sm.NewResult(sm.StateAIAgent), nil
+		}
+		return a.returnRejected(ctx, a.load(sess)), nil
+	}
 	// Un mensaje virtual del worker (__resume__, comandos del asesor) no es del paciente.
 	if isVirtual(msg) {
 		return sm.NewResult(sm.StateAIAgent), nil
@@ -325,14 +336,49 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 }
 
 // returned deja la sesión en AI_AGENT sin mensajes: el worker aplica la devolución por el camino
-// del asesor (y la vuelve a AI_AGENT con el motivo si el paso la rechaza).
-func (a *Agent) returned(ctx context.Context, st *stay, option string) *sm.StateResult {
-	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "returned_to_bot",
+// del asesor (y la vuelve a AI_AGENT con el motivo si el paso la rechaza). La bitácora sigue
+// abierta: se cierra como devuelta en ReturnApplied, cuando el worker la aplica.
+func (a *Agent) returned(_ context.Context, st *stay, option string) *sm.StateResult {
+	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "return_requested",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: option})
-	a.finish(ctx, st, outcomeReturned)
 	return sm.NewResult(sm.StateAIAgent).
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
-		WithEvent("ai_agent_returned_to_bot", map[string]interface{}{"option": option, "step": st.step})
+		WithEvent("ai_agent_return_requested", map[string]interface{}{"option": option, "step": st.step})
+}
+
+// ReturnApplied cierra la bitácora como devuelta al bot: el worker aplicó la devolución
+// (worker.AIAgentReturnHook). convID es el CtxAIAgentConvID que la sesión tenía al aplicarla (la
+// devolución lo borra). Store.Finish conserva el primer desenlace.
+func (a *Agent) ReturnApplied(ctx context.Context, sess *session.Session, convID string) {
+	id, err := strconv.ParseInt(convID, 10, 64)
+	if err != nil || id == 0 {
+		return
+	}
+	observability.Emit(observability.TraceSession(sess.ID), "asistente", "returned_to_bot",
+		observability.EmitOpts{Phone: sess.PhoneNumber})
+	a.finish(ctx, &stay{sess: sess, convID: id}, outcomeReturned)
+}
+
+// returnRejected atiende una devolución que el paso rechazó: el motivo entra a la transcripción
+// como nota del sistema y el modelo responde en el acto. A la segunda de la estancia, el caso va a
+// una persona con el motivo original. Antes, como en Turn, una persona que tomó la conversación
+// manda (callar) y Néctar apagado sale al menú.
+func (a *Agent) returnRejected(ctx context.Context, st *stay) *sm.StateResult {
+	problem := st.sess.GetContext(sm.CtxAIAgentReturnRejected)
+	if a.humanOwns(ctx, st.sess) {
+		return a.takeover(ctx, st)
+	}
+	if !a.enabled(ctx, st.sess) {
+		return a.leaveToMenu(ctx, st, outcomeDisabled, "disabled", &sm.TextMessage{Text: disabledNoticeText})
+	}
+	if n, _ := strconv.Atoi(st.sess.GetContext(sm.CtxAIAgentReturnRejections)); n >= maxReturnRejections {
+		observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "return_rejected_twice",
+			observability.EmitOpts{Phone: st.sess.PhoneNumber})
+		return a.handOff(ctx, st, "return_rejected", outcomePerson, "")
+	}
+	st.tr = st.tr.add(roleSystem, "El bot no aceptó la devolución: "+problem+
+		" Corrige la opción o el dato, pregúntale al paciente lo que falte o pasa a una persona.")
+	return a.converse(ctx, st).WithClearCtx(sm.CtxAIAgentReturnRejected)
 }
 
 // handOff pasa el caso a una persona con el motivo original. La marca CtxAIAgentHandoff hace que la
