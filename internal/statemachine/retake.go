@@ -24,6 +24,10 @@ const (
 	// entregada: «Seguir esperando» vuelve a escalar con los mismos.
 	CtxRetakeReason = "retake_reason"
 	CtxRetakeNote   = "retake_note"
+	// CtxRetakeArmed marca que la escalación VIGENTE la hizo el bot (escalateHandler) y dejó estas
+	// claves: solo entonces el worker la retoma. Una escalación de notificación o la toma manual de un
+	// asesor no la ponen, y lo que quede de otra escalación no se usa.
+	CtxRetakeArmed = "retake_armed"
 	// CtxRetakeAsked guarda que el PACIENTE pidió el asesor en la escalación entregada.
 	CtxRetakeAsked = "retake_asked"
 	// CtxRetakeWaited marca que el paciente ya eligió «Seguir esperando» una vez en la sesión: la
@@ -44,7 +48,7 @@ const (
 
 // RetakeKeys son las claves que se sueltan al salir de la pregunta. CtxRetakeWaited NO está: dura
 // toda la sesión.
-var RetakeKeys = []string{CtxRetakeTarget, CtxRetakeKind, CtxRetakeReason, CtxRetakeNote, CtxRetakeAsked}
+var RetakeKeys = []string{CtxRetakeArmed, CtxRetakeTarget, CtxRetakeKind, CtxRetakeReason, CtxRetakeNote, CtxRetakeAsked}
 
 // PlainResumeHidden dice si en ese paso «devolver al bot en el mismo paso» está oculto
 // (HidePlainResume): ahí reanudar tal cual no lleva a ninguna parte.

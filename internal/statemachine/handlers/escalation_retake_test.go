@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -91,9 +92,16 @@ func TestRetake_NoAgents_BusinessRuleKeepsMenu(t *testing.T) {
 
 func TestRetakeTarget(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateAskDocument, func(context.Context, *session.Session, bird.InboundMessage) (*sm.StateResult, error) {
-		return nil, nil
+	noop := func(context.Context, *session.Session, bird.InboundMessage) (*sm.StateResult, error) { return nil, nil }
+	m.RegisterWithConfig(sm.StateAskDocument, sm.HandlerConfig{InputType: sm.InputText, TextValidate: func(string) bool { return true }, Handler: noop})
+	// Un paso de botones sin RetryPrompt solo diría «selecciona una opción», sin los botones.
+	m.RegisterWithConfig(sm.StateConfirmIdentity, sm.HandlerConfig{InputType: sm.InputButton, Options: []string{"si"}, Handler: noop})
+	m.RegisterWithConfig(sm.StateAskClientType, sm.HandlerConfig{
+		InputType: sm.InputButton, Options: []string{"a"}, Handler: noop,
+		RetryPrompt: func(*session.Session, *sm.StateResult) {},
 	})
+	// Un paso con handler propio (sin configuración declarativa): no se sabe si repite bien su pregunta.
+	m.Register(sm.StateAskDocumentType, noop)
 	cases := []struct {
 		name, pre, reason string
 		asked             bool
@@ -111,6 +119,9 @@ func TestRetakeTarget(t *testing.T) {
 		{"regla del negocio", sm.StateAskDocument, sm.EscalationReasonSanitasBlock, false, ""},
 		{"motivo vacío sin pedirlo", sm.StateAskDocument, "", false, ""},
 		{"SIAU", sm.StateMainMenu, sm.EscalationReasonSIAU, true, ""},
+		{"botones sin RetryPrompt", sm.StateConfirmIdentity, sm.EscalationReasonMaxRetries, false, ""},
+		{"botones con RetryPrompt", sm.StateAskClientType, sm.EscalationReasonMaxRetries, false, sm.StateAskClientType},
+		{"handler propio", sm.StateAskDocumentType, sm.EscalationReasonPatientAsked, true, ""},
 	}
 	for _, c := range cases {
 		if got := retakeTarget(m, nil, c.pre, c.reason, c.asked); got != c.want {
@@ -219,8 +230,75 @@ func TestRetake_WaitReescalatesOnceWithReasonAndNote(t *testing.T) {
 	if gotPre != sm.StateValidateOCR {
 		t.Errorf("el paso para el asesor debe ser el original, no %q", gotPre)
 	}
+	if r.UpdateCtx[sm.CtxRetakeWaitTurn] != "1" {
+		t.Errorf("el turno de espera debe llegar a la escalación")
+	}
+}
+
+// La única espera se gasta solo si el caso de verdad quedó en cola: si al volver a escalar no hay
+// asesores, «Seguir esperando» no queda usado.
+func TestRetake_WaitDivertedDoesNotSpendTheWait(t *testing.T) {
+	m := retakeMachine(t)
+	sess := retakeSess(sm.RetakeKindUnattended, sm.StateUploadMedicalOrder)
+	sess.Context[sm.CtxRetakeReason] = sm.EscalationReasonCupsPossibleMisread
+	sess.Context["pre_escalation_state"] = sm.StateValidateOCR
+	r, err := m.Process(context.Background(), sess, postbackM(retakeWait))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState == sm.StateEscalated {
+		t.Fatal("sin asesores no se escala")
+	}
+	if r.UpdateCtx[sm.CtxRetakeWaited] == "1" {
+		t.Error("la espera no se gasta si el caso no quedó en cola")
+	}
+}
+
+// La escalación entregada deja la marca de que la retoma es suya; si venía de «Seguir esperando»,
+// gasta la única espera.
+func TestRetake_DeliveredEscalationArmsTheRetake(t *testing.T) {
+	m := sm.NewMachine()
+	RegisterEscalationHandlers(m, bird.NewClientForTest(agentsAvailableServer(t).URL), testEscalationConfig(), nil)
+	sess := testSess(sm.StateEscalateToAgent)
+	sess.ConversationID = "conv-test"
+	sess.Context[sm.CtxPreAutoState] = sm.StateValidateOCR
+	sess.Context[sm.CtxEscalationReason] = sm.EscalationReasonCupsPossibleMisread
+	sess.Context[sm.CtxRetakeWaitTurn] = "1"
+	r, err := m.Process(context.Background(), sess, bird.InboundMessage{Phone: sess.PhoneNumber, ConversationID: "conv-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState != sm.StateEscalated {
+		t.Fatalf("NextState = %s", r.NextState)
+	}
+	if r.UpdateCtx[sm.CtxRetakeArmed] != "1" || r.UpdateCtx[sm.CtxRetakeTarget] != sm.StateUploadMedicalOrder {
+		t.Errorf("armada=%q destino=%q", r.UpdateCtx[sm.CtxRetakeArmed], r.UpdateCtx[sm.CtxRetakeTarget])
+	}
 	if r.UpdateCtx[sm.CtxRetakeWaited] != "1" {
-		t.Errorf("debe marcar que ya esperó una vez")
+		t.Error("la espera entregada gasta la única espera")
+	}
+}
+
+// Fuera de horario el «no hay asesores» sigue como siempre (aviso del horario y menú), aunque el
+// gate lo rotule no_agents (Bird de noche no tiene presencia).
+func TestRetake_NoAgentsOutOfHoursKeepsMenu(t *testing.T) {
+	old := nowFunc
+	nowFunc = func() time.Time { return time.Date(2026, 8, 12, 4, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { nowFunc = old })
+	cfg := testEscalationConfig()
+	cfg.TestingAlwaysOpen = false
+	m := sm.NewMachine()
+	RegisterEscalationHandlers(m, bird.NewClientForTest(noAgentsServer(t).URL), cfg, nil)
+	sess := testSess(sm.StateEscalateToAgent)
+	sess.ConversationID = "conv-test"
+	sess.Context[sm.CtxPreAutoState] = sm.StateValidateOCR
+	sess.Context[sm.CtxEscalationReason] = sm.EscalationReasonCupsPossibleMisread
+	r, err := m.Process(context.Background(), sess, bird.InboundMessage{Phone: sess.PhoneNumber, ConversationID: "conv-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState != sm.StateMainMenu {
+		t.Fatalf("fuera de horario, como siempre: NextState = %s", r.NextState)
 	}
 }
 

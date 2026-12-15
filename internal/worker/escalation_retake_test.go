@@ -37,8 +37,30 @@ func retakePool(t *testing.T, open bool) (*MessageWorkerPool, *mockSessionMgmt, 
 	proc := &retakeProcessor{}
 	pool.SetDependencies(sm, sender, proc)
 	pool.SetRetakeOpen(func() bool { return open })
-	sess.Context["pre_escalation_state"] = "ASK_DOCUMENT"
+	armRetake(sess)
 	return pool, sm, sender, sess, proc
+}
+
+// armRetake deja la sesión como la deja una escalación del bot (escalateHandler).
+func armRetake(sess *session.Session) {
+	sess.CurrentState = statemachine.StateEscalated
+	sess.Context["pre_escalation_state"] = "ASK_DOCUMENT"
+	sess.Context[statemachine.CtxRetakeArmed] = "1"
+}
+
+// Una escalación que no hizo el bot (la de una notificación reusa la sesión; la toma manual de un
+// asesor) no se retoma, aunque queden claves de una escalación anterior: sus botones serían de otro
+// trámite.
+func TestQueueExpired_NotArmedClosesAsBefore(t *testing.T) {
+	pool, sm, _, sess, proc := retakePool(t, true)
+	sess.CurrentState = statemachine.StateNotifPending
+	sess.Context[statemachine.CtxRetakeTarget] = statemachine.StateUploadMedicalOrder
+
+	queueExpire(pool, sess)
+
+	if proc.calls != 0 || sm.completeNoShowCalls != 1 {
+		t.Errorf("no armada: cierra como hoy (preguntas=%d noShow=%d)", proc.calls, sm.completeNoShowCalls)
+	}
 }
 
 func queueExpire(pool *MessageWorkerPool, sess *session.Session) {
@@ -133,7 +155,7 @@ func TestBirdNoShow_RetakesWithTheQuestion(t *testing.T) {
 	proc := &retakeProcessor{}
 	pool.SetDependencies(sm, sender, proc)
 	pool.SetRetakeOpen(func() bool { return true })
-	sess.Context["pre_escalation_state"] = "ASK_DOCUMENT"
+	armRetake(sess)
 	var resumedAt string
 	sm.resumeNoShowFn = func(_ context.Context, s *session.Session, target string) error {
 		resumedAt = target

@@ -39,7 +39,9 @@ Se llega a él por dos caminos:
   pedir la foto (UPLOAD_MEDICAL_ORDER; la EMG a UPLOAD_EMG_ORDER).
 - Ciclos del paciente (`paciente_pidio_asesor` o la marca de que lo pidió, `max_reintentos`,
   `ia_recuperacion_agotada`, `emg_pidio_agente`, `sin_convenio`): el mismo paso, si es un paso que
-  espera respuesta y no oculta «devolver en el mismo paso» (`HidePlainResume`).
+  espera respuesta, no oculta «devolver en el mismo paso» (`HidePlainResume`) y repite bien su
+  pregunta: de texto con validación declarativa, o de botones con `RetryPrompt` (uno de botones sin
+  él solo diría «selecciona una opción» sin los botones; uno con handler propio no se sabe).
 - Cualquier otro motivo (reglas del negocio como el bloqueo de Sanitas, SOAT, póliza, fallos del
   sistema, notificaciones, SIAU, motivo vacío o nuevo): no se ofrece; reintentar daría lo mismo.
 
@@ -50,8 +52,16 @@ Se llega a él por dos caminos:
   código malo; y el paso manual (ASK_MANUAL_CUPS) busca por nombre y agenda un solo
   procedimiento, con lo que una orden de varios perdería los demás. «Intentar de nuevo» pide otra
   foto.
-- Anti-bucle: el reintento repite la pregunta con el turno `__resume__` (el mismo de la devolución
-  del asesor); si el paso escala sin respuesta nueva, el corte de siempre lo manda al menú.
-  «Seguir esperando» solo una vez (`retake_waited`). El tope de 3 escalaciones sigue igual.
+- Anti-bucle: cada vuelta exige que el paciente pulse un botón; nada se repite solo. El reintento
+  repite la pregunta del paso con el turno sin dato (`RePrompt`); si ese paso escalara, el corte del
+  `__resume__` no aplica (la cadena lleva el botón pulsado), pero sale el gate de siempre y la
+  pregunta otra vez, solo tras otra pulsación. «Seguir esperando» solo una vez (`retake_waited`), y
+  la gasta la escalación ENTREGADA (si se desvía por falta de asesores, no se pierde). El tope de 3
+  escalaciones sigue igual.
+- El worker solo retoma una escalación que hizo el bot: la sesión sigue en ESCALATED con la marca
+  `retake_armed` que deja la escalación entregada. Las de notificaciones y la toma manual de un
+  asesor no la tienen, y se cierran o vuelven como antes.
+- El desvío a la pregunta solo con el centro abierto: de noche Bird no tiene presencia y el gate dice
+  «no hay asesores», pero el paciente debe leer el horario.
 - Las 2 horas en Néctar dependen de Néctar: hoy su barredor devuelve a las 8 horas hábiles. Se le
   pide que sea configurable por canal (aditivo: hdg-bot sigue en 8).

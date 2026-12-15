@@ -24,10 +24,14 @@ func (p *MessageWorkerPool) SetRetakeOpen(f func() bool) {
 	p.retakeOpen = f
 }
 
-// canRetake: centro abierto (alguien podría atender «Seguir esperando») y el paciente no esperó ya
-// una vez en la sesión (anti-bucle: la segunda vez se cierra o vuelve al paso como siempre).
+// canRetake: la escalación vigente la hizo el bot (sigue en ESCALATED con la marca; una de
+// notificación o la toma manual de un asesor no la tienen), el centro está abierto (alguien podría
+// atender «Seguir esperando») y el paciente no esperó ya una vez en la sesión (anti-bucle: la segunda
+// vez se cierra o vuelve al paso como siempre).
 func (p *MessageWorkerPool) canRetake(sess *session.Session) bool {
-	return p.retakeOpen != nil && p.retakeOpen() && sess.GetContext(statemachine.CtxRetakeWaited) == ""
+	return sess.CurrentState == statemachine.StateEscalated &&
+		sess.GetContext(statemachine.CtxRetakeArmed) == "1" &&
+		p.retakeOpen != nil && p.retakeOpen() && sess.GetContext(statemachine.CtxRetakeWaited) == ""
 }
 
 // retakeUnattended retoma la sesión escalada en ESCALATION_RETAKE y le manda la pregunta. La
@@ -75,7 +79,7 @@ func (p *MessageWorkerPool) retakeUnattended(ctx context.Context, sess *session.
 	}
 	if nectarSess {
 		observability.Emit(observability.TraceSession(sess.ID), "escalacion", "cola_vencida",
-			observability.EmitOpts{Phone: sess.PhoneNumber})
+			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: statemachine.ReturnValueQueueExpired})
 	} else {
 		observability.Emit(observability.TraceSession(sess.ID), "escalacion", "agent_no_show",
 			observability.EmitOpts{Phone: sess.PhoneNumber})
@@ -105,6 +109,10 @@ func (p *MessageWorkerPool) closeRetakeWindowClosed(ctx context.Context, sess *s
 			slog.Warn("retoma: no se pudo cerrar la conversación", "error", err,
 				"conversation_id", sess.ConversationID, "session_id", sess.ID)
 		}
+	}
+	if p.tracker != nil {
+		p.tracker.LogEvent(ctx, sess.ID, sess.PhoneNumber, "session_completed", nil)
+		p.tracker.LogEvent(ctx, sess.ID, sess.PhoneNumber, "escalation_closed", nil)
 	}
 	slog.Info("caso sin atender: ventana de 24 h cerrada, se cierra como siempre",
 		"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber))

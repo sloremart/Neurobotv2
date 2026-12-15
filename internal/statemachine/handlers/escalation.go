@@ -248,7 +248,9 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			// Sin asesores conectados (en horario) y con un reintento que sirve, el paciente elige:
 			// intentar de nuevo o el menú (ESCALATION_RETAKE). Si no, el aviso y el menú de siempre.
 			var r *sm.StateResult
-			if gate == "no_agents" && retake != "" {
+			// Solo en horario: de noche Bird no tiene presencia y el gate dice no_agents, pero el
+			// paciente debe leer el horario, como siempre.
+			if gate == "no_agents" && retake != "" && businessHoursOpen(cfg) {
 				r = noAgentsRetakeResult(sess, retake)
 			} else {
 				r = sm.NewResult(sm.StateMainMenu).WithText(noAgentsDivertText(cfg, gate))
@@ -592,11 +594,16 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// Si nadie toma el caso, el bot retoma con «¿Qué prefieres?» (ESCALATION_RETAKE): guarda
 		// adónde lleva el reintento y el motivo y la nota para «Seguir esperando».
 		r.WithClearCtx(sm.RetakeKeys...).
+			WithContext(sm.CtxRetakeArmed, "1").
 			WithContext(sm.CtxRetakeReason, detail).
 			WithContext(sm.CtxRetakeNote, sess.GetContext("escalation_note")).
 			WithContext(sm.CtxRetakeTarget, retake)
 		if askedForAgent {
 			r.WithContext(sm.CtxRetakeAsked, "1")
+		}
+		// «Seguir esperando» entregado: gastó la única espera de la sesión.
+		if sess.GetContext(sm.CtxRetakeWaitTurn) != "" {
+			r.WithContext(sm.CtxRetakeWaited, "1")
 		}
 		return escalationExit(r).
 			WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts, "escalation_note").

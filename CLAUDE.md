@@ -474,11 +474,11 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Retoma cuando ningún asesor atiende (2026-12-14, spec `docs/superpowers/specs/2026-12-14-escalacion-retoma-design.md`): paso
   `ESCALATION_RETAKE` («¿Qué prefieres?»). (1) Gate `no_agents` en horario y con un reintento útil (`retakeTarget`, lista CERRADA:
   motivos de la orden → otra foto en UPLOAD_MEDICAL_ORDER/UPLOAD_EMG_ORDER; ciclos del paciente → el mismo paso si espera
-  respuesta y no oculta «devolver en el mismo paso») → «Intentar de nuevo» / «Menú principal» en vez del menú a secas; sin
+  respuesta, no oculta «devolver en el mismo paso» y repite bien su pregunta: texto declarativo o botones con `RetryPrompt`) → «Intentar de nuevo» / «Menú principal» en vez del menú a secas; sin
   reintento útil o fuera de horario, como antes. (2) Nadie tomó el caso (cola vencida de Néctar, no-show de Bird) con el centro
-  abierto (`SetRetakeOpen`) → el bot retoma (escalación `agent_no_show`) con «Intentar de nuevo» / «Seguir esperando» / «Menú
+  abierto (`SetRetakeOpen`) y escalación hecha por el bot (estado ESCALATED con `retake_armed`; no las de notificación ni la toma manual) → el bot retoma (escalación `agent_no_show`) con «Intentar de nuevo» / «Seguir esperando» / «Menú
   principal»; «Seguir esperando» re-escala con el motivo y la nota guardados al entregar (`retake_reason`, `retake_note`), una
-  sola vez por sesión (`retake_waited`), sin recuperación IA; la segunda vez, fuera de horario o con la ventana de 24 h cerrada
+  sola vez por sesión (`retake_waited`, la gasta la escalación entregada), sin recuperación IA; la segunda vez, fuera de horario o con la ventana de 24 h cerrada
   (Néctar: plantilla + cierre), como antes. «Intentar de nuevo» repite la pregunta del paso con el turno `__resume__`
   (`Machine.RePrompt`). Evento de traza `escalacion/retake_offered`. No se ofrece escribir el CUPS (la orden puede traerlo mal
   impreso y ASK_MANUAL_CUPS agenda un solo procedimiento). Las 8 h hábiles de la cola las fija Néctar.

@@ -64,8 +64,28 @@ func retakeTarget(m *sm.Machine, sess *session.Session, preState, reason string,
 	case sm.IsAutomatic(preState), !m.IsRegistered(preState), sm.PlainResumeHidden(sess, preState):
 		// Un paso automático, sin handler o donde reanudar no lleva a ninguna parte repetiría la escalación.
 		return ""
+	case !repromptsWell(m, preState):
+		return ""
 	}
 	return preState
+}
+
+// repromptsWell dice si el paso repite BIEN su pregunta con el turno sin dato: los de texto con
+// validación declarativa, y los de botones que reconstruyen sus botones (RetryPrompt). Uno de botones
+// sin RetryPrompt solo diría «selecciona una de las opciones», sin los botones; uno con handler propio
+// no se sabe. En esos no se ofrece «Intentar de nuevo» (lista cerrada).
+func repromptsWell(m *sm.Machine, state string) bool {
+	cfg, ok := m.Config(state)
+	if !ok || cfg.Handler == nil {
+		return false
+	}
+	switch cfg.InputType {
+	case sm.InputText:
+		return true
+	case sm.InputButton:
+		return cfg.RetryPrompt != nil
+	}
+	return false
 }
 
 // RetakeOpen dice si el centro está abierto para retomar un caso que nadie tomó: es el mismo
@@ -158,7 +178,8 @@ func retakeRetryResult(ctx context.Context, m *sm.Machine, sess *session.Session
 func retakeWaitResult(sess *session.Session) *sm.StateResult {
 	r := sm.NewResult(sm.StateEscalateToAgent).
 		WithEscalationText("", "Listo, sigues en espera. Un asesor te escribirá apenas pueda. 🙏").
-		WithContext(sm.CtxRetakeWaited, "1").
+		// La única espera la gasta la escalación ENTREGADA (escalateHandler), no el botón: si no hay
+		// asesores y se desvía, el paciente no la pierde.
 		WithContext(sm.CtxRetakeWaitTurn, "1").
 		WithClearCtx(sm.RetakeKeys...).
 		WithEvent("retake_wait", nil)
