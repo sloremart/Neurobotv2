@@ -763,3 +763,83 @@ func TestAdmits_AlwaysHumanReasonsDeniedEvenIfConfigured(t *testing.T) {
 		t.Fatal("max_reintentos configurado: admite")
 	}
 }
+
+// escalationCaseSession es una sesión en el asistente con lo que describe la escalación que lo trajo.
+func escalationCaseSession() (*session.Session, []string) {
+	sess := agentSession(sm.EscalationReasonSIAU)
+	keys := []string{
+		sm.CtxEscalationReason, sm.CtxPatientAskedForAgent, sm.CtxEscalationLastInput,
+		sm.CtxEscalationWaitingListID, sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames, sm.CtxOCRFailedReads,
+	}
+	for _, k := range keys {
+		if sess.GetContext(k) == "" {
+			sess.SetContext(k, "1")
+		}
+	}
+	return sess, keys
+}
+
+// Salir del asistente SIN persona («menú», Néctar lo apagó, despedida) cierra la escalación: lo que
+// la describía se borra, o la siguiente que dispare el bot se leería como pedida por el paciente.
+func TestTurn_LeaveToMenuClearsEscalationKeys(t *testing.T) {
+	for name, run := range map[string]func(*Agent, *fakePorts, *session.Session) (*sm.StateResult, error){
+		"menu": func(a *Agent, _ *fakePorts, s *session.Session) (*sm.StateResult, error) {
+			return a.Turn(context.Background(), s, textMsg("menú"))
+		},
+		"disabled": func(a *Agent, p *fakePorts, s *session.Session) (*sm.StateResult, error) {
+			p.disabled = true
+			return a.Turn(context.Background(), s, textMsg("hola"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, ports, _ := newTestAgent(&llmtest.Fake{})
+			sess, keys := escalationCaseSession()
+			r, err := run(a, ports, sess)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, k := range keys {
+				if !clears(r, k) {
+					t.Errorf("%s: la salida sin persona borra %s: %v", name, k, r.ClearCtx)
+				}
+			}
+			if clears(r, sm.CtxAIAgentEntries) {
+				t.Error("el contador de entradas se conserva")
+			}
+		})
+	}
+}
+
+// Una persona tomó la conversación: la escalación del asistente terminó; lo que la describía se borra.
+func TestTurn_TakeoverClearsEscalationKeys(t *testing.T) {
+	a, ports, _ := newTestAgent(&llmtest.Fake{})
+	ports.owns = []bool{true}
+	sess, keys := escalationCaseSession()
+	r, err := a.Turn(context.Background(), sess, textMsg("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keys {
+		if !clears(r, k) {
+			t.Errorf("la toma de una persona borra %s: %v", k, r.ClearCtx)
+		}
+	}
+}
+
+// El paso a una persona los conserva: la escalación que sigue los necesita.
+func TestTurn_HandOffKeepsEscalationKeys(t *testing.T) {
+	a, _, _ := newTestAgent(&llmtest.Fake{})
+	sess, keys := escalationCaseSession()
+	r, err := a.Turn(context.Background(), sess, textMsg("quiero hablar con un asesor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState != sm.StateEscalateToAgent {
+		t.Fatalf("debe pasar a una persona: %s", r.NextState)
+	}
+	for _, k := range keys {
+		if clears(r, k) {
+			t.Errorf("el paso a una persona conserva %s", k)
+		}
+	}
+}

@@ -391,6 +391,8 @@ func (a *Agent) takeover(ctx context.Context, st *stay) *sm.StateResult {
 	a.finish(ctx, st, outcomeHumanTookOver)
 	return sm.NewResult(sm.StateEscalated).
 		WithClearCtx(sm.AIAgentFlowKeys()...).
+		// La escalación que trajo al asistente terminó: una persona tiene la conversación.
+		WithClearCtx(sm.EscalationCaseKeys()...).
 		WithContext("pre_escalation_state", st.step).
 		WithEvent("ai_agent_human_took_over", map[string]interface{}{"step": st.step})
 }
@@ -403,6 +405,8 @@ func (a *Agent) leaveToMenu(ctx context.Context, st *stay, outcome, cause string
 	a.finish(ctx, st, outcome)
 	r := sm.NewResult(sm.StateCheckBusinessHours).
 		WithClearCtx(sm.AIAgentFlowKeys()...).
+		// La escalación que trajo al asistente termina sin persona: lo que la describía se borra.
+		WithClearCtx(sm.EscalationCaseKeys()...).
 		WithEvent("ai_agent_ended", map[string]interface{}{"cause": cause})
 	if notice != nil {
 		r.Messages = append(r.Messages, notice)
