@@ -275,6 +275,19 @@ var catalog = map[string]stepSpec{
 	"recuperacion/ai_domain_block":      {LvOutcome, "blocked", ""},   // regla de dominio impidió inferir
 	"recuperacion/ai_month_cap_reached": {LvOutcome, "info", ""},      // tope mensual → directo a agente
 
+	// Asistente virtual con IA (spec 2026-12-15-agente-ia-escalacion) — trace sess:<id>. Atiende al
+	// paciente en AI_AGENT en lugar de un asesor. Desenlaces (LvOutcome): volvió al bot, pasó a una
+	// persona, una persona lo tomó en Néctar, o terminó (menú, apagado). Lo demás son hitos.
+	"asistente/entered":          {LvMilestone, "info", ""},    // entró en lugar de escalar
+	"asistente/returned_to_bot":  {LvOutcome, "ok", ""},        // devolvió al paso del bot
+	"asistente/return_rejected":  {LvMilestone, "retry", ""},   // el paso rechazó la devolución: sigue el asistente
+	"asistente/handed_to_person": {LvOutcome, "escalated", ""}, // pasó a una persona
+	"asistente/human_took_over":  {LvOutcome, "escalated", ""}, // una persona tomó la conversación en Néctar
+	"asistente/cap_reached":      {LvMilestone, "blocked", ""}, // tope de turnos o minutos; le sigue handed_to_person
+	"asistente/model_error":      {LvError, "error", ""},       // el modelo falló; le sigue handed_to_person
+	"asistente/code_decided":     {LvMilestone, "ok", ""},      // segunda lectura decidió el código de la orden
+	"asistente/ended":            {LvOutcome, "info", ""},      // terminó sin persona ni devolución (menú, apagado)
+
 	// Tareas del scheduler (§3A) — trace task:<name>:<date>
 	"scheduler/task_completed": {LvOutcome, "ok", ""},
 	"scheduler/task_failed":    {LvError, "error", ""},

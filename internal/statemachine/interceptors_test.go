@@ -280,8 +280,8 @@ func TestImageOutOfContext_TextIgnored(t *testing.T) {
 func TestRegisterInterceptors_Count(t *testing.T) {
 	m := NewMachine()
 	RegisterInterceptors(m)
-	if len(m.interceptors) != 7 {
-		t.Errorf("expected 7 interceptors, got %d", len(m.interceptors))
+	if len(m.interceptors) != 8 { // + AIAgentInterceptor
+		t.Errorf("expected 8 interceptors, got %d", len(m.interceptors))
 	}
 }
 

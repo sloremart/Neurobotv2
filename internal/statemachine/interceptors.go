@@ -446,6 +446,7 @@ func outOfHoursOrderText(hours string) string {
 func RegisterInterceptors(machine *Machine) {
 	machine.AddInterceptor(EscalationCapInterceptor()) // First: la sesión cortada no responde a nada más
 	machine.AddInterceptor(UnsupportedMessageInterceptor())
+	machine.AddInterceptor(AIAgentInterceptor(machine)) // AI_AGENT: el asistente atiende todo lo demás (imágenes incluidas)
 	machine.AddInterceptor(imageOutOfContextInterceptor(machine))
 	machine.AddInterceptor(EscalationKeywordsInterceptor()) // Before menu reset
 	machine.AddInterceptor(HelpWordInterceptor())           // «ayuda» sola: guía o repite la pregunta
