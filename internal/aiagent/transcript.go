@@ -1,0 +1,86 @@
+package aiagent
+
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+)
+
+// Topes de la transcripción guardada en CtxAIAgentTranscript.
+const (
+	maxTranscriptEntries = 20
+	maxTranscriptRunes   = 1000
+)
+
+// Quién dijo cada cosa en la transcripción.
+const (
+	rolePatient   = "paciente"
+	roleBot       = "bot"
+	roleAssistant = "asistente"
+)
+
+// entry es un mensaje de la transcripción.
+type entry struct {
+	Role string `json:"r"`
+	Text string `json:"t"`
+}
+
+// transcript es la conversación con el asistente: sobrevive a un reinicio del bot porque vive en
+// el contexto de la sesión.
+type transcript []entry
+
+// loadTranscript lee la transcripción de la sesión; sin clave o con un JSON roto, vacía.
+func loadTranscript(sess *session.Session) transcript {
+	return loadTranscriptRaw(sess.GetContext(sm.CtxAIAgentTranscript))
+}
+
+func loadTranscriptRaw(raw string) transcript {
+	if raw == "" {
+		return nil
+	}
+	var tr transcript
+	if err := json.Unmarshal([]byte(raw), &tr); err != nil {
+		return nil
+	}
+	return tr
+}
+
+// add devuelve la transcripción con el mensaje al final (recortado a maxTranscriptRunes), sin pasar
+// de maxTranscriptEntries. Un texto vacío no entra.
+func (t transcript) add(role, text string) transcript {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return t
+	}
+	if r := []rune(text); len(r) > maxTranscriptRunes {
+		text = string(r[:maxTranscriptRunes])
+	}
+	out := append(append(transcript(nil), t...), entry{Role: role, Text: text})
+	if len(out) > maxTranscriptEntries {
+		out = out[len(out)-maxTranscriptEntries:]
+	}
+	return out
+}
+
+// encode es la transcripción como se guarda en la sesión.
+func (t transcript) encode() string {
+	data, err := json.Marshal(t)
+	if err != nil {
+		return "[]"
+	}
+	return string(data)
+}
+
+// render es la transcripción como texto para el modelo, una línea por mensaje.
+func (t transcript) render() string {
+	var b strings.Builder
+	for _, e := range t {
+		b.WriteString(e.Role)
+		b.WriteString(": ")
+		b.WriteString(e.Text)
+		b.WriteString("\n")
+	}
+	return b.String()
+}

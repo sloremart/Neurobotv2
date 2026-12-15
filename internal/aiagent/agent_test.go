@@ -1,0 +1,737 @@
+package aiagent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/llm"
+	"github.com/neuro-bot/neuro-bot/internal/llm/llmtest"
+	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+)
+
+// ── puertos y almacén falsos ────────────────────────────────────────────────────────────────
+
+type returnCall struct {
+	option string
+	values json.RawMessage
+}
+
+type fakePorts struct {
+	mu sync.Mutex
+	// owns se consulta en orden: cada llamada a HumanOwns toma la siguiente; la última se repite.
+	owns       []bool
+	ownsErr    error
+	ownsCalls  int
+	disabled   bool
+	enabledErr error
+	returnErr  error
+	returns    []returnCall
+}
+
+func (p *fakePorts) ReturnToBot(_ context.Context, _ *session.Session, option string, values json.RawMessage) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.returns = append(p.returns, returnCall{option, values})
+	return p.returnErr
+}
+
+func (p *fakePorts) HumanOwns(context.Context, *session.Session) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	i := p.ownsCalls
+	p.ownsCalls++
+	if p.ownsErr != nil {
+		return false, p.ownsErr
+	}
+	if len(p.owns) == 0 {
+		return false, nil
+	}
+	if i >= len(p.owns) {
+		i = len(p.owns) - 1
+	}
+	return p.owns[i], nil
+}
+
+func (p *fakePorts) Enabled(context.Context, *session.Session) (bool, error) {
+	return !p.disabled, p.enabledErr
+}
+
+func (p *fakePorts) ReadOrderCode(context.Context, *session.Session) (OrderReading, error) {
+	return OrderReading{}, errors.New("no implementado en T5")
+}
+
+type fakeStore struct {
+	mu       sync.Mutex
+	full     bool
+	reserved int
+	started  int
+	turns    int
+	actions  []string
+	finished []string
+}
+
+func (s *fakeStore) Start(context.Context, string, string, string, string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started++
+	return 77, nil
+}
+
+func (s *fakeStore) AddTurn(context.Context, int64, int, int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turns++
+	return nil
+}
+
+func (s *fakeStore) LogAction(_ context.Context, _ int64, name, result string, _ int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.actions = append(s.actions, name+":"+result)
+	return nil
+}
+
+func (s *fakeStore) Finish(_ context.Context, _ int64, outcome string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.finished = append(s.finished, outcome)
+	return nil
+}
+
+func (s *fakeStore) TryReserveMonth(context.Context, int) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.full {
+		return false, nil
+	}
+	s.reserved++
+	return true, nil
+}
+
+// ── ayudas ───────────────────────────────────────────────────────────────────────────────────
+
+const testStep = "ASK_DOCUMENT"
+
+func testConfig() Config {
+	return Config{
+		Enabled: true, Model: "modelo-prueba",
+		Reasons:    []string{sm.EscalationReasonPatientAsked, "max_reintentos", "cups_posible_mala_lectura"},
+		MaxEntries: 6, MaxTurns: 12, MaxDuration: 30 * time.Minute,
+		TurnBudget: 2 * time.Second, MaxActionsPerTurn: 4,
+	}
+}
+
+func newTestAgent(model llm.Client) (*Agent, *fakePorts, *fakeStore) {
+	p, s := &fakePorts{}, &fakeStore{}
+	return New(testConfig(), model, p, s), p, s
+}
+
+// agentSession es una sesión de Néctar ya dentro del asistente.
+func agentSession(reason string) *session.Session {
+	sess := &session.Session{ID: "sess-1", PhoneNumber: "nectar:42", CurrentState: sm.StateAIAgent}
+	sess.SetContext(sm.CtxAIAgentReason, reason)
+	sess.SetContext(sm.CtxAIAgentStep, testStep)
+	sess.SetContext(sm.CtxAIAgentStartedAt, time.Now().Format(time.RFC3339))
+	sess.SetContext(sm.CtxAIAgentTurns, "0")
+	sess.SetContext(sm.CtxAIAgentConvID, "77")
+	sess.SetContext(sm.CtxEscalationReason, reason)
+	return sess
+}
+
+func textMsg(s string) bird.InboundMessage {
+	return bird.InboundMessage{ID: "m-1", Phone: "nectar:42", MessageType: "text", Text: s}
+}
+
+func toolCall(name, args string) llm.Response {
+	return llm.Response{ToolCalls: []llm.ToolCall{{ID: "c-" + name, Name: name, Args: json.RawMessage(args)}}}
+}
+
+func assistantTexts(t *testing.T, r *sm.StateResult) []string {
+	t.Helper()
+	var out []string
+	for _, m := range r.Messages {
+		tm, ok := m.(*sm.TextMessage)
+		if ok && tm.Author == sm.AuthorAssistant {
+			out = append(out, tm.Text)
+		}
+	}
+	return out
+}
+
+func hasEvent(r *sm.StateResult, typ string) bool {
+	for _, e := range r.Events {
+		if e.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func clears(r *sm.StateResult, key string) bool {
+	for _, k := range r.ClearCtx {
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+// assertHandOff comprueba el pase a persona: escalación con el motivo original y la marca.
+func assertHandOff(t *testing.T, r *sm.StateResult, reason string) {
+	t.Helper()
+	if r.NextState != sm.StateEscalateToAgent {
+		t.Fatalf("NextState = %s, quiero %s", r.NextState, sm.StateEscalateToAgent)
+	}
+	if r.UpdateCtx[sm.CtxAIAgentHandoff] != "1" {
+		t.Fatalf("falta la marca de pase a persona: %v", r.UpdateCtx)
+	}
+	if r.UpdateCtx[sm.CtxEscalationReason] != reason {
+		t.Fatalf("motivo = %q, quiero %q", r.UpdateCtx[sm.CtxEscalationReason], reason)
+	}
+	if !clears(r, sm.CtxAIAgentTranscript) {
+		t.Fatalf("el pase a persona debe borrar las claves del asistente: %v", r.ClearCtx)
+	}
+	if r.UpdateCtx[sm.CtxEscalationCount] != "" {
+		t.Fatal("el asistente no toca el contador de escalaciones")
+	}
+}
+
+// ── Enter ────────────────────────────────────────────────────────────────────────────────────
+
+func TestEnter_PresentsAndRunsFirstTurn(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{{Text: "¿Me cuentas qué número de documento tienes a mano?"}}}
+	a, _, store := newTestAgent(fake)
+	sess := &session.Session{ID: "sess-1", PhoneNumber: "nectar:42", CurrentState: sm.StateEscalateToAgent}
+	sess.SetContext(sm.CtxLastBotMsg, "Escribe tu número de documento")
+	sess.SetContext(sm.CtxAIAgentEntries, `{"ASK_DOCUMENT":1,"_total":1}`)
+
+	r, err := a.Enter(context.Background(), sess, sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}, textMsg("no se cual es"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState != sm.StateAIAgent {
+		t.Fatalf("NextState = %s", r.NextState)
+	}
+	texts := assistantTexts(t, r)
+	if len(texts) != 2 || texts[0] != PresentationText || !strings.Contains(texts[1], "documento") {
+		t.Fatalf("mensajes = %#v", texts)
+	}
+	if store.reserved != 1 || store.started != 1 {
+		t.Fatalf("reserva %d, inicio %d", store.reserved, store.started)
+	}
+	if r.UpdateCtx[sm.CtxAIAgentReason] != "max_reintentos" || r.UpdateCtx[sm.CtxAIAgentStep] != testStep ||
+		r.UpdateCtx[sm.CtxAIAgentStartedAt] == "" || r.UpdateCtx[sm.CtxAIAgentConvID] != "77" {
+		t.Fatalf("contexto de entrada incompleto: %v", r.UpdateCtx)
+	}
+	var counts map[string]int
+	if err := json.Unmarshal([]byte(r.UpdateCtx[sm.CtxAIAgentEntries]), &counts); err != nil ||
+		counts[testStep] != 2 || counts["_total"] != 2 {
+		t.Fatalf("entradas = %s", r.UpdateCtx[sm.CtxAIAgentEntries])
+	}
+	if r.UpdateCtx[sm.CtxEscalationCount] != "" {
+		t.Fatal("entrar al asistente no suma al tope de escalaciones")
+	}
+	req := fake.Requests[0]
+	if req.Model != "modelo-prueba" || len(req.Tools) == 0 {
+		t.Fatalf("petición = %#v", req)
+	}
+	for _, tool := range req.Tools {
+		if len(tool.Schema) == 0 {
+			t.Fatalf("la herramienta %s no tiene esquema", tool.Name)
+		}
+	}
+	all := requestText(req)
+	if !strings.Contains(all, "Escribe tu número de documento") || !strings.Contains(all, "no se cual es") {
+		t.Fatalf("la transcripción sembrada no llegó al modelo: %s", all)
+	}
+	if !strings.Contains(r.UpdateCtx[sm.CtxAIAgentTranscript], "no se cual es") {
+		t.Fatalf("transcripción guardada = %s", r.UpdateCtx[sm.CtxAIAgentTranscript])
+	}
+}
+
+func TestEnter_MonthFullHandsOff(t *testing.T) {
+	fake := &llmtest.Fake{}
+	a, _, store := newTestAgent(fake)
+	store.full = true
+	sess := &session.Session{ID: "sess-1", PhoneNumber: "nectar:42", CurrentState: sm.StateEscalateToAgent}
+	r, err := a.Enter(context.Background(), sess, sm.AIAgentEntry{Reason: sm.EscalationReasonPatientAsked, Step: testStep, PatientAsked: true}, textMsg("asesor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHandOff(t, r, sm.EscalationReasonPatientAsked)
+	if r.UpdateCtx[sm.CtxPatientAskedForAgent] != "1" {
+		t.Fatal("el pase de quien pidió asesor conserva la marca")
+	}
+	if store.started != 0 || len(fake.Requests) != 0 {
+		t.Fatal("con el mes lleno no se abre conversación ni se llama al modelo")
+	}
+}
+
+func requestText(req llm.Request) string {
+	var b strings.Builder
+	b.WriteString(req.System)
+	for _, m := range req.Messages {
+		b.WriteString("\n" + m.Text)
+		for _, tr := range m.ToolResults {
+			b.WriteString("\n" + tr.Content)
+		}
+	}
+	return b.String()
+}
+
+// ── Admits ───────────────────────────────────────────────────────────────────────────────────
+
+func TestAdmits_PerStepAndTotalAndMonthly(t *testing.T) {
+	a, _, store := newTestAgent(&llmtest.Fake{})
+	ctx := context.Background()
+	entry := sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}
+	nectarSess := func(entries string) *session.Session {
+		s := &session.Session{ID: "s", PhoneNumber: "nectar:42"}
+		if entries != "" {
+			s.SetContext(sm.CtxAIAgentEntries, entries)
+		}
+		return s
+	}
+	if !a.Admits(ctx, nectarSess(`{"ASK_DOCUMENT":1,"_total":5}`), entry) {
+		t.Fatal("una entrada en el paso y 5 en total: admite")
+	}
+	if a.Admits(ctx, nectarSess(`{"ASK_DOCUMENT":2,"_total":2}`), entry) {
+		t.Fatal("2 en el paso: no admite")
+	}
+	if a.Admits(ctx, nectarSess(`{"OTRO":6,"_total":6}`), entry) {
+		t.Fatal("6 en total: no admite")
+	}
+	if a.Admits(ctx, &session.Session{ID: "s", PhoneNumber: "+573001112233"}, entry) {
+		t.Fatal("Bird: no admite")
+	}
+	if a.Admits(ctx, nectarSess(""), sm.AIAgentEntry{Reason: "bloqueo_sanitas", Step: testStep}) {
+		t.Fatal("motivo no listado: no admite")
+	}
+	off := New(Config{Reasons: []string{"max_reintentos"}, MaxEntries: 6}, &llmtest.Fake{}, &fakePorts{}, store)
+	if off.Admits(ctx, nectarSess(""), entry) {
+		t.Fatal("apagado: no admite")
+	}
+	if store.reserved != 0 {
+		t.Fatal("Admits no tiene efectos: no reserva cupo")
+	}
+	// Mes lleno: Admits no reserva (sin efectos); la reserva de Enter falla y pasa a persona.
+	store.full = true
+	r, err := a.Enter(ctx, nectarSess(""), entry, textMsg("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHandOff(t, r, "max_reintentos")
+}
+
+// ── Turn ─────────────────────────────────────────────────────────────────────────────────────
+
+func TestTurn_ReturnToBotCallsPort(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{
+		toolCall("devolver_al_bot", `{"opcion":"bot_reanudar","valores":{"documento":"123"}}`),
+	}}
+	a, ports, store := newTestAgent(fake)
+	sess := agentSession("max_reintentos")
+	r, err := a.Turn(context.Background(), sess, textMsg("ya lo encontré"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ports.returns) != 1 || ports.returns[0].option != sm.ReturnResume ||
+		string(ports.returns[0].values) != `{"documento":"123"}` {
+		t.Fatalf("devolución = %#v", ports.returns)
+	}
+	if len(r.Messages) != 0 {
+		t.Fatalf("la devolución no envía mensajes: %#v", r.Messages)
+	}
+	if r.NextState != sm.StateAIAgent {
+		t.Fatalf("la sesión espera la devolución del worker en AI_AGENT: %s", r.NextState)
+	}
+	if !hasEvent(r, "ai_agent_returned_to_bot") || len(store.finished) != 1 || store.finished[0] != outcomeReturned {
+		t.Fatalf("eventos %v, cierres %v", r.Events, store.finished)
+	}
+}
+
+func TestTurn_UnknownOptionGetsErrorThenHandsOff(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{
+		toolCall("devolver_al_bot", `{"opcion":"no_existe"}`),
+		toolCall("devolver_al_bot", `{"opcion":"tampoco"}`),
+	}}
+	a, ports, _ := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ports.returns) != 0 {
+		t.Fatal("una opción desconocida no llega al puerto")
+	}
+	if len(fake.Requests) != 2 {
+		t.Fatalf("peticiones = %d", len(fake.Requests))
+	}
+	second := fake.Requests[1].Messages
+	last := second[len(second)-1]
+	if len(last.ToolResults) != 1 || !last.ToolResults[0].IsError {
+		t.Fatalf("la segunda petición debe llevar el error: %#v", last)
+	}
+	assertHandOff(t, r, "max_reintentos")
+	if !hasEvent(r, "ai_agent_model_error") {
+		t.Fatalf("eventos = %v", r.Events)
+	}
+}
+
+func TestTurn_InvalidJSONTwiceHandsOff(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{
+		toolCall("pasar_a_persona", `{roto`),
+		toolCall("accion_inventada", `{}`),
+	}}
+	a, _, _ := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHandOff(t, r, "max_reintentos")
+}
+
+func TestTurn_MenuExitsAndClearsKeys(t *testing.T) {
+	fake := &llmtest.Fake{}
+	a, _, store := newTestAgent(fake)
+	sess := agentSession("max_reintentos")
+	sess.SetContext(sm.CtxAIAgentEntries, `{"ASK_DOCUMENT":1,"_total":1}`)
+	r, err := a.Turn(context.Background(), sess, textMsg("  Menú "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState != sm.StateCheckBusinessHours {
+		t.Fatalf("NextState = %s (el menú se muestra pasando por el horario)", r.NextState)
+	}
+	for _, k := range sm.AIAgentFlowKeys() {
+		if !clears(r, k) {
+			t.Fatalf("no borra %s", k)
+		}
+	}
+	if clears(r, sm.CtxAIAgentEntries) || clears(r, "__all__") {
+		t.Fatal("el contador de entradas se conserva")
+	}
+	if len(fake.Requests) != 0 || len(store.finished) != 1 || store.finished[0] != outcomeEnded {
+		t.Fatalf("peticiones %d, cierres %v", len(fake.Requests), store.finished)
+	}
+}
+
+func TestTurn_AsesorWordHandsOffWithoutModel(t *testing.T) {
+	for _, word := range []string{"asesor", "quiero una persona", "HUMANO!"} {
+		fake := &llmtest.Fake{}
+		a, _, _ := newTestAgent(fake)
+		r, err := a.Turn(context.Background(), agentSession(sm.EscalationReasonPatientAsked), textMsg(word))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.Requests) != 0 {
+			t.Fatalf("%q: el modelo no debe recibir petición", word)
+		}
+		assertHandOff(t, r, sm.EscalationReasonPatientAsked)
+		if r.UpdateCtx[sm.CtxPatientAskedForAgent] != "1" {
+			t.Fatalf("%q: marca de paciente que pidió asesor", word)
+		}
+	}
+}
+
+func TestTurn_NotMineOnSendStopsTurn(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{toolCall("devolver_al_bot", `{"opcion":"bot_reanudar"}`)}}
+	a, ports, store := newTestAgent(fake)
+	ports.returnErr = ErrNotMine
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("listo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSilentTakeover(t, r)
+	if len(store.finished) != 1 || store.finished[0] != outcomeHumanTookOver {
+		t.Fatalf("cierres = %v", store.finished)
+	}
+}
+
+func assertSilentTakeover(t *testing.T, r *sm.StateResult) {
+	t.Helper()
+	if len(r.Messages) != 0 {
+		t.Fatalf("no debe salir nada: %#v", r.Messages)
+	}
+	if r.NextState != sm.StateEscalated {
+		t.Fatalf("NextState = %s", r.NextState)
+	}
+	if r.UpdateCtx["pre_escalation_state"] != testStep {
+		t.Fatalf("pre_escalation_state = %q", r.UpdateCtx["pre_escalation_state"])
+	}
+	if !clears(r, sm.CtxAIAgentTranscript) || !hasEvent(r, "ai_agent_human_took_over") {
+		t.Fatalf("claves %v, eventos %v", r.ClearCtx, r.Events)
+	}
+}
+
+func TestTurn_HumanOwnsStaysSilent(t *testing.T) {
+	t.Run("antes del modelo", func(t *testing.T) {
+		fake := &llmtest.Fake{}
+		a, ports, _ := newTestAgent(fake)
+		ports.owns = []bool{true}
+		r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSilentTakeover(t, r)
+		if len(fake.Requests) != 0 {
+			t.Fatal("no se llama al modelo")
+		}
+	})
+	t.Run("404 al consultar", func(t *testing.T) {
+		a, ports, _ := newTestAgent(&llmtest.Fake{})
+		ports.ownsErr = ErrNotMine
+		r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSilentTakeover(t, r)
+	})
+	t.Run("tomada mientras el modelo respondía", func(t *testing.T) {
+		fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Claro, te ayudo."}}}
+		a, ports, _ := newTestAgent(fake)
+		ports.owns = []bool{false, true}
+		r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.Requests) != 1 {
+			t.Fatal("el modelo sí respondió")
+		}
+		assertSilentTakeover(t, r)
+	})
+}
+
+func TestTurn_DisabledLeavesToMenuUnsigned(t *testing.T) {
+	for name, set := range map[string]func(*fakePorts){
+		"apagado": func(p *fakePorts) { p.disabled = true },
+		"error":   func(p *fakePorts) { p.enabledErr = errors.New("caído") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &llmtest.Fake{}
+			a, ports, store := newTestAgent(fake)
+			set(ports)
+			r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.NextState != sm.StateCheckBusinessHours || len(fake.Requests) != 0 {
+				t.Fatalf("NextState %s, peticiones %d", r.NextState, len(fake.Requests))
+			}
+			if len(r.Messages) != 1 || len(assistantTexts(t, r)) != 0 {
+				t.Fatalf("un aviso SIN firma del asistente: %#v", r.Messages)
+			}
+			if !clears(r, sm.CtxAIAgentTranscript) || store.finished[0] != outcomeDisabled {
+				t.Fatalf("claves %v, cierres %v", r.ClearCtx, store.finished)
+			}
+		})
+	}
+}
+
+func TestTurn_VirtualMessageIgnored(t *testing.T) {
+	for _, msg := range []bird.InboundMessage{
+		{ID: "agent-resume-x-1", Text: "__resume__"},
+		{ID: "virtual-x-1", Text: "hola"},
+		{ID: "agent-cmd-x-1", Text: "algo"},
+		{ID: "m-9", Text: "__resume__"},
+	} {
+		fake := &llmtest.Fake{}
+		a, ports, _ := newTestAgent(fake)
+		r, err := a.Turn(context.Background(), agentSession("max_reintentos"), msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Messages) != 0 || r.NextState != sm.StateAIAgent || len(fake.Requests) != 0 || ports.ownsCalls != 0 {
+			t.Fatalf("%#v: debe ignorarse (%#v)", msg, r)
+		}
+	}
+}
+
+func TestTurn_ModelUnavailableHandsOff(t *testing.T) {
+	fake := &llmtest.Fake{Err: llm.ErrUnavailable}
+	a, _, store := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHandOff(t, r, "max_reintentos")
+	if !hasEvent(r, "ai_agent_model_error") || store.finished[0] != outcomeError {
+		t.Fatalf("eventos %v, cierres %v", r.Events, store.finished)
+	}
+	if len(r.Messages) != 1 || len(assistantTexts(t, r)) != 0 {
+		t.Fatalf("el aviso de pase a persona va sin firma: %#v", r.Messages)
+	}
+}
+
+// slowModel no responde hasta que vence el plazo.
+type slowModel struct{}
+
+func (slowModel) Complete(ctx context.Context, _ llm.Request) (llm.Response, error) {
+	<-ctx.Done()
+	return llm.Response{}, llm.ErrUnavailable
+}
+
+func TestTurn_ModelSlowHandsOff(t *testing.T) {
+	cfg := testConfig()
+	cfg.TurnBudget = 50 * time.Millisecond
+	a := New(cfg, slowModel{}, &fakePorts{}, &fakeStore{})
+	start := time.Now()
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("el plazo del turno no cortó")
+	}
+	assertHandOff(t, r, "max_reintentos")
+}
+
+func TestTurn_ResumesFromStoredTranscript(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Perfecto, sigamos."}}}
+	a, _, _ := newTestAgent(fake)
+	sess := agentSession("max_reintentos")
+	tr := transcript(nil).add(roleBot, "Escribe tu documento").add(rolePatient, "lo tengo en la casa").
+		add(roleAssistant, "Tranquilo, ¿lo tienes en una foto?")
+	sess.SetContext(sm.CtxAIAgentTranscript, tr.encode())
+
+	r, err := a.Turn(context.Background(), sess, textMsg("sí, ya lo busco"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := requestText(fake.Requests[0])
+	for _, want := range []string{"lo tengo en la casa", "¿lo tienes en una foto?", "sí, ya lo busco"} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("la petición no incluye %q:\n%s", want, all)
+		}
+	}
+	if got := assistantTexts(t, r); len(got) != 1 || got[0] != "Perfecto, sigamos." {
+		t.Fatalf("respuesta = %#v", got)
+	}
+	saved := loadTranscriptRaw(r.UpdateCtx[sm.CtxAIAgentTranscript])
+	if len(saved) != 5 || saved[4].Role != roleAssistant {
+		t.Fatalf("transcripción guardada = %#v", saved)
+	}
+	if r.UpdateCtx[sm.CtxAIAgentTurns] != "1" {
+		t.Fatalf("turnos = %q", r.UpdateCtx[sm.CtxAIAgentTurns])
+	}
+}
+
+func TestTurn_CapsByTurnsAndMinutes(t *testing.T) {
+	t.Run("turnos", func(t *testing.T) {
+		fake := &llmtest.Fake{}
+		a, _, store := newTestAgent(fake)
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxAIAgentTurns, "12")
+		r, err := a.Turn(context.Background(), sess, textMsg("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHandOff(t, r, "max_reintentos")
+		if len(fake.Requests) != 0 || !hasEvent(r, "ai_agent_cap_reached") || store.finished[0] != outcomeCap {
+			t.Fatalf("peticiones %d, eventos %v, cierres %v", len(fake.Requests), r.Events, store.finished)
+		}
+	})
+	t.Run("minutos", func(t *testing.T) {
+		fake := &llmtest.Fake{}
+		a, _, _ := newTestAgent(fake)
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxAIAgentStartedAt, time.Now().Add(-31*time.Minute).Format(time.RFC3339))
+		r, err := a.Turn(context.Background(), sess, textMsg("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHandOff(t, r, "max_reintentos")
+		if len(fake.Requests) != 0 {
+			t.Fatal("al tope no se llama al modelo")
+		}
+	})
+}
+
+func TestTurn_PassToPersonCarriesSummary(t *testing.T) {
+	long := strings.Repeat("é", 600)
+	fake := &llmtest.Fake{Responses: []llm.Response{toolCall("pasar_a_persona", `{"resumen":"`+long+`"}`)}}
+	a, _, _ := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHandOff(t, r, "max_reintentos")
+	if n := len([]rune(r.UpdateCtx["escalation_note"])); n != maxSummaryRunes {
+		t.Fatalf("resumen de %d runas, quiero %d", n, maxSummaryRunes)
+	}
+}
+
+func TestTurn_TerminarGoesToMenu(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{toolCall("terminar", `{}`)}}
+	a, _, _ := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("gracias, eso era"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.NextState != sm.StateCheckBusinessHours || !clears(r, sm.CtxAIAgentTranscript) {
+		t.Fatalf("resultado = %#v", r)
+	}
+}
+
+func TestTurn_SeeReturnMenuFeedsModel(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{
+		toolCall("ver_menu_retorno", `{}`),
+		{Text: "Listo, sigamos con tu documento."},
+	}}
+	a, _, _ := newTestAgent(fake)
+	if _, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola")); err != nil {
+		t.Fatal(err)
+	}
+	second := fake.Requests[1].Messages
+	last := second[len(second)-1]
+	if len(last.ToolResults) != 1 || !strings.Contains(last.ToolResults[0].Content, sm.ReturnResume) {
+		t.Fatalf("el menú de retorno no volvió al modelo: %#v", last)
+	}
+}
+
+func TestTurn_GuardRetriesOnceThenHandsOff(t *testing.T) {
+	t.Run("corrige", func(t *testing.T) {
+		fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Tu cita quedó agendada"}, {Text: "Sigamos con tu documento."}}}
+		a, _, _ := newTestAgent(fake)
+		r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := assistantTexts(t, r); len(got) != 1 || got[0] != "Sigamos con tu documento." {
+			t.Fatalf("respuesta = %#v", got)
+		}
+	})
+	t.Run("insiste", func(t *testing.T) {
+		fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Llama al 3001112233"}, {Text: "Escribe a a@b.co"}}}
+		a, _, _ := newTestAgent(fake)
+		r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHandOff(t, r, "max_reintentos")
+		if len(assistantTexts(t, r)) != 0 {
+			t.Fatal("nada filtrado sale al paciente")
+		}
+	})
+}
+
+func TestTurn_PassToPersonKeepsStepNote(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{toolCall("pasar_a_persona", `{"resumen":"No coincide el lado"}`)}}
+	a, _, _ := newTestAgent(fake)
+	sess := agentSession("cups_posible_mala_lectura")
+	sess.SetContext("escalation_note", "Candidatos: 883101, 883102")
+	r, err := a.Turn(context.Background(), sess, textMsg("dice derecha"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := r.UpdateCtx["escalation_note"]
+	if !strings.HasPrefix(note, "Candidatos: 883101, 883102") || !strings.Contains(note, "No coincide el lado") {
+		t.Fatalf("nota = %q", note)
+	}
+}

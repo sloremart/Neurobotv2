@@ -1,0 +1,564 @@
+package aiagent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/llm"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
+	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+)
+
+// Config son los límites y el modelo del asistente.
+type Config struct {
+	// Model es el modelo de la conversación (AI_AGENT_MODEL).
+	Model string
+	// Reasons son los motivos de escalación que el asistente atiende (AI_AGENT_REASONS).
+	Reasons []string
+	// MaxEntries es el tope de entradas al asistente por sesión; MaxTurns, el de turnos por entrada.
+	MaxEntries, MaxTurns int
+	// MaxDuration es el tope de tiempo por entrada; TurnBudget, el plazo de cada turno del modelo.
+	MaxDuration, TurnBudget time.Duration
+	// MaxActionsPerTurn es el tope de vueltas de acciones del modelo en un turno.
+	MaxActionsPerTurn int
+	// MonthlyLimit es el tope mensual de conversaciones (AI_AGENT_MONTHLY_LIMIT; <=0 = sin tope).
+	MonthlyLimit int
+	// Enabled es el interruptor maestro del bot (AI_AGENT_ENABLED).
+	Enabled bool
+}
+
+// Agent es el asistente virtual con IA (statemachine.AIAgent).
+type Agent struct {
+	cfg   Config
+	model llm.Client
+	ports Ports
+	store Store
+	now   func() time.Time
+}
+
+var _ sm.AIAgent = (*Agent)(nil)
+
+// New crea el asistente.
+func New(cfg Config, model llm.Client, ports Ports, store Store) *Agent {
+	return &Agent{cfg: cfg, model: model, ports: ports, store: store, now: time.Now}
+}
+
+const (
+	// maxEntriesPerStep: a la tercera vez en el mismo paso el caso va a una persona.
+	maxEntriesPerStep = 2
+	// entriesTotalKey es la clave del total en CtxAIAgentEntries (la misma de statemachine).
+	entriesTotalKey = "_total"
+	// maxSummaryRunes es el largo máximo del resumen que el asistente deja a la persona.
+	maxSummaryRunes = 500
+	// maxInvalidActions: a la segunda acción inválida (desconocida, JSON roto, opción que no existe)
+	// el caso va a una persona.
+	maxInvalidActions = 2
+	// defaultActionRounds es el tope de vueltas de acciones si la configuración no lo da.
+	defaultActionRounds = 4
+	// replyMaxTokens es el tope de tokens de cada respuesta del modelo.
+	replyMaxTokens = 1024
+)
+
+// disabledNoticeText es el aviso (sin firma del asistente) cuando Néctar lo apagó.
+const disabledNoticeText = "El asistente virtual no está disponible en este momento. Te dejo el menú principal para que sigas."
+
+// stay es una estancia en el asistente: lo que se lee de la sesión al empezar cada turno.
+type stay struct {
+	sess         *session.Session
+	reason, step string
+	patientAsked bool
+	convID       int64
+	turns        int
+	startedAt    time.Time
+	tr           transcript
+}
+
+// Admits decide sin efectos si el asistente toma esta escalación: encendido, sesión de Néctar,
+// motivo elegible, menos de 2 entradas en el paso y menos del tope por sesión. El cupo mensual se
+// reserva en Enter.
+func (a *Agent) Admits(_ context.Context, sess *session.Session, e sm.AIAgentEntry) bool {
+	if !a.cfg.Enabled || a.model == nil || sess == nil || !session.IsNectarSession(sess.PhoneNumber) {
+		return false
+	}
+	if !slices.Contains(a.cfg.Reasons, e.Reason) {
+		return false
+	}
+	inStep, total := sm.AIAgentEntryCount(sess, e.Step)
+	if inStep >= maxEntriesPerStep {
+		return false
+	}
+	return a.cfg.MaxEntries <= 0 || total < a.cfg.MaxEntries
+}
+
+// Enter toma la conversación en lugar del asesor: reserva el cupo del mes, abre la bitácora, suma la
+// entrada, siembra la transcripción y hace el primer turno tras la presentación fija. Si Néctar lo
+// tiene apagado o el mes está lleno, pasa a una persona como se habría escalado sin el asistente.
+func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEntry, msg bird.InboundMessage) (*sm.StateResult, error) {
+	st := &stay{sess: sess, reason: e.Reason, step: originStep(e.Step), patientAsked: e.PatientAsked}
+	if !a.enabled(ctx, sess) {
+		return a.handOff(ctx, st, "disabled", "", ""), nil
+	}
+	if ok, err := a.store.TryReserveMonth(ctx, a.cfg.MonthlyLimit); err != nil || !ok {
+		if err != nil {
+			slog.Warn("ai agent: monthly reservation failed", "session_id", sess.ID, "error", err)
+		}
+		return a.handOff(ctx, st, "month_full", "", ""), nil
+	}
+	convID, err := a.store.Start(ctx, sess.ID, conversationIDOf(sess), st.reason, st.step)
+	if err != nil {
+		slog.Warn("ai agent: store start failed", "session_id", sess.ID, "error", err)
+	}
+	st.convID = convID
+	st.startedAt = a.now()
+	if last := sess.GetContext(sm.CtxLastBotMsg); last != "" {
+		st.tr = st.tr.add(roleBot, last)
+	}
+	if !isVirtual(msg) {
+		st.tr = st.tr.add(rolePatient, patientText(msg))
+	}
+	observability.Emit(observability.TraceSession(sess.ID), "asistente", "entered",
+		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: st.reason})
+
+	r := a.converse(ctx, st)
+	// Las entradas cuentan siempre (no son de la estancia: limitan las siguientes).
+	r.WithContext(sm.CtxAIAgentEntries, bumpEntries(sess, st.step)).
+		WithEvent("ai_agent_entered", map[string]interface{}{"reason": st.reason, "step": st.step})
+	if r.NextState == sm.StateAIAgent {
+		r.WithContextMap(map[string]string{
+			sm.CtxAIAgentReason:    st.reason,
+			sm.CtxAIAgentStep:      st.step,
+			sm.CtxAIAgentStartedAt: st.startedAt.Format(time.RFC3339),
+			sm.CtxAIAgentConvID:    strconv.FormatInt(convID, 10),
+		})
+		if len(r.Messages) > 0 {
+			r.Messages = append([]sm.OutboundMessage{signed(PresentationText)}, r.Messages...)
+		}
+	}
+	return r, nil
+}
+
+// Turn atiende un mensaje del paciente en AI_AGENT, en este orden: una persona tomó la conversación
+// (callar), Néctar lo apagó (menú), «menú» (menú), «asesor/persona/humano» (persona), topes
+// (persona) y, por último, el modelo.
+func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+	// Un mensaje virtual del worker (__resume__, comandos del asesor) no es del paciente.
+	if isVirtual(msg) {
+		return sm.NewResult(sm.StateAIAgent), nil
+	}
+	st := a.load(sess)
+	if a.humanOwns(ctx, sess) {
+		return a.takeover(ctx, st), nil
+	}
+	on, err := a.ports.Enabled(ctx, sess)
+	if errors.Is(err, ErrNotMine) {
+		return a.takeover(ctx, st), nil
+	}
+	if err != nil {
+		slog.Warn("ai agent: enabled check failed", "session_id", sess.ID, "error", err)
+		on = false
+	}
+	if !on {
+		return a.leaveToMenu(ctx, st, outcomeDisabled, "disabled", &sm.TextMessage{Text: disabledNoticeText}), nil
+	}
+	text := strings.TrimSpace(msg.Text)
+	if !msg.IsPostback && isMenuWord(text) {
+		return a.leaveToMenu(ctx, st, outcomeEnded, "menu", nil), nil
+	}
+	if !msg.IsPostback && asksForPerson(text) {
+		return a.handOff(ctx, st, "patient_asked", outcomePerson, ""), nil
+	}
+	if a.capReached(st) {
+		observability.Emit(observability.TraceSession(sess.ID), "asistente", "cap_reached",
+			observability.EmitOpts{Phone: sess.PhoneNumber})
+		return a.handOff(ctx, st, "cap_reached", outcomeCap, "").
+			WithEvent("ai_agent_cap_reached", map[string]interface{}{"turns": st.turns}), nil
+	}
+	st.tr = st.tr.add(rolePatient, patientText(msg))
+	return a.converse(ctx, st), nil
+}
+
+// converse corre el modelo con el plazo del turno y hasta MaxActionsPerTurn vueltas de acciones.
+func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
+	modelCtx := ctx
+	if a.cfg.TurnBudget > 0 {
+		var cancel context.CancelFunc
+		modelCtx, cancel = context.WithTimeout(ctx, a.cfg.TurnBudget)
+		defer cancel()
+	}
+	rounds := a.cfg.MaxActionsPerTurn
+	if rounds <= 0 {
+		rounds = defaultActionRounds
+	}
+	req := llm.Request{
+		Model:     a.cfg.Model,
+		System:    instructions(st.reason, st.step),
+		Tools:     tools(),
+		MaxTokens: replyMaxTokens,
+		Messages:  []llm.Message{{Role: "user", Text: conversationPrompt(st.tr)}},
+	}
+	invalid := 0
+	guardRetried := false
+	for round := 0; round <= rounds; round++ {
+		resp, err := a.model.Complete(modelCtx, req)
+		if err != nil {
+			slog.Warn("ai agent: model call failed", "session_id", st.sess.ID, "error", err)
+			return a.modelError(ctx, st, "unavailable")
+		}
+		a.addTurn(ctx, st, resp.Usage)
+
+		if len(resp.ToolCalls) == 0 {
+			why := guardReply(resp.Text, st.tr)
+			if why == "" {
+				return a.reply(ctx, st, resp.Text)
+			}
+			if guardRetried {
+				return a.modelError(ctx, st, "guard")
+			}
+			guardRetried = true
+			req.Messages = append(req.Messages,
+				llm.Message{Role: "assistant", Text: resp.Text},
+				llm.Message{Role: "user", Text: "(Sistema) Ese mensaje no se puede enviar al paciente: " + why +
+					". Escríbelo de nuevo sin eso, o usa una acción."})
+			continue
+		}
+
+		var results []llm.ToolResult
+		fail := func(call llm.ToolCall, err error) {
+			invalid++
+			a.logAction(ctx, st, call.Name, "invalid", 0)
+			results = append(results, llm.ToolResult{CallID: call.ID, Content: err.Error(), IsError: true})
+		}
+		for _, call := range resp.ToolCalls {
+			start := time.Now()
+			switch call.Name {
+			case actionReturnToBot:
+				args, err := parseReturn(call.Args, st.sess, st.step)
+				if err != nil {
+					fail(call, err)
+					continue
+				}
+				if err := a.ports.ReturnToBot(ctx, st.sess, args.Option, args.Values); err != nil {
+					a.logAction(ctx, st, call.Name, "error", sinceMs(start))
+					if errors.Is(err, ErrNotMine) {
+						return a.takeover(ctx, st)
+					}
+					slog.Warn("ai agent: return to bot failed", "session_id", st.sess.ID, "error", err)
+					return a.handOff(ctx, st, "return_failed", outcomeError, "")
+				}
+				a.logAction(ctx, st, call.Name, "ok", sinceMs(start))
+				return a.returned(ctx, st, args.Option)
+			case actionHandOff:
+				summary, err := parseHandOff(call.Args)
+				if err != nil {
+					fail(call, err)
+					continue
+				}
+				a.logAction(ctx, st, call.Name, "ok", 0)
+				return a.handOff(ctx, st, "assistant", outcomePerson, summary)
+			case actionEnd:
+				if err := parseEmpty(call.Args); err != nil {
+					fail(call, err)
+					continue
+				}
+				a.logAction(ctx, st, call.Name, "ok", 0)
+				var farewell sm.OutboundMessage
+				if guardReply(resp.Text, st.tr) == "" {
+					farewell = signed(resp.Text)
+				}
+				return a.leaveToMenu(ctx, st, outcomeEnded, "assistant", farewell)
+			case actionReturnMenu:
+				if err := parseEmpty(call.Args); err != nil {
+					fail(call, err)
+					continue
+				}
+				a.logAction(ctx, st, call.Name, "ok", 0)
+				results = append(results, llm.ToolResult{CallID: call.ID, Content: returnMenuJSON(st.sess, st.step)})
+			default:
+				fail(call, errors.New("acción desconocida: usa solo las acciones declaradas"))
+			}
+		}
+		if invalid >= maxInvalidActions {
+			return a.modelError(ctx, st, "invalid_action")
+		}
+		req.Messages = append(req.Messages,
+			llm.Message{Role: "assistant", Text: resp.Text, ToolCalls: resp.ToolCalls},
+			llm.Message{Role: "user", ToolResults: results})
+	}
+	return a.modelError(ctx, st, "too_many_actions")
+}
+
+// reply envía el texto del modelo, salvo que una persona haya tomado la conversación mientras el
+// modelo respondía.
+func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResult {
+	if a.humanOwns(ctx, st.sess) {
+		return a.takeover(ctx, st)
+	}
+	text = strings.TrimSpace(text)
+	st.tr = st.tr.add(roleAssistant, text)
+	st.turns++
+	r := sm.NewResult(sm.StateAIAgent).
+		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
+		WithContext(sm.CtxAIAgentTurns, strconv.Itoa(st.turns))
+	r.Messages = append(r.Messages, signed(text))
+	return r
+}
+
+// returned deja la sesión en AI_AGENT sin mensajes: el worker aplica la devolución por el camino
+// del asesor (y la vuelve a AI_AGENT con el motivo si el paso la rechaza).
+func (a *Agent) returned(ctx context.Context, st *stay, option string) *sm.StateResult {
+	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "returned_to_bot",
+		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: option})
+	a.finish(ctx, st, outcomeReturned)
+	return sm.NewResult(sm.StateAIAgent).
+		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
+		WithEvent("ai_agent_returned_to_bot", map[string]interface{}{"option": option, "step": st.step})
+}
+
+// handOff pasa el caso a una persona con el motivo original. La marca CtxAIAgentHandoff hace que la
+// escalación que sigue no vuelva a ofrecerle el caso al asistente ni intente la recuperación IA.
+func (a *Agent) handOff(ctx context.Context, st *stay, cause, outcome, summary string) *sm.StateResult {
+	if st.sess.CurrentState == sm.StateAIAgent {
+		// El encadenado guarda el estado actual como paso de origen: con el paso real, el retorno del
+		// asesor vuelve ahí y no a AI_AGENT. Solo dura en memoria.
+		st.sess.CurrentState = st.step
+		st.sess.RetryCount = 0
+	}
+	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "handed_to_person",
+		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: cause})
+	if outcome != "" {
+		a.finish(ctx, st, outcome)
+	}
+	r := sm.NewResult(sm.StateEscalateToAgent).
+		WithEscalationText("", sm.EscalationNoticeText).
+		WithClearCtx(sm.AIAgentFlowKeys()...).
+		// Puesta y borrada a la vez queda puesta (SaveState borra primero).
+		WithContext(sm.CtxAIAgentHandoff, "1").
+		WithEvent("ai_agent_handed_to_person", map[string]interface{}{"cause": cause, "step": st.step})
+	if st.reason != "" {
+		r.WithContext(sm.CtxEscalationReason, st.reason)
+	}
+	if st.reason == sm.EscalationReasonPatientAsked || st.patientAsked {
+		r.WithContext(sm.CtxPatientAskedForAgent, "1")
+	}
+	if summary = strings.TrimSpace(summary); summary != "" {
+		if rs := []rune(summary); len(rs) > maxSummaryRunes {
+			summary = string(rs[:maxSummaryRunes])
+		}
+		// La nota del paso (p. ej. los candidatos de una orden dudosa) se conserva delante.
+		if prev := strings.TrimSpace(st.sess.GetContext("escalation_note")); prev != "" {
+			summary = prev + "\nResumen del asistente: " + summary
+		}
+		r.WithContext("escalation_note", summary)
+	}
+	return r
+}
+
+// modelError pasa a una persona cuando el modelo falla (caído, plazo, acciones inválidas, texto
+// filtrado dos veces).
+func (a *Agent) modelError(ctx context.Context, st *stay, cause string) *sm.StateResult {
+	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "model_error",
+		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: cause})
+	return a.handOff(ctx, st, "model_error", outcomeError, "").
+		WithEvent("ai_agent_model_error", map[string]interface{}{"cause": cause})
+}
+
+// takeover calla: una persona tomó la conversación en Néctar. Sin mensajes, la sesión queda
+// escalada con el paso de origen para el retorno de siempre.
+func (a *Agent) takeover(ctx context.Context, st *stay) *sm.StateResult {
+	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "human_took_over",
+		observability.EmitOpts{Phone: st.sess.PhoneNumber})
+	a.finish(ctx, st, outcomeHumanTookOver)
+	return sm.NewResult(sm.StateEscalated).
+		WithClearCtx(sm.AIAgentFlowKeys()...).
+		WithContext("pre_escalation_state", st.step).
+		WithEvent("ai_agent_human_took_over", map[string]interface{}{"step": st.step})
+}
+
+// leaveToMenu sale del asistente al menú principal (pasando por el horario, como «menú»), con un
+// mensaje opcional antes. El contador de entradas se conserva.
+func (a *Agent) leaveToMenu(ctx context.Context, st *stay, outcome, cause string, notice sm.OutboundMessage) *sm.StateResult {
+	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "ended",
+		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: cause})
+	a.finish(ctx, st, outcome)
+	r := sm.NewResult(sm.StateCheckBusinessHours).
+		WithClearCtx(sm.AIAgentFlowKeys()...).
+		WithEvent("ai_agent_ended", map[string]interface{}{"cause": cause})
+	if notice != nil {
+		r.Messages = append(r.Messages, notice)
+	}
+	return r
+}
+
+// enabled es el interruptor de Néctar; un error cuenta como apagado.
+func (a *Agent) enabled(ctx context.Context, sess *session.Session) bool {
+	on, err := a.ports.Enabled(ctx, sess)
+	if err != nil {
+		slog.Warn("ai agent: enabled check failed", "session_id", sess.ID, "error", err)
+		return false
+	}
+	return on
+}
+
+// humanOwns consulta si una persona tomó la conversación; un 404 (ErrNotMine) también cuenta. Otro
+// error no corta el turno (el envío fallará igual si la conversación ya no es del bot).
+func (a *Agent) humanOwns(ctx context.Context, sess *session.Session) bool {
+	owns, err := a.ports.HumanOwns(ctx, sess)
+	if errors.Is(err, ErrNotMine) {
+		return true
+	}
+	if err != nil {
+		slog.Warn("ai agent: human-owns check failed", "session_id", sess.ID, "error", err)
+		return false
+	}
+	return owns
+}
+
+func (a *Agent) capReached(st *stay) bool {
+	if a.cfg.MaxTurns > 0 && st.turns >= a.cfg.MaxTurns {
+		return true
+	}
+	return a.cfg.MaxDuration > 0 && !st.startedAt.IsZero() && a.now().Sub(st.startedAt) >= a.cfg.MaxDuration
+}
+
+// load lee la estancia de la sesión.
+func (a *Agent) load(sess *session.Session) *stay {
+	st := &stay{
+		sess:   sess,
+		reason: sess.GetContext(sm.CtxAIAgentReason),
+		step:   originStep(sess.GetContext(sm.CtxAIAgentStep)),
+		tr:     loadTranscript(sess),
+	}
+	st.convID, _ = strconv.ParseInt(sess.GetContext(sm.CtxAIAgentConvID), 10, 64)
+	st.turns, _ = strconv.Atoi(sess.GetContext(sm.CtxAIAgentTurns))
+	st.startedAt, _ = time.Parse(time.RFC3339, sess.GetContext(sm.CtxAIAgentStartedAt))
+	return st
+}
+
+// ── bitácora (sus fallos no cortan la conversación) ────────────────────────────────────────
+
+func (a *Agent) addTurn(ctx context.Context, st *stay, u llm.Usage) {
+	if st.convID == 0 {
+		return
+	}
+	if err := a.store.AddTurn(ctx, st.convID, u.InputTokens, u.OutputTokens); err != nil {
+		slog.Warn("ai agent: store turn failed", "session_id", st.sess.ID, "error", err)
+	}
+}
+
+func (a *Agent) logAction(ctx context.Context, st *stay, name, result string, ms int) {
+	if st.convID == 0 {
+		return
+	}
+	if err := a.store.LogAction(ctx, st.convID, name, result, ms); err != nil {
+		slog.Warn("ai agent: store action failed", "session_id", st.sess.ID, "error", err)
+	}
+}
+
+func (a *Agent) finish(ctx context.Context, st *stay, outcome string) {
+	if st.convID == 0 {
+		return
+	}
+	if err := a.store.Finish(ctx, st.convID, outcome); err != nil {
+		slog.Warn("ai agent: store finish failed", "session_id", st.sess.ID, "error", err)
+	}
+}
+
+// ── ayudas ───────────────────────────────────────────────────────────────────────────────────
+
+// signed es un texto del asistente (`"author":"assistant"` en Néctar).
+func signed(text string) *sm.TextMessage {
+	return &sm.TextMessage{Text: strings.TrimSpace(text), Author: sm.AuthorAssistant}
+}
+
+// originStep es el paso al que vuelve el caso; sin uno válido, el menú principal.
+func originStep(step string) string {
+	switch step {
+	case "", sm.StateAIAgent, sm.StateEscalateToAgent, sm.StateEscalated:
+		return sm.StateMainMenu
+	}
+	return step
+}
+
+// isVirtual dice si el mensaje lo inyectó el worker (no lo escribió el paciente).
+func isVirtual(msg bird.InboundMessage) bool {
+	return msg.Text == "__resume__" || strings.HasPrefix(msg.ID, "virtual-") || strings.HasPrefix(msg.ID, "agent-")
+}
+
+// isMenuWord dice si el texto es «menú» (o sus sinónimos de reinicio).
+func isMenuWord(text string) bool {
+	switch sm.NormalizeButtonTitle(text) {
+	case "menu", "inicio", "reiniciar", "0":
+		return true
+	}
+	return false
+}
+
+// personWords se suman a las palabras de escalación: en el asistente «persona» también pide una.
+var personWords = map[string]bool{"persona": true, "personas": true}
+
+// asksForPerson dice si el paciente pide una persona (asesor, agente, humano, persona).
+func asksForPerson(text string) bool {
+	if sm.IsEscalationKeyword(text) {
+		return true
+	}
+	for _, w := range strings.Fields(strings.ToLower(text)) {
+		if personWords[strings.Trim(w, ".,;:!?¡¿")] {
+			return true
+		}
+	}
+	return false
+}
+
+// patientText es el mensaje del paciente para la transcripción.
+func patientText(msg bird.InboundMessage) string {
+	switch {
+	case msg.MessageType == "image" || msg.ImageURL != "":
+		return strings.TrimSpace("[el paciente envió una imagen] " + msg.Text)
+	case msg.MessageType == "document" || msg.DocumentURL != "":
+		return strings.TrimSpace("[el paciente envió un documento] " + msg.Text)
+	case msg.IsPostback && msg.Text == "":
+		return "[el paciente pulsó un botón]"
+	}
+	return msg.Text
+}
+
+// conversationPrompt es el mensaje del usuario con la conversación hasta ahora.
+func conversationPrompt(tr transcript) string {
+	return "Conversación hasta ahora (el último mensaje es el del paciente):\n" + tr.render() +
+		"\nResponde al paciente o usa una acción."
+}
+
+// conversationIDOf es el id de la conversación de Néctar de la sesión.
+func conversationIDOf(sess *session.Session) string {
+	if sess.ConversationID != "" {
+		return sess.ConversationID
+	}
+	return strings.TrimPrefix(sess.PhoneNumber, "nectar:")
+}
+
+// bumpEntries suma la entrada en el paso y en el total.
+func bumpEntries(sess *session.Session, step string) string {
+	counts := map[string]int{}
+	if raw := sess.GetContext(sm.CtxAIAgentEntries); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &counts); err != nil || counts == nil {
+			counts = map[string]int{}
+		}
+	}
+	counts[step]++
+	counts[entriesTotalKey]++
+	data, err := json.Marshal(counts)
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
+}
+
+func sinceMs(t time.Time) int { return int(time.Since(t) / time.Millisecond) }

@@ -1,0 +1,105 @@
+package aiagent
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"github.com/neuro-bot/neuro-bot/internal/llm"
+	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+)
+
+// Nombres de las acciones del modelo: son las ÚNICAS que puede pedir.
+const (
+	actionReturnToBot = "devolver_al_bot"
+	actionHandOff     = "pasar_a_persona"
+	actionEnd         = "terminar"
+	actionReturnMenu  = "ver_menu_retorno"
+)
+
+// tools es el catálogo de acciones que se declara al modelo. leer_orden (tarea 9) aún no está.
+func tools() []llm.Tool {
+	return []llm.Tool{
+		{
+			Name: actionReturnToBot,
+			Description: "Devuelve la conversación al bot en el paso donde se quedó el paciente, eligiendo una opción " +
+				"del menú de retorno (consúltalo con ver_menu_retorno). Si la opción pide un dato, va en valores.",
+			Schema: json.RawMessage(`{"type":"object","properties":{` +
+				`"opcion":{"type":"string","description":"El campo valor de una opción del menú de retorno"},` +
+				`"valores":{"type":"object","description":"Datos que pide la opción, si los pide"}},` +
+				`"required":["opcion"]}`),
+		},
+		{
+			Name:        actionHandOff,
+			Description: "Pasa la conversación a una persona del equipo, con un resumen breve del caso para ella.",
+			Schema: json.RawMessage(`{"type":"object","properties":{` +
+				`"resumen":{"type":"string","description":"Qué necesita el paciente y qué se aclaró, en pocas frases"}},` +
+				`"required":["resumen"]}`),
+		},
+		{
+			Name:        actionEnd,
+			Description: "Termina la conversación y deja al paciente en el menú principal del bot.",
+			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
+		},
+		{
+			Name:        actionReturnMenu,
+			Description: "Muestra el menú de retorno del paso donde se quedó el paciente (opciones y dato que piden).",
+			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
+		},
+	}
+}
+
+// errUnknownOption es una opción que no está en el menú de retorno del paso.
+var errUnknownOption = errors.New("la opción no está en el menú de retorno; consúltalo con ver_menu_retorno")
+
+// returnArgs son los argumentos de devolver_al_bot.
+type returnArgs struct {
+	Option string          `json:"opcion"`
+	Values json.RawMessage `json:"valores,omitempty"`
+}
+
+// parseReturn lee y valida devolver_al_bot contra el menú de retorno del paso.
+func parseReturn(raw json.RawMessage, sess *session.Session, step string) (returnArgs, error) {
+	var a returnArgs
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return a, errors.New("argumentos que no son JSON válido")
+	}
+	menu := sm.BuildReturnMenu(sess, step)
+	if a.Option == "" || !slices.ContainsFunc(menu.Menu, func(o sm.ReturnMenuOption) bool { return o.Valor == a.Option }) {
+		return a, errUnknownOption
+	}
+	return a, nil
+}
+
+// parseHandOff lee el resumen de pasar_a_persona.
+func parseHandOff(raw json.RawMessage) (string, error) {
+	var a struct {
+		Summary string `json:"resumen"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "", errors.New("argumentos que no son JSON válido")
+	}
+	return a.Summary, nil
+}
+
+// parseEmpty valida una acción sin argumentos (terminar, ver_menu_retorno).
+func parseEmpty(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var a map[string]any
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return errors.New("argumentos que no son JSON válido")
+	}
+	return nil
+}
+
+// returnMenuJSON es el menú de retorno del paso, como lo ve el asesor.
+func returnMenuJSON(sess *session.Session, step string) string {
+	data, err := json.Marshal(sm.BuildReturnMenu(sess, step))
+	if err != nil {
+		return "{}"
+	}
+	return string(data)
+}
