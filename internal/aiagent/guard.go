@@ -19,6 +19,8 @@ var (
 	// o paréntesis.
 	guardLongNumberRe = regexp.MustCompile(`\d(?:[\s.\-()]*\d){6,}`)
 	nonDigitRe        = regexp.MustCompile(`\D`)
+	// «valor» solo como palabra entera: «valoración» (preanestésica) es habitual y no es un precio.
+	guardValorRe = regexp.MustCompile(`\bvalor\b`)
 )
 
 // guardWords son fragmentos que el asistente no puede escribir: prometería una cita, una
@@ -55,6 +57,9 @@ func guardReply(text string, tr transcript) string {
 		if strings.Contains(lower, w) {
 			return "promesa o precio («" + w + "»)"
 		}
+	}
+	if guardValorRe.MatchString(lower) {
+		return "promesa o precio («valor»)"
 	}
 	return ""
 }

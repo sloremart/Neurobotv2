@@ -94,3 +94,12 @@ func TestGuard_KnownFalsePositives(t *testing.T) {
 		}
 	}
 }
+
+func TestGuard_ValorWholeWordOnly(t *testing.T) {
+	if guardReply("El valor es cincuenta mil", nil) == "" {
+		t.Error("«valor» como palabra debe rechazarse")
+	}
+	if r := guardReply("Tienes una valoración preanestésica pendiente", nil); r != "" {
+		t.Errorf("«valoración» no es «valor»: %s", r)
+	}
+}
