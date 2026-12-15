@@ -67,7 +67,7 @@ pone, aditivo y AÚN NO desplegado (no se usa en producción hasta que Néctar a
 
 
 - `ocr_order_url` sigue en la sesión al escalar desde VALIDATE_OCR: solo se borra al ENTRAR a ASK_MEDICAL_ORDER/UPLOAD_MEDICAL_ORDER/UPLOAD_EMG_ORDER (`withFreshOrderURL`, `cups_resolve.go:133-150`); T9 la copia a su clave al entrar. La URL es un adjunto de Néctar: su descarga puede fallar más tarde → persona (prueba en T9).
-- `Bridge.ConversationState` devuelve el estado CRUDO sin interpretar (`nectar/bridge.go:180`); el bot no interpreta hoy esos valores. Los valores que significan «la tiene un humano» y si hay aviso al rescatar se piden a Néctar (pregunta abierta, ver T10): T10 no empieza sin esa respuesta.
+- `Bridge.ConversationState` devuelve el estado CRUDO sin interpretar (`nectar/bridge.go:180`); el bot no interpreta hoy esos valores. Cerrado (Néctar, 2026-12-15): `/state` solo devuelve `state:"bot"`; cualquier otro estado es 404 sin cuerpo y no hay aviso al rescatar (ver «Empalme», punto 4).
 - La clave de sesión de Néctar es `nectar.SessionKey(conversationID)` (`api/nectar_handler.go:274`), no el teléfono.
 - `GET …/state` trae `window_open` y `window_expires_at` (`nectar/client.go:151`): la cola de T8 se ofrece solo si la próxima apertura cae antes del vencimiento real de la ventana (más exacto que «~20 h»).
 - `UnsupportedMessageInterceptor` (audio, video, ubicación) corre antes del interceptor del asistente: la prueba de la línea 3 va en T4; las imágenes sí llegan al asistente (el interceptor va antes de `imageOutOfContextInterceptor`).
