@@ -40,7 +40,16 @@ el paso a persona usa la escalación de siempre. Todo detrás de `AI_AGENT_ENABL
 4. El bot se reinicia a mitad de la conversación → la sesión sigue en `AI_AGENT` y el asistente retoma desde la transcripción guardada.
 5. Cierre por inactividad o «menú» estando en `AI_AGENT` → se borran transcripción y foto (`aiAgentKeys`) y el contador de entradas se conserva.
 
-Cada línea tiene su prueba en la tarea dueña (T5: 1, 2, 3, 4; T6: 5).
+Cada línea tiene su prueba en la tarea dueña (T4: 3; T5: 1, 2, 4; T6: 5).
+
+## Refutación del plan contra el código (2026-12-15)
+
+- `ocr_order_url` sigue en la sesión al escalar desde VALIDATE_OCR: solo se borra al ENTRAR a ASK_MEDICAL_ORDER/UPLOAD_MEDICAL_ORDER/UPLOAD_EMG_ORDER (`withFreshOrderURL`, `cups_resolve.go:133-150`); T9 la copia a su clave al entrar. La URL es un adjunto de Néctar: su descarga puede fallar más tarde → persona (prueba en T9).
+- `Bridge.ConversationState` devuelve el estado CRUDO sin interpretar (`nectar/bridge.go:180`); el bot no interpreta hoy esos valores. Los valores que significan «la tiene un humano» y si hay aviso al rescatar se piden a Néctar (pregunta abierta, ver T10): T10 no empieza sin esa respuesta.
+- La clave de sesión de Néctar es `nectar.SessionKey(conversationID)` (`api/nectar_handler.go:274`), no el teléfono.
+- `GET …/state` trae `window_open` y `window_expires_at` (`nectar/client.go:151`): la cola de T8 se ofrece solo si la próxima apertura cae antes del vencimiento real de la ventana (más exacto que «~20 h»).
+- `UnsupportedMessageInterceptor` (audio, video, ubicación) corre antes del interceptor del asistente: la prueba de la línea 3 va en T4; las imágenes sí llegan al asistente (el interceptor va antes de `imageOutOfContextInterceptor`).
+- `CupsNamesConflict` es exportada (`services/cups_name.go:771`); `splitDiagnosis` no (T9 exporta un predicado sin cambiar la lógica). `make test-integration` existe. Las migraciones llevan `.up.sql` y `.down.sql`.
 
 ---
 
@@ -136,7 +145,7 @@ Cada línea tiene su prueba en la tarea dueña (T5: 1, 2, 3, 4; T6: 5).
 - `AIAgentInterceptor`: si `sess.CurrentState == StateAIAgent` y `m.AIAgent() != nil`, llama `Turn` y corta la cadena; si es nil (apagado tras reiniciar), limpia `AIAgentFlowKeys` y escala como hoy con el motivo guardado. Se registra justo DESPUÉS de `EscalationCapInterceptor` y de `UnsupportedMessageInterceptor`.
 - Pasos de traza en `tracer.go`, flujo `asistente`: `entered`, `returned_to_bot`, `return_rejected`, `handed_to_person`, `human_took_over`, `cap_reached`, `model_error`, `code_decided`, `ended`.
 
-- [ ] **Step 1: Pruebas** `TestAIAgentInterceptor_NilAgentIsNoop` (estado distinto o agente nil: no intercepta), `TestAIAgentInterceptor_RoutesTurn` (fake → `Turn` llamado una vez; ni palabras de escalación ni «ayuda» ni la recuperación IA corren), `TestAIAgentInterceptor_AgentRemovedEscalates` (estado `AI_AGENT` con agente nil → resultado hacia `ESCALATE_TO_AGENT` y claves borradas), `TestAIAgentEntryCount` (JSON ausente, roto y con valores), `TestAIAgentFlowKeys_ExcludesEntries`, y en `states` que `AI_AGENT` es interactivo.
+- [ ] **Step 1: Pruebas** `TestAIAgentInterceptor_NilAgentIsNoop` (estado distinto o agente nil: no intercepta), `TestAIAgentInterceptor_RoutesTurn` (fake → `Turn` llamado una vez; ni palabras de escalación ni «ayuda» ni la recuperación IA corren), `TestAIAgentInterceptor_UnsupportedMediaRunsFirst` (audio en `AI_AGENT` → aviso de siempre, `Turn` no llamado), `TestAIAgentInterceptor_ImageReachesTurn`, `TestAIAgentInterceptor_AgentRemovedEscalates` (estado `AI_AGENT` con agente nil → resultado hacia `ESCALATE_TO_AGENT` y claves borradas), `TestAIAgentEntryCount` (JSON ausente, roto y con valores), `TestAIAgentFlowKeys_ExcludesEntries`, y en `states` que `AI_AGENT` es interactivo.
 - [ ] **Step 2:** `go test ./internal/statemachine/ -run AIAgent` → FAIL.
 - [ ] **Step 3:** Implementar. `RegisterInterceptors` añade el interceptor en la posición dicha.
 - [ ] **Step 4:** `go test ./internal/statemachine/...` → PASS (toda la carpeta: nada cambia con agente nil).
@@ -185,7 +194,7 @@ Cada línea tiene su prueba en la tarea dueña (T5: 1, 2, 3, 4; T6: 5).
   `TestTurn_MenuExitsAndClearsKeys`, `TestTurn_AsesorWordHandsOffWithoutModel` (el fake no recibe petición),
   `TestTurn_HumanOwnsStaysSilent` (Review Focus 1: sin mensajes, estado `ESCALATED`, nada enviado aunque el modelo ya hubiera respondido),
   `TestTurn_ModelUnavailableHandsOff` y `TestTurn_ModelSlowHandsOff` (Review Focus 2: plazo vencido → persona, sin pánico),
-  `TestTurn_UnsupportedMediaDoesNotSpendTurn` (Review Focus 3), `TestTurn_ResumesFromStoredTranscript` (Review Focus 4: sesión
+`TestTurn_ResumesFromStoredTranscript` (Review Focus 4: sesión
   recién leída con transcripción → la petición al modelo la incluye), `TestTurn_CapsByTurnsAndMinutes`,
   `TestAdmits_PerStepAndTotalAndMonthly` (2 en el paso → false; 6 en total → false; mes lleno → false; Bird → false; motivo no listado → false),
   `TestGuard_*` (cada patrón prohibido), `TestImports_NoProviderOrWorker` (como `voiceagent/imports_test.go`: sin `internal/nectar`,
@@ -249,8 +258,10 @@ Cada línea tiene su prueba en la tarea dueña (T5: 1, 2, 3, 4; T6: 5).
 - Test: `internal/statemachine/handlers/ai_agent_handoff_test.go`
 
 **Interfaces:**
-- Cola para la apertura: se reutiliza `nextBusinessDayQueue(cfg)` y su `BUSINESS_HOURS_QUEUE_MAX_WAIT_MIN`; NO se crea la regla
-  de «~20 h» (ruling: es el mecanismo y el tope que el bot ya tiene; el dueño ajusta el tope por variable).
+- Cola para la apertura: se reutiliza `nextBusinessDayQueue(cfg)` (y su `BUSINESS_HOURS_QUEUE_MAX_WAIT_MIN`) Y además se exige
+  que `cfg.Hours().NextOpen(now)` sea anterior a `window_expires_at` de `GET …/state` (método nuevo en el puente,
+  `Bridge.Window(ctx, id) (open bool, expiresAt *time.Time, err error)`, expuesto en `bird.Client` como `NectarWindow`).
+  Sin dato de ventana (error) no se ofrece la cola. Ruling: sustituye las «~20 h» del spec por la ventana real.
 - Pasar a persona sin asesor (gate falla) con `CtxAIAgentHandoff=1`: en vez del desvío de siempre, la pregunta de retoma
   (`retakeQuestion`, máx. 3 botones) con «Asistente virtual» (payload `retake_ai_agent`, solo si `Admits` sigue en true),
   «Intentar de nuevo» y «Menú principal». Si la cola aplica, el desvío de siempre ya encola: no cambia.
@@ -261,7 +272,7 @@ Cada línea tiene su prueba en la tarea dueña (T5: 1, 2, 3, 4; T6: 5).
   da `available` → botones «Asistente virtual» (`ask_ai_agent`) y «Esperar a una persona» (`ask_person`; el texto del mensaje
   dice que puede tardar); si no → entra directo al asistente. `ask_person` = escalación de siempre.
 
-- [ ] **Step 1: Pruebas** `TestHandoff_NoAgentsOffersAssistantRetake`, `TestHandoff_AvailableEscalatesWithSummaryNote`,
+- [ ] **Step 1: Pruebas** `TestHandoff_NoAgentsOffersAssistantRetake`, `TestHandoff_QueueOnlyWithinWindow`, `TestHandoff_QueueHiddenWithoutWindowData`, `TestHandoff_AvailableEscalatesWithSummaryNote`,
   `TestRetake_QueueExpiredOffersAssistant`, `TestRetake_AssistantOptionHiddenWhenNotAdmitted`, `TestRetake_ButtonsNeverExceedThree`,
   `TestAsesorWord_AvailableShowsTwoButtons`, `TestAsesorWord_NoAgentsEntersAssistant`, `TestAsesorWord_BirdUnchanged`,
   `TestAsesorWord_DisabledUnchanged`.
@@ -287,7 +298,7 @@ Cada línea tiene su prueba en la tarea dueña (T5: 1, 2, 3, 4; T6: 5).
   `CtxAIAgentOrderURL` se borra con las demás claves.
 
 - [ ] **Step 1: Pruebas** una por condición: `TestLeerOrden_DecidesWhenAllHold`, `_DifferentCodeHandsOff`, `_NotConfidentHandsOff`,
-  `_InactiveCodeHandsOff`, `_ConflictHandsOff`, `_OtherSpecialtyHandsOff`, `_DiagnosisMarkerHandsOff`, `_OtherReasonHandsOff`, `_NoURLHandsOff`.
+  `_InactiveCodeHandsOff`, `_ConflictHandsOff`, `_OtherSpecialtyHandsOff`, `_DiagnosisMarkerHandsOff`, `_OtherReasonHandsOff`, `_NoURLHandsOff`, `_DownloadFailsHandsOff`.
 - [ ] **Step 2:** `go test ./internal/aiagent/ -run LeerOrden` → FAIL.
 - [ ] **Step 3:** Implementar.
 - [ ] **Step 4:** `go test ./internal/aiagent/... ./internal/services/...` → PASS.
@@ -301,9 +312,9 @@ Cada línea tiene su prueba en la tarea dueña (T5: 1, 2, 3, 4; T6: 5).
 - Test: `cmd/server/ai_agent_wiring_test.go`, `internal/api/ai_agent_summary_test.go`
 
 **Interfaces:**
-- Adaptadores: `ReturnToBot` → `pool.EnqueueAgentCommand(worker.AgentCommand{Action: "resume", Phone: <la misma clave que usa
-  el aviso de Néctar>, ReturnV1: &nectar.V1Return{Option, Values}, Source: worker.SourceAIAgent})` (false → error);
-  `HumanOwns` → `bridge.ConversationState(ctx, convID)` distinto del estado del bot (usar la constante de `internal/nectar`);
+- BLOQUEADA hasta que Néctar responda qué valores de `state` significan «la tiene un humano» y si avisa al rescatar.
+- Adaptadores: `ReturnToBot` → `pool.EnqueueAgentCommand(worker.AgentCommand{Action: "resume", Phone: nectar.SessionKey(convID), ReturnV1: &nectar.V1Return{Option, Values}, Source: worker.SourceAIAgent})` (false → error);
+  `HumanOwns` → `bridge.ConversationState(ctx, convID)` en el conjunto que confirme Néctar (constantes nuevas en `internal/nectar`);
   error de lectura → true (cerrado a fallos: si no se sabe, no escribe); `ReadOrderCode` → `OCRService.OrderImages` + `llm`
   con `AIAgentOrderModel`, prompt que exige devolver solo el código impreso o vacío si no es legible.
 - `/health` publica `"ai_agent":"on"|"off"` (sin modelo ni clave).
