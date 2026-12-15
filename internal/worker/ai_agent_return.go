@@ -53,7 +53,7 @@ const (
 // AIAgentReturnHook es lo que el worker avisa al asistente virtual con IA: su devolución al bot se
 // aplicó (la bitácora se cierra como «devuelta al bot» recién entonces, no al pedirla).
 type AIAgentReturnHook interface {
-	ReturnApplied(ctx context.Context, sess *session.Session, convID string)
+	ReturnApplied(ctx context.Context, sess *session.Session, convID, step string)
 }
 
 // SetAIAgentReturnHook conecta el asistente (nil = sin asistente).
@@ -73,6 +73,18 @@ func (p *MessageWorkerPool) processAIAgentReturn(ctx context.Context, sess *sess
 		}
 		return
 	}
+	// Pedida antes del último turno del asistente: el paciente escribió entretanto y el asistente
+	// ya le respondió otra cosa. Aplicarla contradiría esa respuesta.
+	if cmd.AIAgentTurns != sess.GetContext(statemachine.CtxAIAgentTurns) {
+		slog.Info("ai agent return dropped: the assistant took another turn since it was requested",
+			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+		observability.Emit(observability.TraceSession(sess.ID), "asistente", "return_dropped",
+			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "stale_turn"})
+		return
+	}
+	// El destino y el dato salen SOLO del menú del paso de origen: lo que el comando traiga en esos
+	// campos no cuenta.
+	cmd.State, cmd.Data, cmd.ClearCtx, cmd.DataIsPostback, cmd.FreshTurn = "", "", nil, false, false
 	step := aiAgentReturnStep(sess)
 	cmd, update, problem := p.resolveAIAgentReturn(ctx, sess, cmd, step)
 	if problem != "" {
@@ -80,6 +92,25 @@ func (p *MessageWorkerPool) processAIAgentReturn(ctx context.Context, sess *sess
 		return
 	}
 	p.applyAIAgentReturn(ctx, sess, cmd, step, update)
+}
+
+// requeueAIAgentReturnLockMiss reencola en memoria la devolución del asistente que no consiguió el
+// candado del teléfono (lo normal: el puerto la encola mientras el turno del asistente lo tiene). No
+// tiene fila del WAL que la rescate, así que se reencola hasta maxPhoneLockWait desde el primer
+// fallo, el mismo tope que un mensaje; pasado, o con el pool apagándose o lleno, se pierde con un
+// Warn y la sesión sigue con el asistente (el siguiente mensaje del paciente le llega a él).
+func (p *MessageWorkerPool) requeueAIAgentReturnLockMiss(cmd AgentCommand, attemptStart time.Time) {
+	if cmd.aiFirstLockMiss.IsZero() {
+		cmd.aiFirstLockMiss = attemptStart
+	}
+	if waited := time.Since(cmd.aiFirstLockMiss); waited >= maxPhoneLockWait {
+		slog.Warn("ai agent return dropped: phone lock not acquired in time",
+			"phone", utils.MaskPhone(cmd.Phone), "waited", waited.Round(time.Second))
+		return
+	}
+	if p.EnqueueAgentCommand(cmd) {
+		slog.Info("phone lock timeout (ai agent return): requeued", "phone", utils.MaskPhone(cmd.Phone))
+	}
 }
 
 // aiAgentReturnStep es el paso al que vuelve la devolución: el de origen del asistente; sin uno
@@ -232,7 +263,7 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 		return
 	}
 	if p.aiAgentReturnHook != nil {
-		p.aiAgentReturnHook.ReturnApplied(ctx, sess, convID)
+		p.aiAgentReturnHook.ReturnApplied(ctx, sess, convID, target)
 	}
 
 	virtualMsg := bird.InboundMessage{
@@ -322,6 +353,13 @@ func (p *MessageWorkerPool) rejectAIAgentReturn(ctx context.Context, sess *sessi
 	if err != nil {
 		slog.Error("ai agent return rejected: process failed", "error", err,
 			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+		// Nadie atendió el motivo: no queda guardado como pendiente (el contador sí cuenta).
+		if err := p.sessionManager.SaveState(ctx, sess, statemachine.StateAIAgent, nil,
+			[]string{statemachine.CtxAIAgentReturnRejected}); err != nil {
+			slog.Error("ai agent return rejected: could not clear the reason", "error", err,
+				"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+		}
+		delete(sess.Context, statemachine.CtxAIAgentReturnRejected)
 		return
 	}
 	if result != nil {

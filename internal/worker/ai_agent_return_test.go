@@ -3,15 +3,20 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	"github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/tracking"
 )
 
 // Devolución del asistente virtual con IA: el comando entra por el MISMO camino que el retorno de
@@ -46,12 +51,12 @@ func (s *sideEffectSender) UnassignFeedItem(phone, conv string, closed bool) err
 	return s.mockMessageSender.UnassignFeedItem(phone, conv, closed)
 }
 
-type appliedCall struct{ sessionID, convID string }
+type appliedCall struct{ sessionID, convID, step string }
 
 type fakeReturnHook struct{ calls []appliedCall }
 
-func (h *fakeReturnHook) ReturnApplied(_ context.Context, sess *session.Session, convID string) {
-	h.calls = append(h.calls, appliedCall{sess.ID, convID})
+func (h *fakeReturnHook) ReturnApplied(_ context.Context, sess *session.Session, convID, step string) {
+	h.calls = append(h.calls, appliedCall{sess.ID, convID, step})
 }
 
 type aiReturnFixture struct {
@@ -120,7 +125,7 @@ func aiAgentFixture(t *testing.T, step string) *aiReturnFixture {
 
 func aiReturn(option string, values string) AgentCommand {
 	cmd := AgentCommand{
-		Action: "resume", Phone: testNectarPhone, Source: SourceAIAgent,
+		Action: "resume", Phone: testNectarPhone, Source: SourceAIAgent, AIAgentTurns: "1",
 		ReturnV1: &nectar.V1Return{Option: option},
 	}
 	if values != "" {
@@ -139,8 +144,8 @@ func (f *aiReturnFixture) assertLeftAssistant(t *testing.T) {
 	if f.sess.GetContext(statemachine.CtxAIAgentEntries) == "" {
 		t.Fatal("el contador de entradas al asistente se conserva")
 	}
-	if len(f.hook.calls) != 1 || f.hook.calls[0].convID != "77" {
-		t.Fatalf("la bitácora se cierra como devuelta al aplicar, con su id: %#v", f.hook.calls)
+	if len(f.hook.calls) != 1 || f.hook.calls[0].convID != "77" || f.hook.calls[0].step == "" {
+		t.Fatalf("la bitácora se cierra como devuelta al aplicar, con su id y su paso: %#v", f.hook.calls)
 	}
 }
 
@@ -400,5 +405,142 @@ func TestHumanReturn_Unchanged(t *testing.T) {
 	}
 	if sess.GetContext(statemachine.CtxEscalationCount) != "" {
 		t.Fatal("con un asesor el tope se reinicia, como siempre")
+	}
+}
+
+// ── Revisión de T7 ───────────────────────────────────────────────────────────────────────────
+
+// El puerto encola mientras el turno del asistente tiene el candado: un comando sin fila del WAL
+// que no lo consigue se reencola en memoria (antes se perdía en silencio).
+func TestAIAgentReturn_LockMissRequeued(t *testing.T) {
+	f := aiAgentFixture(t, "ASK_DOCUMENT")
+	f.pool.lockTimeout = 20 * time.Millisecond
+	if err := f.sm.PhoneMutex().Lock(context.Background(), testNectarPhone); err != nil {
+		t.Fatal(err)
+	}
+	f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnResume, ""))
+	f.sm.PhoneMutex().Unlock(testNectarPhone)
+
+	select {
+	case cmd := <-f.pool.agentCmds:
+		if cmd.Source != SourceAIAgent || cmd.aiFirstLockMiss.IsZero() {
+			t.Fatalf("se reencola el mismo comando con su primer fallo: %#v", cmd)
+		}
+	default:
+		t.Fatal("la devolución del asistente debe reencolarse")
+	}
+	if len(f.processed) != 0 {
+		t.Fatal("sin candado no se aplica nada")
+	}
+}
+
+// Pasado el mismo tope que los mensajes del WAL (maxPhoneLockWait) deja de reencolarse.
+func TestAIAgentReturn_LockMissGivesUpAfterBound(t *testing.T) {
+	f := aiAgentFixture(t, "ASK_DOCUMENT")
+	f.pool.lockTimeout = 20 * time.Millisecond
+	if err := f.sm.PhoneMutex().Lock(context.Background(), testNectarPhone); err != nil {
+		t.Fatal(err)
+	}
+	cmd := aiReturn(statemachine.ReturnResume, "")
+	cmd.aiFirstLockMiss = time.Now().Add(-maxPhoneLockWait - time.Second)
+	f.pool.processAgentCommand(context.Background(), cmd)
+	f.sm.PhoneMutex().Unlock(testNectarPhone)
+
+	if len(f.pool.agentCmds) != 0 {
+		t.Fatal("pasado el tope no se reencola")
+	}
+}
+
+// Una devolución pedida antes del último turno del asistente (el paciente escribió y el asistente
+// ya respondió otra cosa) llega vieja y se descarta.
+func TestAIAgentReturn_StaleTurnDropped(t *testing.T) {
+	sink := &observability.CaptureSink{}
+	stop := observability.StartCapture(sink)
+	f := aiAgentFixture(t, "ASK_DOCUMENT")
+	cmd := aiReturn(statemachine.ReturnResume, "")
+	cmd.AIAgentTurns = "0"
+	f.pool.processAgentCommand(context.Background(), cmd)
+	stop()
+
+	if len(f.saves) != 0 || len(f.processed) != 0 || len(f.hook.calls) != 0 {
+		t.Fatalf("debe descartarse: saves=%v processed=%d hook=%v", f.saves, len(f.processed), f.hook.calls)
+	}
+	if sink.FindStep("asistente", "return_dropped") == nil {
+		t.Fatal("falta la traza return_dropped")
+	}
+}
+
+// El destino sale SOLO del menú del paso de origen: un State, Data o ClearCtx que traiga el comando
+// no cuenta.
+func TestAIAgentReturn_ForgedCommandFieldsIgnored(t *testing.T) {
+	f := aiAgentFixture(t, "ASK_DOCUMENT")
+	f.sess.SetContext("patient_doc", "guardado")
+	cmd := aiReturn(statemachine.ReturnResume, "")
+	cmd.State = "OTRO_PASO"
+	cmd.Data = "dato_inventado"
+	cmd.DataIsPostback = true
+	cmd.ClearCtx = []string{"patient_doc"}
+	f.pool.processAgentCommand(context.Background(), cmd)
+
+	if f.sess.CurrentState != "ASK_DOCUMENT" {
+		t.Fatalf("el destino es el paso de origen, got %s", f.sess.CurrentState)
+	}
+	if len(f.processed) != 1 || f.processed[0].Text != "__resume__" || f.processed[0].IsPostback {
+		t.Fatalf("sin dato del comando: %#v", f.processed)
+	}
+	if f.sess.GetContext("patient_doc") != "guardado" {
+		t.Fatal("el ClearCtx del comando no se aplica")
+	}
+}
+
+// El mensaje virtual del rechazo no es del paciente: no va a chat_events, no cuenta como actividad
+// del paciente y no pisa CtxLastBotMsg (que queda con lo que respondió el asistente).
+func TestAIAgentReturn_RejectionNotPatientInput(t *testing.T) {
+	registerFieldStep(t, aiFieldStep, statemachine.ReturnInput{})
+	f := aiAgentFixture(t, aiFieldStep)
+	store := &mockEventStoreWorker{}
+	f.pool.SetTracker(tracking.NewEventTracker(store))
+	touches := 0
+	f.sm.touchPatientFn = func(context.Context, *session.Session) error { touches++; return nil }
+	f.machine.returnInput = statemachine.ReturnInputResult{Written: true, Value: "x", Problem: "No sirve."}
+	f.machine.processFn = func(_ context.Context, s *session.Session, msg bird.InboundMessage) (*statemachine.StateResult, error) {
+		f.processed = append(f.processed, msg)
+		return statemachine.NewResult(s.CurrentState).WithText("respuesta del asistente"), nil
+	}
+
+	f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnResume, `{"dato":"x"}`))
+
+	if touches != 0 {
+		t.Fatal("el rechazo no es actividad del paciente")
+	}
+	store.mu.Lock()
+	all := slices.Concat(store.insertedEvents, store.batchEvents)
+	store.mu.Unlock()
+	raw, _ := json.Marshal(all)
+	if strings.Contains(string(raw), statemachine.AIAgentReturnRejectedText) || strings.Contains(string(raw), "No sirve.") {
+		t.Fatalf("chat_events no lleva el marcador ni el motivo: %s", raw)
+	}
+	if f.sess.GetContext(statemachine.CtxLastBotMsg) != "respuesta del asistente" {
+		t.Fatalf("CtxLastBotMsg = %q", f.sess.GetContext(statemachine.CtxLastBotMsg))
+	}
+}
+
+// Si el turno del asistente falla, el motivo guardado se borra: no queda un rechazo pendiente que
+// nadie atendió.
+func TestAIAgentReturn_RejectionProcessFailureClearsReason(t *testing.T) {
+	registerFieldStep(t, aiFieldStep, statemachine.ReturnInput{})
+	f := aiAgentFixture(t, aiFieldStep)
+	f.machine.returnInput = statemachine.ReturnInputResult{Written: true, Value: "x", Problem: "No sirve."}
+	f.machine.processFn = func(context.Context, *session.Session, bird.InboundMessage) (*statemachine.StateResult, error) {
+		return nil, errors.New("falló")
+	}
+
+	f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnResume, `{"dato":"x"}`))
+
+	if f.sess.GetContext(statemachine.CtxAIAgentReturnRejected) != "" {
+		t.Fatal("el motivo no puede quedar guardado sin que nadie lo atendiera")
+	}
+	if f.sess.CurrentState != statemachine.StateAIAgent {
+		t.Fatalf("sigue con el asistente, got %s", f.sess.CurrentState)
 	}
 }

@@ -233,6 +233,33 @@ func TestAIAgentInterceptor_AgentRemovedWithoutStepFallsBackToMainMenu(t *testin
 	}
 }
 
+// El mensaje virtual de una devolución rechazada llega al asistente tal cual: ningún interceptor
+// anterior ni la traducción de títulos escritos (typed_reply) lo toman, aunque la sesión guarde
+// los botones del paso de origen.
+func TestAIAgentReturnRejectedText_ReachesTurnUnchanged(t *testing.T) {
+	agent := &fakeAIAgent{}
+	m, _ := aiAgentMachine(agent)
+	rec := &activeRecovery{}
+	m.SetRecoveryCoordinator(rec)
+	sess := newSess(StateAIAgent)
+	sess.SetContext(CtxShownButtons, `{"state":"ASK_DOCUMENT","buttons":{"confirmar":"confirm"}}`)
+	msg := bird.InboundMessage{ID: "ai-return-rejected-x-1", MessageType: "text", Text: AIAgentReturnRejectedText}
+
+	if _, err := m.Process(context.Background(), sess, msg); err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.turns) != 1 {
+		t.Fatalf("Turn llamado %d veces", len(agent.turns))
+	}
+	got := agent.turns[0]
+	if got.Text != AIAgentReturnRejectedText || got.IsPostback || got.MessageType != "text" {
+		t.Fatalf("el mensaje cambió: %#v", got)
+	}
+	if rec.handled != 0 {
+		t.Fatal("la recuperación IA no lo ve")
+	}
+}
+
 func TestAIAgentEntryCount(t *testing.T) {
 	cases := []struct {
 		name, raw, step string

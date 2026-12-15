@@ -1073,6 +1073,10 @@ func (p *MessageWorkerPool) processAgentCommand(parentCtx context.Context, cmd A
 		observability.Emit("infra:phone_lock_timeout", "infra", "phone_lock_timeout",
 			observability.EmitOpts{Phone: cmd.Phone, Reason: "agent_cmd"})
 		keepPending = true
+		if cmd.Source == SourceAIAgent {
+			p.requeueAIAgentReturnLockMiss(cmd, attemptStart)
+			return
+		}
 		p.requeueAgentCmdLockMiss(cmd, attemptStart)
 		return
 	}

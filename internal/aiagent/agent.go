@@ -348,15 +348,16 @@ func (a *Agent) returned(_ context.Context, st *stay, option string) *sm.StateRe
 
 // ReturnApplied cierra la bitácora como devuelta al bot: el worker aplicó la devolución
 // (worker.AIAgentReturnHook). convID es el CtxAIAgentConvID que la sesión tenía al aplicarla (la
-// devolución lo borra). Store.Finish conserva el primer desenlace.
-func (a *Agent) ReturnApplied(ctx context.Context, sess *session.Session, convID string) {
+// devolución lo borra) y step el paso donde retomó el bot. Store.Finish conserva el primer
+// desenlace; finish solo lee convID y la sesión.
+func (a *Agent) ReturnApplied(ctx context.Context, sess *session.Session, convID, step string) {
 	id, err := strconv.ParseInt(convID, 10, 64)
 	if err != nil || id == 0 {
 		return
 	}
 	observability.Emit(observability.TraceSession(sess.ID), "asistente", "returned_to_bot",
-		observability.EmitOpts{Phone: sess.PhoneNumber})
-	a.finish(ctx, &stay{sess: sess, convID: id}, outcomeReturned)
+		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: step})
+	a.finish(ctx, &stay{sess: sess, step: step, convID: id}, outcomeReturned)
 }
 
 // returnRejected atiende una devolución que el paso rechazó: el motivo entra a la transcripción

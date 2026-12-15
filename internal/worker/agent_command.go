@@ -64,6 +64,13 @@ type AgentCommand struct {
 	// SourceAIAgent = el asistente virtual con IA (devolver_al_bot), que entra por el mismo camino
 	// de validación y despacho pero sin nada de lo que supone una persona (processAIAgentReturn).
 	Source string
+	// AIAgentTurns es CtxAIAgentTurns de la sesión cuando el asistente pidió la devolución (lo pone
+	// el puerto ReturnToBot). Si al aplicarla el asistente ya hizo otro turno, la devolución es
+	// vieja y se descarta.
+	AIAgentTurns string
+	// aiFirstLockMiss es el primer intento de una devolución del asistente que no consiguió el
+	// candado del teléfono: acota sus reencolados (no tiene fila del WAL que la rescate).
+	aiFirstLockMiss time.Time
 }
 
 // SourceAIAgent marca la devolución que pidió el asistente virtual con IA.

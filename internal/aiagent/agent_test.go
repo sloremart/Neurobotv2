@@ -12,6 +12,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/llm"
 	"github.com/neuro-bot/neuro-bot/internal/llm/llmtest"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
@@ -361,14 +362,27 @@ func TestTurn_ReturnToBotCallsPort(t *testing.T) {
 
 func TestReturnApplied_FinishesReturnedToBot(t *testing.T) {
 	a, _, store := newTestAgent(&llmtest.Fake{})
-	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "77")
+	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "77", testStep)
 	if len(store.finished) != 1 || store.finished[0] != outcomeReturned {
 		t.Fatalf("cierres = %v", store.finished)
 	}
 	// Sin id de bitácora no hay nada que cerrar.
-	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "")
+	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "", testStep)
 	if len(store.finished) != 1 {
 		t.Fatalf("cierres = %v", store.finished)
+	}
+}
+
+// La traza returned_to_bot lleva el paso al que volvió.
+func TestReturnApplied_EventCarriesStep(t *testing.T) {
+	sink := &observability.CaptureSink{}
+	stop := observability.StartCapture(sink)
+	a, _, _ := newTestAgent(&llmtest.Fake{})
+	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "77", testStep)
+	stop()
+	ev := sink.FindStep("asistente", "returned_to_bot")
+	if ev == nil || ev.Reason != testStep {
+		t.Fatalf("returned_to_bot debe llevar el paso: %+v", ev)
 	}
 }
 
