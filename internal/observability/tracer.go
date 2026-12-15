@@ -152,6 +152,8 @@ var catalog = map[string]stepSpec{
 	// siempre y aparecía como estancado en cada ciclo de auditoría.
 	"notif_recordatorio/same_day_reminder_sent": {LvMilestone, "ok", "bird_msg"},
 	"notif_recordatorio/same_day_no_response":   {LvOutcome, "info", ""},
+	"notif_recordatorio/held_until_evening":     {LvMilestone, "info", ""},
+	"notif_recordatorio/no_response_closed":     {LvOutcome, "info", ""},
 	// escalation_no_conversation: sin conversation_id NO se manda la nota ni se asigna el agente, así
 	// que el handoff FALLÓ aunque nada lance excepción. Mismo trato que escalacion/escalation_no_channel,
 	// su equivalente exacto: terminal con outcome de error, para que deje de ser un fallo invisible.

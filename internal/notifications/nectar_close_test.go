@@ -118,6 +118,8 @@ func TestPendingExpired_NectarClosesConversation(t *testing.T) {
 			p:   func() PendingNotification { return nectarPending("waiting_list") },
 		},
 	}
+	// De noche: sin respuesta, el recordatorio del día antes ya no espera la tarde (nectar_hold_test.go).
+	withClock(t, today(20, 30))
 	for name, tc := range silent {
 		t.Run(name, func(t *testing.T) {
 			r := newCloseRig(t, tc.cfg, true)
@@ -169,19 +171,19 @@ func TestPendingExpired_NectarSessionAlive_NoClose(t *testing.T) {
 	}
 }
 
-// Las ramas que escalan o siguen la cadena no cierran: la escalación se queda la conversación y
-// la cadena todavía espera respuesta (o el IVR).
-func TestPendingExpired_NectarEscalatesOrContinues_NoClose(t *testing.T) {
+// Las ramas que siguen la cadena no cierran: todavía espera respuesta (o el IVR). Los pasos 2 y 3
+// ya no escalan en Néctar: esperan la cita (nectar_hold_test.go).
+func TestPendingExpired_NectarChainContinues_NoClose(t *testing.T) {
 	cfg := func() *config.Config {
 		return &config.Config{ConfirmFollowupEnabled: true, ConfirmFollowup2Hours: 3, ConfirmPostIVRMinutes: 30, BirdTeamFallback: "team-fb"}
 	}
-	for _, retry := range []int{0, 1, 2, 3} {
+	for _, retry := range []int{0, 1} {
 		r := newCloseRig(t, cfg(), true)
 		p := nectarPending("confirmation")
 		p.RetryCount = retry
 		r.expire(p)
 		if got := r.bridge.Closes(); len(got) != 0 {
-			t.Fatalf("retry %d: no se cierra (cadena o escalación): %v", retry, got)
+			t.Fatalf("retry %d: no se cierra (la cadena sigue): %v", retry, got)
 		}
 	}
 }
@@ -220,6 +222,7 @@ func TestPendingExpired_NectarCloseNotMine_Ignored(t *testing.T) {
 
 // Ventana de gracia post-IVR (seguimiento deshabilitado) vencida sin DTMF: termina en silencio y cierra.
 func TestIVRGraceExpired_NectarClosesConversation(t *testing.T) {
+	withClock(t, today(20, 30)) // de noche: ya no espera la tarde
 	r := newCloseRig(t, &config.Config{ConfirmFollowupEnabled: false, ConfirmPostIVRMinutes: 30}, true)
 	p := nectarPending("confirmation")
 	p.RetryCount = 3
