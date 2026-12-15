@@ -3,11 +3,13 @@ package api
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
+	"github.com/neuro-bot/neuro-bot/internal/testutil/fakenectar"
 	"github.com/neuro-bot/neuro-bot/internal/worker"
 )
 
@@ -120,5 +122,91 @@ func TestHandleWhatsApp_UnsentPendingOtherTemplatePostbackGoesToWorker(t *testin
 	}
 	if ivr := nm.GetPendingForIVR(); len(ivr) != 1 || ivr[0].Phone != phone {
 		t.Fatalf("el pending sigue para el IVR: %+v", ivr)
+	}
+}
+
+// Lo mismo por Néctar: quien escribe por la línea nueva tiene WhatsApp. El contador guarda el
+// teléfono con «+» y Néctar lo entrega sin él.
+func TestNectarInbound_ResetsDeliveryFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		contact bird.NectarContact
+		want    []string
+	}{
+		{"con número", bird.NectarContact{Identifier: "573001112233"}, []string{"+573001112233"}},
+		{"número oculto", bird.NectarContact{BSUID: "CO.ABC123"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &sinkRecorder{}
+			h := newNectarContactHandler(newMemInbox(), sink, &fakenectar.Bridge{ContactValue: tc.contact})
+			tracker := &mockDeliveryTracker{}
+			h.SetDeliveryTracker(tracker)
+
+			postNotice(h, signedNotice(nectarTestSecret, inboundBody("e-reset")))
+
+			if !slices.Equal(tracker.successes, tc.want) {
+				t.Errorf("reinicios = %v, quiero %v", tracker.successes, tc.want)
+			}
+			if m, _ := sink.counts(); m != 1 {
+				t.Errorf("el mensaje sigue al worker, got %d", m)
+			}
+		})
+	}
+}
+
+// Estado de entrega por Néctar: solo lo que dice algo del NÚMERO mueve el contador. Un rechazo por
+// otra causa (plantilla mal armada, ventana cerrada, tope de Meta) bloquearía a pacientes sanos.
+func TestNectarDeliveryStatus_CountsOnlyTheNumber(t *testing.T) {
+	const phone = "+573001112233"
+	sunk := []string{phone + "|failed"}
+	for _, tc := range []struct {
+		name, delivery    string
+		failures, resets  []string
+		hidden, sentTwice bool
+		wantContactAsked  int
+	}{
+		{name: "entregado", delivery: `"status":"delivered"`, resets: []string{phone}, wantContactAsked: 1},
+		{name: "leído", delivery: `"status":"read"`, resets: []string{phone}, wantContactAsked: 1},
+		{name: "número sin WhatsApp", delivery: `"status":"failed","reason":"meta_rejected","meta_error_code":131026`, failures: sunk, wantContactAsked: 1},
+		{name: "el mismo fallo dos veces cuenta una", delivery: `"status":"failed","meta_error_code":131026`, failures: sunk, sentTwice: true, wantContactAsked: 1},
+		{name: "plantilla mal armada", delivery: `"status":"failed","reason":"meta_rejected","meta_error_code":132000`},
+		{name: "fallo sin código", delivery: `"status":"failed","reason":"meta_rejected"`},
+		{name: "no se sabe si salió", delivery: `"status":"failed","reason":"unknown_outcome"`},
+		{name: "enviado no prueba nada", delivery: `"status":"sent"`},
+		{name: "número oculto", delivery: `"status":"delivered"`, hidden: true, wantContactAsked: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fb := &fakenectar.Bridge{ContactValue: bird.NectarContact{Identifier: phone[1:]}}
+			if tc.hidden {
+				fb.ContactValue = bird.NectarContact{BSUID: "CO.ABC123"}
+			}
+			sink := &sinkRecorder{}
+			inbox := newMemInbox()
+			h := newNectarContactHandler(inbox, sink, fb)
+			tracker := &mockDeliveryTracker{}
+			h.SetDeliveryTracker(tracker)
+
+			ids := []string{"e-1"}
+			if tc.sentTwice {
+				ids = append(ids, "e-2")
+			}
+			for _, id := range ids {
+				postNotice(h, signedNotice(nectarTestSecret, `{"event_id":"`+id+`","kind":"estado_de_entrega","conversation_id":1,`+
+					`"occurred_at":"2026-12-14T15:00:00Z","delivery":{"message_id":5,"idempotency_key":"k",`+tc.delivery+`}}`))
+				if !inbox.isDone(id) {
+					t.Errorf("la fila %s del WAL se cierra", id)
+				}
+			}
+
+			if !slices.Equal(tracker.failures, tc.failures) || !slices.Equal(tracker.successes, tc.resets) {
+				t.Errorf("fallos %v reinicios %v; quiero %v y %v", tracker.failures, tracker.successes, tc.failures, tc.resets)
+			}
+			if got := len(fb.ContactQuestions()); got != tc.wantContactAsked {
+				t.Errorf("preguntas por el contacto = %d, quiero %d", got, tc.wantContactAsked)
+			}
+			if m, c := sink.counts(); m+c != 0 {
+				t.Error("no se despacha al worker")
+			}
+		})
 	}
 }

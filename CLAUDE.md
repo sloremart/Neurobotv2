@@ -397,9 +397,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Cierre al resolver en Néctar (decisión del dueño 2026-11-29): Néctar manda TODOS los cierres al paciente al resolver («Tu consulta ha sido resuelta…» si el asesor respondió, «Damos por cerrada tu solicitud…» si no); el bot no escribe tras `conversacion_resuelta` (Néctar da 404 en una conversación `resolved`). El resumen del asesor muestra «Motivo» y «Paso donde estaba» legibles (`sm.EscalationReasonForAgent`, `sm.StepForAgent`, nombres en `statemachine/agent_labels.go`, iguales a los del dashboard) y omite los datos vacíos.
 - Estado de entrega (lote 11c de Néctar): `kind: "estado_de_entrega"` es un kind conocido (`nectar.KindDeliveryStatus`,
   bloque `delivery{message_id, idempotency_key, status, reason?, meta_error_code?}`; también publicado en las capacidades):
-  se acusa con 200, se registra en Debug sin PII y se cierra su fila del WAL, sin actuar todavía. Néctar lo enciende por canal
-  (`delivery_notices`) solo tras la confirmación escrita del bot. Usarlo (p. ej. PDF de resultados rechazado → enlace) queda para
-  cuando Néctar despliegue el lote 11.
+  se acusa con 200, se registra sin PII (los `failed` en Info con su código) y se cierra su fila del WAL. Encendido en el canal 7
+  desde 2026-12-14. Alimenta el contador que suspende los recordatorios a un teléfono (`recordNectarDelivery`): `delivered`/`read`
+  lo reinician y de los fallos cuenta solo Meta 131026 (los demás no dicen nada del número); un mensaje entrante de Néctar también
+  lo reinicia. El PDF de resultados rechazado → enlace sigue pendiente.
 - Sin puente no se procesa nada de Néctar, ni por HTTP ni por el WAL (el replay cierra las filas `nectar_notice` con
   `bird.ErrNectarBridgeOff`). Por HTTP, con firma válida se acusa con 200 y se descarta; sin `NECTAR_NOTICE_SECRET`, 401 como
   antes (la alerta `bot_unreachable` de Néctar no salta con el 200): un supervisor
