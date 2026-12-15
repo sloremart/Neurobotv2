@@ -568,6 +568,45 @@ func TestConversation_TraceSteps(t *testing.T) {
 	}
 }
 
+// Al colgar queda quién colgó, si llegó audio del paciente y cuántas teclas oyó Telnyx: sin eso una llamada en
+// silencio no se distingue de una falla. Lo que Telnyx no informa no se inventa como cero.
+func TestConversation_HangupDiagnostics(t *testing.T) {
+	sink := &observability.CaptureSink{}
+	stop := observability.StartCapture(sink)
+	api := &fakeAPI{}
+	e := newTestEngine(t, api, &fakeApplier{}, Config{})
+	params := map[string]string{"appointment_id": "apt-9"}
+	for k, v := range testParams {
+		params[k] = v
+	}
+	id, err := e.PlaceCall("+573000000000", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.HandleEvent(ev("call.answered", id))
+	waitFor(t, "gather", func() bool { return api.count("gather") == 1 })
+	e.HandleEvent(ev(evDetection, id, func(v *telnyx.Event) { v.Result = "silence" }))
+	e.HandleEvent(ev("call.dtmf.received", id))
+	time.Sleep(50 * time.Millisecond)
+	e.HandleEvent(ev("call.hangup", id, func(v *telnyx.Event) {
+		v.HangupSource, v.HangupCause, v.SIPCode, v.AudioPackets = "callee", "normal_clearing", "200", "591"
+	}))
+	time.Sleep(100 * time.Millisecond)
+	stop()
+
+	got := sink.FindStep("notif_recordatorio", "ivr_hangup")
+	if got == nil || got.TraceID != observability.TraceNotif("apt-9") {
+		t.Fatalf("ivr_hangup: %+v", got)
+	}
+	want := map[string]interface{}{
+		"hangup_source": "callee", "hangup_cause": "normal_clearing", "sip_code": "200",
+		"audio_packets": "591", "detection": "silence", "keys_heard": 1,
+	}
+	if fmt.Sprint(got.Attrs) != fmt.Sprint(want) {
+		t.Fatalf("attrs = %v; se esperaba %v", got.Attrs, want)
+	}
+}
+
 // Cada paso que deja el IVR está en el catálogo de la traza (el Emit usa el paso en variable).
 func TestTraceSteps_AreCataloged(t *testing.T) {
 	for _, step := range traceSteps {

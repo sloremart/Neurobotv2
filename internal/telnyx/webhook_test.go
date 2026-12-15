@@ -60,6 +60,24 @@ func TestParseEvent(t *testing.T) {
 	if ev.HangupCause != "normal_clearing" {
 		t.Fatalf("hangup: %+v", ev)
 	}
+	ev, _ = ParseEvent([]byte(`{"data":{"event_type":"call.hangup","id":"e3b","payload":{"call_control_id":"v3:abc","hangup_cause":"normal_clearing",
+		"hangup_source":"callee","sip_hangup_cause":"200","call_quality_stats":{"inbound":{"mos":"4.50","packet_count":"591"}}}}}`))
+	if ev.HangupSource != "callee" || ev.SIPCode != "200" || ev.AudioPackets != "591" || ev.AudioMOS != "4.50" {
+		t.Fatalf("datos del colgado: %+v", ev)
+	}
+	// El diagnóstico nunca puede tumbar el aviso: sin él no se liberaría el cupo de la llamada.
+	for _, raw := range []string{
+		`"call_quality_stats":null`, `"call_quality_stats":"x"`, `"call_quality_stats":{"inbound":[1]}`,
+		`"sip_hangup_cause":486,"call_quality_stats":{"inbound":{"mos":null,"packet_count":0}}`,
+	} {
+		ev, err = ParseEvent([]byte(`{"data":{"event_type":"call.hangup","payload":{"call_control_id":"v3:abc",` + raw + `}}}`))
+		if err != nil || ev.CallControlID != "v3:abc" || ev.AudioMOS != "" {
+			t.Fatalf("%s: %+v %v", raw, ev, err)
+		}
+	}
+	if ev.SIPCode != "486" || ev.AudioPackets != "0" {
+		t.Fatalf("números sin comillas: %+v", ev)
+	}
 	ev, _ = ParseEvent([]byte(`{"data":{"event_type":"call.recording.saved","id":"e4","payload":{"call_control_id":"v3:abc",
 		"recording_id":"rec-1","recording_urls":{"mp3":"https://s3.example/rec.mp3"},
 		"recording_started_at":"2026-12-02T13:00:05Z","recording_ended_at":"2026-12-02T13:00:50Z"}}}`))

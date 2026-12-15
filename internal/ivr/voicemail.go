@@ -92,6 +92,7 @@ func (e *Engine) onDetection(ev telnyx.Event) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.verdict = ev.Result
 	if ev.Result != "machine" && ev.Result != "fax_detected" {
 		c.human = true // también not_sure y silence: ante la duda se atiende a una persona
 		if c.stage == stageDetecting && c.noticeDone {
