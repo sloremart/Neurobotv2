@@ -53,9 +53,12 @@ pone, aditivo y AÚN NO desplegado (no se usa en producción hasta que Néctar a
    `409 {"reason":"assistant_disabled"}` = el admin lo apagó: el mensaje NO salió; el bot sale a `MAIN_MENU` y reenvía SIN
    `author` (un aviso breve + el menú), evento `ended` con desenlace `disabled`.
 3. «En manos de la IA» lo deduce Néctar (estado `bot` + último saliente con `author`); el primer mensaje SIN `author` lo apaga.
-4. «Tomar» = rescate manual: `/state` y `/messages` dan 404 `not_a_bot_conversation` (`ErrNotMine` del puente). El asistente
-   calla en cuanto lo ve, sea en `/state` o al enviar, y la sesión queda como hoy tras un rescate. El asistente solo escribe
-   con `state == "bot"`.
+4. «Tomar» = rescate manual. Néctar NO avisa en ese momento (master caf07b71, `botnotify/notice.go:223-239`): `/state`,
+   `/messages`, `/escalate`, `/close` y `/availability` pasan a **404 sin cuerpo** (`ErrNotMine` del puente), igual que en
+   cola, resuelta o ajena. Regla: `200` con `state:"bot"` = hablar; `404` = callar (cortar el turno, sin reintentar ni
+   escalar). La sesión pasa a `ESCALATED` (`pre_escalation_state` = paso de origen) sin mensajes; después llega
+   `conversacion_devuelta` (retorno de siempre) o `conversacion_resuelta` (cierre de siempre). Prueba:
+   `TestTurn_NotMineOnSendStopsTurn` (404 al enviar → nada más sale y el estado es `ESCALATED`).
 5. `GET …/availability` gana `has_free_capacity` (opcional). Al pedir «asesor» con `available:true` se ofrecen los dos
    botones de T8; el segundo dice «Esperar a una persona» si `has_free_capacity:true` y «Esperar a una persona (puede
    tardar)» si es false o falta. Sin asesor (`available:false`) entra directo al asistente.
@@ -212,7 +215,7 @@ pone, aditivo y AÚN NO desplegado (no se usa en producción hasta que Néctar a
 - [ ] **Step 1: Pruebas** (con `llmtest.Fake` y puertos falsos):
   `TestEnter_PresentsAndRunsFirstTurn`, `TestTurn_ReturnToBotCallsPort` (opción y valores llegan tal cual), `TestTurn_UnknownOptionGetsErrorThenHandsOff`,
   `TestTurn_MenuExitsAndClearsKeys`, `TestTurn_AsesorWordHandsOffWithoutModel` (el fake no recibe petición),
-  `TestTurn_HumanOwnsStaysSilent` (Review Focus 1: sin mensajes, estado `ESCALATED`, nada enviado aunque el modelo ya hubiera respondido),
+  `TestTurn_NotMineOnSendStopsTurn`, `TestTurn_HumanOwnsStaysSilent` (Review Focus 1: sin mensajes, estado `ESCALATED`, nada enviado aunque el modelo ya hubiera respondido),
   `TestTurn_ModelUnavailableHandsOff` y `TestTurn_ModelSlowHandsOff` (Review Focus 2: plazo vencido → persona, sin pánico),
 `TestTurn_ResumesFromStoredTranscript` (Review Focus 4: sesión
   recién leída con transcripción → la petición al modelo la incluye), `TestTurn_CapsByTurnsAndMinutes`,
@@ -338,13 +341,13 @@ pone, aditivo y AÚN NO desplegado (no se usa en producción hasta que Néctar a
   y el worker reenvía sin `author` y deja la sesión en `MAIN_MENU` (prueba `TestSend_AssistantDisabledResendsPlain`).
   `nectar.State` gana `AssistantEnabled bool \`json:"assistant_enabled"\``; `Availability` gana `HasFreeCapacity *bool`.
 - Adaptadores: `ReturnToBot` → `pool.EnqueueAgentCommand(worker.AgentCommand{Action: "resume", Phone: nectar.SessionKey(convID), ReturnV1: &nectar.V1Return{Option, Values}, Source: worker.SourceAIAgent})` (false → error);
-  `HumanOwns` → `GET …/state`: 404 `ErrNotMine` o `state != "bot"` → true; `assistant_enabled == false` → el asistente sale
+  `HumanOwns` → `GET …/state`: 404 (`ErrNotMine`) o cualquier error → true; `assistant_enabled == false` → el asistente sale
   al menú sin firmar (puerto nuevo `Ports.Enabled(ctx, sess) (bool, error)`, misma lectura de `/state`);
   error de lectura → true (cerrado a fallos: si no se sabe, no escribe); `ReadOrderCode` → `OCRService.OrderImages` + `llm`
   con `AIAgentOrderModel`, prompt que exige devolver solo el código impreso o vacío si no es legible.
 - `/health` publica `"ai_agent":"on"|"off"` (sin modelo ni clave).
 
-- [ ] **Step 1: Pruebas** `TestHumanOwns_NotMine404`, `TestHumanOwns_WaitingState`, `TestEnabled_FieldAbsentIsFalse`, `TestSendTextAs_AuthorOnlyWhenSet`, `TestSend_AssistantDisabledResendsPlain`, `TestWireAIAgent_HalfConfigIsOffWithError` (sin clave: `m.AIAgent()==nil` y un `slog.Error` sin valores), `TestWireAIAgent_NoBridgeIsOff`, `TestHumanOwns_ErrorMeansHuman`, `TestHealth_PublishesAIAgent`, `TestAIAgentSummary_RangeRules`.
+- [ ] **Step 1: Pruebas** `TestHumanOwns_NotMine404`, `TestHumanOwns_OtherErrorMeansHuman`, `TestEnabled_FieldAbsentIsFalse`, `TestSendTextAs_AuthorOnlyWhenSet`, `TestSend_AssistantDisabledResendsPlain`, `TestWireAIAgent_HalfConfigIsOffWithError` (sin clave: `m.AIAgent()==nil` y un `slog.Error` sin valores), `TestWireAIAgent_NoBridgeIsOff`, `TestHumanOwns_ErrorMeansHuman`, `TestHealth_PublishesAIAgent`, `TestAIAgentSummary_RangeRules`.
 - [ ] **Step 2:** `go test ./cmd/server/ ./internal/api/ -run 'AIAgent|HumanOwns|Health_'` → FAIL.
 - [ ] **Step 3:** Implementar y documentar en CLAUDE.md: variables, qué motivos toma, topes, cómo apagarlo (`AI_AGENT_ENABLED=false` + `docker compose up -d bot`), consulta interna.
 - [ ] **Step 4:** `go test ./...` y `golangci-lint run --new-from-rev=origin/main` → verdes.
