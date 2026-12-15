@@ -471,6 +471,17 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   caída, la recordada en `appointment_slot`) va al agente a cualquier hora. Cita movida (otro `appointment_slot`) o >6 h → agente
   (`notificacion_siesa_pendiente`). Sesión ocupada: la fila espera sin sumar intento; vencido el tope, en Bird → agente y en Néctar sigue
   esperando y, si la hora de la cita pasa sin quedar libre, se cierra `unattended` sin escalar (ERROR a Telegram, evento `notification_siesa_unattended`).
+- Retoma cuando ningún asesor atiende (2026-12-14, spec `docs/superpowers/specs/2026-12-14-escalacion-retoma-design.md`): paso
+  `ESCALATION_RETAKE` («¿Qué prefieres?»). (1) Gate `no_agents` en horario y con un reintento útil (`retakeTarget`, lista CERRADA:
+  motivos de la orden → otra foto en UPLOAD_MEDICAL_ORDER/UPLOAD_EMG_ORDER; ciclos del paciente → el mismo paso si espera
+  respuesta y no oculta «devolver en el mismo paso») → «Intentar de nuevo» / «Menú principal» en vez del menú a secas; sin
+  reintento útil o fuera de horario, como antes. (2) Nadie tomó el caso (cola vencida de Néctar, no-show de Bird) con el centro
+  abierto (`SetRetakeOpen`) → el bot retoma (escalación `agent_no_show`) con «Intentar de nuevo» / «Seguir esperando» / «Menú
+  principal»; «Seguir esperando» re-escala con el motivo y la nota guardados al entregar (`retake_reason`, `retake_note`), una
+  sola vez por sesión (`retake_waited`), sin recuperación IA; la segunda vez, fuera de horario o con la ventana de 24 h cerrada
+  (Néctar: plantilla + cierre), como antes. «Intentar de nuevo» repite la pregunta del paso con el turno `__resume__`
+  (`Machine.RePrompt`). Evento de traza `escalacion/retake_offered`. No se ofrece escribir el CUPS (la orden puede traerlo mal
+  impreso y ASK_MANUAL_CUPS agenda un solo procedimiento). Las 8 h hábiles de la cola las fija Néctar.
 - Motivo de cada escalación: `escalations.escalation_reason` (migración 051, NULL si no se conoce) lo graba `EscalationRepo.Create` con el motivo de cable; las listas «esperado cerrar» y «el paciente pidió» viven en `escalation_reasons.go` (`ExpectsAgentCloseReasons`, `PatientRequestedReasons`) y el dashboard las copia.
 - Llamadas del reporte (`/api/internal/agents/bird-calls`): además del detalle por asesor trae `totals` (`inbound, answered_by_agent, rang_no_answer, no_agent_short, no_agent_medium, no_agent_long, not_answered_by_flow, rings_offered, rings_answered, rings_unanswered, ring_answer_median_sec, partial`); el tramo del asesor se une a la llamada del paciente por la hora de fin (±3 s, solo si casa con una única llamada) y las timbradas cuentan una por cada vez que suena un asesor.
 - Topes: cantidad por CUPS >100 → agente (`cantidad_fuera_de_rango`; EMG/NC sin cambios; `/bot cups` de Bird y el

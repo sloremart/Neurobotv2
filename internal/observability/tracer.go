@@ -229,6 +229,10 @@ var catalog = map[string]stepSpec{
 	// se lo dijo al paciente y cerró. No es un error del bot, pero sí una promesa incumplida: el
 	// número que dice si la cola da abasto.
 	"escalacion/cola_vencida": {LvOutcome, "info", ""},
+	// retake_offered: nadie tomó el caso (cola vencida de Néctar o no-show de Bird) y, con el centro
+	// abierto, el bot retomó la conversación preguntándole al paciente qué prefiere (intentar de nuevo,
+	// seguir esperando una vez, o el menú). Hito: la sesión sigue viva con el bot.
+	"escalacion/retake_offered": {LvMilestone, "info", ""},
 	// encolada_proximo_dia: la escalación SÍ se ejecutó (va junto a `escalated`, no en su lugar),
 	// pero entró cuando ya no le cabía a nadie en el día — dentro del margen de cierre (attr
 	// motivo=margen) o con el horario cerrado (motivo=fuera_de_horario). Es un hito: el caso está

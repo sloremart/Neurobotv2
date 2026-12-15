@@ -276,6 +276,9 @@ type MessageWorkerPool struct {
 	// escalationQueuedNextDay dice si la escalación de ESTA sesión de Néctar se va a encolar para el
 	// próximo día hábil. La consulta PreEscalationFlush; nil = nunca (el aviso del caller sale).
 	escalationQueuedNextDay func(*session.Session) bool
+	// retakeOpen dice si el centro está abierto para que el bot retome con «¿Qué prefieres?» un caso
+	// que nadie tomó (escalation_retake.go). nil = nunca: se cierra o vuelve al paso como siempre.
+	retakeOpen func() bool
 }
 
 func NewMessageWorkerPool(workers, queueSize int) *MessageWorkerPool {
@@ -1170,6 +1173,12 @@ func (p *MessageWorkerPool) handleAgentNoShow(ctx context.Context, sess *session
 	if session.IsNectarSession(sess.PhoneNumber) {
 		slog.Info("no_show ignorado: la sesión es de Néctar",
 			"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber))
+		return
+	}
+
+	// Nadie atendió: con el centro abierto y sin haber esperado ya una vez, el paciente elige
+	// (ESCALATION_RETAKE) en vez de volver al paso a secas.
+	if p.canRetake(sess) && p.retakeUnattended(ctx, sess) {
 		return
 	}
 

@@ -68,6 +68,12 @@ func retakeTarget(m *sm.Machine, sess *session.Session, preState, reason string,
 	return preState
 }
 
+// RetakeOpen dice si el centro está abierto para retomar un caso que nadie tomó: es el mismo
+// horario del gate de escalación. Lo cablea main en el worker (SetRetakeOpen).
+func RetakeOpen(cfg *config.Config) func() bool {
+	return func() bool { return businessHoursOpen(cfg) }
+}
+
 // retakeQuestion arma la pregunta con los botones que aplican.
 func retakeQuestion(sess *session.Session, kind, target string) *sm.StateResult {
 	text := "En este momento no hay asesores disponibles. 🕐\n\n¿Qué prefieres?"

@@ -440,6 +440,9 @@ func main() {
 	// Con la cola del próximo día, el pre-envío quita el aviso genérico de conexión (y solo él): el
 	// paciente lee lo demás del turno y el aviso del próximo día hábil, que manda el handler.
 	workerPool.SetEscalationQueuedNextDay(handlers.NextDayQueueApplies(cfg))
+	// Caso que nadie tomó (cola vencida de Néctar, no-show de Bird): con el centro abierto el bot
+	// retoma con «¿Qué prefieres?» en vez de cerrar o volver al paso a secas.
+	workerPool.SetRetakeOpen(handlers.RetakeOpen(cfg))
 	if notifyManager != nil {
 		workerPool.SetNotifyResponder(notifyManager)
 	}
