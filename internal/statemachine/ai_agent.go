@@ -134,6 +134,9 @@ func aiAgentFallbackEscalation(sess *session.Session, cause string) *StateResult
 	result := NewResult(StateEscalateToAgent).
 		WithText(EscalationNoticeText).
 		WithClearCtx(AIAgentFlowKeys()...).
+		// Puesta y borrada a la vez queda puesta (SaveState borra primero): la escalación que sigue
+		// sabe que viene del asistente y no se lo vuelve a ofrecer ni intenta la recuperación IA.
+		WithContext(CtxAIAgentHandoff, "1").
 		WithEvent("ai_agent_unavailable", map[string]interface{}{
 			"cause": cause,
 			"step":  step,

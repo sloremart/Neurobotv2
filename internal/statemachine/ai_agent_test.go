@@ -50,8 +50,9 @@ func aiAgentMachine(agent AIAgent) (*Machine, *map[string]string) {
 		seen["pre"] = sess.GetContext(CtxPreAutoState)
 		seen["reason"] = sess.GetContext(CtxEscalationReason)
 		seen["asked"] = sess.GetContext(CtxPatientAskedForAgent)
+		seen["handoff"] = sess.GetContext(CtxAIAgentHandoff)
 		for _, k := range AIAgentFlowKeys() {
-			if sess.GetContext(k) != "" {
+			if k != CtxAIAgentHandoff && sess.GetContext(k) != "" {
 				seen["leftover"] = k
 			}
 		}
@@ -190,6 +191,12 @@ func TestAIAgentInterceptor_AgentRemovedEscalates(t *testing.T) {
 	}
 	if k := (*seen)["leftover"]; k != "" {
 		t.Errorf("la escalación vio la clave %s del asistente", k)
+	}
+	if (*seen)["handoff"] != "1" {
+		t.Error("la escalación de respaldo debe ver la marca de pase a persona (no se le vuelve a ofrecer al asistente)")
+	}
+	if result.UpdateCtx[CtxAIAgentHandoff] != "1" {
+		t.Errorf("la marca de pase a persona debe quedar puesta en la sesión: %v", result.UpdateCtx)
 	}
 	for _, k := range AIAgentFlowKeys() {
 		if !slices.Contains(result.ClearCtx, k) {

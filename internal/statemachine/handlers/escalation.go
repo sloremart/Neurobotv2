@@ -193,8 +193,10 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// rechazo de ESTA vuelta (CtxAgentInputRejection, que escalationExit borra en cada salida)
 		// y no el contador de la sesión, que no se borra y apagaría la IA para siempre.
 		// Tampoco cuando el paciente eligió «Seguir esperando»: pidió volver a la cola, no otro intento.
+		// Ni cuando el caso viene del asistente virtual (CtxAIAgentHandoff): va a una persona.
 		if rc := m.Recovery(); rc != nil && !rc.Active(sess) &&
-			sess.GetContext(sm.CtxAgentInputRejection) == "" && sess.GetContext(sm.CtxRetakeWaitTurn) == "" {
+			sess.GetContext(sm.CtxAgentInputRejection) == "" && sess.GetContext(sm.CtxRetakeWaitTurn) == "" &&
+			sess.GetContext(sm.CtxAIAgentHandoff) == "" {
 			if res, ok := rc.TryStart(ctx, sess, msg, preState); ok {
 				// La IA toma el caso: no hay escalación, así que el aviso de agente no sale (N19).
 				sm.DropPendingPreEscalation(ctx)
