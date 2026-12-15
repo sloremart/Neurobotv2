@@ -118,6 +118,8 @@ func TestPendingExpired_NectarClosesConversation(t *testing.T) {
 			p:   func() PendingNotification { return nectarPending("waiting_list") },
 		},
 	}
+	// De noche: sin respuesta, el recordatorio del día antes ya no espera la tarde (nectar_hold_test.go).
+	withClock(t, today(20, 30))
 	for name, tc := range silent {
 		t.Run(name, func(t *testing.T) {
 			r := newCloseRig(t, tc.cfg, true)
@@ -220,6 +222,7 @@ func TestPendingExpired_NectarCloseNotMine_Ignored(t *testing.T) {
 
 // Ventana de gracia post-IVR (seguimiento deshabilitado) vencida sin DTMF: termina en silencio y cierra.
 func TestIVRGraceExpired_NectarClosesConversation(t *testing.T) {
+	withClock(t, today(20, 30)) // de noche: ya no espera la tarde
 	r := newCloseRig(t, &config.Config{ConfirmFollowupEnabled: false, ConfirmPostIVRMinutes: 30}, true)
 	p := nectarPending("confirmation")
 	p.RetryCount = 3
