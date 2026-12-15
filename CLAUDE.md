@@ -356,10 +356,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   (evento `notification_in_doubt`); en esos casos el recordatorio del día antes deja un pending `Unsent` para el IVR (abajo) y lo
   demás (mismo día incluido) no deja pending; solo el 503 o el 429 con `Retry-After` se reintentan (máx. 2, misma clave).
 - Recordatorio del día antes SIN respuesta (ni WhatsApp ni IVR) en Néctar (decisión del dueño 2026-12-14, `notifications/nectar_hold.go`):
-  no se escala al asesor (no puede llamar y la ventana de 24 h está cerrada) ni se limpia tras la gracia del IVR; queda abierto hasta la
-  hora de la cita (`RetryCount` = `retryHoldUntilAppointment`, 4, persistido; sin la hora de SIESA, 24 h) para que un botón tardío cuente, y
-  al vencer se cierra en silencio (`notif_recordatorio/no_response_closed`, historial `expired`). Con o sin `CONFIRMATION_FOLLOWUP_ENABLED`.
-  Bird, el del mismo día y las demás escalaciones de avisos (SIESA falló o caída, texto libre >3) no cambian.
+  no se escala al asesor (no puede llamar y la ventana de 24 h está cerrada) ni se limpia tras la gracia del IVR; queda abierto hasta las
+  19:59 del mismo día (fin de `config.PatientNoticeWindow`; `RetryCount` = `retryHoldUntilEvening`, 4, persistido) para que un botón tardío
+  cuente, y luego se cierra en silencio (`notif_recordatorio/no_response_closed`, historial `expired`). NO hasta la hora de la cita: un
+  pending vivo bloquea los demás recordatorios e IVR del paciente (`HasPendingForContact`) y atrapa su texto libre. Con o sin
+  `CONFIRMATION_FOLLOWUP_ENABLED`. El que no salió por WhatsApp (`Unsent`, solo IVR) y nadie contestó tampoco se escala ni se le escribe.
+  Bird (recordatorio que sí salió), el del mismo día y las demás escalaciones de avisos (SIESA falló o caída, texto libre >3) no cambian.
 - Recordatorio del día antes que no salió → pending de confirmación `Unsent` bajo el teléfono (`+57…`, migración 046) para el IVR:
   solo un botón de esa plantilla (Confirmar/Reprogramar/Cancelar) cuenta como respuesta (con Néctar lo adopta por el contacto, `AdoptPhonePending`, no si la sesión está
   escalada); cualquier otro mensaje sigue el flujo normal y el pending queda para el IVR.

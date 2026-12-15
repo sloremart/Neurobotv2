@@ -5,40 +5,50 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
-// retryHoldUntilAppointment marca (en RetryCount, que se persiste) un recordatorio de Néctar que nadie
-// respondió y queda abierto hasta la hora de la cita. El IVR nunca lo toma (busca 0 o 2).
-const retryHoldUntilAppointment = 4
+// retryHoldUntilEvening marca (en RetryCount, que se persiste) un recordatorio de Néctar que nadie
+// respondió y queda abierto hasta el fin de la ventana de avisos. El IVR nunca lo toma (busca 0 o 2).
+const retryHoldUntilEvening = 4
 
-// holdUnknownStart: cuánto espera el recordatorio si no se puede leer la hora de la cita.
-const holdUnknownStart = 24 * time.Hour
+// nowFn es el reloj de la espera (las pruebas lo fijan).
+var nowFn = time.Now
 
-// holdsUntilAppointment dice si el recordatorio sin respuesta espera la cita en vez de escalar o
-// limpiarse (decisión del dueño, 2026-12-14): solo en Néctar —el asesor no puede llamar y, sin
-// respuesta, la ventana de 24 h está cerrada— y solo el del día antes (el del mismo día no cambia).
-func holdsUntilAppointment(p *PendingNotification) bool {
+// holdsUntilEvening dice si el recordatorio sin respuesta espera la tarde en vez de escalar
+// (decisión del dueño, 2026-12-14): solo en Néctar —el asesor no puede llamar y, sin respuesta, la
+// ventana de 24 h está cerrada— y no el del mismo día (de un solo disparo).
+func holdsUntilEvening(p *PendingNotification) bool {
 	return session.IsNectarSession(p.Phone) && !p.SameDay &&
 		(p.Type == "confirmation" || p.Type == "reschedule")
 }
 
-// holdUntilAppointment deja abierto hasta la hora de la cita el recordatorio de Néctar que nadie
-// respondió: un botón tardío todavía cuenta. Al vencer, handleConfirmationTimeout lo cierra en
-// silencio. Se llama con el candado del teléfono tomado y el pending fuera del mapa.
-func (m *NotificationManager) holdUntilAppointment(p *PendingNotification) {
-	now := time.Now()
-	until, known := m.appointmentStart(p)
-	if !known {
-		until = now.Add(holdUnknownStart)
+// holdEnd es hasta cuándo espera un recordatorio sin respuesta: las 19:59 del día de now (fin de
+// config.PatientNoticeWindow). Cero si ya pasó. No hasta la cita: un pending vivo bloquea los
+// demás recordatorios e IVR del paciente (HasPendingForContact) y atrapa su texto libre.
+func holdEnd(now time.Time) time.Time {
+	end := time.Date(now.Year(), now.Month(), now.Day(), config.PatientNoticeWindow.EndHour, 0, 0, 0, now.Location()).
+		Add(-time.Minute)
+	if !end.After(now) {
+		return time.Time{}
 	}
-	if !until.After(now) {
-		m.finishUnanswered(p) // la cita ya empezó: nada que esperar
+	return end
+}
+
+// holdUntilEvening deja abierto hasta las 19:59 el recordatorio de Néctar que nadie respondió: un
+// botón tardío todavía cuenta. Al vencer, handleConfirmationTimeout lo cierra en silencio. Se llama
+// con el candado del teléfono tomado y el pending fuera del mapa.
+func (m *NotificationManager) holdUntilEvening(p *PendingNotification) {
+	now := nowFn()
+	until := holdEnd(now)
+	if until.IsZero() {
+		m.finishUnanswered(p) // ya es de noche: nada que esperar
 		return
 	}
-	p.RetryCount = retryHoldUntilAppointment
+	p.RetryCount = retryHoldUntilEvening
 	p.ExpiresAt = until
 	p.Timer = time.AfterFunc(until.Sub(now), func() { m.handleTimeout(p.Phone) })
 	m.storePending(p.Phone, p)
@@ -48,36 +58,19 @@ func (m *NotificationManager) holdUntilAppointment(p *PendingNotification) {
 		if err := m.persister.Upsert(ctx, p.Phone, p.Type,
 			p.AppointmentID, p.AppointmentSlot, p.WaitingListID, p.BirdMessageID, p.ConversationID, p.ContactPhone,
 			p.Unsent, p.RetryCount, p.ExpiresAt); err != nil {
-			slog.Error("persist hold until appointment", "phone", utils.MaskPhone(p.Phone), "error", err)
+			slog.Error("persist hold until evening", "phone", utils.MaskPhone(p.Phone), "error", err)
 		}
 	}
-	observability.Emit(observability.TraceNotif(p.AppointmentID), "notif_recordatorio", "held_until_appointment",
+	observability.Emit(observability.TraceNotif(p.AppointmentID), "notif_recordatorio", "held_until_evening",
 		observability.EmitOpts{Phone: p.Phone})
-	slog.Info("nectar: recordatorio sin respuesta abierto hasta la cita (sin escalar)",
-		"phone", utils.MaskPhone(p.Phone), "appointment_id", p.AppointmentID,
-		"until", until.Format(time.RFC3339), "start_known", known)
+	slog.Info("nectar: recordatorio sin respuesta abierto hasta la tarde (sin escalar)",
+		"phone", utils.MaskPhone(p.Phone), "appointment_id", p.AppointmentID, "until", until.Format(time.RFC3339))
 }
 
-// finishUnanswered cierra en silencio el recordatorio que terminó sin respuesta.
+// finishUnanswered cierra en silencio el recordatorio que terminó sin respuesta: sin escalar ni
+// escribir al paciente (en Néctar cierra la conversación si nadie la usa).
 func (m *NotificationManager) finishUnanswered(p *PendingNotification) {
 	observability.Emit(observability.TraceNotif(p.AppointmentID), "notif_recordatorio", "no_response_closed",
 		observability.EmitOpts{Phone: p.Phone})
 	m.closeIdleNectarConversation(p)
-}
-
-// appointmentStart lee la hora de inicio de la cita (la recordada o, si no, la de SIESA).
-func (m *NotificationManager) appointmentStart(p *PendingNotification) (time.Time, bool) {
-	slot := p.AppointmentSlot
-	if slot == "" && m.apptSvc != nil && p.AppointmentID != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if appt, _, err := m.apptSvc.FindBlockByAppointmentID(ctx, p.AppointmentID); err == nil && appt != nil {
-			slot = appt.TimeSlot
-		}
-	}
-	start, err := time.ParseInLocation("200601021504", slot, time.Local)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return start, true
 }

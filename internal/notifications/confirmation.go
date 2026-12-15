@@ -233,14 +233,14 @@ func (m *NotificationManager) buildConfirmationMessage(ctx context.Context, appt
 // When ConfirmFollowupEnabled=false, the timer fires after the 1 PM IVR call and no further
 // action is taken — the pending was already handled by the IVR task or expires silently.
 func (m *NotificationManager) handleConfirmationTimeout(pending *PendingNotification) {
-	// Néctar: el recordatorio que esperó la cita sin respuesta termina aquí, en silencio.
-	if pending.RetryCount == retryHoldUntilAppointment {
+	// Néctar: el recordatorio que esperó la tarde sin respuesta termina aquí, en silencio.
+	if pending.RetryCount == retryHoldUntilEvening {
 		m.finishUnanswered(pending)
 		return
 	}
 	if !m.cfg.ConfirmFollowupEnabled {
-		if holdsUntilAppointment(pending) {
-			m.holdUntilAppointment(pending)
+		if holdsUntilEvening(pending) {
+			m.holdUntilEvening(pending)
 			return
 		}
 		slog.Debug("confirmation followup disabled, timeout silently cleaned up",
@@ -307,9 +307,14 @@ func (m *NotificationManager) handleConfirmationTimeout(pending *PendingNotifica
 
 	case 2, 3:
 		// Step 3/4: Escalate to agent (step 2 = IVR didn't run, step 3 = post-IVR). En Néctar no:
-		// el asesor no puede llamar y la ventana está cerrada; el recordatorio espera la cita.
-		if holdsUntilAppointment(pending) {
-			m.holdUntilAppointment(pending)
+		// el asesor no puede llamar y la ventana está cerrada; el recordatorio espera la tarde. El
+		// que no salió por WhatsApp (Unsent, solo IVR) tampoco: termina en silencio (dueño, 2026-12-14).
+		if pending.Unsent {
+			m.finishUnanswered(pending)
+			return
+		}
+		if holdsUntilEvening(pending) {
+			m.holdUntilEvening(pending)
 			return
 		}
 		m.escalateToAgent(pending, escalationNoResponse)
