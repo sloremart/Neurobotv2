@@ -511,6 +511,13 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   (`Machine.RePrompt`). Evento de traza `escalacion/retake_offered`. No se ofrece escribir el CUPS (la orden puede traerlo mal
   impreso y ASK_MANUAL_CUPS agenda un solo procedimiento). Las 8 h hábiles de la cola las fija Néctar.
 - Motivo de cada escalación: `escalations.escalation_reason` (migración 051, NULL si no se conoce) lo graba `EscalationRepo.Create` con el motivo de cable; las listas «esperado cerrar» y «el paciente pidió» viven en `escalation_reasons.go` (`ExpectsAgentCloseReasons`, `PatientRequestedReasons`) y el dashboard las copia.
+- Chats sin cita (2026-12-15, spec `docs/superpowers/specs/2026-12-15-revision-chats-sin-cita-design.md`): `GET /api/internal/sessions/sin-cita?from&to`
+  (`to` exclusivo, por defecto hoy, máx. 7 días y 500 conversaciones con `truncated`) devuelve las conversaciones que intentaron agendar (menú,
+  foto con intención, voz, lista de espera, reprogramar; `photo_first_message` no) sin cita, o con procedimientos pendientes tras su última cita
+  (`booking_success.next_procedure`), con sus hechos finales y sin PII: contacto de Bird enmascarado (`nectar:<id>` tal cual), `last_bot_msg`
+  con dígitos tapados y omitido en identificación, registro (`REG_*`) y CONFIRM_OCR_RESULT, `event_data` por lista permitida, sin `attrs` ni
+  nombre del asesor. `chat_events` no guarda las transiciones de paso: las repeticiones se ven en `retry_count`. La clasifica la skill local
+  `revisar-dia-sin-cita` (regla en la skill, no en el bot).
 - Llamadas del reporte (`/api/internal/agents/bird-calls`): además del detalle por asesor trae `totals` (`inbound, answered_by_agent, rang_no_answer, no_agent_short, no_agent_medium, no_agent_long, not_answered_by_flow, rings_offered, rings_answered, rings_unanswered, ring_answer_median_sec, partial`); el tramo del asesor se une a la llamada del paciente por la hora de fin (±3 s, solo si casa con una única llamada) y las timbradas cuentan una por cada vez que suena un asesor.
 - Topes: cantidad por CUPS >100 → agente (`cantidad_fuera_de_rango`; EMG/NC sin cambios; `/bot cups` de Bird y el
   campo de CUPS de Néctar se le rechazan al asesor con `services.AgentCupsQuantityProblem`); 3 lecturas fallidas
