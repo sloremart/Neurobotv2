@@ -42,6 +42,9 @@ type ReminderRunner interface {
 	SendWhatsAppReminders(ctx context.Context) error
 	// RemindersRunning dice si ya hay una corrida en curso (cron o manual).
 	RemindersRunning() bool
+	// ResendUnsentReminders es la corrida de siempre que además reenvía por WhatsApp los recordatorios
+	// que quedaron sin enviar (solo manual: ?resend_unsent=true).
+	ResendUnsentReminders(ctx context.Context) error
 }
 
 // NotificationCounter provides pending notification count.
@@ -1536,12 +1539,22 @@ func (h *InternalHandler) HandleSendReminders(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	resend := r.URL.Query().Get("resend_unsent") == "true"
 	slog.Info("manual send-reminders triggered", "remote", r.RemoteAddr)
+	if resend {
+		slog.Info("manual send-reminders: reenvío de los recordatorios que quedaron sin enviar")
+	}
 
 	go func() {
 		defer recoverLog("manual-send-reminders")
-		err := h.reminderRunner.SendWhatsAppReminders(context.Background())
+		run := h.reminderRunner.SendWhatsAppReminders
+		if resend {
+			run = h.reminderRunner.ResendUnsentReminders
+		}
+		err := run(context.Background())
 		switch {
+		case errors.Is(err, scheduler.ErrVoiceRunning):
+			slog.Warn("manual send-reminders: el IVR está llamando, no se reenvió nada")
 		case errors.Is(err, scheduler.ErrRemindersRunning):
 			// Otra corrida empezó entre la comprobación y el disparo: la cubre ella.
 			slog.Warn("manual send-reminders: chocó con una corrida en curso, no envió nada")

@@ -104,7 +104,16 @@ func (b *Bridge) templateBody(tmpl bird.TemplateConfig) (TemplateBody, error) {
 		if short, ok := metaParamNames[key]; ok {
 			key = short
 		}
-		params[key] = p.Value
+		value := sanitizeTemplateParam(p.Value)
+		if value == "" {
+			value = templateParamFallback[key]
+		}
+		if value == "" {
+			// Néctar rechaza un dato vacío (400 template_parameters): no se llama, y es de ESE paciente.
+			reason := fmt.Sprintf("el dato %s queda vacío y no tiene respaldo", key)
+			return TemplateBody{}, &TemplateParamError{Template: name, Placeholder: key, Reason: reason, Detail: "plantilla=" + name + " " + reason}
+		}
+		params[key] = value
 	}
 	// Néctar busca la plantilla por nombre e idioma EXACTOS, como los sincroniza desde Meta (`es_CO`);
 	// BIRD_TEMPLATE_*_LOCALE trae el formato de Bird (`es-CO`), que sirve a los dos caminos.
