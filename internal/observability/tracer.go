@@ -114,6 +114,7 @@ var catalog = map[string]stepSpec{
 
 	// Resolución del código CUPS en VALIDATE_OCR (mejora H5 del OCR, 2026-11-03).
 	"agendar/cups_corregido":           {LvMilestone, "ok", ""},      // código corregido (Reason = vía); el paciente aún confirma
+	"agendar/cups_codigo_diagnostico":  {LvMilestone, "ok", ""},      // código de diagnóstico CIE-10 leído como procedimiento: va por su nombre
 	"agendar/cups_modificador_quitado": {LvMilestone, "ok", ""},      // código con modificador pegado validado como su base
 	"agendar/cups_duda":                {LvOutcome, "escalated", ""}, // posible mala lectura con candidatos → agente
 	// Asignación del código por nombre cuando la orden no lo trae (Reason = vía); el paciente aún confirma.

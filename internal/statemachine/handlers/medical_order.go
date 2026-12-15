@@ -827,9 +827,31 @@ const (
 // el bot pueda agendar (cups_none).
 // orderNoValidCupsPromise es su promesa (marcada: si no hay asesores, el desvío la quita; revisión final I2).
 const (
-	orderNoValidCupsEscalationText = "Revisamos tu orden y los procedimientos que trae no se pueden agendar por este medio."
+	// No dice «no se pueden agendar por este medio»: casi siempre es que no reconocimos el código
+	// (conversación 683, una resonancia que sí se agenda).
+	orderNoValidCupsEscalationText = "Revisamos tu orden y no logramos reconocer automáticamente los procedimientos que trae."
 	orderNoValidCupsPromise        = "Un asesor la revisará contigo en un momento."
 )
+
+// omittedCodesNotes completa la nota de la orden sin código: los códigos descartados por no estar en el
+// catálogo (skipped trae también los nombres sin candidatos, que ya van en su propia nota) y los
+// códigos de diagnóstico que la lectura tomó por procedimientos (orden 683).
+func omittedCodesNotes(skipped, unreadNames, dxCodes []string) []string {
+	var codes []string
+	for _, s := range skipped {
+		if !slices.Contains(unreadNames, s) {
+			codes = append(codes, s)
+		}
+	}
+	var notes []string
+	if len(codes) > 0 {
+		notes = append(notes, "Códigos omitidos (no están en el catálogo): "+strings.Join(codes, ", ")+".")
+	}
+	if len(dxCodes) > 0 {
+		notes = append(notes, "Se ignoró "+strings.Join(dxCodes, ", ")+": es un código de diagnóstico, no un procedimiento.")
+	}
+	return notes
+}
 
 // noValidCupsNote es la nota para el asesor cuando la orden se quedó sin ningún CUPS agendable:
 // los códigos omitidos y los nombres que no se pudieron leer o asignar.
@@ -908,10 +930,21 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// Sin código: asignación por nombre (cups_name_assign.go). Nunca llega a la cobertura un CUPS sin
 		// código. Con candidatos pero sin asignación segura es duda para un agente; sin ningún candidato
 		// se descarta como siempre (como el paso 4 de H5) y queda anotado en CtxOCRUnreadNames.
-		var unreadNotes, discardNotes []string
+		var unreadNotes, discardNotes, dxCodes []string
 		var freshAssigned []cupsCorrection
 		withCode := make([]services.CUPSEntry, 0, len(cups))
 		for _, cup := range cups {
+			// Un código con forma de diagnóstico CIE-10 (M518) salió de la impresión diagnóstica, no de
+			// la tabla de procedimientos (orden 683): se quita y el procedimiento va por su nombre, como
+			// una orden sin código. Si el catálogo tiene ese código tal cual, se respeta.
+			if utils.IsDiagnosisCode(cup.Code) {
+				if proc, _, exists := findActiveProcedure(ctx, procedureRepo, strings.TrimSpace(cup.Code)); proc == nil && !exists {
+					// Sin el código: un diagnóstico es dato de salud, no va a la traza.
+					observability.Emit(trace, "agendar", "cups_codigo_diagnostico", observability.EmitOpts{Phone: sess.PhoneNumber})
+					dxCodes = append(dxCodes, strings.TrimSpace(cup.Code))
+					cup.Code = ""
+				}
+			}
 			if strings.TrimSpace(cup.Code) != "" {
 				withCode = append(withCode, cup)
 				continue
@@ -1074,7 +1107,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRNoCode).
-				WithContext("escalation_note", strings.Join(slices.Concat(unreadNotes, discardNotes, doubts), " ")).
+				WithContext("escalation_note", strings.Join(slices.Concat(unreadNotes, discardNotes, doubts,
+					omittedCodesNotes(skipped, unreadNames, dxCodes)), " ")).
 				WithEvent("ocr_no_cups_code", map[string]interface{}{"unassigned": len(unreadNames)}), nil
 		}
 
