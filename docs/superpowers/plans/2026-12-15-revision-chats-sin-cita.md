@@ -17,7 +17,7 @@
 - Nunca en la respuesta: teléfono en claro (Bird → `utils.MaskPhoneAlways`; `nectar:<id>` tal cual), nombre, documento, texto del paciente, `attrs` de flow_events, nombre del asesor.
 - `last_bot_msg` con `utils.MaskDigitRuns`, y omitido (`last_bot_msg_omitted: true`) si el paso final empieza por `REG_` o es uno de: `REGISTRATION_START`, `CONFIRM_REGISTRATION`, `CREATE_PATIENT`, `ASK_DOCUMENT_TYPE`, `ASK_DOCUMENT`, `PATIENT_LOOKUP`, `CONFIRM_IDENTITY`, `CONFIRM_OCR_RESULT`.
 - Identificadores en inglés, comentarios en español. TDD: ver fallar cada prueba antes del código.
-- `.claude/`, `auditoria/` y los scripts de las skills NO se commitean (las tareas 3 y 4 no tienen commit).
+- `.claude/`, `auditoria/` y las skills NO se commitean (las tareas 3 y 4 no tienen commit). Las skills viven en `C:\Users\ENERTEC\.claude\skills\`; la lista del día en `C:\laragon\www\CHATBOT\Neurobotv2\auditoria\sin-cita\` (carpeta sin seguimiento que ya usa `auditor-neurobot`).
 - Nada sube, ni PR ni merge, sin el OK del dueño. Nunca `--no-verify`.
 
 ## Review Focus
@@ -46,6 +46,7 @@ type NoBookingSession struct {
     Status             string    // sessions.status
     FinalState         string    // sessions.current_state
     Entry              string    // menu | foto | voz | lista_espera | reprogramar
+    RetryCount         int       // sessions.retry_count: reintentos en el paso final (chat_events NO guarda las transiciones)
     StartedAt          time.Time // sessions.created_at
     LastActivityAt     time.Time
     PendingAfterBooking bool     // su último booking_success trae next_procedure=true
@@ -63,7 +64,7 @@ func entryFromEvent(eventType string, data map[string]interface{}) string
 func orderCupsCodes(ocrCupsJSON string) []string
 ```
 
-Tabla de entradas (`entryFromEvent`, por `chat_events.event_type`): `menu_selected` con `option=="agendar"` → `menu`; `photo_intent_scheduling`, `photo_first_message` → `foto`; `voice_handoff_resumed` → `voz`; `waiting_list_schedule_accepted`, `waiting_list_selected` → `lista_espera`; `appointment_reschedule_started`, `notification_reschedule_confirmed`, `notif_pending_reschedule`, `notif_reschedule_select` → `reprogramar`; cualquier otro → `""`.
+Tabla de entradas (`entryFromEvent`, por `chat_events.event_type`): `menu_selected` con `option=="agendar"` → `menu`; `photo_intent_scheduling` → `foto` (`photo_first_message` NO: solo guarda la foto y muestra el menú de siempre; si luego elige agendar, entra por `menu_selected`); `voice_handoff_resumed` → `voz`; `waiting_list_schedule_accepted`, `waiting_list_selected` → `lista_espera`; `appointment_reschedule_started`, `notification_reschedule_confirmed`, `notif_pending_reschedule`, `notif_reschedule_select` → `reprogramar`; cualquier otro → `""`.
 
 Regla de inclusión: la sesión tiene una entrada con `created_at` en `[from,to)` y (no tiene `booking_success` ni `waiting_list_booking_success`, o su último `booking_success` trae `next_procedure:true`). Orden por `LastActivityAt` ascendente; si quedan más de `limit`, devuelve los primeros `limit` y `true`.
 
@@ -79,12 +80,13 @@ Consultas (por lotes de 500 ids con `placeholders` de `nectar_reports_repo.go`):
   - `conCita`: entrada + `booking_success{next_procedure:false}` → no aparece.
   - `parcial`: entrada + `booking_success{next_procedure:true, cups_code:"890274"}` → aparece con `PendingAfterBooking` y `BookedCups==["890274"]`.
   - `dosEntradas`: `menu_selected` y luego `photo_intent_scheduling` → aparece una vez, `Entry=="menu"`.
+  - `soloFoto`: solo `photo_first_message` → no aparece.
   - `otraOpcion`: `menu_selected{option:resultados}` → no aparece.
   - `fueraDeRango`: entrada de ayer → no aparece.
   - `agendoDespues`: igual que `sinCita` pero el mismo teléfono tiene otra sesión con `booking_success` más tarde ese día → `BookedLaterSameDay`.
   - `muchosEventos`: 15 chat_events → `len(LastEvents)==10` y el último es el más reciente.
   - Con `limit=2` sobre esos datos → 2 sesiones y `truncated==true`.
-- [ ] **Step 6:** Levantar MySQL temporal (puerto libre, NO 13399) y migrar como en la prueba de recordatorios; `LOCAL_TEST_DSN=… go test -tags integration ./internal/repository/local/ -run TestFindNoBooking_SQL` → FAIL (no compila). Detener solo el contenedor que se levantó al terminar la tarea.
+- [ ] **Step 6:** Levantar MySQL temporal (puerto libre, NO 13399) y migrar como en la prueba de recordatorios; el `LOCAL_TEST_DSN` lleva `parseTime=true&loc=America%2FBogota` como `internal/database/mysql.go`; `LOCAL_TEST_DSN=… go test -tags integration ./internal/repository/local/ -run TestFindNoBooking_SQL` → FAIL (no compila). Detener solo el contenedor que se levantó al terminar la tarea.
 - [ ] **Step 7:** Implementar `FindNoBooking`. → **Step 8:** la misma orden → PASS; mutación: quitar el filtro de `next_procedure` y ver fallar `parcial`/`conCita`, restaurar.
 - [ ] **Step 9: Commit**
 ```bash
@@ -112,7 +114,7 @@ func (h *InternalHandler) HandleNoBooking(w http.ResponseWriter, r *http.Request
 func parseNoBookingRange(q url.Values, now time.Time) (from, to time.Time, err error)
 func publicEventData(data map[string]interface{}) map[string]interface{}
 ```
-Respuesta: `{"from","to","truncated","count","sessions":[…]}`; cada sesión con los campos del spec en snake_case: `session_id, channel, contact, started_at, last_activity_at, status, final_state, entry, pending_after_booking, booked_cups, booked_later_same_day, order_cups, last_bot_msg, last_bot_msg_omitted, last_events[{type,created_at,state_from,state_to,data}], agendar_events[{flow,step,outcome,reason,created_at}], escalations[{escalated_at,from_state,reason,outcome,answered}]`. `answered` = `FirstAgentMsgAt != nil`. Sin lector → 503 `{"error":"no-booking not configured"}`; error del lector → 500 `{"error":"query failed"}` con `slog.Error`.
+Respuesta: `{"from","to","truncated","count","sessions":[…]}`; cada sesión con los campos del spec en snake_case: `session_id, channel, contact, started_at, last_activity_at, status, final_state, retry_count, entry, pending_after_booking, booked_cups, booked_later_same_day, order_cups, last_bot_msg, last_bot_msg_omitted, last_events[{type,created_at,data}], agendar_events[{flow,step,outcome,reason,created_at}], escalations[{escalated_at,from_state,reason,outcome,answered}]`. `answered` = `FirstAgentMsgAt != nil`. Sin lector → 503 `{"error":"no-booking not configured"}`; error del lector → 500 `{"error":"query failed"}` con `slog.Error`.
 
 `publicEventData` deja solo estas claves y solo con valor escalar (string ≤ 64 runas, número o bool), salvo `cups_codes`, que pasa si es lista de strings de dígitos: `option, next_procedure, cups_code, cups_codes, reason, gate, pre_state, from_state, state, idle_minutes, count, unassigned, motivo, cups_count, skipped_count, corrected_count, name_assigned_count, source, attempt, wl_offer_reason, appointment_id`.
 
@@ -136,7 +138,7 @@ git commit -m "feat(api): consulta de conversaciones que intentaron agendar sin 
 
 ### Task 3: Skill `revisar-dia-sin-cita` (local, sin commit)
 
-**Files (todos bajo `C:\laragon\www\CHATBOT\Neurobotv2\.claude\skills\revisar-dia-sin-cita\`, el repo principal, para que la skill exista fuera del worktree):**
+**Files (todos bajo `C:\Users\ENERTEC\.claude\skills\revisar-dia-sin-cita\`: skill de usuario, así no se toca el árbol compartido donde trabaja otra sesión y la skill existe en cualquier sesión):**
 - Create: `SKILL.md`
 - Create: `prod-get.sh` — mismo patrón que el `prod-get.sh` del scratchpad: lee `INTERNAL_API_KEY` de `C:/laragon/www/CHATBOT/Neurobotv2/.env.prod` con `grep` sin imprimirla; `curl -s -m 60 -H "X-API-Key: $KEY" "https://app.colibrixa.com$1"`; rechaza cualquier ruta que no empiece por `/api/internal/` o `/health`.
 - Create: `clasificar.py` — `python -I clasificar.py <json> <AAAA-MM-DD> <carpeta auditoria/sin-cita>`; lee la respuesta de la consulta y escribe/actualiza el archivo del día.
@@ -146,7 +148,7 @@ git commit -m "feat(api): consulta de conversaciones que intentaron agendar sin 
 - Consumes: la respuesta JSON de Task 2.
 - Produces: `auditoria/sin-cita/AAAA-MM-DD.md` con secciones `## Posibles bugs`, `## Finales previstos`, `## Reglas de negocio`, `## Sin clasificar`, `## Descartadas` (solo conteos) y, por caso, una fila `| id corto | hora | entrada | paso final | motivo | último mensaje (≤120) | estado |`; `classify(session: dict) -> tuple[str, str]` (categoría, motivo) en `clasificar.py`.
 
-Reglas de `classify`, en este orden (spec, parte 2): `booked_later_same_day` → `descartada/agendó después`; evento final `blocked` de embarazo, TFG, MRC, edad o ya tiene cita (`pregnancy_blocked`, `gfr_blocked`, `mrc_limit_blocked`, `age_restriction_blocked`, `already_has_appt`; se buscan como `type` de `last_events` y como `step` de `agendar_events`) → `regla de negocio`; lista de espera (`waiting_list_joined`, `waiting_list_auto_joined`) o escalación con motivo pedido por el paciente (`PatientRequestedReasons` de `internal/statemachine/escalation_reasons.go`, copiada al script: `paciente_pidio_asesor`, `siau`, `ocr_pidio_agente`, `emg_pidio_agente`, `sin_convenio`) SIN un rechazo del bot en los 3 eventos anteriores → `final previsto`; `agendar_events` con outcome `escalated`/`error`/`blocked`, `escalation_no_agents`/`escalation_failed`, `more_slots_none`, un flow `recuperacion` (`ai_recovery_started`, `ai_clarified`, `ai_failed`), el mismo `state_to` 3+ veces seguidas en `last_events`, `pending_after_booking`, o `last_bot_msg` con «no hay», «no se pueden», «no pudimos», «no logramos», «te comunico con un agente» → `posible bug` (motivo = el primer indicio encontrado); si no hay nada de eso y el paso final es una pregunta del flujo → `descartada/abandono normal`; resto → `sin clasificar`.
+Reglas de `classify`, en este orden (spec, parte 2): `booked_later_same_day` → `descartada/agendó después`; `final_state` que empieza por `OUT_OF_HOURS` → `final previsto/fuera de horario` (una llamada que pasó a WhatsApp fuera de horario registra la entrada `voz` aunque el bot no pueda agendar); evento final `blocked` de embarazo, TFG, MRC, edad o ya tiene cita (`pregnancy_blocked`, `gfr_blocked`, `mrc_limit_blocked`, `age_restriction_blocked`, `already_has_appt`; se buscan como `type` de `last_events` y como `step` de `agendar_events`) → `regla de negocio`; lista de espera (`waiting_list_joined`, `waiting_list_auto_joined`) o escalación con motivo pedido por el paciente (`PatientRequestedReasons` de `internal/statemachine/escalation_reasons.go`, copiada al script: `paciente_pidio_asesor`, `siau`, `ocr_pidio_agente`, `emg_pidio_agente`, `sin_convenio`) SIN un rechazo del bot en los 3 eventos anteriores → `final previsto`; `agendar_events` con outcome `escalated`/`error`/`blocked`, `escalation_no_agents`/`escalation_failed`, `more_slots_none`, un flow `recuperacion` (`ai_recovery_started`, `ai_clarified`, `ai_failed`), `retry_count >= 2`, `pending_after_booking`, o `last_bot_msg` con «no hay», «no se pueden», «no pudimos», «no logramos», «te comunico con un agente» → `posible bug` (motivo = el primer indicio encontrado); si no hay nada de eso y el paso final es una pregunta del flujo → `descartada/abandono normal`; resto → `sin clasificar`.
 
 Al reescribir el archivo del día, conserva el `estado` de los casos ya presentes (lo cambia la skill 2) y agrega los nuevos.
 
@@ -158,7 +160,7 @@ Al reescribir el archivo del día, conserva el `estado` de los casos ya presente
 
 ### Task 4: Skill `investigar-caso` (local, sin commit)
 
-**Files:** `C:\laragon\www\CHATBOT\Neurobotv2\.claude\skills\investigar-caso\SKILL.md` y `prod-get.sh` (copia del de Task 3).
+**Files:** `C:\Users\ENERTEC\.claude\skills\investigar-caso\SKILL.md` y `prod-get.sh` (copia del de Task 3).
 
 **Interfaces:**
 - Consumes: un caso de `auditoria/sin-cita/AAAA-MM-DD.md` (id corto o `session_id`).

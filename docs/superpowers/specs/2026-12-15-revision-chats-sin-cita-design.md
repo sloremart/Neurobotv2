@@ -38,7 +38,7 @@ cada posible bug hasta concluir «bug» o «lógica correcta», y corregir los b
 
 - **Intentó agendar**: la conversación eligió «agendar» en el menú (`chat_events.menu_selected` con
   `option=agendar`) o entró por foto con intención de agendar (`agendar/photo_intent_scheduling`,
-  `agendar/photo_first_message`), desde una llamada que pasó a WhatsApp (`voice_handoff_resumed`, que abre
+  NO `photo_first_message`: ese solo guarda la foto y muestra el menú), desde una llamada que pasó a WhatsApp (`voice_handoff_resumed`, que abre
   el flujo de agendar sin `menu_selected`), por el aviso de la lista de espera (`lista_espera/response_schedule`)
   o la lista de espera elegida antes de la orden (`waiting_list_selected`), o es una **reprogramación**
   (desde el recordatorio o desde «consultar cita»: `appointment_reschedule_started`, `notif_reschedule_*`;
@@ -93,9 +93,10 @@ Por conversación devuelve:
 | `final_state` | paso donde quedó (`sessions.current_state`; el cierre por inactividad solo cambia `status`, no el paso) |
 | `entry` | `menu` / `foto` / `voz` / `lista_espera` / `reprogramar` |
 | `order_cups`, `booked_cups`, `pending_after_booking` | códigos de la orden (`ocr_cups_json`, máx. 20), el `cups_code` de cada cita creada y si la última cita dejó procedimientos pendientes (`next_procedure`). No se resta uno de otro: `booking_success` trae solo el código que representa a su grupo de procedimientos, así que «pendientes» calculado sería engañoso |
-| `booked_later_same_day` | el mismo contacto tuvo `booking_success` en otra sesión del mismo día |
+| `booked_later_same_day` | el mismo contacto tuvo `booking_success` en otra sesión del mismo día. Límite: compara por `phone_number`; si el paciente volvió por otra conversación de Néctar (otro `nectar:<id>`) no se reconoce |
 | `last_bot_msg` | `session_context.last_bot_msg` con `utils.MaskDigitRuns`; vacío si no existe. NO se devuelve (y `last_bot_msg_omitted: true`) si `final_state` es un paso que puede llevar datos del paciente: ASK_DOCUMENT_TYPE, ASK_DOCUMENT, PATIENT_LOOKUP, CONFIRM_IDENTITY (muestra el nombre, `identification.go`), todo el registro de paciente nuevo (REGISTRATION_START … CONFIRM_REGISTRATION, CREATE_PATIENT: correo, municipio, dirección) y CONFIRM_OCR_RESULT (nombres leídos de la orden, que pueden traer el diagnóstico). La lista de pasos vive en el handler y tiene prueba |
-| `last_events` | los últimos 10 `chat_events` de la sesión: `type`, `created_at`, `state_from`/`state_to` si los trae, y SOLO las claves de `event_data` de una lista permitida (motivos, códigos de evento, CUPS, conteos; nunca texto del paciente) |
+| `retry_count` | `sessions.retry_count`: reintentos en el paso final. `chat_events` NO guarda las transiciones de paso (`LogBatch` deja `state_from`/`state_to` vacíos), así que las repeticiones se miran con este campo y con el flow `recuperacion` |
+| `last_events` | los últimos 10 `chat_events` de la sesión: `type`, `created_at` y SOLO las claves de `event_data` de una lista permitida (motivos, códigos de evento, CUPS, conteos; nunca texto del paciente) |
 | `agendar_events` | los `flow_events` de la sesión con `flow` en agendar/identificacion/entidad/escalacion: `flow`, `step`, `outcome`, `reason` |
 | `escalation` | si hubo: `reason` (`escalations.escalation_reason`), y si se entregó, fue a «no hay asesores» o falló |
 
@@ -117,10 +118,10 @@ pruebas del handler (rango, 400, enmascarado, lista permitida de claves).
 
 ## Parte 2 — Skill `revisar-dia-sin-cita`
 
-Archivo: `.claude/skills/revisar-dia-sin-cita/SKILL.md` (local, como `auditor-neurobot`; no se commitea).
+Archivo: `C:\Users\ENERTEC\.claude\skills\revisar-dia-sin-cita\SKILL.md` (skill de usuario: local, no se commitea y no toca el árbol compartido).
 
 1. Pide la consulta del día (por defecto hoy) con su propio script dentro de la carpeta de la skill
-   (`.claude/skills/revisar-dia-sin-cita/prod-get.sh`, como `auditor-neurobot`), que lee `INTERNAL_API_KEY`
+   (`prod-get.sh` en la carpeta de la skill), que lee `INTERNAL_API_KEY`
    sin mostrarla. La skill 2 usa el mismo patrón con su script.
 2. Clasifica cada conversación con estas reglas, en orden:
    - **Descartada — se agendó después**: `booked_later_same_day`.
@@ -128,10 +129,11 @@ Archivo: `.claude/skills/revisar-dia-sin-cita/SKILL.md` (local, como `auditor-ne
      sección aparte, compacta: solo se revisa si parece mal aplicada.
    - **Candidato**: hay `outcome` `escalated`/`error`/`blocked` de agendar/identificacion/entidad
      (`cups_none`, `no_slots`, `cups_duda`, `ocr_failed_reads_cap`, `coverage_escalated`…), escalación
-     con «no hay asesores» o fallida, `more_slots_none`, recuperación con IA o reintentos repetidos en el
-     mismo paso, o un `last_bot_msg` con frases de rechazo («no hay», «no se pueden», «no pudimos», «te
+     con «no hay asesores» o fallida, `more_slots_none`, recuperación con IA o `retry_count` ≥ 2, o un `last_bot_msg` con frases de rechazo («no hay», «no se pueden», «no pudimos», «te
      comunico con un agente», «no logramos»).
-   - **Final previsto** (sección propia, incluida por ahora): terminó en lista de espera
+   - **Final previsto** (sección propia, incluida por ahora): quedó fuera de horario (`OUT_OF_HOURS*`: una
+     llamada que pasó a WhatsApp fuera de horario cuenta como entrada `voz` aunque no se pueda agendar),
+     terminó en lista de espera
      (`waiting_list_joined`/`waiting_list_auto_joined`) o en una escalación pedida por el paciente
      (`PatientRequestedReasons`, incluido SIAU). Si la pidió justo después de un rechazo del bot, va como
      candidato.
@@ -146,7 +148,7 @@ Las frases y listas de motivos viven en la skill y se ajustan cuando aparezca un
 
 ## Parte 3 — Skill `investigar-caso`
 
-Archivo: `.claude/skills/investigar-caso/SKILL.md` (local).
+Archivo: `C:\Users\ENERTEC\.claude\skills\investigar-caso\SKILL.md` (skill de usuario, local).
 
 Entrada: un id de caso (`session_id` o id corto) de un archivo del día.
 
