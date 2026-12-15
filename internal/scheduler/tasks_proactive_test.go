@@ -749,3 +749,42 @@ func TestSameDayReminder_PatientParamRejectedDoesNotStopRun(t *testing.T) {
 		t.Fatalf("un aviso con el dato: %v", logged)
 	}
 }
+
+// Re-corrida del mismo día (reenvío manual o reintento tras un corte): a quien YA recibió hoy la
+// plantilla de esa cita no se le manda otra, aunque su pending ya se haya cerrado al confirmar
+// (incidente 2026-12-15: 4 pacientes que confirmaron a las 07:0x la recibieron dos veces). La fuente es
+// lo que el bot registró, nunca el estado de SIESA: el recordatorio va a todos, confirmados o no.
+func TestReminder_SkipsAppointmentAlreadyRemindedToday(t *testing.T) {
+	rig := newNectarReminderRigN(t, &fakenectar.Bridge{OpenID: 77, OpenMsg: "901"}, false, 2)
+	stopRigTimers(t, rig.nm, 2)
+	hist := &mockNotifHistory{sent: map[string]bool{"apt-n1": true}}
+	rig.tasks.NotifHistory = hist
+	rig.run(t, false)
+
+	if got := rig.bridge.Opens(); len(got) != 1 || got[0] != rigPhone(2) {
+		t.Fatalf("solo a quien no la recibió hoy: %v", got)
+	}
+	y, m, d := time.Now().Date()
+	if want := time.Date(y, m, d, 0, 0, 0, 0, time.Now().Location()); !hist.since.Equal(want) {
+		t.Fatalf("se pregunta desde las 00:00 de hoy: %v, quiero %v", hist.since, want)
+	}
+	if rig.nm.HasPending(rigPhone(1)) {
+		t.Fatal("al saltado no se le deja pending para el IVR (ya lo recibió)")
+	}
+}
+
+// Si la consulta falla, la corrida envía como antes (sin la consulta solo hay riesgo de duplicar en una
+// re-corrida; no enviar dejaría a todos sin recordatorio) y deja UN error.
+func TestReminder_SentTodayLookupFailsSendsAnyway(t *testing.T) {
+	errorsLogged := captureErrors(t)
+	rig := newNectarReminderRigN(t, &fakenectar.Bridge{OpenID: 77, OpenMsg: "901"}, false, 1)
+	stopRigTimers(t, rig.nm, 1)
+	rig.tasks.NotifHistory = &mockNotifHistory{sentErr: errors.New("bd caída")}
+	rig.run(t, false)
+	if got := rig.bridge.Opens(); len(got) != 1 {
+		t.Fatalf("envía igual: %v", got)
+	}
+	if logged := errorsLogged(); len(logged) != 1 || !strings.Contains(logged[0], "bd caída") {
+		t.Fatalf("un error con la causa: %v", logged)
+	}
+}

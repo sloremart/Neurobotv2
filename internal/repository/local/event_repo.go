@@ -93,6 +93,31 @@ func (r *EventRepo) WasAppointmentNotified(ctx context.Context, appointmentID st
 	return n > 0, nil
 }
 
+// RemindersSentSince devuelve las citas a las que salió la plantilla del recordatorio de día antes
+// (chat_events notification_sent con type confirmation, el que deja sendWhatsAppReminders tras un envío
+// exitoso) desde since. Lo usa la corrida para no repetir la plantilla en una re-corrida del mismo día.
+func (r *EventRepo) RemindersSentSince(ctx context.Context, since time.Time) (map[string]bool, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT DISTINCT JSON_UNQUOTE(JSON_EXTRACT(event_data, '$.appointment_id')) FROM chat_events
+		 WHERE event_type = 'notification_sent' AND created_at >= ?
+		   AND JSON_UNQUOTE(JSON_EXTRACT(event_data, '$.type')) = 'confirmation'`, since)
+	if err != nil {
+		return nil, fmt.Errorf("reminders sent since: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var id sql.NullString
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan reminders sent since: %w", err)
+		}
+		if id.Valid && id.String != "" {
+			out[id.String] = true
+		}
+	}
+	return out, rows.Err()
+}
+
 // chatEventInsertSQL inserta un chat_event copiando el contacto de Néctar de su sesión
 // (sessions.contact_identifier, migración 045): sin sesión o en Bird queda NULL. Se copia en el
 // INSERT, y no desde cada llamador, porque los eventos salen de decenas de sitios que solo
