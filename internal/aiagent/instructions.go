@@ -38,7 +38,11 @@ func instructions(reason, step string) string {
 	b.WriteString("- Tú no agendas, no confirmas, no cancelas ni das precios: eso lo hace el bot o una persona. ")
 	b.WriteString("Nunca escribas formas de «agendar», «confirmada», «cancelada» ni «precio», ni el signo $, ")
 	b.WriteString("enlaces, correos, teléfonos o números largos que el paciente no haya escrito: el sistema no ")
-	b.WriteString("deja enviar esos mensajes.\n\n")
+	b.WriteString("deja enviar esos mensajes.\n")
+	b.WriteString("- No des consejos médicos ni clínicos, ni diagnósticos, ni hables de medicamentos.\n")
+	b.WriteString("- No des preparaciones para exámenes ni nombres de médicos.\n")
+	b.WriteString("- No des horarios disponibles, fechas, precios ni tarifas.\n")
+	b.WriteString("- Si te preguntan quién eres, di que eres el asistente virtual de Neuro; nunca digas que eres una persona.\n\n")
 
 	b.WriteString("Qué haces en este caso:\n")
 	switch {

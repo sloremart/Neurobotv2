@@ -54,6 +54,15 @@ func TestGuard_RejectsPromiseWords(t *testing.T) {
 		"Eso cuesta $50.000",
 		"El precio depende de tu entidad",
 		"Te AGENDO ahora",
+		"Ya confirmé tu cita",
+		"Te cancelé la cita",
+		"Tu cita quedó reservada",
+		"Tu cita quedó programada",
+		"Tu cita quedó asignada",
+		"Cuesta cincuenta mil pesos",
+		"La tarifa es de cincuenta mil",
+		"El costo depende de tu entidad",
+		"El valor es cincuenta mil pesos",
 	} {
 		if guardReply(s, nil) == "" {
 			t.Errorf("promesa o precio aceptado: %q", s)
@@ -73,5 +82,15 @@ func TestGuard_RejectsTooLong(t *testing.T) {
 func TestGuard_RejectsEmpty(t *testing.T) {
 	if guardReply("   ", nil) == "" {
 		t.Fatal("texto vacío aceptado")
+	}
+}
+
+// TestGuard_KnownFalsePositives fija el comportamiento actual: el filtro busca fragmentos, así que
+// «agenda» (contiene «agend») y «aprecio» (contiene «precio») también se rechazan.
+func TestGuard_KnownFalsePositives(t *testing.T) {
+	for _, s := range []string{"Revisa la agenda del día", "Aprecio tu paciencia"} {
+		if guardReply(s, nil) == "" {
+			t.Errorf("comportamiento actual cambiado: %q ya no se rechaza", s)
+		}
 	}
 }

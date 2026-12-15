@@ -22,8 +22,13 @@ var (
 )
 
 // guardWords son fragmentos que el asistente no puede escribir: prometería una cita, una
-// confirmación o una cancelación que no hizo, o un precio que no conoce.
-var guardWords = []string{"agend", "confirmad", "cancelad", "$", "precio"}
+// confirmación o una cancelación que no hizo, o un precio que no conoce. Se buscan sobre el texto en
+// minúsculas y sin tildes («confirmé» → «confirme»). Son fragmentos: «agenda» y «aprecio» también caen.
+var guardWords = []string{
+	"agend", "confirmad", "confirme", "cancelad", "cancele",
+	"reservad", "programad", "asignad",
+	"$", "precio", "pesos", "tarifa", "costo", "cuesta",
+}
 
 // guardReply dice por qué el texto del modelo no se le puede enviar al paciente ("" = se puede).
 // Un número largo solo pasa si ya está en la transcripción (lo escribió el paciente o el bot).
