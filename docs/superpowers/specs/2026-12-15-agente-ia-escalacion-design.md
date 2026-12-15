@@ -110,6 +110,32 @@ Es decir: el valor está en resolver dudas de la orden y atender a quien pide ay
 - **Paquete** `internal/aiagent` (núcleo: instrucciones, catálogo de acciones, bucle de turnos, topes, auditoría) con un
   cliente de modelo detrás de una interfaz (proveedor intercambiable, como `voiceagent`). [Propuesta]
 
+### Módulos y fronteras [Propuesta]
+
+Módulo propio, no mezclado con el flujo. Se separa la parte de arriba (cada canal) y se comparte la de abajo:
+
+```
+ canal ──►  internal/aiagent (chat)        internal/voiceagent (voz, ya existe)
+            instrucciones, acciones,       instrucciones, acciones,
+            ciclo de turnos, topes         llamada en vivo
+                 │  puertos (interfaces)          │
+                 ▼                                ▼
+ abajo ──►  internal/llm: cliente de modelo intercambiable (Anthropic, OpenAI)
+            internal/agentflow (fase 2): acciones de negocio sobre los MISMOS handlers
+            (buscar horarios, crear cita), compartidas por chat y voz
+```
+
+- `internal/aiagent` no importa Néctar, el worker ni el SDK de ningún proveedor: habla por puertos (enviar mensaje y
+  leer el estado de la conversación, devolver al bot = encolar un `AgentCommand`, pasar a persona, disponibilidad,
+  segunda lectura de la orden). Los adaptadores se conectan en un solo archivo, `cmd/server/ai_agent_wiring.go`.
+- En el flujo solo entra un handler delgado del estado `AI_AGENT` y el punto de entrada en `escalateHandler`.
+- `internal/llm` con `Client` (mensajes + herramientas) y adaptadores `llm/anthropic` y `llm/openai`. La recuperación IA
+  actual (`internal/recovery/llm.go`) puede pasar a usarlo después; no es parte de este trabajo.
+- Chat y voz NO se funden en un paquete: la voz tiene audio en tiempo real y el modelo lo pone el proveedor de telefonía;
+  el chat lleva su propio ciclo. Comparten lo de abajo cuando exista (agendar, fase 2).
+- Un test de imports (como `voiceagent/imports_test.go`) impide que `aiagent` dependa de `nectar`, `worker`, `bird` o
+  `llm/*` concretos.
+
 ### Mensajes y Néctar
 
 - Todo sale por el puente de siempre (`POST …/messages`), así queda en el hilo de Néctar sin cambios. [Néctar]
