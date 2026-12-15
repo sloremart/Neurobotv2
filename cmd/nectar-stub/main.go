@@ -48,6 +48,9 @@ type stub struct {
 	scheme        string
 	msgSeq        atomic.Int64
 
+	// unavailable: la disponibilidad contesta «sin asesores» (PUT /availability?available=false).
+	unavailable atomic.Bool
+
 	mu      sync.Mutex
 	records []record
 }
@@ -86,6 +89,7 @@ func (s *stub) routes() http.Handler {
 	mux.HandleFunc("POST /api/bot/conversations/{id}/close", s.handle("close", s.handleClose))
 	mux.HandleFunc("POST /api/bot/conversations/{id}/escalate", s.handle("escalate", s.handleEscalate))
 	mux.HandleFunc("GET /api/bot/attachments/{id}", s.handle("attachments", s.handleAttachment))
+	mux.HandleFunc("PUT /availability", s.handleSetAvailability)
 	mux.HandleFunc("GET /records", s.handleRecords)
 	mux.HandleFunc("DELETE /records", s.handleClearRecords)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
@@ -155,7 +159,17 @@ func (s *stub) handleState(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *stub) handleAvailability(w http.ResponseWriter, _ *http.Request) {
+	if s.unavailable.Load() {
+		writeJSON(w, nectar.Availability{Available: false, Reason: "no_agents_online"})
+		return
+	}
 	writeJSON(w, nectar.Availability{Available: true})
+}
+
+// handleSetAvailability cambia la disponibilidad que contesta el stub (control de la prueba).
+func (s *stub) handleSetAvailability(w http.ResponseWriter, r *http.Request) {
+	s.unavailable.Store(r.URL.Query().Get("available") == "false")
+	w.WriteHeader(http.StatusOK)
 }
 
 func (s *stub) handleResolve(w http.ResponseWriter, r *http.Request) {
