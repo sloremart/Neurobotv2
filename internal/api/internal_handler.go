@@ -182,6 +182,7 @@ type InternalHandler struct {
 	sessionReader   SessionDebugReader    // optional: session debug queries
 	flowReader      FlowTraceReader       // optional: flow-events trace queries
 	timeline        SessionTimelineReader // optional: línea de tiempo de una sesión (eventos + escalaciones)
+	noBooking       NoBookingReader       // optional: conversaciones que intentaron agendar sin cita
 	siesaRef        SiesaRefReader        // optional: SIESA reference catalogs (médicos, asuntos)
 	siesaAnalytics  SiesaAnalyticsReader  // optional: SIESA aggregated KPIs (ocupación, citas, conciliación)
 	cupsMedico      CupsMedicoReader      // optional: cups_medico reader for the conciliación cross
