@@ -30,6 +30,9 @@ type fakeNectar struct {
 	bodies   [][]byte
 	notMine  bool
 	conflict string // reason del 409 a devolver en /messages
+	// stateBody y availBody, si no están vacíos, sustituyen la respuesta de GET …/state y …/availability.
+	stateBody string
+	availBody string
 }
 
 func newFakeNectar(t *testing.T) *fakeNectar {
@@ -49,7 +52,7 @@ func newFakeNectar(t *testing.T) *fakeNectar {
 		f.mu.Lock()
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 		f.bodies = append(f.bodies, body)
-		notMine, conflict := f.notMine, f.conflict
+		notMine, conflict, stateBody, availBody := f.notMine, f.conflict, f.stateBody, f.availBody
 		f.mu.Unlock()
 		if notMine {
 			w.WriteHeader(http.StatusNotFound)
@@ -59,9 +62,15 @@ func newFakeNectar(t *testing.T) *fakeNectar {
 		case "/api/bot/conversations/resolve":
 			_, _ = w.Write([]byte(`{"conversation_id":1234,"channel_id":7}`))
 		case "/api/bot/conversations/1234/state":
-			_, _ = w.Write([]byte(`{"state":"bot","window_open":true,"window_expires_at":null}`))
+			if stateBody == "" {
+				stateBody = `{"state":"bot","window_open":true,"window_expires_at":null}`
+			}
+			_, _ = w.Write([]byte(stateBody))
 		case "/api/bot/conversations/1234/availability":
-			_, _ = w.Write([]byte(`{"available":false,"reason":"fuera_de_horario"}`))
+			if availBody == "" {
+				availBody = `{"available":false,"reason":"fuera_de_horario"}`
+			}
+			_, _ = w.Write([]byte(availBody))
 		case "/api/bot/conversations/1234/messages":
 			if conflict != "" {
 				w.WriteHeader(http.StatusConflict)

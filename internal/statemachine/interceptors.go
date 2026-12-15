@@ -336,6 +336,11 @@ func EscalationKeywordsInterceptor() Interceptor {
 		if !IsEscalationKeyword(input) {
 			return nil, false
 		}
+		// En la elección «Asistente virtual / Esperar a un asesor» volver a pedir un asesor es elegir
+		// esperar: lo atiende la pregunta (ESCALATION_RETAKE), que escala desde el paso real.
+		if sess.CurrentState == StateEscalationRetake && sess.GetContext(CtxRetakeKind) == RetakeKindAskChoice {
+			return nil, false
+		}
 
 		sess.RetryCount = 0
 		// La marca dice que el PACIENTE pidió la persona: el handler de escalación la usa para

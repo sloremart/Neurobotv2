@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"log/slog"
+	"strconv"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -12,25 +13,28 @@ import (
 // offerAIAgent le ofrece la escalación al asistente virtual con IA (spec
 // docs/superpowers/specs/2026-12-15-agente-ia-escalacion-design.md). Devuelve:
 //
-//   - taken: el asistente tomó la conversación (o la dejó en otro paso en su primer turno); es la
-//     salida del handler. El aviso de conexión en espera no sale: no hay escalación. En AI_AGENT
-//     las claves que describen la escalación se conservan (aiAgentEntryExit).
+//   - taken: el asistente tomó la conversación (o la dejó en otro paso en su primer turno), o el
+//     paciente que pidió un asesor con asesores disponibles debe elegir entre el asistente y esperar
+//     (askChoiceResult); es la salida del handler. El aviso de conexión en espera no sale: no hay
+//     escalación. En AI_AGENT las claves que describen la escalación se conservan (aiAgentEntryExit).
 //   - handoff: el asistente la pasó a una persona en el acto (o Enter falló). Su contexto ya está
 //     aplicado a la sesión (la marca CtxAIAgentHandoff apaga la recuperación IA) y el caller sigue
 //     con la escalación de siempre y mezcla este resultado en el suyo (mergeAIAgentHandoff).
 //   - (nil, nil): el asistente no entra; la escalación sigue como hoy.
 //
 // No entra sin asistente, si el caso viene de él (CtxAIAgentHandoff), si lo rompió un dato de un
-// agente (CtxAgentInputRejection), si el paciente eligió «Seguir esperando» (CtxRetakeWaitTurn),
-// sin un paso real al que volver, o si el asistente no lo admite.
-func offerAIAgent(ctx context.Context, m *sm.Machine, sess *session.Session, msg bird.InboundMessage,
-	preState, reason string, patientAsked bool,
+// agente (CtxAgentInputRejection), si el paciente eligió «Seguir esperando» (CtxRetakeWaitTurn) o
+// «Esperar a un asesor» (CtxAskedPersonTurn), sin un paso real al que volver, o si el asistente no
+// lo admite.
+func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, sess *session.Session,
+	msg bird.InboundMessage, preState, reason string, patientAsked bool,
 ) (taken, handoff *sm.StateResult) {
 	agent := m.AIAgent()
 	if agent == nil ||
 		sess.GetContext(sm.CtxAIAgentHandoff) != "" ||
 		sess.GetContext(sm.CtxAgentInputRejection) != "" ||
 		sess.GetContext(sm.CtxRetakeWaitTurn) != "" ||
+		sess.GetContext(sm.CtxAskedPersonTurn) != "" ||
 		!isAIAgentOriginStep(preState) {
 		return nil, nil
 	}
@@ -38,13 +42,11 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, sess *session.Session, msg
 	if !agent.Admits(ctx, sess, entry) {
 		return nil, nil
 	}
-	res, err := agent.Enter(ctx, sess, entry, msg)
-	if err != nil || res == nil {
-		slog.Error("ai agent enter failed, escalating to a person", "session_id", sess.ID, "error", err)
-		res = sm.NewResult(sm.StateEscalateToAgent).
-			WithContext(sm.CtxAIAgentHandoff, "1").
-			WithEvent("ai_agent_unavailable", map[string]interface{}{"cause": "enter_error", "step": preState})
+	if choice := askChoiceResult(ctx, birdClient, sess, msg, entry); choice != nil {
+		sm.DropPendingPreEscalation(ctx)
+		return choice, nil
 	}
+	res := enterAIAgent(ctx, agent, sess, entry, msg)
 	if res.NextState != sm.StateEscalateToAgent {
 		sm.DropPendingPreEscalation(ctx)
 		if res.NextState == sm.StateAIAgent {
@@ -67,6 +69,188 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, sess *session.Session, msg
 	return nil, res
 }
 
+// enterAIAgent hace la entrada al asistente. Un fallo de Enter (o un resultado vacío) es un hand-off
+// a una persona: nunca se queda el paciente sin respuesta.
+func enterAIAgent(ctx context.Context, agent sm.AIAgent, sess *session.Session, entry sm.AIAgentEntry,
+	msg bird.InboundMessage,
+) *sm.StateResult {
+	res, err := agent.Enter(ctx, sess, entry, msg)
+	if err != nil || res == nil {
+		slog.Error("ai agent enter failed, escalating to a person", "session_id", sess.ID, "error", err)
+		res = sm.NewResult(sm.StateEscalateToAgent).
+			WithContext(sm.CtxAIAgentHandoff, "1").
+			WithEvent("ai_agent_unavailable", map[string]interface{}{"cause": "enter_error", "step": entry.Step})
+	}
+	return res
+}
+
+// ELECCIÓN AL PEDIR ASESOR (spec, «Pasar a una persona»): el paciente que pide una persona en
+// Néctar, con el asistente activo y asesores disponibles, elige entre el asistente (ahora mismo) y
+// esperar a una persona. Sin asesores entra directo al asistente. La pregunta vive en
+// ESCALATION_RETAKE (RetakeKindAskChoice) y no es una escalación: no suma al tope.
+
+// Payloads de la elección y de la opción del asistente en la retoma.
+const (
+	askAIAgent    = "ask_ai_agent"
+	askPerson     = "ask_person"
+	retakeAIAgent = "retake_ai_agent"
+)
+
+// Títulos de los botones (WhatsApp: máx. 20 caracteres). «Esperar a una persona» del spec tiene 21.
+const (
+	aiAgentButtonTitle  = "Asistente virtual"
+	askPersonTitle      = "Esperar a un asesor"
+	maxRetakeButtons    = 3
+	askChoiceSlowNotice = "Un asesor puede tardar en responderte."
+	askChoiceFreeNotice = "En este momento hay un asesor libre."
+)
+
+// patientChoiceReasons son los motivos en que el PACIENTE pidió una persona: la palabra «asesor»
+// (o «agente» del menú posterior) y el botón «Hablar con agente» de la orden y de la orden de la EMG.
+var patientChoiceReasons = map[string]bool{
+	sm.EscalationReasonPatientAsked:     true,
+	sm.EscalationReasonOCRAskedForAgent: true,
+	sm.EscalationReasonEmgAskedForAgent: true,
+}
+
+// askChoiceResult es la elección del paciente que pidió una persona, o nil si debe entrar directo al
+// asistente (sin asesores) o no aplica (no lo pidió el paciente, sesión de Bird). Si Néctar no
+// contesta la disponibilidad se ofrece la elección: el paciente pidió una persona y la escalación de
+// siempre vuelve a mirar el gate.
+func askChoiceResult(ctx context.Context, birdClient *bird.Client, sess *session.Session,
+	msg bird.InboundMessage, entry sm.AIAgentEntry,
+) *sm.StateResult {
+	if !entry.PatientAsked || !patientChoiceReasons[entry.Reason] || !session.IsNectarSession(msg.Phone) ||
+		birdClient == nil {
+		return nil
+	}
+	avail, err := birdClient.NectarAvailability(ctx, msg.Phone)
+	if err != nil {
+		slog.Warn("ai agent: no se pudo leer la disponibilidad; se ofrece la elección",
+			"session_id", sess.ID, "error", err)
+	} else if !avail.Available {
+		return nil
+	}
+	free := ""
+	if avail.HasFreeCapacity != nil {
+		free = strconv.FormatBool(*avail.HasFreeCapacity)
+	}
+	r := sm.NewResult(sm.StateEscalationRetake)
+	r.Messages = append(r.Messages, askChoiceQuestion(avail.HasFreeCapacity))
+	r.WithClearCtx(sm.RetakeKeys...).
+		WithContext(sm.CtxRetakeKind, sm.RetakeKindAskChoice).
+		WithContext(sm.CtxRetakeOrigin, entry.Step).
+		WithContext(sm.CtxRetakeReason, entry.Reason).
+		WithContext(sm.CtxRetakeAsked, "1").
+		WithEvent("ai_agent_choice_offered", map[string]interface{}{"step": entry.Step, "free_capacity": free})
+	return aiAgentEntryExit(r)
+}
+
+// askChoiceQuestion arma la pregunta. has_free_capacity (Plan 63 de Néctar) solo cambia el aviso:
+// sin el dato o en false, que un asesor puede tardar.
+func askChoiceQuestion(freeCapacity *bool) *sm.ButtonMessage {
+	notice := askChoiceSlowNotice
+	if freeCapacity != nil && *freeCapacity {
+		notice = askChoiceFreeNotice
+	}
+	return &sm.ButtonMessage{
+		Text: "Nuestro asistente virtual puede ayudarte ahora mismo, o puedes esperar a un asesor. " +
+			notice + "\n\n¿Qué prefieres?",
+		Buttons: []sm.Button{
+			{Text: aiAgentButtonTitle, Payload: askAIAgent},
+			{Text: askPersonTitle, Payload: askPerson},
+		},
+	}
+}
+
+// retakeAIAgentEntry es la entrada al asistente desde la pregunta de retoma: el paso real donde se
+// quedó el paciente (la retoma lo guarda; la cola vencida lo tiene en pre_escalation_state), el motivo
+// y la marca del paciente de la escalación que nadie atendió.
+func retakeAIAgentEntry(sess *session.Session) sm.AIAgentEntry {
+	step := sess.GetContext(sm.CtxRetakeOrigin)
+	if step == "" {
+		step = sess.GetContext("pre_escalation_state")
+	}
+	return sm.AIAgentEntry{
+		Reason:       sess.GetContext(sm.CtxRetakeReason),
+		Step:         step,
+		PatientAsked: sess.GetContext(sm.CtxRetakeAsked) == "1",
+	}
+}
+
+// aiAgentAdmitsEntry dice si el asistente atendería esta entrada desde una pregunta de retoma.
+func aiAgentAdmitsEntry(ctx context.Context, m *sm.Machine, sess *session.Session, entry sm.AIAgentEntry) bool {
+	agent := m.AIAgent()
+	return agent != nil && isAIAgentOriginStep(entry.Step) && agent.Admits(ctx, sess, entry)
+}
+
+// retakeEnterAIAgent lleva al asistente al paciente que lo eligió en la pregunta (retoma o elección).
+// El motivo y la marca del paciente vuelven a la sesión: si el asistente después lo pasa a una
+// persona, la escalación los necesita. Si Enter lo pasa a una persona en el acto, la escalación sigue
+// en este mismo turno desde el paso real (la cadena de la máquina corre ESCALATE_TO_AGENT).
+func retakeEnterAIAgent(ctx context.Context, m *sm.Machine, sess *session.Session, msg bird.InboundMessage) *sm.StateResult {
+	entry := retakeAIAgentEntry(sess)
+	kind := sess.GetContext(sm.CtxRetakeKind)
+	caseCtx := map[string]string{}
+	if entry.Reason != "" {
+		caseCtx[sm.CtxEscalationReason] = entry.Reason
+	}
+	if entry.PatientAsked {
+		caseCtx[sm.CtxPatientAskedForAgent] = "1"
+	}
+	for k, v := range caseCtx {
+		sess.SetContext(k, v)
+	}
+	res := enterAIAgent(ctx, m.AIAgent(), sess, entry, msg)
+	switch res.NextState {
+	case sm.StateAIAgent:
+		res = aiAgentEntryExit(res).WithClearCtx(sm.RetakeKeys...)
+	case sm.StateEscalateToAgent:
+		res.WithClearCtx(sm.RetakeKeys...).
+			WithContext(sm.CtxPreAutoState, entry.Step).
+			WithContext(sm.CtxAIAgentHandoff, "1")
+	default:
+		// El primer turno ya cerró (menú, una persona tomó la conversación): no queda escalación.
+		return escalationExit(res).WithClearCtx(sm.RetakeKeys...).
+			WithEvent("retake_ai_agent", map[string]interface{}{"kind": kind})
+	}
+	for k, v := range caseCtx {
+		if _, set := res.UpdateCtx[k]; !set {
+			res.WithContext(k, v)
+		}
+	}
+	return res.WithEvent("retake_ai_agent", map[string]interface{}{"kind": kind})
+}
+
+// askPersonResult es «Esperar a un asesor»: la escalación de siempre desde el paso real, sin volver a
+// ofrecerle el caso al asistente ni a la recuperación IA.
+func askPersonResult(sess *session.Session) *sm.StateResult {
+	entry := retakeAIAgentEntry(sess)
+	step := entry.Step
+	if step == "" {
+		step = sm.StateMainMenu
+	}
+	r := sm.NewResult(sm.StateEscalateToAgent).
+		WithText(sm.EscalationNoticeText).
+		WithClearCtx(sm.RetakeKeys...).
+		WithContext(sm.CtxPreAutoState, step).
+		WithContext(sm.CtxAskedPersonTurn, "1").
+		WithContext(sm.CtxPatientAskedForAgent, "1").
+		WithEvent("ai_agent_choice_person", map[string]interface{}{"step": step})
+	if entry.Reason != "" {
+		r.WithContext(sm.CtxEscalationReason, entry.Reason)
+	}
+	return r
+}
+
+// aiAgentTakesAskedEscalation dice si la escalación que el paciente pide con un botón («Hablar con
+// agente») la atendería el asistente: entonces no hace falta que haya asesores para escalar, porque
+// sin ellos entra el asistente.
+func aiAgentTakesAskedEscalation(ctx context.Context, m *sm.Machine, sess *session.Session, reason string) bool {
+	return m != nil && session.IsNectarSession(sess.PhoneNumber) &&
+		aiAgentAdmitsEntry(ctx, m, sess, sm.AIAgentEntry{Reason: reason, Step: sess.CurrentState, PatientAsked: true})
+}
+
 // aiAgentEntryExit es la salida de la escalación cuando el asistente la toma. A diferencia de
 // escalationExit, conserva lo que describe ESTA escalación (motivo, marca del paciente, último
 // mensaje, lista de espera, causa y nombres de la lectura de la orden, lecturas fallidas): si el
@@ -81,10 +265,10 @@ func aiAgentEntryExit(r *sm.StateResult) *sm.StateResult {
 }
 
 // isAIAgentOriginStep dice si el paso de origen sirve para volver a él desde el asistente: nunca el
-// propio asistente ni la escalación.
+// propio asistente, la escalación ni la pregunta de retoma (volver a ella no lleva a ninguna parte).
 func isAIAgentOriginStep(step string) bool {
 	switch step {
-	case "", sm.StateAIAgent, sm.StateEscalateToAgent, sm.StateEscalated:
+	case "", sm.StateAIAgent, sm.StateEscalateToAgent, sm.StateEscalated, sm.StateEscalationRetake:
 		return false
 	}
 	return true

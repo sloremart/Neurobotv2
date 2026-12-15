@@ -169,6 +169,9 @@ type Contact struct {
 type Availability struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason"`
+	// HasFreeCapacity es el campo opcional del Plan 63 («hay alguien libre ahora»): nil cuando
+	// Néctar no lo manda (aún no desplegado).
+	HasFreeCapacity *bool `json:"has_free_capacity,omitempty"`
 }
 
 // Resolved es la respuesta de POST …/resolve: la conversación y el canal elegido por Néctar.

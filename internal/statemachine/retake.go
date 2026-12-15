@@ -36,6 +36,12 @@ const (
 	// CtxRetakeWaitTurn marca, solo en el turno de «Seguir esperando», que la escalación la pidió el
 	// paciente para seguir en la cola: la recuperación con IA no debe quedarse con el caso.
 	CtxRetakeWaitTurn = "_retake_wait_turn"
+	// CtxRetakeOrigin es el paso del bot donde se quedó el paciente cuando se le hizo la pregunta: al
+	// que vuelve el asistente virtual si lo elige y desde el que escala «Esperar a un asesor».
+	CtxRetakeOrigin = "retake_origin"
+	// CtxAskedPersonTurn marca, solo en el turno de «Esperar a un asesor», que el paciente eligió una
+	// persona en lugar del asistente: la escalación no se le ofrece al asistente ni a la recuperación IA.
+	CtxAskedPersonTurn = "_asked_person_turn"
 )
 
 // Por qué se le pregunta al paciente.
@@ -44,11 +50,16 @@ const (
 	RetakeKindNoAgents = "no_agents"
 	// RetakeKindUnattended: se escaló y ningún asesor tomó el caso a tiempo.
 	RetakeKindUnattended = "unattended"
+	// RetakeKindAskChoice: el paciente pidió un asesor con el asistente virtual activo y hay asesores;
+	// elige entre el asistente (ahora mismo) y esperar a una persona. No se escaló.
+	RetakeKindAskChoice = "ask_choice"
 )
 
 // RetakeKeys son las claves que se sueltan al salir de la pregunta. CtxRetakeWaited NO está: dura
 // toda la sesión.
-var RetakeKeys = []string{CtxRetakeArmed, CtxRetakeTarget, CtxRetakeKind, CtxRetakeReason, CtxRetakeNote, CtxRetakeAsked}
+var RetakeKeys = []string{
+	CtxRetakeArmed, CtxRetakeTarget, CtxRetakeKind, CtxRetakeReason, CtxRetakeNote, CtxRetakeAsked, CtxRetakeOrigin,
+}
 
 // PlainResumeHidden dice si en ese paso «devolver al bot en el mismo paso» está oculto
 // (HidePlainResume): ahí reanudar tal cual no lleva a ninguna parte.

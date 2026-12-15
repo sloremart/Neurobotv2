@@ -50,6 +50,20 @@ const escalationDisabledText = "En este momento no podemos comunicarte con un as
 // re-preguntan sin escalar.
 const resumeSuppressedNectarText = "Sigamos por aquí 👍 Elige una opción del menú para continuar."
 
+// openWithinWindow dice si la apertura `open` cae antes de que venza la ventana de 24 h de la
+// conversación en Néctar. Sin dato (error, sin vencimiento, ventana cerrada) es false.
+func openWithinWindow(ctx context.Context, birdClient *bird.Client, phone string, open time.Time) bool {
+	if birdClient == nil {
+		return false
+	}
+	isOpen, expires, err := birdClient.NectarWindow(ctx, phone)
+	if err != nil {
+		slog.Warn("escalación: no se pudo leer la ventana de 24 h; no se encola", "error", err)
+		return false
+	}
+	return isOpen && expires != nil && open.Before(*expires)
+}
+
 // EscalationCreator registra una fila por escalación (tabla escalations). Opcional (nil = no registra).
 type EscalationCreator interface {
 	Create(ctx context.Context, sessionID, phone, fromState, reason, teamID, agentID, agentName string) error
@@ -191,10 +205,20 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// persona en el acto (Néctar lo apagó, mes lleno, modelo caído), deja su marca en la sesión
 		// y la escalación sigue aquí mismo como hoy: la cadena de la máquina no vuelve a correr este
 		// handler.
-		if taken, handoff := offerAIAgent(ctx, m, sess, msg, preState, detail, askedForAgent); taken != nil {
+		if taken, handoff := offerAIAgent(ctx, m, birdClient, sess, msg, preState, detail, askedForAgent); taken != nil {
 			return taken, nil
 		} else if handoff != nil {
 			defer func() { result = mergeAIAgentHandoff(handoff, result) }()
+		}
+		// El caso viene del asistente: la cola para la apertura solo vale si la apertura cae dentro de
+		// la ventana de 24 h de la conversación en Néctar (si no, nadie podría contestarle). Sin dato de
+		// la ventana no se encola; el desvío le ofrece seguir con el asistente.
+		fromAIAgent := sess.GetContext(sm.CtxAIAgentHandoff) != ""
+		if queuedNextDay && fromAIAgent && !openWithinWindow(ctx, birdClient, msg.Phone, queuedWaitEnd(cfg.Hours(), nowFunc())) {
+			queue.queue = false
+			queuedNextDay = false
+			slog.Info("escalación del asistente: la apertura no cabe en la ventana de 24 h; no se encola",
+				"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber))
 		}
 
 		// Capa de recuperación IA (§2.1): antes de escalar de verdad, darle la oportunidad de
@@ -206,9 +230,10 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// y no el contador de la sesión, que no se borra y apagaría la IA para siempre.
 		// Tampoco cuando el paciente eligió «Seguir esperando»: pidió volver a la cola, no otro intento.
 		// Ni cuando el caso viene del asistente virtual (CtxAIAgentHandoff): va a una persona.
+		// Ni cuando eligió «Esperar a un asesor» en lugar del asistente (CtxAskedPersonTurn).
 		if rc := m.Recovery(); rc != nil && !rc.Active(sess) &&
 			sess.GetContext(sm.CtxAgentInputRejection) == "" && sess.GetContext(sm.CtxRetakeWaitTurn) == "" &&
-			sess.GetContext(sm.CtxAIAgentHandoff) == "" {
+			sess.GetContext(sm.CtxAIAgentHandoff) == "" && sess.GetContext(sm.CtxAskedPersonTurn) == "" {
 			if res, ok := rc.TryStart(ctx, sess, msg, preState); ok {
 				// La IA toma el caso: no hay escalación, así que el aviso de agente no sale (N19).
 				sm.DropPendingPreEscalation(ctx)
@@ -264,9 +289,17 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			var r *sm.StateResult
 			// Solo en horario: de noche Bird no tiene presencia y el gate dice no_agents, pero el
 			// paciente debe leer el horario, como siempre.
-			if gate == "no_agents" && retake != "" && businessHoursOpen(cfg) {
-				r = noAgentsRetakeResult(sess, retake)
-			} else {
+			// Con el asistente virtual: la pregunta lo ofrece si lo atendería; y si el caso viene de él
+			// (pasar a una persona sin asesores), la pregunta sale a cualquier hora en vez del menú.
+			retakeNow := gate == "no_agents" && retake != "" && businessHoursOpen(cfg)
+			if retakeNow || fromAIAgent {
+				entry := sm.AIAgentEntry{Reason: detail, Step: preState, PatientAsked: askedForAgent}
+				ai := aiAgentAdmitsEntry(ctx, m, sess, entry)
+				if retakeNow || ai || retake != "" {
+					r = noAgentsRetakeResult(sess, retake, entry, ai)
+				}
+			}
+			if r == nil {
 				r = sm.NewResult(sm.StateMainMenu).WithText(noAgentsDivertText(cfg, gate))
 				r.Messages = append(r.Messages, buildMainMenuList(cfg))
 			}

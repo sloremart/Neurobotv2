@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // NectarBridge es lo que el cliente de Bird necesita de Néctar para DESVIAR las
@@ -63,6 +64,26 @@ type NectarBridge interface {
 // puente sin ella (un Bridge suelto) solo tiene la línea principal.
 type NectarLines interface {
 	IsLegacy(ctx context.Context, conversationID int64) bool
+}
+
+// NectarConversationDetails es la interfaz OPCIONAL de un puente que publica la ventana de 24 h con
+// su vencimiento y la disponibilidad completa (con `has_free_capacity`, Plan 63 de Néctar). Opcional
+// como NectarLines: quien la necesita la pide con una aserción de tipo; un puente sin ella no da el
+// dato y quien pregunta decide sin él.
+type NectarConversationDetails interface {
+	// Window es la ventana de 24 h (GET …/state): abierta y hasta cuándo (nil = Néctar no lo dice).
+	Window(ctx context.Context, conversationID int64) (open bool, expiresAt *time.Time, err error)
+	// Availability es GET …/availability entero.
+	Availability(ctx context.Context, conversationID int64) (NectarAvailability, error)
+}
+
+// NectarAvailability es la disponibilidad de asesores para una conversación de Néctar.
+// HasFreeCapacity es opcional (Plan 63): nil = Néctar no lo publica. Solo cambia el texto de lo que
+// se le ofrece al paciente; nunca impide escalar.
+type NectarAvailability struct {
+	Available       bool
+	Reason          string
+	HasFreeCapacity *bool
 }
 
 // NectarContact es el contacto de una conversación de Néctar (GET …/state, bloque `contact`).
@@ -310,4 +331,45 @@ func (c *Client) EscalateToAgentWithSummary(ctx context.Context, conversationID,
 	}
 	_, _ = c.SendInternalText(phone, noteConversationID, esc.Summary)
 	return agentID, agentName, nil
+}
+
+// errNoNectarDetails es «el puente no publica la ventana ni la disponibilidad completa».
+var errNoNectarDetails = errors.New("bird: el puente de Néctar no publica la ventana ni la disponibilidad completa")
+
+// nectarDetails devuelve el puente con las lecturas completas de la conversación, o el error que dice
+// por qué no hay dato: puente apagado, clave que no es de Néctar o puente sin esas lecturas.
+func (c *Client) nectarDetails(phone string) (NectarConversationDetails, int64, error) {
+	if c.nectarKeyWithoutBridge(phone) {
+		return nil, 0, ErrNectarBridgeOff
+	}
+	id, ok := c.nectarConversation(phone, "")
+	if !ok {
+		return nil, 0, ErrNoConversationState
+	}
+	d, ok := c.nectar.(NectarConversationDetails)
+	if !ok {
+		return nil, 0, errNoNectarDetails
+	}
+	return d, id, nil
+}
+
+// NectarWindow lee la ventana de 24 h de una conversación de Néctar con su vencimiento. Un error es
+// «sin dato»: quien pregunta no debe suponer que la ventana alcanza.
+func (c *Client) NectarWindow(ctx context.Context, phone string) (open bool, expiresAt *time.Time, err error) {
+	d, id, err := c.nectarDetails(phone)
+	if err != nil {
+		return false, nil, err
+	}
+	return d.Window(ctx, id)
+}
+
+// NectarAvailability lee la disponibilidad completa de una conversación de Néctar (con
+// `has_free_capacity` si Néctar lo publica). No sustituye a HasAvailableAgentsFor, que sigue siendo
+// el gate de la escalación.
+func (c *Client) NectarAvailability(ctx context.Context, phone string) (NectarAvailability, error) {
+	d, id, err := c.nectarDetails(phone)
+	if err != nil {
+		return NectarAvailability{}, err
+	}
+	return d.Availability(ctx, id)
 }

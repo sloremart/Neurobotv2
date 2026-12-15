@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 )
@@ -23,8 +24,10 @@ type LineRouter struct {
 }
 
 var (
-	_ bird.NectarBridge = (*LineRouter)(nil)
-	_ bird.NectarLines  = (*LineRouter)(nil)
+	_ bird.NectarBridge              = (*LineRouter)(nil)
+	_ bird.NectarLines               = (*LineRouter)(nil)
+	_ bird.NectarConversationDetails = (*LineRouter)(nil)
+	_ bird.NectarConversationDetails = (*Bridge)(nil)
 )
 
 // NewLineRouter arma el router. Exige el puente de la línea principal (sin él no hay desvío).
@@ -159,6 +162,24 @@ func (r *LineRouter) WindowOpen(ctx context.Context, conversationID int64) (bool
 		return false, err
 	}
 	return b.WindowOpen(ctx, conversationID)
+}
+
+// Window lee la ventana con su vencimiento en la línea de la conversación.
+func (r *LineRouter) Window(ctx context.Context, conversationID int64) (bool, *time.Time, error) {
+	b, err := r.bridgeFor(ctx, conversationID)
+	if err != nil {
+		return false, nil, err
+	}
+	return b.Window(ctx, conversationID)
+}
+
+// Availability lee la disponibilidad completa en la línea de la conversación.
+func (r *LineRouter) Availability(ctx context.Context, conversationID int64) (bird.NectarAvailability, error) {
+	b, err := r.bridgeFor(ctx, conversationID)
+	if err != nil {
+		return bird.NectarAvailability{}, err
+	}
+	return b.Availability(ctx, conversationID)
 }
 
 // SendDocument sube y envía el documento por la línea de la conversación.

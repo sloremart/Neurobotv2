@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -162,6 +163,24 @@ func (b *Bridge) WindowOpen(ctx context.Context, conversationID int64) (bool, er
 func (b *Bridge) Available(ctx context.Context, conversationID int64) (bool, string, error) {
 	a, err := b.c.GetAvailability(ctx, conversationID)
 	return a.Available, a.Reason, err
+}
+
+// Window es la ventana de 24 h con su vencimiento (GET …/state; nil = Néctar no lo dice).
+func (b *Bridge) Window(ctx context.Context, conversationID int64) (bool, *time.Time, error) {
+	st, err := b.c.GetState(ctx, conversationID)
+	if err != nil {
+		return false, nil, err
+	}
+	return st.WindowOpen, st.WindowExpiresAt, nil
+}
+
+// Availability es GET …/availability entero, con `has_free_capacity` si Néctar lo publica.
+func (b *Bridge) Availability(ctx context.Context, conversationID int64) (bird.NectarAvailability, error) {
+	a, err := b.c.GetAvailability(ctx, conversationID)
+	if err != nil {
+		return bird.NectarAvailability{}, err
+	}
+	return bird.NectarAvailability{Available: a.Available, Reason: a.Reason, HasFreeCapacity: a.HasFreeCapacity}, nil
 }
 
 // Escalate pasa la conversación a un agente con el sobre entero; el equipo sugerido viaja en él.

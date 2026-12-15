@@ -34,7 +34,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(wlRepo, ocrSvc, birdClient))
 	m.Register(sm.StateSelectWaitingList, selectWaitingListHandler(wlRepo))
 	sm.RegisterReturnMenu(sm.StateSelectWaitingList, waitingListReturnOptions)
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, birdClient))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandlerFor(m, ocrSvc, birdClient))
 	// La segunda lectura del código la hace el OCR; sin él (nil) se salta ese paso.
 	var cupsReader CupsCodeReader
 	if ocrSvc != nil {
@@ -543,6 +543,12 @@ func selectWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 
 // UPLOAD_MEDICAL_ORDER (interactivo) — espera imagen, procesa OCR
 func uploadMedicalOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
+	return uploadMedicalOrderHandlerFor(nil, ocrSvc, birdClient)
+}
+
+// uploadMedicalOrderHandlerFor es uploadMedicalOrderHandler con la máquina, para saber si el asistente
+// virtual atendería «Hablar con agente» (m nil = sin asistente, como siempre).
+func uploadMedicalOrderHandlerFor(m *sm.Machine, ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
 	return withFreshOrderURL(func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		switch msg.MessageType {
 		case "image", "document":
@@ -562,6 +568,12 @@ func uploadMedicalOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Cli
 
 		default:
 			// (el resto del switch sigue abajo)
+			// «Hablar con agente» con el asistente virtual: se escala aunque no haya asesores, porque
+			// sin ellos entra el asistente (y con ellos el paciente elige).
+			if msg.IsPostback && msg.PostbackPayload == "escalate_agent" &&
+				aiAgentTakesAskedEscalation(ctx, m, sess, sm.EscalationReasonOCRAskedForAgent) {
+				return ocrAskedForAgentResult(), nil
+			}
 			return uploadNonMedia(sess, birdClient, msg)
 		}
 	})
@@ -785,6 +797,15 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 	return r, nil
 }
 
+// ocrAskedForAgentResult es la escalación del botón «Hablar con agente» de la orden.
+func ocrAskedForAgentResult() *sm.StateResult {
+	return sm.NewResult(sm.StateEscalateToAgent).
+		WithEscalationText("", "Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte con tu orden médica.").
+		WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRAskedForAgent).
+		WithContext(sm.CtxPatientAskedForAgent, "1").
+		WithEvent("ocr_escalate_to_agent", nil)
+}
+
 // uploadNonMedia maneja texto/postbacks en UPLOAD_MEDICAL_ORDER (extraído del default del switch,
 // sin cambios de lógica).
 func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.InboundMessage) (*sm.StateResult, error) {
@@ -804,11 +825,7 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 					).
 					WithEvent("agent_unavailable_at_escalation", nil), nil
 			}
-			return sm.NewResult(sm.StateEscalateToAgent).
-				WithEscalationText("", "Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte con tu orden médica.").
-				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRAskedForAgent).
-				WithContext(sm.CtxPatientAskedForAgent, "1").
-				WithEvent("ocr_escalate_to_agent", nil), nil
+			return ocrAskedForAgentResult(), nil
 		}
 	}
 
