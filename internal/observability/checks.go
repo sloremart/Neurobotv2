@@ -108,6 +108,18 @@ func StuckWaitingListCheck(local *sql.DB, hours int) Check {
 	}
 }
 
+// NectarZombieExtraGrace es la gracia extra de zombi de una escalación de Néctar: vive a propósito
+// más allá de expires_at (su cierre por silencio cuenta horas hábiles) hasta el tope de reloj
+// session.NectarSilenceWallCap, que debe valer lo mismo (lo comprueba un test de session; aquí no
+// se importa session: ciclo).
+const NectarZombieExtraGrace = 96 * time.Hour
+
+// zombieCutoffs da los cortes de zombi: el general y el de Néctar (pasado su tope de reloj).
+func zombieCutoffs(now time.Time, graceHours int) (general, nectar time.Time) {
+	general = now.Add(-time.Duration(graceHours) * time.Hour)
+	return general, general.Add(-NectarZombieExtraGrace)
+}
+
 // ZombieEscalatedCheck (local): sesiones escaladas a agente cuyo expires_at ya pasó hace más de
 // `graceHours` y siguen en estado 'escalated' (el inactivity checker debió marcarlas 'abandoned').
 // trace = sess:<id>.
@@ -116,9 +128,10 @@ func ZombieEscalatedCheck(local *sql.DB, graceHours int) Check {
 		if local == nil {
 			return nil, nil
 		}
-		cutoff := time.Now().Add(-time.Duration(graceHours) * time.Hour)
+		cutoff, nectarCutoff := zombieCutoffs(time.Now(), graceHours)
 		rows, err := local.QueryContext(ctx,
-			`SELECT id FROM sessions WHERE status = 'escalated' AND expires_at < ?`, cutoff)
+			`SELECT id FROM sessions WHERE status = 'escalated' AND expires_at < ?
+			 AND (phone_number NOT LIKE 'nectar:%' OR expires_at < ?)`, cutoff, nectarCutoff)
 		if err != nil {
 			return nil, err
 		}
