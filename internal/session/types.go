@@ -143,6 +143,27 @@ var ResultsFlowKeys = []string{
 	CtxResultsStudies, CtxResultsChoice,
 }
 
+// Claves del asistente virtual con IA. Viven aquí porque el cierre por inactividad las borra y
+// session no puede importar a statemachine (ciclo); statemachine las re-exporta (ai_agent.go).
+const (
+	CtxAIAgentEntries    = "ai_agent_entries"
+	CtxAIAgentReason     = "ai_agent_reason"
+	CtxAIAgentStep       = "ai_agent_step"
+	CtxAIAgentTranscript = "ai_agent_transcript"
+	CtxAIAgentStartedAt  = "ai_agent_started_at"
+	CtxAIAgentTurns      = "ai_agent_turns"
+	CtxAIAgentConvID     = "ai_agent_conv_id"
+	CtxAIAgentOrderURL   = "ai_agent_order_url"
+	CtxAIAgentHandoff    = "ai_agent_handoff"
+)
+
+// AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries
+// (el contador que limita las entradas). Se borran al salir de AI_AGENT y al cerrar la sesión.
+var AIAgentFlowKeys = []string{
+	CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
+	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentHandoff,
+}
+
 // ContactPhoneOf devuelve el teléfono del paciente de una sesión de Néctar en la forma de
 // utils.ParseColombianPhone («+57…»), o "" si el contacto es un BSUID, está oculto o no se conoce.
 //

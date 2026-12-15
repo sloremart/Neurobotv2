@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
@@ -37,28 +38,28 @@ type AIAgent interface {
 	Turn(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, error)
 }
 
-// Claves de contexto del asistente.
+// Claves de contexto del asistente (definidas en session: el cierre por inactividad las borra).
 const (
 	// CtxAIAgentEntries cuenta las entradas al asistente en la sesión, por paso y en total:
 	// JSON {"<paso>":n,...,"_total":n}. NO se borra al salir: es lo que limita las entradas.
-	CtxAIAgentEntries = "ai_agent_entries"
+	CtxAIAgentEntries = session.CtxAIAgentEntries
 	// CtxAIAgentReason es el motivo de la escalación que el asistente atiende.
-	CtxAIAgentReason = "ai_agent_reason"
+	CtxAIAgentReason = session.CtxAIAgentReason
 	// CtxAIAgentStep es el paso del bot donde se quedó el paciente al entrar.
-	CtxAIAgentStep = "ai_agent_step"
+	CtxAIAgentStep = session.CtxAIAgentStep
 	// CtxAIAgentTranscript es la transcripción de la conversación con el asistente (JSON).
-	CtxAIAgentTranscript = "ai_agent_transcript"
+	CtxAIAgentTranscript = session.CtxAIAgentTranscript
 	// CtxAIAgentStartedAt es la hora de entrada (RFC 3339), para el tope de minutos.
-	CtxAIAgentStartedAt = "ai_agent_started_at"
+	CtxAIAgentStartedAt = session.CtxAIAgentStartedAt
 	// CtxAIAgentTurns cuenta los turnos del asistente, para su tope.
-	CtxAIAgentTurns = "ai_agent_turns"
+	CtxAIAgentTurns = session.CtxAIAgentTurns
 	// CtxAIAgentConvID es el id de la fila de ai_agent_conversations de esta entrada.
-	CtxAIAgentConvID = "ai_agent_conv_id"
+	CtxAIAgentConvID = session.CtxAIAgentConvID
 	// CtxAIAgentOrderURL es la orden que el asistente puede releer en los motivos de orden.
-	CtxAIAgentOrderURL = "ai_agent_order_url"
+	CtxAIAgentOrderURL = session.CtxAIAgentOrderURL
 	// CtxAIAgentHandoff ("1") marca que el asistente pasó el caso a una persona: la escalación que
-	// sigue no vuelve a ofrecerle el caso al asistente.
-	CtxAIAgentHandoff = "ai_agent_handoff"
+	// sigue no vuelve a ofrecerle el caso al asistente. La escalación la borra en su salida.
+	CtxAIAgentHandoff = session.CtxAIAgentHandoff
 )
 
 // aiAgentEntriesTotal es la clave del total dentro de CtxAIAgentEntries.
@@ -67,10 +68,7 @@ const aiAgentEntriesTotal = "_total"
 // AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries.
 // Se borran al salir de AI_AGENT.
 func AIAgentFlowKeys() []string {
-	return []string{
-		CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
-		CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentHandoff,
-	}
+	return slices.Clone(session.AIAgentFlowKeys)
 }
 
 // AIAgentEntryCount devuelve las entradas al asistente en `step` y en total. Sin registro o con un

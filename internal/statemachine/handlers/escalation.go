@@ -77,7 +77,7 @@ func RegisterEscalationHandlers(m *sm.Machine, birdClient *bird.Client, cfg *con
 //
 // Todas las salidas pasan por escalationExit.
 func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config, escRepo EscalationCreator) sm.StateHandler {
-	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (result *sm.StateResult, _ error) {
 		// 1. Determine team based on service (CUPS code)
 		cupsCode := sess.GetContext("cups_code")
 		teamID := cfg.ResolveTeamForCups(cupsCode)
@@ -183,6 +183,18 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 					sm.Button{Text: "Terminar chat", Payload: "action:end"},
 				).
 				WithEvent("escalation_cap_reached", map[string]interface{}{"pre_state": preState, "count": n})), nil
+		}
+
+		// ASISTENTE VIRTUAL CON IA: después del tope y ANTES de la recuperación IA y del gate de
+		// asesores, la escalación se le ofrece al asistente. Si la toma, ni la recuperación ni el gate
+		// corren y la entrada no suma al tope (solo suma la escalación a una persona). Si la pasa a una
+		// persona en el acto (Néctar lo apagó, mes lleno, modelo caído), deja su marca en la sesión
+		// y la escalación sigue aquí mismo como hoy: la cadena de la máquina no vuelve a correr este
+		// handler.
+		if taken, handoff := offerAIAgent(ctx, m, sess, msg, preState, detail, askedForAgent); taken != nil {
+			return taken, nil
+		} else if handoff != nil {
+			defer func() { result = mergeAIAgentHandoff(handoff, result) }()
 		}
 
 		// Capa de recuperación IA (§2.1): antes de escalar de verdad, darle la oportunidad de

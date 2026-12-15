@@ -30,6 +30,8 @@ type fakeNectarBridge struct {
 	escalations []bird.Escalation
 	unavailable bool
 	escalateErr error
+	// availableCalls cuenta las consultas de disponibilidad (gate de asesores).
+	availableCalls int
 }
 
 func (b *fakeNectarBridge) SendText(_ context.Context, _ int64, text string) (string, error) {
@@ -58,6 +60,9 @@ func (b *fakeNectarBridge) SendTemplate(context.Context, int64, bird.TemplateCon
 }
 
 func (b *fakeNectarBridge) Available(context.Context, int64) (bool, string, error) {
+	b.mu.Lock()
+	b.availableCalls++
+	b.mu.Unlock()
 	if b.unavailable {
 		return false, "fuera del horario de atención", nil
 	}
