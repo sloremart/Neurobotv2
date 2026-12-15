@@ -32,6 +32,7 @@ func run(args []string, out, errOut io.Writer) int {
 	kind := fs.String("kind", string(nectar.KindInboundMessage), "tipo de aviso")
 	conv := fs.Int64("conversation", 1, "conversation_id")
 	text := fs.String("text", "", "texto del mensaje (mensaje_entrante)")
+	reply := fs.String("reply", "", "botón pulsado: interactive_reply_id (mensaje_entrante)")
 	eventID := fs.String("event-id", "", "event_id (vacío = uno nuevo; repetirlo prueba el dedupe)")
 	protocol := fs.Int("protocol", 1, "protocolo del aviso (0 = dialecto antiguo)")
 	retorno := fs.String("retorno", "", "JSON del retorno v1 (conversacion_devuelta)")
@@ -60,7 +61,11 @@ func run(args []string, out, errOut io.Writer) int {
 			n["protocol"] = *protocol
 		}
 		if *kind == string(nectar.KindInboundMessage) {
-			n["message"] = map[string]any{"id": time.Now().UnixNano() % 1_000_000, "kind": "text", "text": *text, "sequence": 1}
+			m := map[string]any{"id": time.Now().UnixNano() % 1_000_000, "kind": "text", "text": *text, "sequence": 1}
+			if *reply != "" {
+				m["interactive_reply_id"] = *reply
+			}
+			n["message"] = m
 		}
 		if *retorno != "" {
 			if !json.Valid([]byte(*retorno)) {
