@@ -163,7 +163,14 @@ asesores disponibles (`availability` y el horario vigente). [Dueño]
 - Si eligió esperar y la cola vence o el asesor no responde (hoy: pregunta de retoma «Intentar de nuevo» / «Menú
   principal»), la retoma ofrece también el asistente. Nadie queda esperando sin salida.
 
-Paciente que pide «asesor» con asesor libre: dos botones, «Asistente virtual (ahora mismo)» y «Esperar a una persona»;
+Qué dice `availability` (Néctar, verificado por nectar-4e): `{"available", "reason"}` con `escalation_disabled`,
+`no_team`, `available`, `out_of_hours`, `none_connected`. `available` = alguien conectado y en franja que «puede recibir»,
+SIN mirar su carga: un asesor al tope cuenta como disponible. Por eso «hay asesor» no promete respuesta pronta (el 15-dic,
+13 de 18 sin respuesta estaban asignados a alguien conectado), y la pieza que más pesa es la retoma al vencer la cola o
+no responder el asesor. Señal «hay alguien libre ahora» (`has_free_capacity`): campo nuevo opcional que Néctar consulta
+con el dueño para su plan; no se da por existente.
+
+Paciente que pide «asesor» con asesor disponible: dos botones, «Asistente virtual (ahora mismo)» y «Esperar a una persona»;
 sin asesor, entra directo al asistente. [Propuesta, pendiente de que el dueño lo confirme]
 
 ## Dudas de la orden
