@@ -175,7 +175,7 @@ func escalationExit(r *sm.StateResult) *sm.StateResult {
 	}
 	return r.WithClearCtx(sm.CtxAgentInputRejection).
 		WithClearCtx(sm.EscalationCaseKeys()...).
-		WithClearCtx(sm.CtxEscalationCapped, sm.CtxRetakeWaitTurn, sm.CtxAskedPersonTurn).
+		WithClearCtx(sm.CtxEscalationCapped, sm.CtxRetakeWaitTurn, sm.CtxAskedPersonTurn, sm.CtxAIAgentEnterHandoff).
 		// Datos personales del flujo de resultados: no deben sobrevivir a una escalación.
 		WithClearCtx(resultsFlowKeys...)
 }

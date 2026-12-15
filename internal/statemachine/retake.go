@@ -42,6 +42,14 @@ const (
 	// CtxAskedPersonTurn marca, solo en el turno de «Esperar a un asesor», que el paciente eligió una
 	// persona en lugar del asistente: la escalación no se le ofrece al asistente ni a la recuperación IA.
 	CtxAskedPersonTurn = "_asked_person_turn"
+	// CtxAIAgentEnterHandoff marca, solo en el turno, que Enter pasó el caso a una persona en el acto
+	// (Néctar apagó el asistente, cupo del mes lleno, fallo): el desvío sin asesores no vuelve a
+	// ofrecer el asistente, que lo pasaría otra vez sin fin.
+	CtxAIAgentEnterHandoff = "_ai_agent_enter_handoff"
+	// CtxRetakeNoAIAgent ("1") dice que la pregunta salió de ese hand-off en el acto: no ofrece el asistente.
+	CtxRetakeNoAIAgent = "retake_no_ai_agent"
+	// CtxRetakeClosed ("1") dice que la pregunta salió fuera del horario: su texto lleva el horario.
+	CtxRetakeClosed = "retake_closed"
 )
 
 // Por qué se le pregunta al paciente.
@@ -59,6 +67,7 @@ const (
 // toda la sesión.
 var RetakeKeys = []string{
 	CtxRetakeArmed, CtxRetakeTarget, CtxRetakeKind, CtxRetakeReason, CtxRetakeNote, CtxRetakeAsked, CtxRetakeOrigin,
+	CtxRetakeNoAIAgent, CtxRetakeClosed,
 }
 
 // PlainResumeHidden dice si en ese paso «devolver al bot en el mismo paso» está oculto

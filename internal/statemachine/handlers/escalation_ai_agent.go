@@ -66,6 +66,7 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, s
 		sess.SetContext(k, v)
 	}
 	sess.SetContext(sm.CtxAIAgentHandoff, "1")
+	sess.SetContext(sm.CtxAIAgentEnterHandoff, "1")
 	return nil, res
 }
 
@@ -208,7 +209,8 @@ func retakeEnterAIAgent(ctx context.Context, m *sm.Machine, sess *session.Sessio
 	case sm.StateEscalateToAgent:
 		res.WithClearCtx(sm.RetakeKeys...).
 			WithContext(sm.CtxPreAutoState, entry.Step).
-			WithContext(sm.CtxAIAgentHandoff, "1")
+			WithContext(sm.CtxAIAgentHandoff, "1").
+			WithContext(sm.CtxAIAgentEnterHandoff, "1")
 	default:
 		// El primer turno ya cerró (menú, una persona tomó la conversación): no queda escalación.
 		return escalationExit(res).WithClearCtx(sm.RetakeKeys...).

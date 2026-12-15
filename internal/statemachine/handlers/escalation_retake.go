@@ -97,7 +97,7 @@ func RetakeOpen(cfg *config.Config) func() bool {
 // retakeQuestion arma la pregunta con los botones que aplican. ai = el asistente virtual atendería
 // al paciente: va primero; si con él no caben los tres botones de WhatsApp, se cae «Menú principal»
 // (escribir «menú» sigue valiendo). La elección al pedir asesor tiene su propia pregunta.
-func retakeQuestion(sess *session.Session, kind, target string, ai bool) *sm.StateResult {
+func retakeQuestion(sess *session.Session, kind, target string, ai bool, closedText string) *sm.StateResult {
 	if kind == sm.RetakeKindAskChoice {
 		r := sm.NewResult(sm.StateEscalationRetake)
 		r.Messages = append(r.Messages, askChoiceQuestion(nil))
@@ -106,6 +106,8 @@ func retakeQuestion(sess *session.Session, kind, target string, ai bool) *sm.Sta
 	text := "En este momento no hay asesores disponibles. 🕐\n\n¿Qué prefieres?"
 	if kind == sm.RetakeKindUnattended {
 		text = "Ningún asesor alcanzó a tomar tu caso todavía. 😔\n\n¿Qué prefieres?"
+	} else if closedText != "" {
+		text = closedText
 	}
 	var buttons []sm.Button
 	if ai {
@@ -131,8 +133,14 @@ func retakeCanWait(sess *session.Session, kind string) bool {
 // noAgentsRetakeResult es el desvío por «no hay asesores» con la pregunta en vez del menú a secas:
 // cuando reintentar sirve, o cuando el asistente virtual atendería al paciente (ai). Guarda el paso,
 // el motivo y la marca del paciente para entrar al asistente si lo elige.
-func noAgentsRetakeResult(sess *session.Session, target string, entry sm.AIAgentEntry, ai bool) *sm.StateResult {
-	r := retakeQuestion(sess, sm.RetakeKindNoAgents, target, ai).
+func noAgentsRetakeResult(sess *session.Session, target string, entry sm.AIAgentEntry, ai, closed bool,
+	cfg *config.Config,
+) *sm.StateResult {
+	closedText := ""
+	if closed {
+		closedText = retakeClosedText(cfg)
+	}
+	r := retakeQuestion(sess, sm.RetakeKindNoAgents, target, ai, closedText).
 		WithContext(sm.CtxRetakeKind, sm.RetakeKindNoAgents).
 		WithContext(sm.CtxRetakeTarget, target).
 		WithContext(sm.CtxRetakeOrigin, entry.Step).
@@ -140,14 +148,33 @@ func noAgentsRetakeResult(sess *session.Session, target string, entry sm.AIAgent
 	if entry.PatientAsked {
 		r.WithContext(sm.CtxRetakeAsked, "1")
 	}
+	if closed {
+		r.WithContext(sm.CtxRetakeClosed, "1")
+	}
 	return r
+}
+
+// retakeClosedText es la pregunta sin asesores fuera del horario: con el horario de atención.
+func retakeClosedText(cfg *config.Config) string {
+	hours := cfg.Hours().DescribeEmphasized()
+	if hours == "" {
+		return "En este momento no hay asesores disponibles. 🕐\n\n¿Qué prefieres?"
+	}
+	return "En este momento no hay asesores disponibles. 🕐\n\nTe atendemos en horario de " + hours +
+		"\n\n¿Qué prefieres?"
 }
 
 func escalationRetakeHandler(m *sm.Machine, cfg *config.Config) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		kind := sess.GetContext(sm.CtxRetakeKind)
 		target := sess.GetContext(sm.CtxRetakeTarget)
-		aiOffered := func() bool { return aiAgentAdmitsEntry(ctx, m, sess, retakeAIAgentEntry(sess)) }
+		aiOffered := func() bool {
+			return sess.GetContext(sm.CtxRetakeNoAIAgent) == "" && aiAgentAdmitsEntry(ctx, m, sess, retakeAIAgentEntry(sess))
+		}
+		closedText := ""
+		if sess.GetContext(sm.CtxRetakeClosed) != "" {
+			closedText = retakeClosedText(cfg)
+		}
 
 		if kind == sm.RetakeKindAskChoice {
 			// Volver a pedir un asesor (el interceptor lo deja pasar aquí) es elegir esperar.
@@ -166,7 +193,7 @@ func escalationRetakeHandler(m *sm.Machine, cfg *config.Config) sm.StateHandler 
 					return askPersonResult(sess), nil
 				}
 			}
-			return retakeQuestion(sess, kind, target, false), nil
+			return retakeQuestion(sess, kind, target, false, ""), nil
 		}
 
 		if msg.IsPostback {
@@ -193,7 +220,7 @@ func escalationRetakeHandler(m *sm.Machine, cfg *config.Config) sm.StateHandler 
 		}
 		// Cualquier otra cosa (texto, un botón viejo, el turno con que el worker la abre): repetir la
 		// pregunta. No gasta intentos ni escala: las palabras de asesor las atiende el interceptor.
-		return retakeQuestion(sess, kind, target, aiOffered()), nil
+		return retakeQuestion(sess, kind, target, aiOffered(), closedText), nil
 	}
 }
 
@@ -201,11 +228,17 @@ func escalationRetakeHandler(m *sm.Machine, cfg *config.Config) sm.StateHandler 
 // demás pasos, el paso repite su pregunta (RePrompt).
 func retakeRetryResult(ctx context.Context, m *sm.Machine, sess *session.Session, target string) (*sm.StateResult, error) {
 	event := map[string]interface{}{"target": target, "kind": sess.GetContext(sm.CtxRetakeKind)}
+	// Sin asesores, la nota guardada (el resumen del asistente que pasó el caso) vuelve: si el paso
+	// escala otra vez, la persona la recibe.
+	note := ""
+	if sess.GetContext(sm.CtxRetakeKind) == sm.RetakeKindNoAgents {
+		note = sess.GetContext(sm.CtxRetakeNote)
+	}
 	if target == sm.StateUploadMedicalOrder || target == sm.StateUploadEmgOrder {
-		return sm.NewResult(target).
+		return withRetakeNote(sm.NewResult(target).
 			WithText(orderRetakePrompt).
 			WithClearCtx(sm.RetakeKeys...).
-			WithEvent("retake_retry", event), nil
+			WithEvent("retake_retry", event), note), nil
 	}
 	r, err := m.RePrompt(ctx, sess, target)
 	if err != nil {
@@ -214,7 +247,15 @@ func retakeRetryResult(ctx context.Context, m *sm.Machine, sess *session.Session
 	if r == nil {
 		r = sm.NewResult(target)
 	}
-	return r.WithClearCtx(sm.RetakeKeys...).WithEvent("retake_retry", event), nil
+	return withRetakeNote(r.WithClearCtx(sm.RetakeKeys...).WithEvent("retake_retry", event), note), nil
+}
+
+// withRetakeNote devuelve la nota para el asesor al contexto (vacía = nada).
+func withRetakeNote(r *sm.StateResult, note string) *sm.StateResult {
+	if note != "" {
+		r.WithContext("escalation_note", note)
+	}
+	return r
 }
 
 // retakeWaitResult vuelve a escalar con el motivo y la nota de la escalación que nadie tomó. El

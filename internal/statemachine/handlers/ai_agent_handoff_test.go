@@ -533,3 +533,103 @@ func TestAsesorWord_OrderAgentButtonNoAgentsEntersAssistant(t *testing.T) {
 		t.Fatalf("apagado, como hoy: %s %q", res.NextState, resultText(res))
 	}
 }
+
+// misreadHandoffAgent pasa el caso a una persona desde la orden (UPLOAD_MEDICAL_ORDER, orden dudosa,
+// con su resumen); Enter lo pasa a persona en el acto (Néctar lo apagó, mes lleno) y Admits sigue en true.
+func misreadHandoffAgent(summary string) *fakeAIAgent {
+	return &fakeAIAgent{
+		admitsFn: nectarOnlyAdmits,
+		turnFn: func(sess *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
+			sess.CurrentState = sm.StateUploadMedicalOrder
+			return sm.NewResult(sm.StateEscalateToAgent).
+				WithEscalationText("", sm.EscalationNoticeText).
+				WithClearCtx(sm.AIAgentFlowKeys()...).
+				WithContext(sm.CtxAIAgentHandoff, "1").
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonCupsPossibleMisread).
+				WithContext("escalation_note", summary), nil
+		},
+		enterFn: func(_ *session.Session, e sm.AIAgentEntry) (*sm.StateResult, error) {
+			return handOffResult(e), nil
+		},
+	}
+}
+
+func inAIAgentAtOrder() *session.Session {
+	sess := nectarSession(false)
+	sess.CurrentState = sm.StateAIAgent
+	sess.SetContext(sm.CtxAIAgentStep, sm.StateUploadMedicalOrder)
+	return sess
+}
+
+// Un hand-off en el acto de Enter (Néctar lo apagó, mes lleno) no vuelve a ofrecer el asistente: si
+// no, «Asistente virtual» → hand-off → sin asesores → la misma pregunta, sin fin.
+func TestHandoff_ImmediateHandoffBreaksTheAssistantLoop(t *testing.T) {
+	agent := misreadHandoffAgent("Resumen del asistente: dudas con el código.")
+	m, db := handoffMachine(t, testEscalationConfig(), agent)
+	m.Register(sm.StateUploadMedicalOrder, stuckStepHandler())
+	db.unavailable = true
+	sess := inAIAgentAtOrder()
+
+	res := processMsg(t, m, sess, nectarText("no me sirve"))
+	if !slices.Contains(retakeButtons(res), retakeAIAgent) {
+		t.Fatalf("la primera retoma ofrece el asistente: %v", retakeButtons(res))
+	}
+	saveResult(sess, res)
+
+	res = processMsg(t, m, sess, nectarPostback(retakeAIAgent))
+	if agent.enterCalls != 1 {
+		t.Fatalf("una entrada: %d", agent.enterCalls)
+	}
+	if res.NextState != sm.StateEscalationRetake || slices.Contains(retakeButtons(res), retakeAIAgent) {
+		t.Fatalf("la segunda retoma no ofrece el asistente: %s %v", res.NextState, retakeButtons(res))
+	}
+	if _, ok := res.UpdateCtx[sm.CtxAIAgentEnterHandoff]; ok {
+		t.Fatal("la marca del hand-off en el acto es del turno: no se guarda")
+	}
+	saveResult(sess, res)
+	res = processMsg(t, m, sess, nectarText("hola"))
+	if slices.Contains(retakeButtons(res), retakeAIAgent) {
+		t.Fatalf("tampoco al repetir la pregunta: %v", retakeButtons(res))
+	}
+}
+
+// El resumen del asistente sobrevive a la retoma: «Intentar de nuevo» lo devuelve para la persona.
+func TestHandoff_RetakeKeepsAssistantSummary(t *testing.T) {
+	const summary = "Resumen del asistente: dudas con el código."
+	m, db := handoffMachine(t, testEscalationConfig(), misreadHandoffAgent(summary))
+	m.Register(sm.StateUploadMedicalOrder, stuckStepHandler())
+	db.unavailable = true
+	sess := inAIAgentAtOrder()
+
+	res := processMsg(t, m, sess, nectarText("no me sirve"))
+	if res.UpdateCtx[sm.CtxRetakeNote] != summary {
+		t.Fatalf("la retoma guarda la nota: %q", res.UpdateCtx[sm.CtxRetakeNote])
+	}
+	saveResult(sess, res)
+	res = processMsg(t, m, sess, nectarPostback(retakeRetry))
+	if res.UpdateCtx["escalation_note"] != summary {
+		t.Fatalf("«Intentar de nuevo» devuelve la nota: %v", res.UpdateCtx)
+	}
+}
+
+// De noche, la pregunta tras el hand-off conserva el horario de atención.
+func TestHandoff_OutOfHoursRetakeKeepsHours(t *testing.T) {
+	cfg := nextDayConfig()
+	hours := cfg.Hours().DescribeEmphasized()
+	if hours == "" {
+		t.Fatal("la configuración de prueba debe tener horario")
+	}
+	m, db := handoffMachine(t, cfg, &fakeAIAgent{admitsFn: nectarOnlyAdmits})
+	db.unavailable = true
+	sess := handedOffSession()
+	var res *sm.StateResult
+	withTime(at(2026, 10, 27, 22, 0), func() { res = processMsg(t, m, sess, nectarText("hola")) })
+	if res.NextState != sm.StateEscalationRetake || !strings.Contains(resultText(res), hours) {
+		t.Fatalf("la pregunta lleva el horario: %s %q", res.NextState, resultText(res))
+	}
+	saveResult(sess, res)
+	withTime(at(2026, 10, 27, 22, 5), func() { res = processMsg(t, m, sess, nectarText("?")) })
+	if !strings.Contains(resultText(res), hours) {
+		t.Fatalf("también al repetirla: %q", resultText(res))
+	}
+}

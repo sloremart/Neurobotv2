@@ -294,9 +294,20 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			retakeNow := gate == "no_agents" && retake != "" && businessHoursOpen(cfg)
 			if retakeNow || fromAIAgent {
 				entry := sm.AIAgentEntry{Reason: detail, Step: preState, PatientAsked: askedForAgent}
-				ai := aiAgentAdmitsEntry(ctx, m, sess, entry)
+				// Si Enter acaba de pasarlo a una persona en el acto, ofrecerlo otra vez sería un bucle.
+				enterHandoff := sess.GetContext(sm.CtxAIAgentEnterHandoff) != ""
+				ai := !enterHandoff && aiAgentAdmitsEntry(ctx, m, sess, entry)
 				if retakeNow || ai || retake != "" {
-					r = noAgentsRetakeResult(sess, retake, entry, ai)
+					// Fuera de horario la pregunta conserva el horario de atención.
+					closed := gate == gateOutOfHours
+					r = noAgentsRetakeResult(sess, retake, entry, ai, closed, cfg)
+					if enterHandoff {
+						r.WithContext(sm.CtxRetakeNoAIAgent, "1")
+					}
+					// El resumen del asistente sobrevive a la pregunta: «Intentar de nuevo» lo devuelve.
+					if note := sess.GetContext("escalation_note"); fromAIAgent && note != "" {
+						r.WithContext(sm.CtxRetakeNote, note)
+					}
 				}
 			}
 			if r == nil {
