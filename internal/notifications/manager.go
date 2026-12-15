@@ -1079,6 +1079,11 @@ func (m *NotificationManager) expireIVRGrace(phone string) {
 	}
 	if pp.CallID != "" {
 		m.callIDMap.Delete(pp.CallID) // evita el leak de callIDMap en llamadas sin respuesta
+		pp.CallID = ""
+	}
+	if holdsUntilAppointment(pp) {
+		m.holdUntilAppointment(pp) // Néctar: sigue abierto hasta la cita (Upsert reemplaza la fila)
+		return
 	}
 	if m.persister != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
