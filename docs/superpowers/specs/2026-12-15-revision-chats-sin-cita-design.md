@@ -90,9 +90,9 @@ Por conversación devuelve:
 | `contact` | `nectar:<conversation_id>` tal cual (no es PII); en Bird, el teléfono enmascarado (`utils.MaskPhone`) |
 | `started_at`, `last_activity_at` | inicio y última actividad |
 | `status` | estado de la sesión (`active`, `abandoned`, `completed`, `escalated`…) |
-| `final_state` | paso donde quedó (`sessions.current_state`; si cerró por inactividad, el `state` de `session_closed_inactivity`) |
+| `final_state` | paso donde quedó (`sessions.current_state`; el cierre por inactividad solo cambia `status`, no el paso) |
 | `entry` | `menu` / `foto` / `voz` / `lista_espera` / `reprogramar` |
-| `cups_total`, `cups_booked`, `cups_pending` | procedimientos de la orden, cuántos se agendaron y los CUPS que quedaron sin cita (códigos, no PII) |
+| `order_cups`, `booked_cups`, `pending_after_booking` | códigos de la orden (`ocr_cups_json`, máx. 20), el `cups_code` de cada cita creada y si la última cita dejó procedimientos pendientes (`next_procedure`). No se resta uno de otro: `booking_success` trae solo el código que representa a su grupo de procedimientos, así que «pendientes» calculado sería engañoso |
 | `booked_later_same_day` | el mismo contacto tuvo `booking_success` en otra sesión del mismo día |
 | `last_bot_msg` | `session_context.last_bot_msg` con `utils.MaskDigitRuns`; vacío si no existe. NO se devuelve (y `last_bot_msg_omitted: true`) si `final_state` es un paso que puede llevar datos del paciente: ASK_DOCUMENT_TYPE, ASK_DOCUMENT, PATIENT_LOOKUP, CONFIRM_IDENTITY (muestra el nombre, `identification.go`), todo el registro de paciente nuevo (REGISTRATION_START … CONFIRM_REGISTRATION, CREATE_PATIENT: correo, municipio, dirección) y CONFIRM_OCR_RESULT (nombres leídos de la orden, que pueden traer el diagnóstico). La lista de pasos vive en el handler y tiene prueba |
 | `last_events` | los últimos 10 `chat_events` de la sesión: `type`, `created_at`, `state_from`/`state_to` si los trae, y SOLO las claves de `event_data` de una lista permitida (motivos, códigos de evento, CUPS, conteos; nunca texto del paciente) |
@@ -177,8 +177,6 @@ Entrada: un id de caso (`session_id` o id corto) de un archivo del día.
 - La lista permitida exacta de claves de `event_data` (partiendo de `allowedAttrKeys` del tracer y de las
   claves de PII que quita `chat_events_pii_retention`).
 - Cómo sacar `entry` y la lista de espera hacia agendar a partir de los eventos que ya existen.
-- Cómo contar `cups_total`/`cups_booked`/`cups_pending` (`booking_success` trae el `cups_code` del grupo;
-  la orden completa está en `ocr_cups_json`).
 
 ## Decisiones mías (para revisar)
 
