@@ -362,6 +362,15 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   pending vivo bloquea los demás recordatorios e IVR del paciente (`HasPendingForContact`) y atrapa su texto libre. Con o sin
   `CONFIRMATION_FOLLOWUP_ENABLED`. El que no salió por WhatsApp (`Unsent`, solo IVR) y nadie contestó tampoco se escala ni se le escribe.
   Bird (recordatorio que sí salió), el del mismo día y las demás escalaciones de avisos (SIESA falló o caída, texto libre >3) no cambian.
+- Datos de plantilla (incidente 2026-12-15: un dato de UN paciente detuvo la corrida y 197 se quedaron sin WhatsApp): el puente limpia
+  cada valor antes de enviarlo (`nectar.sanitizeTemplateParam`: saltos de línea → «, », tab/control → espacio, invisibles fuera, espacios
+  colapsados, tope 1024); vacío → respaldo (`templateParamFallback`: patient_name, clinic_name, procedures, procedure_name) o, sin respaldo
+  (fecha, hora), `TemplateParamError` sin llamar a Néctar. El 400 `template_parameters` es de ESE paciente SOLO con expected == received, un
+  único `placeholders` que el bot envió y la frase «el dato …» (regla acordada con Néctar); si no, configuración y se detiene como antes. El
+  del paciente se salta (pending `Unsent` razón `template_param` para el IVR), la corrida sigue y deja UN ERROR a Telegram con cita, fecha,
+  hora, médico, plantilla, dato y motivo, sin valor ni teléfono. Reenvío MANUAL de los que no salieron:
+  `POST /api/internal/send-reminders?resend_unsent=true` (`Tasks.ResendUnsentReminders`; reclama el Unsent intacto de la cita de mañana con
+  `ClaimUnsentForResend`, que cierra primero en la BD; no reenvía con el IVR llamando; si falla, vuelve el Unsent). El cron nunca reenvía.
 - Recordatorio del día antes que no salió → pending de confirmación `Unsent` bajo el teléfono (`+57…`, migración 046) para el IVR:
   solo un botón de esa plantilla (Confirmar/Reprogramar/Cancelar) cuenta como respuesta (con Néctar lo adopta por el contacto, `AdoptPhonePending`, no si la sesión está
   escalada); cualquier otro mensaje sigue el flujo normal y el pending queda para el IVR.

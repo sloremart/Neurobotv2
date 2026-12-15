@@ -20,6 +20,9 @@ type Bridge struct {
 	OpenID  int64
 	OpenMsg string
 	OpenErr error
+	// OpenErrs, si no está vacía, da el error de CADA apertura en orden (nil = abre con OpenID);
+	// pasada la lista, rige OpenErr.
+	OpenErrs []error
 
 	Window    bool
 	WindowErr error
@@ -88,6 +91,12 @@ func (f *Bridge) OpenWithTemplate(_ context.Context, phone string, _ bird.Templa
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.OpenPhones = append(f.OpenPhones, phone)
+	if i := len(f.OpenPhones) - 1; i < len(f.OpenErrs) {
+		if err := f.OpenErrs[i]; err != nil {
+			return 0, "", err
+		}
+		return f.OpenID, f.OpenMsg, nil
+	}
 	if f.OpenErr != nil {
 		return 0, "", f.OpenErr
 	}
