@@ -702,8 +702,12 @@ func (m *SessionManager) checkEscalatedSession(ctx context.Context, deps Inactiv
 	// Néctar: la cola es de Néctar, así que NO corren el no-show ni los recordatorios al
 	// agente. Lo único que el bot hace con la sesión es cerrarla por silencio del PACIENTE
 	// (aunque ningún agente haya respondido: no hay Resumer al que devolverla).
+	//
+	// El silencio cuenta minutos con el horario ABIERTO (openWait), no reloj (2026-12-14): un caso
+	// escalado a las 16:00 no se cierra a medianoche; el asesor de la mañana lo encuentra. Sin
+	// horario cableado, reloj como antes.
 	if IsNectarSession(s.PhoneNumber) {
-		silent := now.Sub(nectarSilenceAnchor(s, deps.NextOpen))
+		silent := openWait(deps, nectarSilenceAnchor(s, deps.NextOpen), now)
 		if deps.NectarEscalationCloseMin > 0 && silent >= time.Duration(deps.NectarEscalationCloseMin)*time.Minute {
 			m.closeEscalatedBySilence(ctx, deps, s, silent)
 		}

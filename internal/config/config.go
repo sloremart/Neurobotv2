@@ -193,7 +193,8 @@ type Config struct {
 	// Escalation (chat con agente humano)
 	EscalationPatientCloseMin int // Cierre escalada por silencio del PACIENTE (no del agente)
 	// EscalationNectarCloseMin (ESCALATION_NECTAR_CLOSE_MIN) es el cierre por silencio de las escalaciones
-	// de Néctar: red de seguridad, el fin normal es conversacion_resuelta. Ver parseNectarCloseMin.
+	// de Néctar: red de seguridad, el fin normal es conversacion_resuelta. Cuenta minutos con el horario
+	// abierto (como el no-show de Bird), no reloj. Ver parseNectarCloseMin.
 	EscalationNectarCloseMin   int
 	EscalationAgentReminderMin int // Minutos sin respuesta del agente antes de recordarle
 	// EscalationAgentReminderMax: máximo de recordatorios. La ventana total del agente antes de

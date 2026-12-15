@@ -173,3 +173,31 @@ func TestNoShowWallCapAt(t *testing.T) {
 		}
 	}
 }
+
+// Néctar: el cierre por silencio del paciente cuenta minutos con el horario abierto, no reloj. Un
+// caso escalado el lunes a las 16:00 con 480 min no se cierra a medianoche: el asesor de la mañana
+// lo encuentra. 16:00-18:00 (2 h) + martes 07:00-13:00 (6 h) = 8 h abiertas.
+func TestCheckEscalated_NectarSilenceCountsOpenHours(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		now    time.Time
+		closes bool
+	}{
+		{"lunes 16:00, no a medianoche", bogotaAt(11, 30, 23, 59), false},
+		{"lunes 16:00, no el martes 12:59", bogotaAt(12, 1, 12, 59), false},
+		{"lunes 16:00, sí el martes 13:00", bogotaAt(12, 1, 13, 0), true},
+	} {
+		abandoned := ""
+		repo := &mockRepo{markAbandonedFn: func(_ context.Context, id string) error { abandoned = id; return nil }}
+		mgr := NewSessionManager(repo, 120)
+		mgr.SetEscalationRecorder(&mockEscalationRecorder{})
+		deps := openHoursDeps(&mockInactivityBird{}, nil)
+		deps.NectarEscalationCloseMin = 480
+		s := birdEscalated(bogotaAt(11, 30, 16, 0), 0)
+		s.PhoneNumber, s.ConversationID = "nectar:7", "7"
+		mgr.checkEscalatedSession(context.Background(), deps, s, tc.now)
+		if got := abandoned == "s1"; got != tc.closes {
+			t.Errorf("%s: cerrada = %v, want %v", tc.name, got, tc.closes)
+		}
+	}
+}
