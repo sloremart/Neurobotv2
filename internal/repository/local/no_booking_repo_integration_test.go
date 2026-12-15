@@ -16,7 +16,9 @@ import (
 
 func TestFindNoBooking_SQL(t *testing.T) {
 	db := openLocalTestDB(t)
-	defer db.Close()
+	// Se cierra con t.Cleanup (registrada primero, corre al final): un defer cerraría la conexión ANTES
+	// de la limpieza de abajo, que fallaría en silencio y dejaría las filas de prueba.
+	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
 	sessions := NewSessionRepo(db)
 	events := NewEventRepo(db)
