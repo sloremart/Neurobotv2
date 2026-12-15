@@ -114,7 +114,7 @@ func TestHandleNoBooking_MasksBirdPhoneKeepsNectar(t *testing.T) {
 func TestHandleNoBooking_OmitsLastBotMsgOnPIISteps(t *testing.T) {
 	f := &fakeNoBooking{}
 	h := &InternalHandler{noBooking: f}
-	for _, state := range []string{"CONFIRM_IDENTITY", "REG_EMAIL", "CONFIRM_OCR_RESULT", "ASK_DOCUMENT", "CREATE_PATIENT"} {
+	for _, state := range []string{"CONFIRM_IDENTITY", "REG_EMAIL", "CONFIRM_OCR_RESULT", "ASK_DOCUMENT", "CREATE_PATIENT", "CONFIRM_MUNICIPALITY", "CONFIRM_CONTACT_INFO"} {
 		f.out = []localrepo.NoBookingSession{{SessionID: "s", FinalState: state, LastBotMsg: "Encontré este paciente: *ANA PÉREZ*"}}
 		rec, body := callNoBooking(t, h, "")
 		s := onlySession(t, body)
@@ -168,5 +168,35 @@ func TestHandleNoBooking_TruncatedAndCount(t *testing.T) {
 		ev["data"].(map[string]interface{})["text"] != nil || esc["answered"] != true || esc["reason"] != "cups_duda" ||
 		strings.Contains(rec.Body.String(), "Pepa") {
 		t.Errorf("forma de la sesión: %v", s)
+	}
+}
+
+// Revisión final C1: last_bot_msg solo se reescribe en turnos con texto; la escalación entregada no
+// trae texto, así que una sesión ESCALATED/TERMINATED conserva el mensaje del paso de PII de origen.
+func TestHandleNoBooking_OmitsLastBotMsgAfterEscalationFromPIIStep(t *testing.T) {
+	f := &fakeNoBooking{out: []localrepo.NoBookingSession{{
+		SessionID: "s", FinalState: "TERMINATED", LastBotMsg: "Encontré este paciente: *ANA PÉREZ*",
+		Escalations: []localrepo.EscalationRecord{{FromState: "CONFIRM_IDENTITY"}},
+	}}}
+	rec, body := callNoBooking(t, &InternalHandler{noBooking: f}, "")
+	if s := onlySession(t, body); strings.Contains(rec.Body.String(), "ANA") || s["last_bot_msg_omitted"] != true {
+		t.Errorf("escalado desde un paso de PII: se omite: %v", s)
+	}
+}
+
+// Segunda capa: si el mensaje trae una palabra del nombre del paciente, se omite en cualquier paso.
+func TestHandleNoBooking_OmitsLastBotMsgWithPatientName(t *testing.T) {
+	f := &fakeNoBooking{out: []localrepo.NoBookingSession{{
+		SessionID: "s", FinalState: "SHOW_SLOTS", LastBotMsg: "Hola Ána, estos son los horarios",
+		NameWords: []string{"ANA", "PEREZ"},
+	}}}
+	rec, body := callNoBooking(t, &InternalHandler{noBooking: f}, "")
+	if s := onlySession(t, body); strings.Contains(strings.ToLower(rec.Body.String()), "ána") || s["last_bot_msg_omitted"] != true {
+		t.Errorf("con el nombre: se omite: %v", s)
+	}
+	f.out[0].LastBotMsg = "Estos son los horarios de la semana"
+	_, body = callNoBooking(t, &InternalHandler{noBooking: f}, "")
+	if s := onlySession(t, body); s["last_bot_msg_omitted"] == true {
+		t.Errorf("sin el nombre: se muestra («semana» no es «ana»): %v", s)
 	}
 }

@@ -92,10 +92,13 @@ type NoBookingSession struct {
 	BookedCups          []string // cups_code de cada booking_success, en orden
 	BookedLaterSameDay  bool     // el mismo contacto agendó en otra sesión ese día, después de entrar
 	LastBotMsg          string   // session_context.last_bot_msg, crudo
-	OrderCups           []string // códigos de ocr_cups_json (máx. 20)
-	LastEvents          []ChatEvent
-	FlowEvents          []domain.FlowEvent
-	Escalations         []EscalationRecord
+	// NameWords son las palabras del nombre del paciente (sessions.patient_name y los reg_* del
+	// registro). NUNCA salen de la API: solo sirven para omitir un last_bot_msg que las contenga.
+	NameWords   []string
+	OrderCups   []string // códigos de ocr_cups_json (máx. 20)
+	LastEvents  []ChatEvent
+	FlowEvents  []domain.FlowEvent
+	Escalations []EscalationRecord
 }
 
 // NoBookingRepo lee las conversaciones que intentaron agendar y quedaron sin cita.
@@ -204,17 +207,23 @@ func (r *NoBookingRepo) entries(ctx context.Context, from, to time.Time) (map[st
 
 func (r *NoBookingRepo) fillSessions(ctx context.Context, byID map[string]*NoBookingSession, ids []string) error {
 	return r.eachBatch(ctx, ids,
-		`SELECT id, phone_number, COALESCE(status,''), current_state, retry_count, created_at, last_activity_at
+		`SELECT id, phone_number, COALESCE(status,''), current_state, retry_count, created_at, last_activity_at,
+		        COALESCE(patient_name,'')
 		 FROM sessions WHERE id IN (%s)`, nil,
 		func(rows *sql.Rows) error {
 			var id string
 			var s NoBookingSession
-			if err := rows.Scan(&id, &s.Phone, &s.Status, &s.FinalState, &s.RetryCount, &s.StartedAt, &s.LastActivityAt); err != nil {
+			var name string
+			if err := rows.Scan(&id, &s.Phone, &s.Status, &s.FinalState, &s.RetryCount, &s.StartedAt, &s.LastActivityAt, &name); err != nil {
 				return err
+			}
+			if name != "" {
+				s.NameWords = append(s.NameWords, strings.Fields(name)...)
 			}
 			if t := byID[id]; t != nil {
 				t.Phone, t.Status, t.FinalState, t.RetryCount = s.Phone, s.Status, s.FinalState, s.RetryCount
 				t.StartedAt, t.LastActivityAt = s.StartedAt, s.LastActivityAt
+				t.NameWords = append(t.NameWords, s.NameWords...)
 			}
 			return nil
 		})
@@ -344,17 +353,21 @@ func (r *NoBookingRepo) fillFlowEvents(ctx context.Context, kept map[string]*NoB
 func (r *NoBookingRepo) fillContext(ctx context.Context, kept map[string]*NoBookingSession, ids []string) error {
 	return r.eachBatch(ctx, ids,
 		`SELECT session_id, ctx_key, ctx_value FROM session_context
-		 WHERE session_id IN (%s) AND ctx_key IN ('last_bot_msg', 'ocr_cups_json')`, nil,
+		 WHERE session_id IN (%s) AND ctx_key IN ('last_bot_msg', 'ocr_cups_json', 'patient_name',
+		       'reg_first_name', 'reg_second_name', 'reg_first_surname', 'reg_second_surname')`, nil,
 		func(rows *sql.Rows) error {
 			var id, key, val string
 			if err := rows.Scan(&id, &key, &val); err != nil {
 				return err
 			}
 			if s := kept[id]; s != nil {
-				if key == "last_bot_msg" {
+				switch key {
+				case "last_bot_msg":
 					s.LastBotMsg = val
-				} else {
+				case "ocr_cups_json":
 					s.OrderCups = orderCupsCodes(val)
+				default: // nombre del paciente o del registro
+					s.NameWords = append(s.NameWords, strings.Fields(val)...)
 				}
 			}
 			return nil

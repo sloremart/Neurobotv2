@@ -68,7 +68,8 @@ func TestFindNoBooking_SQL(t *testing.T) {
 	s1 := newSess("sincita", p1, session.StatusAbandoned)
 	ev(s1, p1, "menu_selected", agendar, at(0))
 	ev(s1, p1, "ocr_no_valid_cups", map[string]interface{}{"skipped": []string{"879900"}}, at(5))
-	_, _ = db.ExecContext(ctx, `INSERT INTO session_context (session_id, ctx_key, ctx_value) VALUES (?, 'last_bot_msg', 'No pudimos reconocer'), (?, 'ocr_cups_json', '[{"cups_code":"879900","cups_name":"TAC"}]')`, s1, s1)
+	_, _ = db.ExecContext(ctx, `INSERT INTO session_context (session_id, ctx_key, ctx_value) VALUES (?, 'last_bot_msg', 'No pudimos reconocer'), (?, 'ocr_cups_json', '[{"cups_code":"879900","cups_name":"TAC"}]'), (?, 'reg_first_surname', 'PRUEBAUNO')`, s1, s1, s1)
+	_, _ = db.ExecContext(ctx, `UPDATE sessions SET patient_name = 'FICTICIA DEMO' WHERE id = ?`, s1)
 	_, _ = db.ExecContext(ctx, `INSERT INTO flow_events (trace_id, flow, step, level, outcome, reason, created_at) VALUES (?, 'agendar', 'cups_none', 2, 'escalated', NULL, ?), (?, 'lista_espera', 'otro', 3, 'ok', NULL, ?)`,
 		"sess:"+s1, at(5), "sess:"+s1, at(6))
 	if err := escalations.Create(ctx, s1, p1, "VALIDATE_OCR", "cups_sin_validos", "", "", ""); err != nil {
@@ -151,6 +152,9 @@ func TestFindNoBooking_SQL(t *testing.T) {
 		len(a.FlowEvents) != 1 || a.FlowEvents[0].Step != "cups_none" || len(a.Escalations) != 1 || a.Escalations[0].Reason != "cups_sin_validos" ||
 		a.RetryCount != 2 || a.Phone != p1 || a.Status != session.StatusAbandoned || a.FinalState != "MAIN_MENU" || a.BookedLaterSameDay {
 		t.Errorf("sinCita: %+v", a)
+	}
+	if w := strings.Join(a.NameWords, " "); !strings.Contains(w, "FICTICIA") || !strings.Contains(w, "DEMO") || !strings.Contains(w, "PRUEBAUNO") {
+		t.Errorf("palabras del nombre (sessions + registro): %v", a.NameWords)
 	}
 	if b := mine[s3]; !b.PendingAfterBooking || len(b.BookedCups) != 1 || b.BookedCups[0] != "890274" || b.BookedLaterSameDay {
 		t.Errorf("parcial: %+v", b)

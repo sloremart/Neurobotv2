@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	localrepo "github.com/neuro-bot/neuro-bot/internal/repository/local"
@@ -34,12 +35,14 @@ type NoBookingReader interface {
 func (h *InternalHandler) SetNoBookingReader(r NoBookingReader) { h.noBooking = r }
 
 // noBookingPIIStates son los pasos cuyo último mensaje del bot puede traer datos del paciente: el
-// nombre al confirmarlo (identification.go), correo, municipio o dirección del registro, y los nombres
-// leídos de la orden (pueden traer el diagnóstico). Ahí last_bot_msg no se devuelve. Los REG_* también.
+// nombre al confirmarlo (identification.go), correo, celular, municipio o dirección del registro, y los
+// nombres leídos de la orden (pueden traer el diagnóstico). Ahí last_bot_msg no se devuelve. Los REG_* también.
 var noBookingPIIStates = map[string]bool{
 	"REGISTRATION_START": true, "CONFIRM_REGISTRATION": true, "CREATE_PATIENT": true,
 	"ASK_DOCUMENT_TYPE": true, "ASK_DOCUMENT": true, "PATIENT_LOOKUP": true, "CONFIRM_IDENTITY": true,
 	"CONFIRM_OCR_RESULT": true,
+	// municipio registrado, correo y celular (enmascarados a medias) — revisión final M2
+	"CONFIRM_MUNICIPALITY": true, "SHOW_CONTACT_INFO": true, "CONFIRM_CONTACT_INFO": true, "ASK_UPDATE_EMAIL": true,
 }
 
 // noBookingEventKeys son las únicas claves de event_data que salen: motivos, códigos, conteos y
@@ -163,7 +166,7 @@ func publicNoBookingSession(s *localrepo.NoBookingSession) noBookingSessionJSON 
 	if strings.HasPrefix(s.Phone, "nectar:") {
 		out.Channel, out.Contact = "nectar", s.Phone // el id de conversación de Néctar no es PII
 	}
-	if noBookingPIIStates[s.FinalState] || strings.HasPrefix(s.FinalState, "REG_") {
+	if lastBotMsgMayHavePII(s) {
 		out.LastBotMsgOmitted = s.LastBotMsg != ""
 	} else {
 		out.LastBotMsg = utils.MaskDigitRuns(s.LastBotMsg)
@@ -181,6 +184,48 @@ func publicNoBookingSession(s *localrepo.NoBookingSession) noBookingSessionJSON 
 	}
 	return out
 }
+
+// lastBotMsgMayHavePII dice si el último mensaje del bot puede traer datos del paciente. last_bot_msg
+// solo se reescribe en turnos con texto (worker/pool.go): la escalación entregada no trae, así que una
+// sesión ESCALATED o TERMINATED conserva el mensaje del paso de origen. Por eso cuenta el paso final y
+// también el de origen de cada escalación; y, como segunda capa, cualquier palabra del nombre.
+func lastBotMsgMayHavePII(s *localrepo.NoBookingSession) bool {
+	if isPIIState(s.FinalState) {
+		return true
+	}
+	for _, e := range s.Escalations {
+		if isPIIState(e.FromState) {
+			return true
+		}
+	}
+	return mentionsAnyWord(s.LastBotMsg, s.NameWords)
+}
+
+func isPIIState(state string) bool {
+	return noBookingPIIStates[state] || strings.HasPrefix(state, "REG_")
+}
+
+// mentionsAnyWord compara palabras enteras sin mayúsculas ni tildes («Ána» = «ANA»; «semana» no).
+func mentionsAnyWord(msg string, words []string) bool {
+	if msg == "" || len(words) == 0 {
+		return false
+	}
+	inMsg := map[string]bool{}
+	for _, w := range strings.FieldsFunc(foldName(msg), func(r rune) bool { return !unicode.IsLetter(r) }) {
+		inMsg[w] = true
+	}
+	for _, w := range words {
+		if n := foldName(w); utf8.RuneCountInString(n) >= 2 && inMsg[n] {
+			return true
+		}
+	}
+	return false
+}
+
+var nameAccents = strings.NewReplacer("á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "ü", "u", "ñ", "n")
+
+// foldName pasa a minúsculas y quita tildes y la virgulilla de la ñ.
+func foldName(s string) string { return nameAccents.Replace(strings.ToLower(s)) }
 
 // publicEventData deja solo las claves permitidas con valor escalar corto; cups_codes pasa solo si es
 // una lista de códigos de dígitos y guion (891509-16). Un código con letras (891704PED) quita la lista
