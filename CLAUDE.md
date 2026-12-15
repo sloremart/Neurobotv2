@@ -580,6 +580,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   hoja; con varias hojas, la instrucción multipágina y «--- HOJA N ---»; el prompt avisa que puede venir del OCR del
   escáner). Si alguna hoja no llega, o del texto no sale ningún CUPS con código, o falla: imágenes, todas las hojas
   (máx. `maxOCRPages`) en UNA llamada y, si falla o no trae código, la 1.ª sola.
+- Diagnósticos (2026-12-15, conversación 683: la lectura tomó M518 de la impresión diagnóstica y perdió la RM 883230): el prompt
+  de la orden dice que la sección de diagnósticos y los códigos CIE-10 (letra + números) nunca son procedimientos y pide todas las
+  filas de la tabla. En VALIDATE_OCR un código con forma CIE-10 (`utils.IsDiagnosisCode`) que NO está en el catálogo se quita y el
+  procedimiento va por su nombre (evento `cups_codigo_diagnostico`, sin el código: es dato de salud); `hasValidCUP` no lo cuenta
+  (el PDF sigue a las imágenes). La nota de la orden sin código añade los códigos omitidos y el diagnóstico ignorado. El aviso
+  de `cups_none` ya no dice «no se pueden agendar por este medio» sino que no se reconocieron.
 - `OPENAI_DOC_MODEL` (por defecto `gpt-4.1`): modelo de la segunda lectura del código (`OCRService.ReadCupsCode`,
   una sola tarea; confianza baja → vacío, nunca adivina).
 - VALIDATE_OCR (`handlers/cups_resolve.go`): un código inactivo del catálogo se descarta sin más (es real). Uno
