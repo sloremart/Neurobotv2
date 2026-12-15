@@ -214,7 +214,7 @@ Revisado contra `main` 6a1a86a; cada punto corrige o precisa el diseño:
    (`EscalationCapInterceptor`) sigue primero.
 4. **Plazo del turno**: cada mensaje del paciente se procesa bajo el candado por teléfono y con el plazo del turno; una
    respuesta del modelo con acciones puede tardar. Tope por turno del asistente (p. ej. 25 s y 4 acciones); al pasarlo,
-   un mensaje breve («dame un momento…» no: se responde lo que haya o se pasa a persona). El valor exacto se mide en
+   el asistente responde con lo que tenga o pasa a persona. El valor exacto se mide en
    fase 0. [Propuesta]
 5. **`availability` no mide carga** (ver «Pasar a una persona»): la protección real es la retoma al vencer la cola o no
    responder el asesor (`worker/escalation_retake.go`, `ESCALATION_RETAKE`), que gana la opción del asistente.
