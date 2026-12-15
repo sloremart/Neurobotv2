@@ -168,6 +168,20 @@ type Config struct {
 	AIRecoveryMaxPatientAttempts int
 	AIRecoveryMonthlyLimit       int
 
+	// Asistente virtual con IA (antes de pasar al asesor; spec 2026-12-15-agente-ia-escalacion).
+	// Apagado por defecto: sin AI_AGENT_ENABLED el bot se comporta como siempre.
+	AIAgentEnabled    bool
+	AnthropicAPIKey   string
+	AIAgentModel      string
+	AIAgentOrderModel string
+	// AIAgentReasons son los motivos de escalación que el asistente atiende (AI_AGENT_REASONS:
+	// sin definir = lista por defecto; definida vacía = ninguno).
+	AIAgentReasons      []string
+	AIAgentMaxEntries   int
+	AIAgentMaxTurns     int
+	AIAgentMaxMinutes   int
+	AIAgentMonthlyLimit int
+
 	// Bot kill switch: false = escala inmediatamente sin tocar SIESA/Antares
 	BotEnabled bool
 
@@ -464,6 +478,17 @@ func Load() *Config {
 		AIRecoveryMaxPatientAttempts: getEnvInt("AI_RECOVERY_MAX_PATIENT_ATTEMPTS", 2),
 		AIRecoveryMonthlyLimit:       getEnvInt("AI_RECOVERY_MONTHLY_LIMIT", 0),
 
+		// Asistente virtual con IA
+		AIAgentEnabled:      getEnvBool("AI_AGENT_ENABLED", false),
+		AnthropicAPIKey:     os.Getenv("ANTHROPIC_API_KEY"),
+		AIAgentModel:        os.Getenv("AI_AGENT_MODEL"),
+		AIAgentOrderModel:   os.Getenv("AI_AGENT_ORDER_MODEL"),
+		AIAgentReasons:      aiAgentReasons(),
+		AIAgentMaxEntries:   getEnvInt("AI_AGENT_MAX_ENTRIES", 6),
+		AIAgentMaxTurns:     getEnvInt("AI_AGENT_MAX_TURNS", 12),
+		AIAgentMaxMinutes:   getEnvInt("AI_AGENT_MAX_MINUTES", 30),
+		AIAgentMonthlyLimit: getEnvInt("AI_AGENT_MONTHLY_LIMIT", 0),
+
 		// Tope anti-emisor-desbocado (send_rate_limit.go). 30/h por teléfono: una conversación real
 		// nunca lo toca (cada inbound del paciente resetea la cuota); un bucle sin paciente sí.
 		SendRateLimitPerHour: getEnvInt("SEND_RATE_LIMIT_PER_HOUR", 30),
@@ -748,6 +773,37 @@ func trustedProxyHosts() []string {
 		return []string{"ngrok"}
 	}
 	return parseCSVList(raw)
+}
+
+// defaultAIAgentReasons son los motivos de escalación elegibles del asistente con IA.
+var defaultAIAgentReasons = []string{
+	"paciente_pidio_asesor", "cups_no_validos", "cups_posible_mala_lectura", "ocr_sin_codigo",
+	"ocr_lecturas_fallidas", "ocr_pidio_agente", "emg_pidio_agente", "ocr_json_invalido",
+	"cantidad_fuera_de_rango", "agrupacion_vacia", "particular_sin_orden", "max_reintentos",
+	"ia_recuperacion_agotada", "siau",
+}
+
+// aiAgentReasons lee AI_AGENT_REASONS distinguiendo sin definir (lista por defecto) de definida
+// vacía (ningún motivo).
+func aiAgentReasons() []string {
+	raw, ok := os.LookupEnv("AI_AGENT_REASONS")
+	if !ok {
+		return append([]string(nil), defaultAIAgentReasons...)
+	}
+	return parseCSVList(raw)
+}
+
+// AIAgentArmed dice si el asistente con IA puede correr y, si no, por qué (para el log de arranque).
+func (c *Config) AIAgentArmed() (bool, string) {
+	switch {
+	case !c.AIAgentEnabled:
+		return false, "disabled"
+	case c.AnthropicAPIKey == "":
+		return false, "missing ANTHROPIC_API_KEY"
+	case c.AIAgentModel == "":
+		return false, "missing AI_AGENT_MODEL"
+	}
+	return true, ""
 }
 
 // parseCSVList parte una lista separada por comas, recortando espacios y descartando entradas vacías.
