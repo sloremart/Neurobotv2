@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
 )
 
 // El «sin atender» de Bird y los recordatorios al agente cuentan minutos con el horario
@@ -199,5 +200,45 @@ func TestCheckEscalated_NectarSilenceCountsOpenHours(t *testing.T) {
 		if got := abandoned == "s1"; got != tc.closes {
 			t.Errorf("%s: cerrada = %v, want %v", tc.name, got, tc.closes)
 		}
+	}
+}
+
+// Tope de reloj del cierre de Néctar: si el horario casi no abre (festivos seguidos, horario de
+// Néctar vacío), la escalación se cierra igual a las 96 h de silencio, nunca queda sin fin.
+func TestCheckEscalated_NectarSilenceWallCap(t *testing.T) {
+	holidays := map[string]bool{}
+	for d := 1; d <= 8; d++ {
+		holidays[bogotaAt(12, d, 0, 0).Format("2006-01-02")] = true
+	}
+	hours := func() config.BusinessHours { return config.DefaultBusinessHours().WithHolidays(holidays) }
+	escalated := bogotaAt(11, 30, 17, 0) // lunes 17:00: 1 h abierta y luego festivos
+	for _, tc := range []struct {
+		name   string
+		now    time.Time
+		closes bool
+	}{
+		{"95 h de reloj: no", escalated.Add(95 * time.Hour), false},
+		{"96 h de reloj: sí", escalated.Add(96 * time.Hour), true},
+	} {
+		abandoned := ""
+		repo := &mockRepo{markAbandonedFn: func(_ context.Context, id string) error { abandoned = id; return nil }}
+		mgr := NewSessionManager(repo, 120)
+		mgr.SetEscalationRecorder(&mockEscalationRecorder{})
+		deps := openHoursDeps(&mockInactivityBird{}, nil)
+		deps.Hours = hours
+		deps.NectarEscalationCloseMin = 480
+		s := birdEscalated(escalated, 0)
+		s.PhoneNumber, s.ConversationID = "nectar:7", "7"
+		mgr.checkEscalatedSession(context.Background(), deps, s, tc.now)
+		if got := abandoned == "s1"; got != tc.closes {
+			t.Errorf("%s: cerrada = %v, want %v", tc.name, got, tc.closes)
+		}
+	}
+}
+
+// El chequeo de zombis de Néctar espera exactamente el tope del cierre por silencio.
+func TestNectarSilenceWallCap_MatchesZombieGrace(t *testing.T) {
+	if NectarSilenceWallCap != observability.NectarZombieExtraGrace {
+		t.Fatalf("tope %s ≠ gracia de zombi %s", NectarSilenceWallCap, observability.NectarZombieExtraGrace)
 	}
 }
