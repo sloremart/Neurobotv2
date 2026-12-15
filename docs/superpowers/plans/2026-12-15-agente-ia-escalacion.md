@@ -42,7 +42,26 @@ el paso a persona usa la escalación de siempre. Todo detrás de `AI_AGENT_ENABL
 
 Cada línea tiene su prueba en la tarea dueña (T4: 3; T5: 1, 2, 4; T6: 5).
 
-## Refutación del plan contra el código (2026-12-15)
+## Empalme con el Plan 63 de Néctar (2026-12-15)
+
+Néctar (rama `asistente-ia`, commit b52c7461; diseño y plan en `C:\laragon\www\colibrixa-web\nectar-asistente-ia\docs\superpowers\`)
+pone, aditivo y AÚN NO desplegado (no se usa en producción hasta que Néctar avise de su ventana, junto con el Plan 62):
+1. `GET …/state` gana `assistant_enabled` (bool, siempre presente): interruptor por entidad. El bot lo consulta antes de cada
+   turno; `AI_AGENT_ENABLED` queda como interruptor maestro del bot (apagado = nada, sin consultar). Campo ausente (Néctar
+   viejo) = false.
+2. `POST …/messages` acepta `"author":"assistant"` (único valor). Los mensajes del asistente lo llevan; los del bot de menús no.
+   `409 {"reason":"assistant_disabled"}` = el admin lo apagó: el mensaje NO salió; el bot sale a `MAIN_MENU` y reenvía SIN
+   `author` (un aviso breve + el menú), evento `ended` con desenlace `disabled`.
+3. «En manos de la IA» lo deduce Néctar (estado `bot` + último saliente con `author`); el primer mensaje SIN `author` lo apaga.
+4. «Tomar» = rescate manual: `/state` y `/messages` dan 404 `not_a_bot_conversation` (`ErrNotMine` del puente). El asistente
+   calla en cuanto lo ve, sea en `/state` o al enviar, y la sesión queda como hoy tras un rescate. El asistente solo escribe
+   con `state == "bot"`.
+5. `GET …/availability` gana `has_free_capacity` (opcional). Al pedir «asesor» con `available:true` se ofrecen los dos
+   botones de T8; el segundo dice «Esperar a una persona» si `has_free_capacity:true` y «Esperar a una persona (puede
+   tardar)» si es false o falta. Sin asesor (`available:false`) entra directo al asistente.
+6. Métricas: las calcula Néctar con `author`; el bot guarda las suyas igual (T3).
+
+
 
 - `ocr_order_url` sigue en la sesión al escalar desde VALIDATE_OCR: solo se borra al ENTRAR a ASK_MEDICAL_ORDER/UPLOAD_MEDICAL_ORDER/UPLOAD_EMG_ORDER (`withFreshOrderURL`, `cups_resolve.go:133-150`); T9 la copia a su clave al entrar. La URL es un adjunto de Néctar: su descarga puede fallar más tarde → persona (prueba en T9).
 - `Bridge.ConversationState` devuelve el estado CRUDO sin interpretar (`nectar/bridge.go:180`); el bot no interpreta hoy esos valores. Los valores que significan «la tiene un humano» y si hay aviso al rescatar se piden a Néctar (pregunta abierta, ver T10): T10 no empieza sin esa respuesta.
@@ -138,6 +157,7 @@ Cada línea tiene su prueba en la tarea dueña (T4: 3; T5: 1, 2, 4; T6: 5).
   CtxAIAgentEntries = "ai_agent_entries"       // JSON {"<paso>":n,...,"_total":n}; NO se borra al salir
   CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
   CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentHandoff = "ai_agent_handoff"
+  // TextMessage gana Author string ("" o AuthorAssistant = "assistant"); los demás tipos no lo llevan.
   func AIAgentFlowKeys() []string // todas menos Entries: lo que se borra al salir
   func AIAgentEntryCount(sess *session.Session, step string) (inStep, total int)
   func AIAgentInterceptor(m *Machine) Interceptor
@@ -312,14 +332,19 @@ Cada línea tiene su prueba en la tarea dueña (T4: 3; T5: 1, 2, 4; T6: 5).
 - Test: `cmd/server/ai_agent_wiring_test.go`, `internal/api/ai_agent_summary_test.go`
 
 **Interfaces:**
-- BLOQUEADA hasta que Néctar responda qué valores de `state` significan «la tiene un humano» y si avisa al rescatar.
+- Néctar respondió (Plan 63): solo `state == "bot"` es del bot; el rescate da 404 `not_a_bot_conversation`.
+- `bird.Client`/puente: `SendTextAs(ctx, convID, text, author string)` manda `author` solo si no es vacío; el worker lo usa
+  cuando `TextMessage.Author != ""`. El 409 `assistant_disabled` se devuelve como error tipado `nectar.ErrAssistantDisabled`
+  y el worker reenvía sin `author` y deja la sesión en `MAIN_MENU` (prueba `TestSend_AssistantDisabledResendsPlain`).
+  `nectar.State` gana `AssistantEnabled bool \`json:"assistant_enabled"\``; `Availability` gana `HasFreeCapacity *bool`.
 - Adaptadores: `ReturnToBot` → `pool.EnqueueAgentCommand(worker.AgentCommand{Action: "resume", Phone: nectar.SessionKey(convID), ReturnV1: &nectar.V1Return{Option, Values}, Source: worker.SourceAIAgent})` (false → error);
-  `HumanOwns` → `bridge.ConversationState(ctx, convID)` en el conjunto que confirme Néctar (constantes nuevas en `internal/nectar`);
+  `HumanOwns` → `GET …/state`: 404 `ErrNotMine` o `state != "bot"` → true; `assistant_enabled == false` → el asistente sale
+  al menú sin firmar (puerto nuevo `Ports.Enabled(ctx, sess) (bool, error)`, misma lectura de `/state`);
   error de lectura → true (cerrado a fallos: si no se sabe, no escribe); `ReadOrderCode` → `OCRService.OrderImages` + `llm`
   con `AIAgentOrderModel`, prompt que exige devolver solo el código impreso o vacío si no es legible.
 - `/health` publica `"ai_agent":"on"|"off"` (sin modelo ni clave).
 
-- [ ] **Step 1: Pruebas** `TestWireAIAgent_HalfConfigIsOffWithError` (sin clave: `m.AIAgent()==nil` y un `slog.Error` sin valores), `TestWireAIAgent_NoBridgeIsOff`, `TestHumanOwns_ErrorMeansHuman`, `TestHealth_PublishesAIAgent`, `TestAIAgentSummary_RangeRules`.
+- [ ] **Step 1: Pruebas** `TestHumanOwns_NotMine404`, `TestHumanOwns_WaitingState`, `TestEnabled_FieldAbsentIsFalse`, `TestSendTextAs_AuthorOnlyWhenSet`, `TestSend_AssistantDisabledResendsPlain`, `TestWireAIAgent_HalfConfigIsOffWithError` (sin clave: `m.AIAgent()==nil` y un `slog.Error` sin valores), `TestWireAIAgent_NoBridgeIsOff`, `TestHumanOwns_ErrorMeansHuman`, `TestHealth_PublishesAIAgent`, `TestAIAgentSummary_RangeRules`.
 - [ ] **Step 2:** `go test ./cmd/server/ ./internal/api/ -run 'AIAgent|HumanOwns|Health_'` → FAIL.
 - [ ] **Step 3:** Implementar y documentar en CLAUDE.md: variables, qué motivos toma, topes, cómo apagarlo (`AI_AGENT_ENABLED=false` + `docker compose up -d bot`), consulta interna.
 - [ ] **Step 4:** `go test ./...` y `golangci-lint run --new-from-rev=origin/main` → verdes.
