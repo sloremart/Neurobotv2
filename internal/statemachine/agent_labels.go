@@ -21,6 +21,7 @@ var stateLabels = map[string]string{
 	"TERMINATED":                  "Conversación cerrada",
 	"ESCALATE_TO_AGENT":           "Pasa a un asesor",
 	"ESCALATED":                   "Con un asesor",
+	"ESCALATION_RETAKE":           "Elige qué hacer sin asesor",
 	"ASK_CLIENT_TYPE":             "Tipo de cliente",
 	"ASK_ENTITY_NUMBER":           "Entidad",
 	"SHOW_ENTITY_LIST":            "Lista de entidades",

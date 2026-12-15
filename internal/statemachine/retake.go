@@ -1,0 +1,77 @@
+package statemachine
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/session"
+)
+
+// RETOMA CUANDO NINGÚN ASESOR ATIENDE (diseño docs/superpowers/specs/2026-12-14-escalacion-retoma-design.md).
+//
+// Las claves viven aquí y no en handlers porque las escriben dos sitios: el handler de escalación
+// (al desviar o al entregar) y el worker (cuando Néctar devuelve la cola vencida o Bird da el
+// no-show).
+const (
+	// CtxRetakeTarget es el paso al que lleva «Intentar de nuevo». Vacío = reintentar no cambiaría
+	// nada (una regla del negocio, un fallo del sistema) y el botón no se ofrece.
+	CtxRetakeTarget = "retake_target"
+	// CtxRetakeKind dice por qué se pregunta: RetakeKindNoAgents o RetakeKindUnattended.
+	CtxRetakeKind = "retake_kind"
+	// CtxRetakeReason y CtxRetakeNote guardan el motivo y la nota para el asesor de la escalación
+	// entregada: «Seguir esperando» vuelve a escalar con los mismos.
+	CtxRetakeReason = "retake_reason"
+	CtxRetakeNote   = "retake_note"
+	// CtxRetakeAsked guarda que el PACIENTE pidió el asesor en la escalación entregada.
+	CtxRetakeAsked = "retake_asked"
+	// CtxRetakeWaited marca que el paciente ya eligió «Seguir esperando» una vez en la sesión: la
+	// segunda vez que nadie lo toma, el caso se cierra como siempre (anti-bucle).
+	CtxRetakeWaited = "retake_waited"
+	// CtxRetakeWaitTurn marca, solo en el turno de «Seguir esperando», que la escalación la pidió el
+	// paciente para seguir en la cola: la recuperación con IA no debe quedarse con el caso.
+	CtxRetakeWaitTurn = "_retake_wait_turn"
+)
+
+// Por qué se le pregunta al paciente.
+const (
+	// RetakeKindNoAgents: al escalar no había asesores conectados (no se escaló).
+	RetakeKindNoAgents = "no_agents"
+	// RetakeKindUnattended: se escaló y ningún asesor tomó el caso a tiempo.
+	RetakeKindUnattended = "unattended"
+)
+
+// RetakeKeys son las claves que se sueltan al salir de la pregunta. CtxRetakeWaited NO está: dura
+// toda la sesión.
+var RetakeKeys = []string{CtxRetakeTarget, CtxRetakeKind, CtxRetakeReason, CtxRetakeNote, CtxRetakeAsked}
+
+// PlainResumeHidden dice si en ese paso «devolver al bot en el mismo paso» está oculto
+// (HidePlainResume): ahí reanudar tal cual no lleva a ninguna parte.
+func PlainResumeHidden(sess *session.Session, step string) bool {
+	returnMenusMu.RLock()
+	hide := hiddenPlainResume[step]
+	returnMenusMu.RUnlock()
+	return hide != nil && hide(sess)
+}
+
+// RePrompt ejecuta el paso `state` con el turno sin dato (`__resume__`, la misma marca que la
+// devolución del asesor) para que repita su pregunta sin gastar un intento. Lo usa un handler que
+// lleva al paciente de vuelta a un paso: devuelve el resultado de ese paso, que Process aplica
+// como el de cualquier handler.
+func (m *Machine) RePrompt(ctx context.Context, sess *session.Session, state string) (*StateResult, error) {
+	h, ok := m.handlers[state]
+	if !ok {
+		return nil, fmt.Errorf("no handler registered for state: %s", state)
+	}
+	sess.CurrentState = state
+	// Process borra la marca al terminar el turno.
+	sess.SetContext(CtxAgentResumeTurn, "1")
+	return h(ctx, sess, bird.InboundMessage{
+		ID:          fmt.Sprintf("retake-%s-%d", sess.PhoneNumber, time.Now().UnixNano()),
+		Phone:       sess.PhoneNumber,
+		Text:        "__resume__",
+		MessageType: "text",
+		ReceivedAt:  time.Now(),
+	})
+}

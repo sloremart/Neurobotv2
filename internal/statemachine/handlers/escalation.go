@@ -59,6 +59,7 @@ type EscalationCreator interface {
 func RegisterEscalationHandlers(m *sm.Machine, birdClient *bird.Client, cfg *config.Config, escRepo EscalationCreator) {
 	m.Register(sm.StateEscalateToAgent, escalateHandler(m, birdClient, cfg, escRepo))
 	m.Register(sm.StateEscalated, escalatedHandler())
+	m.Register(sm.StateEscalationRetake, escalationRetakeHandler(m, cfg))
 
 	// BOT_DISABLED no es un estado: devolver «en el mismo paso» dejaría la sesión sin handler. La
 	// única vuelta con sentido es empezar la atención desde el saludo.
@@ -100,6 +101,9 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		detail := sess.GetContext(sm.CtxEscalationReason)
 		countsTowardCap := detail != sm.EscalationReasonBotDisabled &&
 			(askedForAgent || sm.EscalationCountsTowardCap(detail))
+		// Adónde lleva «Intentar de nuevo» si ningún asesor atiende ("" = reintentar no sirve).
+		// Se calcula aquí porque las salidas borran el motivo y la marca del paciente.
+		retake := retakeTarget(m, sess, preState, detail, askedForAgent)
 
 		// COLA DEL PRÓXIMO DÍA HÁBIL, SOLO EN NÉCTAR. En los últimos minutos antes del cierre
 		// (BUSINESS_HOURS_CLOSE_MARGIN_MIN) y con el horario cerrado, lo que se escale ya no le
@@ -188,8 +192,9 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// devolvió un agente no se pudo usar, quien tiene que corregirlo es un agente. Se mira el
 		// rechazo de ESTA vuelta (CtxAgentInputRejection, que escalationExit borra en cada salida)
 		// y no el contador de la sesión, que no se borra y apagaría la IA para siempre.
+		// Tampoco cuando el paciente eligió «Seguir esperando»: pidió volver a la cola, no otro intento.
 		if rc := m.Recovery(); rc != nil && !rc.Active(sess) &&
-			sess.GetContext(sm.CtxAgentInputRejection) == "" {
+			sess.GetContext(sm.CtxAgentInputRejection) == "" && sess.GetContext(sm.CtxRetakeWaitTurn) == "" {
 			if res, ok := rc.TryStart(ctx, sess, msg, preState); ok {
 				// La IA toma el caso: no hay escalación, así que el aviso de agente no sale (N19).
 				sm.DropPendingPreEscalation(ctx)
@@ -240,13 +245,19 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			// El desvío también suma al tope anti-bucle (guard (2)): sin asesores, un contestador
 			// automático que re-escala sin fin recibía este aviso y el menú en cada vuelta. Al paciente
 			// que pide un asesor una o dos veces de noche le sigue llegando igual.
-			r := sm.NewResult(sm.StateMainMenu).
-				WithText(noAgentsDivertText(cfg, gate)).
-				WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
+			// Sin asesores conectados (en horario) y con un reintento que sirve, el paciente elige:
+			// intentar de nuevo o el menú (ESCALATION_RETAKE). Si no, el aviso y el menú de siempre.
+			var r *sm.StateResult
+			if gate == "no_agents" && retake != "" {
+				r = noAgentsRetakeResult(sess, retake)
+			} else {
+				r = sm.NewResult(sm.StateMainMenu).WithText(noAgentsDivertText(cfg, gate))
+				r.Messages = append(r.Messages, buildMainMenuList(cfg))
+			}
+			r.WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
 			if countsTowardCap {
 				r.WithContext(sm.CtxEscalationCount, bumpEscalationCount(sess))
 			}
-			r.Messages = append(r.Messages, buildMainMenuList(cfg))
 			sm.DivertPendingPreEscalation(ctx)
 			return escalationDiverted(preState, r), nil
 		}
@@ -578,6 +589,15 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// La NOTA es de ESTA escalación y ya viajó: se borra aquí y en las salidas desviadas
 		// (escalationDiverted), no en la de la recuperación IA. La marca del paciente la borra
 		// escalationExit en toda salida.
+		// Si nadie toma el caso, el bot retoma con «¿Qué prefieres?» (ESCALATION_RETAKE): guarda
+		// adónde lleva el reintento y el motivo y la nota para «Seguir esperando».
+		r.WithClearCtx(sm.RetakeKeys...).
+			WithContext(sm.CtxRetakeReason, detail).
+			WithContext(sm.CtxRetakeNote, sess.GetContext("escalation_note")).
+			WithContext(sm.CtxRetakeTarget, retake)
+		if askedForAgent {
+			r.WithContext(sm.CtxRetakeAsked, "1")
+		}
 		return escalationExit(r).
 			WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts, "escalation_note").
 			WithContext("pre_escalation_state", preState).
