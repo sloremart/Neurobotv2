@@ -1250,7 +1250,7 @@ func TestSlotReturnOptions_StaleSlotTokenRePrompts(t *testing.T) {
 	if _, set := res.UpdateCtx["selected_slot_id"]; set {
 		t.Fatal("no se elige ningún horario")
 	}
-	want := slotListText("RESONANCIA", slots)
+	want := slotListText("RESONANCIA", slots, moreSlotsOffered(sess, len(slots)))
 	if len(res.Messages) != 1 {
 		t.Fatalf("quería solo la lista, hay %d mensajes: %+v", len(res.Messages), res.Messages)
 	}
@@ -1519,10 +1519,10 @@ func TestShowSlots_TextRepeatsList(t *testing.T) {
 }
 
 func TestSlotListText_NoneFitIsLastOption(t *testing.T) {
-	if txt := slotListText("X", nSlots(5)); !strings.Contains(txt, "6. Ver más horarios") || !strings.Contains(txt, "7. Ninguno me sirve") {
+	if txt := slotListText("X", nSlots(5), true); !strings.Contains(txt, "6. Ver más horarios") || !strings.Contains(txt, "7. Ninguno me sirve") {
 		t.Errorf("con 5: %q", txt)
 	}
-	if txt := slotListText("X", nSlots(3)); !strings.Contains(txt, "4. Ninguno me sirve") || strings.Contains(txt, "Ver más") {
+	if txt := slotListText("X", nSlots(3), false); !strings.Contains(txt, "4. Ninguno me sirve") || strings.Contains(txt, "Ver más") {
 		t.Errorf("con 3: %q", txt)
 	}
 }

@@ -31,7 +31,8 @@ type SlotQuery struct {
 	IsSedated       bool
 	Espacios        int                                 // Consecutive slots needed
 	PreferredDoctor string                              // Doctor document (cédula) from prior consultation
-	AfterDate       string                              // For pagination (YYYY-MM-DD)
+	AfterDate       string                              // Paginación: desde ese día, incluido (YYYY-MM-DD)
+	Exclude         map[string]bool                     // Paginación: horarios ya mostrados (SlotKey)
 	MaxSlots        int                                 // Default 5
 	ClinicAddress   string                              // Procedure clinic address
 	MonthFilter     func(year, month int) (bool, error) // Optional: true = month allowed, nil = no filter
@@ -305,7 +306,7 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 		}
 
 		timeSlot := fmt.Sprintf("%s%02d%02d", strings.ReplaceAll(date, "-", ""), minutes/60, minutes%60)
-		out = append(out, AvailableSlot{
+		slot := AvailableSlot{
 			Date:            date,
 			TimeSlot:        timeSlot,
 			TimeDisplay:     FormatTimeSlot(timeSlot),
@@ -316,7 +317,11 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 			AgendaSede:      row.AgendaSede,
 			ClinicAddress:   query.ClinicAddress,
 			Duration:        interval, // intervalo real de la agenda (no el default 30)
-		})
+		}
+		if query.Exclude[SlotKey(&slot)] {
+			continue
+		}
+		out = append(out, slot)
 
 		if len(out) >= query.MaxSlots {
 			break

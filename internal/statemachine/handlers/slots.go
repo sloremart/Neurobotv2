@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -368,6 +369,7 @@ var procedureGroupContextKeys = []string{
 	// siguiente procedimiento.
 	"gestational_min_date", "gestational_max_date",
 	"selected_slot_id", "available_slots_json", "slots_after_date", "slots_seen_keys",
+	ctxSlotsMorePage, ctxSlotsHasMore,
 	"preferred_doctor_doc", "ocr_is_sedated", "ocr_is_contrasted",
 	"_prompted_contrast", "_prompted_sedation", "_prompted_pregnancy", "_prompted_weeks",
 	"cups_preparation", "cups_video_url", "cups_audio_url", "cups_maps_url",
@@ -701,7 +703,47 @@ func coverageNoConvenioHandler() sm.StateHandler {
 
 // SEARCH_SLOTS (automático) — busca slots disponibles con todos los filtros.
 func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, priceRepo repository.PriceRepository, entityRepo repository.EntityRepository) sm.StateHandler {
+	search := searchSlotsPage(slotSvc, apptSvc, procRepo, priceRepo, entityRepo)
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		page := currentSlotPage(sess)
+		result, err := search(ctx, sess, msg, page)
+		if result != nil {
+			// La marca de «Ver más» sirve a UNA búsqueda; una búsqueda nueva borra además la
+			// paginación de la lista anterior (1031: el «Buscar horarios de nuevo» del asesor seguía
+			// desde la página vieja y siempre daba «no hay agenda»).
+			result.ClearCtx = append(result.ClearCtx, ctxSlotsMorePage)
+			if !page.more {
+				result.ClearCtx = append(result.ClearCtx, "slots_after_date", "slots_seen_keys")
+			}
+		}
+		return result, err
+	}
+}
+
+// slotPage dice qué página de horarios pide esta búsqueda.
+type slotPage struct {
+	more      bool            // la pidió «Ver más»
+	afterDate string          // desde ese día (incluido)
+	exclude   map[string]bool // horarios ya mostrados en las páginas anteriores
+}
+
+// currentSlotPage es la página siguiente solo si la pidió «Ver más» (ctxSlotsMorePage); cualquier otra
+// entrada a SEARCH_SLOTS (asesor, reintento, horario tomado) busca desde el principio.
+func currentSlotPage(sess *session.Session) slotPage {
+	if sess.GetContext(ctxSlotsMorePage) != "1" {
+		return slotPage{}
+	}
+	var seen []string
+	_ = json.Unmarshal([]byte(sess.GetContext("slots_seen_keys")), &seen)
+	exclude := make(map[string]bool, len(seen))
+	for _, k := range seen {
+		exclude[k] = true
+	}
+	return slotPage{more: true, afterDate: sess.GetContext("slots_after_date"), exclude: exclude}
+}
+
+func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, priceRepo repository.PriceRepository, entityRepo repository.EntityRepository) func(context.Context, *session.Session, bird.InboundMessage, slotPage) (*sm.StateResult, error) {
+	return func(ctx context.Context, sess *session.Session, _ bird.InboundMessage, page slotPage) (*sm.StateResult, error) {
 		// GATE BLOQUEOS SANITAS (H146): antes vivía solo en VALIDATE_OCR; los caminos que entran
 		// directo aquí (lista de espera, reprogramaciones, auto-add tras cancelación admin) lo
 		// saltaban — 4 unidades de bloqueos creadas por el bot bajo 5/6 medidas en prod. La regla
@@ -741,7 +783,7 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 		// slot ni se agenda; se ofrece particular o agente. L1: antes solo evaluaba el CUP primario,
 		// que en grupos multi-CUP (EMG/NC) suele tener Precio=0 aunque el alternativo SÍ esté cubierto.
 		// Fail-OPEN: si el chequeo falla por un error técnico, se continúa normal (no bloquear).
-		if sess.GetContext("slots_after_date") == "" {
+		if !page.more {
 			if covered, checkErr := anyCupCovered(ctx, priceRepo, entityRepo, sess, cupsCodesToTry); checkErr == nil && !covered {
 				q := coverageGateQuestion(coverageCupsName(sess))
 				return sm.NewResult(sm.StateCoverageNoConvenio).
@@ -804,8 +846,9 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 				IsSedated:       isSedated,
 				Espacios:        espacios,
 				PreferredDoctor: sess.GetContext("preferred_doctor_doc"),
-				AfterDate:       sess.GetContext("slots_after_date"),
-				MaxSlots:        5,
+				AfterDate:       page.afterDate,
+				Exclude:         page.exclude,
+				MaxSlots:        slotsPageSize + 1, // uno de más: dice si hay otra página
 				ClinicAddress:   address,
 				MinDate:         gestMinDate,
 				MaxDate:         gestMaxDate,
@@ -840,8 +883,9 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 					IsContrasted:  isContrasted,
 					IsSedated:     isSedated,
 					Espacios:      espacios,
-					AfterDate:     sess.GetContext("slots_after_date"),
-					MaxSlots:      5,
+					AfterDate:     page.afterDate,
+					Exclude:       page.exclude,
+					MaxSlots:      slotsPageSize + 1,
 					ClinicAddress: address,
 					MinDate:       gestMinDate,
 					MaxDate:       gestMaxDate,
@@ -872,6 +916,19 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 				WithEvent(eventType, map[string]interface{}{"error": err.Error()}), nil
 		}
 
+		// «Ver más» sin más horarios (otro paciente tomó los que quedaban): se avisa y se repite la
+		// lista que tenía, sin «Ver más»; no es «no hay agenda» ni lista de espera.
+		if len(slots) == 0 && page.more {
+			var listed []services.AvailableSlot
+			if json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &listed) == nil && len(listed) > 0 {
+				return sm.NewResult(sm.StateShowSlots).
+					WithContextMap(persist).
+					WithContext(ctxSlotsHasMore, "0").
+					WithText("No hay más horarios disponibles por ahora.\n\n"+slotListText(sess.GetContext("cups_name"), listed, false)).
+					WithEvent("more_slots_none", map[string]interface{}{"cups_code": cupsCode}), nil
+			}
+		}
+
 		if len(slots) == 0 {
 			observability.Emit(observability.TraceSession(sess.ID), "agendar", "no_slots",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": cupsCode}})
@@ -886,6 +943,10 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 			persist["cups_code"] = successfulCupsCode
 		}
 
+		hasMore := len(slots) > slotsPageSize
+		if hasMore {
+			slots = slots[:slotsPageSize]
+		}
 		slotsJSON, _ := json.Marshal(slots)
 		cupsName := sess.GetContext("cups_name")
 
@@ -894,7 +955,8 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 		result := sm.NewResult(sm.StateShowSlots).
 			WithContextMap(persist).
 			WithContext("available_slots_json", string(slotsJSON)).
-			WithText(slotListText(cupsName, slots)).
+			WithContext(ctxSlotsHasMore, boolFlag(hasMore)).
+			WithText(slotListText(cupsName, slots, hasMore)).
 			WithEvent("slots_found", map[string]interface{}{"count": len(slots)})
 		observability.Emit(observability.TraceSession(sess.ID), "agendar", "slots_found",
 			observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"count": len(slots)}})
@@ -923,7 +985,7 @@ func searchSlotsHandler(slotSvc *services.SlotService, apptSvc *services.Appoint
 }
 
 // slotListText es la lista numerada de horarios que el paciente ve en SHOW_SLOTS.
-func slotListText(cupsName string, slots []services.AvailableSlot) string {
+func slotListText(cupsName string, slots []services.AvailableSlot, hasMore bool) string {
 	var msgText strings.Builder
 	fmt.Fprintf(&msgText, "Horarios disponibles para *%s*:\n\n", cupsName)
 
@@ -933,11 +995,11 @@ func slotListText(cupsName string, slots []services.AvailableSlot) string {
 		fmt.Fprintf(&msgText, "%d. %s a las %s%s\n", optionNum, dateStr, slot.TimeDisplay, slotDoctorInfo(slot))
 	}
 
-	if moreSlotsOffered(len(slots)) {
+	if hasMore {
 		fmt.Fprintf(&msgText, "\n%d. Ver más horarios\n", len(slots)+1)
-		fmt.Fprintf(&msgText, "%d. %s\n", noneFitOptionNumber(len(slots)), noneFitLabel)
+		fmt.Fprintf(&msgText, "%d. %s\n", noneFitOptionNumber(len(slots), hasMore), noneFitLabel)
 	} else {
-		fmt.Fprintf(&msgText, "\n%d. %s\n", noneFitOptionNumber(len(slots)), noneFitLabel)
+		fmt.Fprintf(&msgText, "\n%d. %s\n", noneFitOptionNumber(len(slots), hasMore), noneFitLabel)
 	}
 	msgText.WriteString("\n💬 Escribe el número de tu opción:")
 	return msgText.String()
@@ -956,7 +1018,10 @@ func shownSlotKeys(sess *session.Session, current []services.AvailableSlot) []st
 		_ = json.Unmarshal([]byte(sess.GetContext("slots_seen_keys")), &keys)
 	}
 	for i := range current {
-		keys = append(keys, slotKey(&current[i]))
+		// La lista repetida tras «Ver más» sin resultados ya está entre las vistas: no se duplica.
+		if k := slotKey(&current[i]); !slices.Contains(keys, k) {
+			keys = append(keys, k)
+		}
 	}
 	if len(keys) > maxExcludedSlotKeys {
 		keys = keys[len(keys)-maxExcludedSlotKeys:]
@@ -975,8 +1040,8 @@ const noneFitLabel = "Ninguno me sirve"
 
 // noneFitOptionNumber es el número de «Ninguno me sirve»: siempre la última opción (después de
 // «Ver más horarios» cuando se ofrece).
-func noneFitOptionNumber(n int) int {
-	if moreSlotsOffered(n) {
+func noneFitOptionNumber(n int, hasMore bool) int {
+	if hasMore {
 		return n + 2
 	}
 	return n + 1
@@ -987,8 +1052,35 @@ func waitingListNoneFitQuestion(cupsName string) string {
 	return fmt.Sprintf("¿Quieres que te avisemos si se libera otro horario para *%s*?", cupsName)
 }
 
-// moreSlotsOffered dice si la lista de horarios ofrece «Ver más horarios» como opción N+1.
-func moreSlotsOffered(n int) bool { return n >= 5 }
+// slotsPageSize son los horarios de cada página de la lista.
+const slotsPageSize = 5
+
+const (
+	// ctxSlotsMorePage marca que la próxima búsqueda es la página siguiente (la pone «Ver más»).
+	ctxSlotsMorePage = "slots_more_page"
+	// ctxSlotsHasMore dice si la lista guardada ofreció «Ver más» ("1"/"0"): la búsqueda pide un horario
+	// de más para saberlo, en vez de ofrecerlo siempre que salen 5.
+	ctxSlotsHasMore = "slots_has_more"
+)
+
+// moreSlotsOffered dice si la lista guardada ofrece «Ver más horarios» como opción N+1. Una lista de
+// antes del cambio (sin ctxSlotsHasMore) sigue la regla vieja, la que vio el paciente: con 5, sí.
+func moreSlotsOffered(sess *session.Session, n int) bool {
+	switch sess.GetContext(ctxSlotsHasMore) {
+	case "1":
+		return true
+	case "0":
+		return false
+	}
+	return n >= slotsPageSize
+}
+
+func boolFlag(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
 
 // slotDoctorInfo es el « con Dr. X» de una línea de horario; vacío si el horario no trae médico.
 func slotDoctorInfo(slot services.AvailableSlot) string {
@@ -1043,13 +1135,14 @@ func slotReturnOptions(sess *session.Session) []sm.ReturnOption {
 			Value: slotReturnToken(&slots[i]), Data: n,
 		})
 	}
-	if moreSlotsOffered(len(slots)) {
+	hasMore := moreSlotsOffered(sess, len(slots))
+	if hasMore {
 		options = append(options, sm.ReturnOption{
 			Label: "Ver más horarios", Value: "slot_mas", Data: strconv.Itoa(len(slots) + 1),
 		})
 	}
 	options = append(options, sm.ReturnOption{
-		Label: noneFitLabel, Value: "slot_ninguno", Data: strconv.Itoa(noneFitOptionNumber(len(slots))),
+		Label: noneFitLabel, Value: "slot_ninguno", Data: strconv.Itoa(noneFitOptionNumber(len(slots), hasMore)),
 	})
 	return append(options, searchAgain)
 }
@@ -1090,7 +1183,7 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 			var slots []services.AvailableSlot
 			if err := json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &slots); err == nil && len(slots) > 0 {
 				return sm.NewResult(sess.CurrentState).
-					WithText(slotListText(sess.GetContext("cups_name"), slots)).
+					WithText(slotListText(sess.GetContext("cups_name"), slots, moreSlotsOffered(sess, len(slots)))).
 					WithEvent("agent_resume_reprompt", map[string]interface{}{"state": sess.CurrentState}), nil
 			}
 		}
@@ -1102,7 +1195,7 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 			var listed []services.AvailableSlot
 			if json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &listed) == nil && len(listed) > 0 {
 				return sm.NewResult(sess.CurrentState).
-					WithText(slotListText(sess.GetContext("cups_name"), listed)), nil
+					WithText(slotListText(sess.GetContext("cups_name"), listed, moreSlotsOffered(sess, len(listed)))), nil
 			}
 			return sm.NewResult(sess.CurrentState).
 				WithText("Por favor escribe solo el número de tu opción (ejemplo: 1, 2, 3...)"), nil
@@ -1134,18 +1227,19 @@ func showSlotsHandler(addrMapper *services.AddressMapper) sm.StateHandler {
 		// #17 (auditoría): "Ver más" (opción N+1) solo es válida si se ofreció — y solo se ofrece con
 		// moreSlotsOffered (el mismo umbral que la lista de SEARCH_SLOTS). Con menos, N+1 es una
 		// opción inválida, no "ver más".
-		moreOffered := moreSlotsOffered(len(slots))
+		moreOffered := moreSlotsOffered(sess, len(slots))
 		if moreOffered && optionNum == len(slots)+1 {
+			// La lista actual queda guardada: si ya no hay más, la búsqueda la repite.
 			lastSlot := slots[len(slots)-1]
 			return sm.NewResult(sm.StateSearchSlots).
+				WithContext(ctxSlotsMorePage, "1").
 				WithContext("slots_after_date", lastSlot.Date).
 				WithContext("slots_seen_keys", encodeSlotKeys(shownSlotKeys(sess, slots))).
-				WithClearCtx("available_slots_json").
 				WithEvent("more_slots_requested", nil), nil
 		}
 
 		// Validate selection
-		maxOption := noneFitOptionNumber(len(slots))
+		maxOption := noneFitOptionNumber(len(slots), moreOffered)
 		if optionNum == maxOption {
 			// Reprogramación propia con la cita original vigente (Cambio 12b): como sin horarios,
 			// no hay lista de espera (una entrada nunca avisaría: la cita futura la marca
@@ -1584,7 +1678,7 @@ func confirmBookingHandler() sm.StateHandler {
 			if json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &listed) == nil && len(listed) > 0 {
 				return sm.NewResult(sm.StateShowSlots).
 					WithClearCtx("selected_slot_id").
-					WithText(slotListText(sess.GetContext("cups_name"), listed)).
+					WithText(slotListText(sess.GetContext("cups_name"), listed, moreSlotsOffered(sess, len(listed)))).
 					WithEvent("booking_change_requested", nil), nil
 			}
 			return sm.NewResult(sm.StateSearchSlots).
