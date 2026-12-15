@@ -67,7 +67,7 @@ WHERE pm.id = @p1 AND pm.activo = 1`
 // y `citas.asunto` histórico es poco fiable (lo llenó el bot con un catálogo viejo).
 //
 // The 3h floor and 90-day ceiling are range predicates on pmd.Fecha (no CAST on the
-// column) so the datetime index is preserved. afterDate (YYYY-MM-DD) paginates forward.
+// column) so the datetime index is preserved. afterDate (YYYY-MM-DD, incluido) paginates forward.
 // availableSlotsRowCap acota las filas transferidas por la query de slots (la más ejecutada del
 // bot). Es un cap de seguridad, no una página: con agendas normales el resultado queda muy por
 // debajo; si algún día se supera, la paginación por afterDate sigue alcanzando la cola porque el
@@ -148,7 +148,9 @@ WHERE pmd.IdCita IS NULL
 
 	if afterDate != "" {
 		args = append(args, afterDate)
-		fmt.Fprintf(&sb, ` AND pmd.Fecha >= DATEADD(DAY, 1, CAST(@p%d AS DATE))`, len(args))
+		// Desde ESE día (incluido): la página siguiente sigue por los cupos del mismo día del último
+		// horario mostrado; los ya vistos los quita la búsqueda (SlotQuery.Exclude).
+		fmt.Fprintf(&sb, ` AND pmd.Fecha >= CAST(@p%d AS DATE)`, len(args))
 	}
 	sb.WriteString(` ORDER BY pmd.Fecha`)
 	return sb.String(), args
