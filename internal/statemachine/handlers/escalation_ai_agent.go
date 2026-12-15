@@ -13,7 +13,8 @@ import (
 // docs/superpowers/specs/2026-12-15-agente-ia-escalacion-design.md). Devuelve:
 //
 //   - taken: el asistente tomó la conversación (o la dejó en otro paso en su primer turno); es la
-//     salida del handler. El aviso de conexión en espera no sale: no hay escalación.
+//     salida del handler. El aviso de conexión en espera no sale: no hay escalación. En AI_AGENT
+//     las claves que describen la escalación se conservan (aiAgentEntryExit).
 //   - handoff: el asistente la pasó a una persona en el acto (o Enter falló). Su contexto ya está
 //     aplicado a la sesión (la marca CtxAIAgentHandoff apaga la recuperación IA) y el caller sigue
 //     con la escalación de siempre y mezcla este resultado en el suyo (mergeAIAgentHandoff).
@@ -46,6 +47,10 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, sess *session.Session, msg
 	}
 	if res.NextState != sm.StateEscalateToAgent {
 		sm.DropPendingPreEscalation(ctx)
+		if res.NextState == sm.StateAIAgent {
+			return aiAgentEntryExit(res), nil
+		}
+		// El primer turno ya cerró la escalación (menú, una persona tomó la conversación).
 		return escalationExit(res), nil
 	}
 	// Hand-off en el acto: lo que Enter deja se aplica ya, en el mismo orden que SaveState (primero
@@ -60,6 +65,19 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, sess *session.Session, msg
 	}
 	sess.SetContext(sm.CtxAIAgentHandoff, "1")
 	return nil, res
+}
+
+// aiAgentEntryExit es la salida de la escalación cuando el asistente la toma. A diferencia de
+// escalationExit, conserva lo que describe ESTA escalación (motivo, marca del paciente, último
+// mensaje, lista de espera, causa y nombres de la lectura de la orden, lecturas fallidas): si el
+// asistente después la pasa a una persona, el resumen y el sobre los necesitan, y el contador de
+// lecturas fallidas no debe reiniciarse por pasar por el asistente. La salida real de la escalación
+// (entregada o desviada) los borra como siempre. Se borra lo que no debe sobrevivir a la vuelta:
+// el rechazo del dato del agente, «Seguir esperando», la marca del corte del tope y los datos
+// personales del flujo de resultados.
+func aiAgentEntryExit(r *sm.StateResult) *sm.StateResult {
+	return r.WithClearCtx(sm.CtxAgentInputRejection, sm.CtxRetakeWaitTurn, sm.CtxEscalationCapped).
+		WithClearCtx(resultsFlowKeys...)
 }
 
 // isAIAgentOriginStep dice si el paso de origen sirve para volver a él desde el asistente: nunca el

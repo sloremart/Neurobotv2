@@ -67,6 +67,19 @@ const (
 	replyMaxTokens = 1024
 )
 
+// alwaysHumanReasons son los motivos «Siempre humano» del spec (sección «Qué motivos toma el
+// asistente»): van a la escalación de hoy aunque AI_AGENT_REASONS los liste por error.
+var alwaysHumanReasons = []string{
+	sm.EscalationReasonSanitasBlock, sm.EscalationReasonNoCoverage, sm.EscalationReasonPolicy,
+	sm.EscalationReasonSoatEntity, sm.EscalationReasonParticularLiga, sm.EscalationReasonMedicationError,
+	sm.EscalationReasonMedicationIntravenous, sm.EscalationReasonNoEntities, sm.EscalationReasonEntityUnresolved,
+	sm.EscalationReasonEmgConsolidationFailed, sm.EscalationReasonSleepStudy, sm.EscalationReasonResultsName,
+	sm.EscalationReasonAgentInputRejected, sm.EscalationReasonBotDisabled,
+	// Las de notificaciones y las de reprogramar.
+	sm.EscalationReasonNotifNoResponse, sm.EscalationReasonNotifSystemFailure, sm.EscalationReasonNotifFreeText,
+	sm.EscalationReasonNotifSiesaPending, sm.EscalationReasonRescheduleNoProcedure, sm.EscalationReasonRescheduleNoSlots,
+}
+
 // disabledNoticeText es el aviso (sin firma del asistente) cuando Néctar lo apagó.
 const disabledNoticeText = "El asistente virtual no está disponible en este momento. Te dejo el menú principal para que sigas."
 
@@ -82,13 +95,13 @@ type stay struct {
 }
 
 // Admits decide sin efectos si el asistente toma esta escalación: encendido, sesión de Néctar,
-// motivo elegible, menos de 2 entradas en el paso y menos del tope por sesión. El cupo mensual se
-// reserva en Enter.
+// motivo configurado y no «siempre humano», menos de 2 entradas en el paso y menos del tope por
+// sesión. El cupo mensual se reserva en Enter.
 func (a *Agent) Admits(_ context.Context, sess *session.Session, e sm.AIAgentEntry) bool {
 	if !a.cfg.Enabled || a.model == nil || sess == nil || !session.IsNectarSession(sess.PhoneNumber) {
 		return false
 	}
-	if !slices.Contains(a.cfg.Reasons, e.Reason) {
+	if !slices.Contains(a.cfg.Reasons, e.Reason) || slices.Contains(alwaysHumanReasons, e.Reason) {
 		return false
 	}
 	inStep, total := sm.AIAgentEntryCount(sess, e.Step)

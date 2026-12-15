@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -149,8 +150,8 @@ func TestEscalate_EntersAIAgentBeforeRecoveryAndGate(t *testing.T) {
 	if res.UpdateCtx[sm.CtxAIAgentStep] != sm.StateAskDocument || hasClear(res, sm.CtxAIAgentStep) {
 		t.Fatalf("la estancia se conserva: ctx=%v clear=%v", res.UpdateCtx, res.ClearCtx)
 	}
-	if !hasClear(res, sm.CtxEscalationReason) {
-		t.Fatal("el motivo de la escalación se borra (vive en ai_agent_reason)")
+	if hasClear(res, sm.CtxEscalationReason) {
+		t.Fatal("el motivo de la escalación se conserva hasta su salida real (hand-off a una persona)")
 	}
 }
 
@@ -434,5 +435,72 @@ func TestMenuFromAIAgent_KeepsEntries(t *testing.T) {
 	}
 	if sess.GetContext(sm.CtxAIAgentEntries) == "" {
 		t.Fatal("el contador sigue en la sesión")
+	}
+}
+
+// Entrar al asistente no borra lo que describe la escalación: si después pasa a una persona, el
+// resumen sigue llevando lo último que escribió el paciente, los procedimientos sin código, la causa
+// del fallo de lectura y la lista de espera; el contador de lecturas fallidas no se reinicia; y la
+// marca de «el paciente pidió la persona» llega a Néctar aunque el motivo sea otro (siau).
+func TestEscalate_EntryKeepsEscalationKeysForLaterHandOff(t *testing.T) {
+	agent := &fakeAIAgent{turnFn: func(_ *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
+		// El hand-off real de Turn (aiagent.handOff) con el motivo guardado.
+		return sm.NewResult(sm.StateEscalateToAgent).
+			WithEscalationText("", sm.EscalationNoticeText).
+			WithClearCtx(sm.AIAgentFlowKeys()...).
+			WithContext(sm.CtxAIAgentHandoff, "1").
+			WithContext(sm.CtxEscalationReason, sm.EscalationReasonSIAU), nil
+	}}
+	m, nb, _ := aiAgentMachine(t, agent)
+
+	keep := map[string]string{
+		sm.CtxEscalationLastInput:     "no sé qué número poner",
+		sm.CtxEscalationWaitingListID: "4321",
+		sm.CtxOCRFailureCause:         "timeout",
+		sm.CtxOCRUnreadNames:          "RM RODILLA",
+		sm.CtxOCRFailedReads:          "2",
+		sm.CtxPatientAskedForAgent:    "1",
+	}
+	stored := map[string]string{
+		sm.CtxPreAutoState:     sm.StateAskDocument,
+		sm.CtxEscalationReason: sm.EscalationReasonSIAU,
+	}
+	for k, v := range keep {
+		stored[k] = v
+	}
+
+	// Turno 1: la escalación entra al asistente.
+	res := escalateTurn(t, m, stored)
+	if res.NextState != sm.StateAIAgent {
+		t.Fatalf("debe entrar al asistente: %s", res.NextState)
+	}
+	for k, v := range keep {
+		if stored[k] != v {
+			t.Errorf("entrar al asistente debe conservar %s (quedó %q)", k, stored[k])
+		}
+	}
+
+	// Turno 2: el asistente pasa el caso a una persona (los interceptores, desde aquí: en el turno 1
+	// la palabra «asesor» del mensaje de prueba reescribiría el motivo y la marca).
+	sm.RegisterInterceptors(m)
+	sess := nectarSession(false)
+	sess.CurrentState = sm.StateAIAgent
+	sess.Context = stored
+	msg := nectarMsg()
+	msg.Text = "quiero poner una queja"
+	if _, err := m.Process(context.Background(), sess, msg); err != nil {
+		t.Fatal(err)
+	}
+	if len(nb.escalations) != 1 {
+		t.Fatalf("debe escalar a una persona: %d", len(nb.escalations))
+	}
+	esc := nb.escalations[0]
+	if esc.Reason != "patient_asked_for_human" {
+		t.Errorf("el paciente pidió la persona: reason=%q", esc.Reason)
+	}
+	for _, want := range []string{"no sé qué número poner", "RM RODILLA", "timeout", "4321"} {
+		if !strings.Contains(esc.Summary, want) {
+			t.Errorf("el resumen lleva %q:\n%s", want, esc.Summary)
+		}
 	}
 }

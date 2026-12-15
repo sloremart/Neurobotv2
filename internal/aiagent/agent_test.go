@@ -735,3 +735,31 @@ func TestTurn_PassToPersonKeepsStepNote(t *testing.T) {
 		t.Fatalf("nota = %q", note)
 	}
 }
+
+// Los motivos «siempre humano» del spec (sección «Qué motivos toma el asistente») no entran nunca,
+// aunque AI_AGENT_REASONS los liste por error.
+func TestAdmits_AlwaysHumanReasonsDeniedEvenIfConfigured(t *testing.T) {
+	ctx := context.Background()
+	for _, reason := range []string{
+		sm.EscalationReasonSanitasBlock, sm.EscalationReasonNoCoverage, sm.EscalationReasonPolicy,
+		sm.EscalationReasonSoatEntity, sm.EscalationReasonParticularLiga, sm.EscalationReasonMedicationError,
+		sm.EscalationReasonMedicationIntravenous, sm.EscalationReasonNoEntities, sm.EscalationReasonEntityUnresolved,
+		sm.EscalationReasonEmgConsolidationFailed, sm.EscalationReasonSleepStudy, sm.EscalationReasonResultsName,
+		sm.EscalationReasonAgentInputRejected, sm.EscalationReasonBotDisabled,
+		sm.EscalationReasonNotifNoResponse, sm.EscalationReasonNotifSystemFailure, sm.EscalationReasonNotifFreeText,
+		sm.EscalationReasonNotifSiesaPending, sm.EscalationReasonRescheduleNoProcedure, sm.EscalationReasonRescheduleNoSlots,
+	} {
+		cfg := testConfig()
+		cfg.Reasons = append(cfg.Reasons, reason)
+		a := New(cfg, &llmtest.Fake{}, &fakePorts{}, &fakeStore{})
+		sess := &session.Session{ID: "s", PhoneNumber: "nectar:42"}
+		if a.Admits(ctx, sess, sm.AIAgentEntry{Reason: reason, Step: testStep}) {
+			t.Errorf("%s es «siempre humano»: no admite aunque esté configurado", reason)
+		}
+	}
+	// Un motivo elegible configurado sigue entrando.
+	a, _, _ := newTestAgent(&llmtest.Fake{})
+	if !a.Admits(ctx, &session.Session{ID: "s", PhoneNumber: "nectar:42"}, sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}) {
+		t.Fatal("max_reintentos configurado: admite")
+	}
+}
