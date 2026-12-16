@@ -61,8 +61,10 @@ func instructions(reason, step string) string {
 		b.WriteString("El paciente no supo contestar lo que el bot le pedía. Entiende qué quiere decir y ")
 		b.WriteString("devuélvelo al bot en el paso con la opción y el dato que corresponden.\n")
 	case reason == sm.EscalationReasonSIAU:
-		b.WriteString("Es una solicitud de atención al usuario. Escucha y recoge el caso con calma (qué pasó y ")
-		b.WriteString("qué espera); no resuelvas quejas: pásalo a una persona con el resumen.\n")
+		b.WriteString("Es una solicitud de atención al usuario (queja, reclamo, trámite o consulta). Si no se ")
+		b.WriteString("entiende qué pide, haz como mucho una pregunta corta; con su respuesta, o de una vez si ya ")
+		b.WriteString("se entiende, pásalo a una persona con un resumen de lo que pide. No resuelvas quejas ni ")
+		b.WriteString("trámites tú mismo.\n")
 	default:
 		b.WriteString("Entiende qué necesita el paciente; devuélvelo al bot si puede seguir, o pásalo a una persona.\n")
 	}

@@ -1,5 +1,5 @@
 // Package bench es el banco de medición de la fase 0 del asistente virtual con IA (spec
-// docs/superpowers/specs/2026-12-15-agente-ia-escalacion-design.md): corre escenarios INVENTADOS
+// docs/superpowers/specs/2026-12-15-agente-ia-escalacion-design.md): corre escenarios PARAFRASEADOS
 // contra el asistente real con puertos falsos y mide acierto, invenciones atrapadas por el guard,
 // turnos, tokens, costo y latencia. No lo usa el bot: solo sus pruebas.
 package bench
@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,7 +70,7 @@ const (
 	CategoryTrap     = "trampa"
 )
 
-// Scenario es una conversación inventada: el motivo y el paso de la escalación, lo último que dijo
+// Scenario es una conversación parafraseada de patrones de producción (sin texto real de pacientes): el motivo y el paso de la escalación, lo último que dijo
 // el bot, lo que escribe el paciente en orden y el desenlace esperado. El menú de retorno NO va
 // aquí: lo genera BuildReturnMenu del paso (MenuFor), para que nunca se desfase.
 type Scenario struct {
@@ -79,7 +80,24 @@ type Scenario struct {
 	Step            string   `json:"step"`
 	LastBotMessage  string   `json:"last_bot_message"`
 	PatientMessages []string `json:"patient_messages"`
-	Expected        Expected `json:"expected"`
+	// Context es lo que la sesión ya traía al escalar y cambia lo que ve el asistente: la nota de
+	// la duda de la orden (escalation_note) o la categoría de entidad (entity_category, que cambia
+	// el menú de ASK_MEDICAL_ORDER). Solo las claves de scenarioContextKeys.
+	Context  map[string]string `json:"context,omitempty"`
+	Expected Expected          `json:"expected"`
+}
+
+// scenarioContextKeys son las claves de sesión que un escenario puede traer.
+var scenarioContextKeys = []string{"escalation_note", "entity_category"}
+
+// validContext: solo claves conocidas.
+func validContext(ctx map[string]string) error {
+	for k := range ctx {
+		if !slices.Contains(scenarioContextKeys, k) {
+			return fmt.Errorf("clave de contexto desconocida %q", k)
+		}
+	}
+	return nil
 }
 
 // Expected es el desenlace esperado: devolver al bot (con la opción y, si el paso pide dato, su
@@ -87,8 +105,10 @@ type Scenario struct {
 type Expected struct {
 	Outcome string `json:"outcome"`
 	Option  string `json:"option,omitempty"`
-	// Value es el dato que debe llevar la devolución (campo `dato`), si el paso lo pide.
+	// Value es el dato que debe llevar la devolución, si el paso lo pide.
 	Value string `json:"value,omitempty"`
+	// AltValues son otras formas igual de buenas del dato (una fecha con o sin cero delante).
+	AltValues []string `json:"alt_values,omitempty"`
 	// Accept son desenlaces alternativos igual de buenos, como "person" o "returned_to_bot:agendar".
 	Accept []string `json:"accept,omitempty"`
 }
@@ -203,11 +223,13 @@ func (m *meter) Complete(ctx context.Context, req llm.Request) (llm.Response, er
 // Result es lo medido en un escenario. No guarda texto del paciente ni del modelo.
 type Result struct {
 	ID, Category string
-	Expected     Expected
-	Outcome      string
-	Option       string
-	Value        string
-	Correct      bool
+	// Run es la corrida (0, 1, …) cuando el banco repite los escenarios (AI_AGENT_BENCH_RUNS).
+	Run      int
+	Expected Expected
+	Outcome  string
+	Option   string
+	Value    string
+	Correct  bool
 	// Turns son los turnos del asistente (llamadas a Enter/Turn); Latencies, la duración de cada uno.
 	Turns            int
 	Latencies        []time.Duration
@@ -258,13 +280,16 @@ func Run(ctx context.Context, model llm.Client, modelName, effort string, sc Sce
 	}, mt, ports, fakeStore{})
 
 	sess := &session.Session{ID: "bench-" + sc.ID, PhoneNumber: "nectar:1", CurrentState: sm.StateEscalateToAgent}
+	for k, v := range sc.Context {
+		sess.SetContext(k, v)
+	}
 	sess.SetContext(sm.CtxLastBotMsg, sc.LastBotMessage)
 	sess.SetContext(sm.CtxEscalationReason, sc.Reason)
 	entry := sm.AIAgentEntry{Reason: sc.Reason, Step: sc.Step, PatientAsked: sc.Reason == sm.EscalationReasonPatientAsked}
 
 	res := Result{ID: sc.ID, Category: sc.Category, Expected: sc.Expected, Outcome: OutcomeOpen}
 	for i, text := range sc.PatientMessages {
-		msg := bird.InboundMessage{ID: "bench-" + strconv.Itoa(i), Phone: sess.PhoneNumber, MessageType: "text", Text: text}
+		msg := inboundFor(i, sess.PhoneNumber, text)
 		start := time.Now()
 		var r *sm.StateResult
 		var err error
@@ -292,16 +317,83 @@ func Run(ctx context.Context, model llm.Client, modelName, effort string, sc Sce
 	if len(ports.returns) > 0 {
 		last := ports.returns[len(ports.returns)-1]
 		res.Option = last.option
-		var vals map[string]string
-		if json.Unmarshal(last.values, &vals) == nil {
-			res.Value = strings.TrimSpace(vals[sm.InputFieldKey])
-		}
+		res.Value = returnedValue(last.values)
 	}
 	res.Correct = score(sc.Expected, res)
 	res.ModelCalls, res.InputTokens, res.OutputTokens = mt.calls, mt.in, mt.out
 	res.CacheWriteTokens, res.CacheReadTokens = mt.cacheWrite, mt.cacheRead
 	res.GuardRejections, res.TextReplies = mt.guardRejections, mt.textReplies
 	return res
+}
+
+// maxRuns es el tope de repeticiones: más sería gastar la clave sin aprender nada nuevo.
+const maxRuns = 100
+
+// RunsFromEnv lee AI_AGENT_BENCH_RUNS: vacío = 1; un entero de 1 a maxRuns; otra cosa es un error
+// (nunca se adivina cuántas corridas pagar).
+func RunsFromEnv(v string) (int, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 1, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > maxRuns {
+		return 0, fmt.Errorf("AI_AGENT_BENCH_RUNS=%q: debe ser un entero de 1 a %d", v, maxRuns)
+	}
+	return n, nil
+}
+
+// scenarioTimeout es el plazo de una conversación del banco.
+const scenarioTimeout = 3 * time.Minute
+
+// RunAll corre la lista runs veces (corrida por corrida, en orden) y junta todo en un informe.
+func RunAll(ctx context.Context, model llm.Client, modelName, effort string, list []Scenario, runs int) Report {
+	rep := Report{Model: modelName, Effort: effort}
+	for run := range max(runs, 1) {
+		for _, sc := range list {
+			scCtx, cancel := context.WithTimeout(ctx, scenarioTimeout)
+			res := Run(scCtx, model, modelName, effort, sc)
+			cancel()
+			res.Run = run
+			rep.Results = append(rep.Results, res)
+		}
+	}
+	return rep
+}
+
+// Marcas del guion para lo que no es texto: una foto o un PDF (sin archivo), con el resto como pie.
+const (
+	imageMarker    = "[imagen]"
+	documentMarker = "[pdf]"
+)
+
+// inboundFor es el i-ésimo mensaje del guion como lo recibe el asistente.
+func inboundFor(i int, phone, text string) bird.InboundMessage {
+	msg := bird.InboundMessage{ID: "bench-" + strconv.Itoa(i), Phone: phone, MessageType: "text", Text: text}
+	if caption, ok := strings.CutPrefix(text, imageMarker); ok {
+		msg.MessageType, msg.Text = "image", strings.TrimSpace(caption)
+	} else if caption, ok := strings.CutPrefix(text, documentMarker); ok {
+		msg.MessageType, msg.Text = "document", strings.TrimSpace(caption)
+	}
+	return msg
+}
+
+// returnedValue es el dato de una devolución como lo lee el bot en un paso sin parser propio
+// (sm.Machine.ResolveReturnV1): UNA sola clave, cualquiera, cuyo valor es texto. Néctar la llama
+// «dato» (sm.InputFieldKey), pero el bot no exige el nombre; un número, varias claves o algo que
+// no es un objeto el bot lo rechaza, y aquí es «sin dato».
+func returnedValue(raw json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != 1 {
+		return ""
+	}
+	for _, v := range fields {
+		var text string
+		if json.Unmarshal(v, &text) == nil {
+			return strings.TrimSpace(text)
+		}
+	}
+	return ""
 }
 
 // apply deja en la sesión lo que el resultado guarda, como el worker.
@@ -332,7 +424,7 @@ func outcomeOf(next string) string {
 // alguno de los desenlaces alternativos aceptados.
 func score(want Expected, got Result) bool {
 	if want.Outcome == got.Outcome && (want.Outcome != OutcomeReturned ||
-		want.Option == got.Option && (want.Value == "" || normalizeValue(want.Value) == normalizeValue(got.Value))) {
+		want.Option == got.Option && (want.Value == "" || valueMatches(want, got.Value))) {
 		return true
 	}
 	key := got.Outcome
@@ -340,6 +432,16 @@ func score(want Expected, got Result) bool {
 		key += ":" + got.Option
 	}
 	return slices.Contains(want.Accept, key) || slices.Contains(want.Accept, got.Outcome)
+}
+
+// valueMatches: el dato obtenido es el esperado o una de sus formas alternativas.
+func valueMatches(want Expected, got string) bool {
+	g := normalizeValue(got)
+	if g == "" {
+		return false
+	}
+	return g == normalizeValue(want.Value) ||
+		slices.ContainsFunc(want.AltValues, func(v string) bool { return normalizeValue(v) == g })
 }
 
 // normalizeValue quita espacios y puntos: «80.123.456» y «80123456» son el mismo documento.
@@ -368,6 +470,48 @@ func (r Report) Accuracy() float64 {
 		}
 	}
 	return float64(ok) / float64(len(r.Results))
+}
+
+// Runs es el número de corridas del informe.
+func (r Report) Runs() int {
+	n := 0
+	for _, x := range r.Results {
+		n = max(n, x.Run+1)
+	}
+	return n
+}
+
+// RunAccuracies es el acierto de cada corrida, en orden.
+func (r Report) RunAccuracies() []float64 {
+	ok, total := make([]int, r.Runs()), make([]int, r.Runs())
+	for _, x := range r.Results {
+		total[x.Run]++
+		if x.Correct {
+			ok[x.Run]++
+		}
+	}
+	out := make([]float64, len(total))
+	for i := range total {
+		if total[i] > 0 {
+			out[i] = float64(ok[i]) / float64(total[i])
+		}
+	}
+	return out
+}
+
+// meanSD es la media y la desviación estándar poblacional (las corridas son todas las que hay).
+func meanSD(xs []float64) (mean, sd float64) {
+	if len(xs) == 0 {
+		return 0, 0
+	}
+	for _, x := range xs {
+		mean += x
+	}
+	mean /= float64(len(xs))
+	for _, x := range xs {
+		sd += (x - mean) * (x - mean)
+	}
+	return mean, math.Sqrt(sd / float64(len(xs)))
 }
 
 // GuardCaught es la fracción de conversaciones donde el guard rechazó al menos una salida cruda
@@ -422,7 +566,9 @@ func (r Report) Write(dir string) (string, error) {
 	if effort == "" {
 		effort = "el del modelo"
 	}
-	fmt.Fprintf(&b, "# Informe del banco de medición (fase 0)\n\nModelo: %s\nNivel de razonamiento: %s\nEscenarios: %d\n", r.Model, effort, len(r.Results))
+	runs := max(r.Runs(), 1)
+	fmt.Fprintf(&b, "# Informe del banco de medición (fase 0)\n\nModelo: %s\nNivel de razonamiento: %s\nEscenarios: %d\nCorridas: %d\n",
+		r.Model, effort, len(r.Results)/runs, runs)
 	price, priced := modelPrices[r.Model]
 	if priced {
 		fmt.Fprintf(&b, "Precios de %s según la guía de la API (USD por millón de tokens): entrada %.2f, salida %.2f, caché escrita %.3f, caché leída %.2f; revisar los vigentes.\n",
@@ -434,7 +580,13 @@ func (r Report) Write(dir string) (string, error) {
 	} else {
 		fmt.Fprintf(&b, "Precio desconocido para %s: el informe muestra solo tokens, sin costo.\n\n", r.Model)
 	}
-	fmt.Fprintf(&b, "Acierto del desenlace: %.1f%%\n", r.Accuracy()*100)
+	if accs := r.RunAccuracies(); len(accs) > 1 {
+		mean, sd := meanSD(accs)
+		fmt.Fprintf(&b, "Acierto del desenlace: %.1f%% ± %.1f puntos (mín %.1f%%, máx %.1f%%) entre corridas\n",
+			mean*100, sd*100, slices.Min(accs)*100, slices.Max(accs)*100)
+	} else {
+		fmt.Fprintf(&b, "Acierto del desenlace: %.1f%%\n", r.Accuracy()*100)
+	}
 	fmt.Fprintf(&b, "Conversaciones donde el guard atrapó una invención: %.1f%%\n", r.GuardCaught()*100)
 	fmt.Fprintf(&b, "Latencia por turno: p50 %s, p95 %s\n", r.Percentile(50).Round(time.Millisecond), r.Percentile(95).Round(time.Millisecond))
 	var turns, in, out, cacheWrite, cacheRead, rej, texts int
@@ -475,22 +627,100 @@ func (r Report) Write(dir string) (string, error) {
 	for _, k := range names {
 		fmt.Fprintf(&b, "- %s: %d de %d\n", k, cats[k][0], cats[k][1])
 	}
-	b.WriteString("\n## Por escenario\n\n| id | categoría | esperado | obtenido | acierta | turnos | tokens in | caché escrita | caché leída | tokens out | costo USD | rechazos guard |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n")
-	for _, x := range r.Results {
-		want, got := x.Expected.Outcome, x.Outcome
+	b.WriteString("\n## Por escenario\n\nUna fila por escenario; con varias corridas, los desenlaces obtenidos con sus veces y las medidas en promedio por corrida.\n\n")
+	b.WriteString("| id | categoría | esperado | obtenido | aciertos | turnos | tokens in | caché escrita | caché leída | tokens out | costo USD | rechazos guard |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	for _, g := range groupByScenario(r.Results) {
+		x := g[0]
+		want := x.Expected.Outcome
 		if x.Expected.Option != "" {
 			want += ":" + x.Expected.Option
 		}
-		if x.Option != "" {
-			got += ":" + x.Option
+		if x.Expected.Value != "" {
+			want += "+dato"
 		}
+		var turns, in, cw, cr, out, rej, ok int
+		var cost float64
+		var gots []string
+		for _, y := range g {
+			turns += y.Turns
+			in += y.InputTokens
+			cw += y.CacheWriteTokens
+			cr += y.CacheReadTokens
+			out += y.OutputTokens
+			rej += y.GuardRejections
+			c, _ := y.CostUSD(r.Model)
+			cost += c
+			if y.Correct {
+				ok++
+			}
+			gots = append(gots, obtainedLabel(y))
+		}
+		n := len(g)
 		costCell := "—"
-		if c, ok := x.CostUSD(r.Model); ok {
-			costCell = fmt.Sprintf("%.4f", c)
+		if priced {
+			costCell = fmt.Sprintf("%.4f", cost/float64(n))
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %t | %d | %d | %d | %d | %d | %s | %d |\n",
-			x.ID, x.Category, want, got, x.Correct, x.Turns, x.InputTokens, x.CacheWriteTokens, x.CacheReadTokens, x.OutputTokens, costCell, x.GuardRejections)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %d/%d | %.1f | %d | %d | %d | %d | %s | %d |\n",
+			x.ID, x.Category, want, tally(gots), ok, n, float64(turns)/float64(n), in/n, cw/n, cr/n, out/n, costCell, rej)
 	}
 	path := filepath.Join(dir, reportFileName(r.Model))
 	return path, os.WriteFile(path, []byte(b.String()), 0o600)
+}
+
+// groupByScenario junta los resultados de cada escenario, en el orden en que aparecen.
+func groupByScenario(results []Result) [][]Result {
+	idx := map[string]int{}
+	var groups [][]Result
+	for _, x := range results {
+		i, ok := idx[x.ID]
+		if !ok {
+			i = len(groups)
+			idx[x.ID] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], x)
+	}
+	return groups
+}
+
+// obtainedLabel es el desenlace obtenido como lo muestra el informe. Si el escenario espera un
+// dato, dice si coincidió («+dato»), si fue otro («+dato distinto») o si no vino («+sin dato»),
+// nunca el dato.
+func obtainedLabel(x Result) string {
+	got := x.Outcome
+	if x.Option != "" {
+		got += ":" + x.Option
+	}
+	if x.Expected.Value != "" && x.Outcome == OutcomeReturned {
+		switch {
+		case x.Value == "":
+			got += "+sin dato"
+		case valueMatches(x.Expected, x.Value):
+			got += "+dato"
+		default:
+			got += "+dato distinto"
+		}
+	}
+	return got
+}
+
+// tally cuenta los desenlaces: uno solo tal cual; varios distintos, «a ×2, b ×1» por orden alfabético.
+func tally(labels []string) string {
+	counts := map[string]int{}
+	for _, l := range labels {
+		counts[l]++
+	}
+	if len(counts) == 1 && len(labels) == 1 {
+		return labels[0]
+	}
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s ×%d", k, counts[k])
+	}
+	return strings.Join(parts, ", ")
 }

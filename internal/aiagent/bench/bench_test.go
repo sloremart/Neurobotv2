@@ -6,14 +6,14 @@ import (
 	"context"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/llm/anthropic"
 )
 
 // TestBench corre TODOS los escenarios contra el modelo real y escribe el informe. GASTA la clave de
 // Anthropic del dueño: solo con su OK. Lee ANTHROPIC_API_KEY y AI_AGENT_MODEL del entorno (sin ellas
-// se salta), AI_AGENT_EFFORT (opcional, como en producción) y AI_AGENT_BENCH_OUT (carpeta del informe; por defecto una temporal). El informe nunca se
+// se salta), AI_AGENT_EFFORT (opcional, como en producción), AI_AGENT_BENCH_RUNS (repeticiones, por defecto 1)
+// y AI_AGENT_BENCH_OUT (carpeta del informe; por defecto una temporal). El informe nunca se
 // commitea.
 func TestBench(t *testing.T) {
 	key, model := os.Getenv("ANTHROPIC_API_KEY"), os.Getenv("AI_AGENT_MODEL")
@@ -24,14 +24,11 @@ func TestBench(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := anthropic.New(key)
-	effort := os.Getenv("AI_AGENT_EFFORT")
-	rep := Report{Model: model, Effort: effort}
-	for _, sc := range list {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		rep.Results = append(rep.Results, Run(ctx, client, model, effort, sc))
-		cancel()
+	runs, err := RunsFromEnv(os.Getenv("AI_AGENT_BENCH_RUNS"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	rep := RunAll(context.Background(), anthropic.New(key), model, os.Getenv("AI_AGENT_EFFORT"), list, runs)
 	dir := os.Getenv("AI_AGENT_BENCH_OUT")
 	if dir == "" {
 		dir = t.TempDir()
