@@ -44,7 +44,7 @@ func (p *MessageWorkerPool) assistantDisabled(sess *session.Session, result *sta
 // AI_AGENT) y manda lo que decide. Devuelve windowClosed del envío.
 func (p *MessageWorkerPool) sendAssistantDisabledTurn(ctx context.Context, sess *session.Session, phone, marker string) bool {
 	result, err := p.machine.Process(ctx, sess, bird.InboundMessage{
-		ID:          fmt.Sprintf("virtual-ai-off-%s-%d", phone, time.Now().UnixNano()),
+		ID:          fmt.Sprintf(statemachine.AIAgentDisabledIDPrefix+"%s-%d", phone, time.Now().UnixNano()),
 		Phone:       phone,
 		Text:        marker,
 		MessageType: "text",

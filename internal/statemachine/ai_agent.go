@@ -76,6 +76,14 @@ const (
 // responde en el acto, porque el paciente no escribió nada y nadie más movería la conversación.
 const AIAgentReturnRejectedText = "__ai_return_rejected__"
 
+// AIAgentReturnRejectedIDPrefix y AIAgentDisabledIDPrefix son los prefijos del id de esos mensajes
+// virtuales: el asistente solo los atiende como avisos con el id del worker (un paciente que escribe
+// el texto literal es un mensaje más).
+const (
+	AIAgentReturnRejectedIDPrefix = "ai-return-rejected-"
+	AIAgentDisabledIDPrefix       = "virtual-ai-off-"
+)
+
 // AIAgentDisabledText y AIAgentDisabledEntryText son los textos del mensaje virtual con que el worker
 // le avisa al asistente que Néctar rechazó su texto firmado (409 assistant_disabled: no salió), a
 // mitad de la estancia o en el turno de entrada. El asistente decide la salida en el acto.

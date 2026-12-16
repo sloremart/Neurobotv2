@@ -343,7 +343,7 @@ func (p *MessageWorkerPool) rejectAIAgentReturn(ctx context.Context, sess *sessi
 	}
 
 	virtualMsg := bird.InboundMessage{
-		ID:          fmt.Sprintf("ai-return-rejected-%s-%d", cmd.Phone, time.Now().UnixNano()),
+		ID:          fmt.Sprintf(statemachine.AIAgentReturnRejectedIDPrefix+"%s-%d", cmd.Phone, time.Now().UnixNano()),
 		Phone:       sess.PhoneNumber,
 		Text:        statemachine.AIAgentReturnRejectedText,
 		MessageType: "text",

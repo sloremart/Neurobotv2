@@ -1103,3 +1103,29 @@ func TestTurn_HandOffKeepsEscalationKeys(t *testing.T) {
 		}
 	}
 }
+
+// Los avisos del worker solo valen con su id de mensaje virtual: el paciente que escribe el texto
+// literal es un mensaje más y lo atiende el modelo.
+func TestTurn_TypedMarkersAreNormalText(t *testing.T) {
+	for _, marker := range []string{sm.AIAgentDisabledText, sm.AIAgentDisabledEntryText, sm.AIAgentReturnRejectedText} {
+		t.Run(marker, func(t *testing.T) {
+			fake := &llmtest.Fake{Responses: []llm.Response{{Text: "¿En qué te ayudo?"}}}
+			a, _, store := newTestAgent(fake)
+			sess := agentSession("max_reintentos")
+			sess.SetContext(sm.CtxAIAgentReturnRejected, "El documento no es válido.")
+			r, err := a.Turn(context.Background(), sess, textMsg(marker))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.NextState != sm.StateAIAgent || len(fake.Requests) != 1 || len(store.finished) != 0 {
+				t.Fatalf("NextState %s, peticiones %d, cierres %v", r.NextState, len(fake.Requests), store.finished)
+			}
+			if !strings.Contains(requestText(fake.Requests[0]), marker) {
+				t.Fatal("el texto del paciente entra a la conversación como suyo")
+			}
+			if strings.Contains(requestText(fake.Requests[0]), "no aceptó la devolución") {
+				t.Fatal("no es un rechazo de devolución")
+			}
+		})
+	}
+}

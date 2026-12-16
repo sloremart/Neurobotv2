@@ -170,7 +170,7 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 	// El worker rechazó la devolución: el asistente lo atiende en el acto (el paciente no escribió).
 	// Sin motivo guardado no hay rechazo que atender: se ignora como cualquier mensaje virtual.
-	if msg.Text == sm.AIAgentReturnRejectedText {
+	if workerNotice(msg, sm.AIAgentReturnRejectedIDPrefix, sm.AIAgentReturnRejectedText) {
 		if sess.GetContext(sm.CtxAIAgentReturnRejected) == "" {
 			return sm.NewResult(sm.StateAIAgent), nil
 		}
@@ -179,7 +179,7 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 	// Néctar rechazó el texto firmado (409 assistant_disabled, aviso del worker): el asistente está
 	// apagado para la entidad. En la entrada, la escalación sigue como sin asistente; a mitad de la
 	// estancia, disabledExit.
-	if msg.Text == sm.AIAgentDisabledText || msg.Text == sm.AIAgentDisabledEntryText {
+	if workerNotice(msg, sm.AIAgentDisabledIDPrefix, sm.AIAgentDisabledText, sm.AIAgentDisabledEntryText) {
 		st := a.load(sess)
 		if a.humanOwns(ctx, sess) {
 			return a.takeover(ctx, st), nil
@@ -600,6 +600,12 @@ func originStep(step string) string {
 // isVirtual dice si el mensaje lo inyectó el worker (no lo escribió el paciente).
 func isVirtual(msg bird.InboundMessage) bool {
 	return msg.Text == "__resume__" || strings.HasPrefix(msg.ID, "virtual-") || strings.HasPrefix(msg.ID, "agent-")
+}
+
+// workerNotice dice si el mensaje es uno de los avisos virtuales del worker: el texto Y el prefijo
+// de su id. Un paciente que escribe el texto literal no lo es.
+func workerNotice(msg bird.InboundMessage, idPrefix string, texts ...string) bool {
+	return strings.HasPrefix(msg.ID, idPrefix) && slices.Contains(texts, msg.Text)
 }
 
 // isMenuWord dice si el texto es «menú» (o sus sinónimos de reinicio).
