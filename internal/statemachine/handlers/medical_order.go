@@ -838,6 +838,10 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 const (
 	orderUnprocessableEscalationText = "No pudimos procesar los procedimientos de tu orden médica."
 	orderUnprocessablePromise        = "Te voy a comunicar con un agente para que pueda ayudarte."
+	// specialStudiesEscalationText: la orden trae más de un estudio especial o un EEG con cantidad
+	// mayor que 1 (las dos reglas junto al tope B-10).
+	specialStudiesEscalationText = "Tu orden necesita que un asesor coordine la cita de estos estudios."
+	specialStudiesPromise        = "Te comunicaremos con un agente para programar tu cita."
 )
 
 // orderNoValidCupsEscalationText es el aviso cuando la orden se quedó sin ningún procedimiento que
@@ -1017,6 +1021,14 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			if cup.Code != "" {
 				proc, code, exists := findActiveProcedure(ctx, procedureRepo, cup.Code)
 
+				// Un estudio especial (EEG, sueño, video) inactivo o fuera del catálogo no se omite ni
+				// pasa por la segunda lectura: se conserva tal cual leído y CHECK_SPECIAL_CUPS lo manda
+				// al asesor. Uno activo sigue el camino de siempre.
+				if proc == nil && services.IsSpecialStudy(cup.Code) {
+					valid = append(valid, cup)
+					continue
+				}
+
 				// Modificador pegado al código (el OCR lee «8903640100» por «890364»): si el código no
 				// existe en el catálogo y su base de 6 dígitos es un CUPS ACTIVO, se valida como la base.
 				// La cantidad no cambia. Si la base no está activa, sigue como antes.
@@ -1130,6 +1142,44 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					"La orden trae una cantidad mayor que %d, que el bot no agenda: %s. Verifica la orden y devuelve los CUPS con la cantidad correcta.",
 					services.MaxCupsQuantity, strings.Join(overQuantity, ", "))).
 				WithEvent("cups_quantity_out_of_range", map[string]interface{}{"cups": overQuantity}), nil
+		}
+
+		// Estudios especiales (junto al tope B-10, para que también los vean la búsqueda manual y la
+		// preselección): más de uno distinto por código base, o un EEG con cantidad mayor que 1, los
+		// coordina un asesor. No se adivina si dos EEG son dos estudios o un error de lectura.
+		var specialCodes, eegOverQuantity []string
+		specialBases := map[string]bool{}
+		for _, cup := range cups {
+			if !services.IsSpecialStudy(cup.Code) {
+				continue
+			}
+			specialCodes = append(specialCodes, cup.Code)
+			specialBases[services.SpecialBase(cup.Code)] = true
+			if services.IsEEG(cup.Code) && cup.Quantity > 1 {
+				eegOverQuantity = append(eegOverQuantity, fmt.Sprintf("%s (cantidad %d)", cup.Code, cup.Quantity))
+			}
+		}
+		if len(specialBases) > 1 {
+			observability.Emit(trace, "agendar", "special_studies_multiple",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": specialCodes}})
+			return sm.NewResult(sm.StateEscalateToAgent).
+				WithEscalationText(specialStudiesEscalationText, specialStudiesPromise).
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonSpecialStudiesMultiple).
+				WithContext("escalation_note", fmt.Sprintf(
+					"La orden trae más de un estudio especial, que el bot no agenda juntos: %s. Coordina las citas con el paciente.",
+					strings.Join(specialCodes, ", "))).
+				WithEvent("special_studies_multiple", map[string]interface{}{"cups": specialCodes}), nil
+		}
+		if len(eegOverQuantity) > 0 {
+			observability.Emit(trace, "agendar", "eeg_quantity_over_one",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": eegOverQuantity}})
+			return sm.NewResult(sm.StateEscalateToAgent).
+				WithEscalationText(specialStudiesEscalationText, specialStudiesPromise).
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonEEGQuantity).
+				WithContext("escalation_note", fmt.Sprintf(
+					"La orden trae un EEG con cantidad mayor que 1: %s. Verifica en la orden si son dos estudios o un error de lectura.",
+					strings.Join(eegOverQuantity, ", "))).
+				WithEvent("eeg_quantity_over_one", map[string]interface{}{"cups": eegOverQuantity}), nil
 		}
 
 		// Procedimientos sin código con candidatos que no se pudieron asignar: un agente los lee de la

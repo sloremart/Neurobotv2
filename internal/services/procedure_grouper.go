@@ -273,6 +273,12 @@ func GroupByServiceFromDB(ctx context.Context, cups []CUPSEntry, procRepo reposi
 		if c.Code != "" {
 			proc, err := procRepo.FindByCode(ctx, c.Code)
 			if err != nil || proc == nil || !proc.IsActive {
+				// Un estudio especial inactivo o desconocido no se pierde: entra con el nombre leído en
+				// el grupo General (1 espacio) para que CHECK_SPECIAL_CUPS lo mande al asesor.
+				if IsSpecialStudy(c.Code) {
+					enriched = append(enriched, ec)
+					continue
+				}
 				// Code not found or inactive (activo=0) — skip it
 				continue
 			}

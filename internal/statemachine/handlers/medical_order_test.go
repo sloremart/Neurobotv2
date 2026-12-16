@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1287,4 +1288,93 @@ func TestSelectWaitingList_TypedTextIsValidated(t *testing.T) {
 			t.Errorf("NextState=%q looked=%v", res.NextState, looked)
 		}
 	})
+}
+
+// eegCatalog: 891401 inactivo y una resonancia activa.
+var eegCatalog = []domain.Procedure{
+	{ID: 3, Code: "883101", Name: "RESONANCIA MAGNETICA DE CEREBRO", IsActive: true},
+	{ID: 10, Code: "891401", Name: "ELECTROENCEFALOGRAMA CONVENCIONAL", IsActive: false},
+	{ID: 11, Code: "891402", Name: "ELECTROENCEFALOGRAMA DIGITAL", IsActive: true},
+	{ID: 12, Code: "891704", Name: "POLISOMNOGRAFIA", IsActive: true},
+}
+
+// Review Focus 1: un especial inactivo no se omite ni pasa por la segunda lectura; sigue con la orden.
+func TestValidateOCR_InactiveSpecialIsKeptNotSkipped(t *testing.T) {
+	reader := &fakeCupsReader{code: "883101"}
+	res, _, _ := runValidateWith(t, eegCatalog, []services.CUPSEntry{
+		{Code: "891401", Name: "ELECTROENCEFALOGRAMA", Quantity: 1},
+		{Code: "883101", Name: "RESONANCIA MAGNETICA DE CEREBRO", Quantity: 1},
+	}, testOrderURL, reader)
+	if res.NextState != sm.StateConfirmOCRResult {
+		t.Fatalf("esperaba CONFIRM_OCR_RESULT, got %s %v", res.NextState, res.UpdateCtx)
+	}
+	if got := validatedCodes(t, res); !slices.Equal(got, []string{"891401", "883101"}) {
+		t.Errorf("códigos: %v", got)
+	}
+	if res.UpdateCtx["ocr_skipped_count"] != "0" {
+		t.Errorf("nada omitido: %q", res.UpdateCtx["ocr_skipped_count"])
+	}
+	if reader.calls != 0 || reader.choiceCalls != 0 {
+		t.Errorf("sin llamadas al modelo: lectura=%d elección=%d", reader.calls, reader.choiceCalls)
+	}
+}
+
+func TestValidateOCR_UnknownSpecialSkipsResolver(t *testing.T) {
+	reader := &fakeCupsReader{code: "891402"}
+	res, _, _ := runValidateWith(t, eegCatalog, []services.CUPSEntry{
+		{Code: "891402PED", Name: "ELECTROENCEFALOGRAMA PEDIATRICO", Quantity: 1},
+	}, testOrderURL, reader)
+	if res.NextState != sm.StateConfirmOCRResult {
+		t.Fatalf("esperaba CONFIRM_OCR_RESULT, got %s %v", res.NextState, res.UpdateCtx)
+	}
+	if got := validatedCodes(t, res); !slices.Equal(got, []string{"891402PED"}) {
+		t.Errorf("códigos: %v", got)
+	}
+	if reader.calls != 0 || reader.choiceCalls != 0 {
+		t.Errorf("sin llamadas al modelo: lectura=%d elección=%d", reader.calls, reader.choiceCalls)
+	}
+}
+
+func TestValidateOCR_TwoSpecials_Escalates(t *testing.T) {
+	res, _, _ := runValidateWith(t, eegCatalog, []services.CUPSEntry{
+		{Code: "891402", Name: "ELECTROENCEFALOGRAMA DIGITAL", Quantity: 1},
+		{Code: "891704", Name: "POLISOMNOGRAFIA", Quantity: 1},
+	}, "", nil)
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSpecialStudiesMultiple {
+		t.Fatalf("esperaba escalación estudios_especiales_varios: %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	note := res.UpdateCtx["escalation_note"]
+	if !strings.Contains(note, "891402") || !strings.Contains(note, "891704") {
+		t.Errorf("nota con los dos códigos: %q", note)
+	}
+	if got := firstText(t, res); !strings.HasPrefix(got, specialStudiesEscalationText) {
+		t.Errorf("texto: %q", got)
+	}
+}
+
+// El mismo especial con y sin sufijo es UN especial: no escala por «varios».
+func TestValidateOCR_SameSpecialBaseTwice_NotMultiple(t *testing.T) {
+	catalog := append(slices.Clone(eegCatalog), domain.Procedure{ID: 13, Code: "891402-1", Name: "EEG DIGITAL 1", IsActive: true})
+	res, _, _ := runValidateWith(t, catalog, []services.CUPSEntry{
+		{Code: "891402", Name: "ELECTROENCEFALOGRAMA DIGITAL", Quantity: 1},
+		{Code: "891402-1", Name: "EEG DIGITAL 1", Quantity: 1},
+	}, "", nil)
+	if res.UpdateCtx[sm.CtxEscalationReason] == sm.EscalationReasonSpecialStudiesMultiple {
+		t.Errorf("891402 y 891402-1 son un solo especial")
+	}
+}
+
+func TestValidateOCR_EEGQuantityOver1_Escalates(t *testing.T) {
+	res, _, _ := runValidateWith(t, eegCatalog, []services.CUPSEntry{
+		{Code: "891402", Name: "ELECTROENCEFALOGRAMA DIGITAL", Quantity: 2},
+	}, "", nil)
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonEEGQuantity {
+		t.Fatalf("esperaba escalación eeg_cantidad: %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, "891402") {
+		t.Errorf("nota con el código: %q", note)
+	}
+	if got := firstText(t, res); !strings.HasPrefix(got, specialStudiesEscalationText) {
+		t.Errorf("texto: %q", got)
+	}
 }
