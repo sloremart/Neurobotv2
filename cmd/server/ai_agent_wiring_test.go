@@ -354,3 +354,32 @@ func TestHealth_PublishesAIAgent(t *testing.T) {
 		t.Fatalf("sin dato no se publica: %s", rec.Body.String())
 	}
 }
+
+// /health dice "on" solo con el asistente armado y conectado, y "off" en cualquier otro caso
+// (apagado, a medias, sin puente): lo decide el resultado real de wireAIAgent.
+func TestAIAgentHealthState_FollowsWiring(t *testing.T) {
+	wire := func(cfg *config.Config, bridgeOn bool) string {
+		var state string
+		captureLogs(t, func() {
+			state = aiAgentHealthState(wireAIAgent(statemachine.NewMachine(), worker.NewMessageWorkerPool(1, 1),
+				aiAgentTestWiring(cfg, bridgeOn)))
+		})
+		return state
+	}
+	if got := wire(aiAgentTestConfig(), true); got != "on" {
+		t.Fatalf("armado y conectado: %q", got)
+	}
+	off := aiAgentTestConfig()
+	off.AIAgentEnabled = false
+	half := aiAgentTestConfig()
+	half.AnthropicAPIKey = ""
+	for name, got := range map[string]string{
+		"apagado":    wire(off, true),
+		"a medias":   wire(half, true),
+		"sin puente": wire(aiAgentTestConfig(), false),
+	} {
+		if got != "off" {
+			t.Fatalf("%s: %q", name, got)
+		}
+	}
+}

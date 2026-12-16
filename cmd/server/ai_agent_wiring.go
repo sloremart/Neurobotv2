@@ -119,6 +119,15 @@ func wireAIAgent(m *statemachine.Machine, pool *worker.MessageWorkerPool, w aiAg
 	return agent
 }
 
+// aiAgentHealthState es "ai_agent" de /health: "on" si wireAIAgent dejó el asistente armado y
+// conectado, "off" si no.
+func aiAgentHealthState(agent *aiagent.Agent) string {
+	if agent == nil {
+		return "off"
+	}
+	return "on"
+}
+
 // aiAgentOrderModel es el modelo de la segunda lectura: AI_AGENT_ORDER_MODEL, o el de la conversación.
 func aiAgentOrderModel(cfg *config.Config) string {
 	if cfg.AIAgentOrderModel != "" {

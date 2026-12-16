@@ -681,12 +681,8 @@ func main() {
 	if nectarBridge != nil {
 		nectarHealthURL = cfg.NectarBaseURL
 	}
-	aiAgentHealth := "off"
-	if aiAgent != nil {
-		aiAgentHealth = "on"
-	}
 	mux.HandleFunc("GET /health", healthHandlerWith(localDB, externalDB, nectarHealthURL, cfg.NectarLegacyArmed, ivrProvider,
-		birdInbound != nil, aiAgentHealth))
+		birdInbound != nil, aiAgentHealthState(aiAgent)))
 	mux.HandleFunc("POST /api/webhooks/whatsapp", webhookHandler.HandleWhatsApp)
 	mux.HandleFunc("POST /api/webhooks/whatsapp/outbound", webhookHandler.HandleWhatsAppOutbound)
 	mux.HandleFunc("POST /api/webhooks/conversations", webhookHandler.HandleConversation)
