@@ -155,7 +155,10 @@ const (
 	CtxAIAgentTurns      = "ai_agent_turns"
 	CtxAIAgentConvID     = "ai_agent_conv_id"
 	CtxAIAgentOrderURL   = "ai_agent_order_url"
-	CtxAIAgentHandoff    = "ai_agent_handoff"
+	// CtxAIAgentOrderCandidates son los códigos candidatos (JSON, lista de cadenas) de la duda de
+	// lectura de la orden que dejó VALIDATE_OCR: leer_orden solo decide uno de ellos.
+	CtxAIAgentOrderCandidates = "ai_agent_order_candidates"
+	CtxAIAgentHandoff         = "ai_agent_handoff"
 	// CtxAIAgentReturnRejected es el motivo por el que el worker no aceptó la última devolución del
 	// asistente (devolver_al_bot); el asistente lo lee como nota del sistema y lo borra.
 	CtxAIAgentReturnRejected = "ai_agent_return_rejected"
@@ -167,7 +170,8 @@ const (
 // (el contador que limita las entradas). Se borran al salir de AI_AGENT y al cerrar la sesión.
 var AIAgentFlowKeys = []string{
 	CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
-	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentHandoff, CtxAIAgentReturnRejected, CtxAIAgentReturnRejections,
+	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentOrderCandidates, CtxAIAgentHandoff, CtxAIAgentReturnRejected,
+	CtxAIAgentReturnRejections,
 }
 
 // ContactPhoneOf devuelve el teléfono del paciente de una sesión de Néctar en la forma de

@@ -906,17 +906,26 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// unreadNames: los procedimientos sin código que no se asignaron (con duda o descartados). Quedan
 		// para el agente en CtxOCRUnreadNames en toda salida, también si la orden escala por otro motivo.
 		var unreadNames []string
+		// doubtCandidates: los códigos candidatos de las dudas de lectura (los mismos de la nota del agente).
+		var doubtCandidates []string
 		validated := false
 		defer func() {
-			// La foto para el asistente virtual (leer_orden): solo en memoria y solo si la orden va a
-			// una persona por posible mala lectura. La escalación la copia si el asistente toma el caso.
+			// La foto y los candidatos de la duda para el asistente virtual (leer_orden): solo en memoria
+			// y solo si la orden va a una persona por posible mala lectura. La escalación los copia si el
+			// asistente toma el caso.
 			delete(sess.Context, sm.CtxAIAgentOrderURLTurn)
+			delete(sess.Context, sm.CtxAIAgentOrderCandidatesTurn)
 			if res == nil {
 				return
 			}
-			if url := sess.GetContext(ctxOCROrderURL); url != "" && res.NextState == sm.StateEscalateToAgent &&
+			if res.NextState == sm.StateEscalateToAgent &&
 				res.UpdateCtx[sm.CtxEscalationReason] == sm.EscalationReasonCupsPossibleMisread {
-				sess.SetContext(sm.CtxAIAgentOrderURLTurn, url)
+				if url := sess.GetContext(ctxOCROrderURL); url != "" {
+					sess.SetContext(sm.CtxAIAgentOrderURLTurn, url)
+				}
+				if raw, merr := json.Marshal(doubtCandidates); merr == nil && len(doubtCandidates) > 0 {
+					sess.SetContext(sm.CtxAIAgentOrderCandidatesTurn, string(raw))
+				}
 			}
 			res.WithClearCtx(ctxOCROrderURL)
 			if !validated {
@@ -1017,6 +1026,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							// es duda para un agente, como una corrección que repite un código.
 							if resolver.inOrder[bcode] {
 								doubts = append(doubts, cupsDoubtNote(cup, []domain.Procedure{*bp}))
+								doubtCandidates = append(doubtCandidates, bp.Code)
 								continue
 							}
 							// El evento solo cuando la base se aplica (no cuando queda en duda).
@@ -1068,6 +1078,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"leido": cup.Code, "candidatos": codes},
 						})
 						doubts = append(doubts, cupsDoubtNote(cup, r.candidates))
+						doubtCandidates = append(doubtCandidates, codes...)
 						continue
 					default:
 						skipped = append(skipped, code)

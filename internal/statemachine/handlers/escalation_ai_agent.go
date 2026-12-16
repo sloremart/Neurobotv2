@@ -29,13 +29,16 @@ import (
 func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, sess *session.Session,
 	msg bird.InboundMessage, preState, reason string, patientAsked bool,
 ) (taken, handoff *sm.StateResult) {
-	// La foto de la orden que VALIDATE_OCR dejó para este turno (solo en memoria): se saca aquí para
-	// que no sobreviva a la escalación, tome o no el caso el asistente.
+	// La foto de la orden y los candidatos de la duda que VALIDATE_OCR dejó para este turno (solo en
+	// memoria): se sacan aquí para que no sobrevivan a la escalación, tome o no el caso el asistente.
 	orderURL := sess.GetContext(sm.CtxAIAgentOrderURLTurn)
+	candidates := sess.GetContext(sm.CtxAIAgentOrderCandidatesTurn)
 	delete(sess.Context, sm.CtxAIAgentOrderURLTurn)
+	delete(sess.Context, sm.CtxAIAgentOrderCandidatesTurn)
 	if reason != sm.EscalationReasonCupsPossibleMisread {
-		orderURL = ""
+		orderURL, candidates = "", ""
 	}
+	orderCtx := map[string]string{sm.CtxAIAgentOrderURL: orderURL, sm.CtxAIAgentOrderCandidates: candidates}
 	agent := m.AIAgent()
 	if agent == nil ||
 		sess.GetContext(sm.CtxAIAgentHandoff) != "" ||
@@ -54,16 +57,20 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, s
 		return choice, nil
 	}
 	// Antes de Enter: su primer turno ya puede pedir leer_orden. Si el caso no se queda con el
-	// asistente, las salidas borran la clave con las demás de la estancia (AIAgentFlowKeys).
-	if orderURL != "" {
-		sess.SetContext(sm.CtxAIAgentOrderURL, orderURL)
+	// asistente, las salidas borran las claves con las demás de la estancia (AIAgentFlowKeys).
+	for k, v := range orderCtx {
+		if v != "" {
+			sess.SetContext(k, v)
+		}
 	}
 	res := enterAIAgent(ctx, agent, sess, entry, msg)
 	if res.NextState != sm.StateEscalateToAgent {
 		sm.DropPendingPreEscalation(ctx)
 		if res.NextState == sm.StateAIAgent {
-			if orderURL != "" {
-				res.WithContext(sm.CtxAIAgentOrderURL, orderURL)
+			for k, v := range orderCtx {
+				if v != "" {
+					res.WithContext(k, v)
+				}
 			}
 			return aiAgentEntryExit(res), nil
 		}

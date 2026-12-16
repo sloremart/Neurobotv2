@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/observability"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
-// DUDAS DE LA ORDEN (spec, «Dudas de la orden»): el asistente decide el código de la orden SOLO si se
-// cumplen TODAS las condiciones, y lo decide este código, no el modelo (que solo puede pedir
-// leer_orden y nunca ve el código):
+// DUDAS DE LA ORDEN (spec, «Dudas de la orden»; regla cambiada por el dueño el 2026-12-15): el
+// asistente decide el código de la orden SOLO si se cumplen TODAS las condiciones, y lo decide este
+// código, no el modelo (que solo puede pedir leer_orden y nunca ve el código):
 //
 //  1. Motivo cups_posible_mala_lectura (los demás motivos de la orden van a una persona con los
 //     candidatos que dejó VALIDATE_OCR en escalation_note).
@@ -24,13 +25,19 @@ import (
 //     cuál es el dudoso ni se puede devolver la orden entera por el campo de CUPS sin tocar los demás.
 //  4. El paso de origen recibe los CUPS por el campo del asesor (ReturnCommandCups).
 //  5. El nombre leído sin diagnóstico escrito (nunca se asigna, ronda 8).
-//  6. Las reglas del catálogo de hoy sobre ESE código: activo, sin contradicción con el nombre leído,
-//     misma especialidad. Van antes de la segunda lectura: si fallan, ninguna lectura las cambia y no
-//     se paga la llamada.
-//  7. La segunda lectura (otro proveedor) segura y con el MISMO código que la lectura de OpenAI.
+//  6. Los candidatos de la duda (CtxAIAgentOrderCandidates: los vecinos del mismo nombre que encontró
+//     VALIDATE_OCR). Sin ellos no hay entre qué elegir.
 //
-// Entonces devuelve al bot por el campo de CUPS (el mismo camino del asesor: el worker aplica los
-// validadores, p. ej. AgentCupsQuantityProblem) con la cantidad leída. Si no, pasa a una persona.
+// Las condiciones 1-6 son gratis y van antes de la segunda lectura (de pago). Después:
+//
+//  7. La segunda lectura (otro proveedor) segura y con código.
+//  8. Ese código es uno de los candidatos (el código de OpenAI que falló nunca lo es).
+//  9. Las reglas del catálogo de hoy sobre ESE código: activo, sin contradicción con el nombre leído,
+//     misma especialidad.
+//
+// Entonces devuelve al bot ese código por el campo de CUPS (el mismo camino del asesor: el worker
+// aplica los validadores, p. ej. AgentCupsQuantityProblem) con la cantidad leída. Si no, pasa a una
+// persona.
 
 // orderEntry es un procedimiento de la lectura guardada (services.CUPSEntry, sin importar services).
 type orderEntry struct {
@@ -51,7 +58,7 @@ func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 		a.logAction(ctx, st, actionReadOrder, cause, sinceMs(start))
 		return a.handOff(ctx, st, cause, outcomePerson, "")
 	}
-	code := strings.TrimSpace(entry.Code)
+	code := entry.Code
 	value := code
 	if entry.Quantity > 0 {
 		value += ":" + strconv.Itoa(entry.Quantity)
@@ -76,8 +83,9 @@ func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 	return a.returned(ctx, st, sm.ReturnResume)
 }
 
-// decideOrderCode comprueba las condiciones en orden y devuelve el procedimiento decidido, o la causa
-// (sin datos del paciente) por la que el caso va a una persona.
+// decideOrderCode comprueba las condiciones en orden y devuelve el procedimiento decidido (con el
+// código de la segunda lectura y la cantidad leída), o la causa (sin datos del paciente) por la que el
+// caso va a una persona.
 func (a *Agent) decideOrderCode(ctx context.Context, st *stay) (orderEntry, string) {
 	sess := st.sess
 	if st.reason != sm.EscalationReasonCupsPossibleMisread {
@@ -102,7 +110,21 @@ func (a *Agent) decideOrderCode(ctx context.Context, st *stay) (orderEntry, stri
 	case a.ports.HasDiagnosisMarker(name):
 		return orderEntry{}, "order_diagnosis_written"
 	}
-	code := strings.TrimSpace(entry.Code)
+	candidates := orderCandidates(sess)
+	if len(candidates) == 0 {
+		return orderEntry{}, "order_no_candidates"
+	}
+	reading, err := a.ports.ReadOrderCode(ctx, orderURL, name)
+	code := strings.TrimSpace(reading.Code)
+	switch {
+	case err != nil:
+		slog.Warn("ai agent: second order reading failed", "session_id", sess.ID, "error", err)
+		return orderEntry{}, "order_read_failed"
+	case !reading.Confident || code == "":
+		return orderEntry{}, "order_not_confident"
+	case !candidates[code]:
+		return orderEntry{}, "order_not_candidate"
+	}
 	catalogName, active, err := a.ports.ActiveProcedureName(ctx, code)
 	if err != nil {
 		slog.Warn("ai agent: catalog lookup failed", "session_id", sess.ID, "error", err)
@@ -115,15 +137,22 @@ func (a *Agent) decideOrderCode(ctx context.Context, st *stay) (orderEntry, stri
 	case a.ports.OtherSpecialty(name, catalogName):
 		return orderEntry{}, "order_other_specialty"
 	}
-	reading, err := a.ports.ReadOrderCode(ctx, orderURL, name)
-	switch {
-	case err != nil:
-		slog.Warn("ai agent: second order reading failed", "session_id", sess.ID, "error", err)
-		return orderEntry{}, "order_read_failed"
-	case !reading.Confident:
-		return orderEntry{}, "order_not_confident"
-	case strings.TrimSpace(reading.Code) != code:
-		return orderEntry{}, "order_different_code"
-	}
+	entry.Code = code
 	return entry, ""
+}
+
+// orderCandidates son los códigos candidatos de la duda (CtxAIAgentOrderCandidates). Un JSON roto es
+// como no tenerlos: el caso va a una persona.
+func orderCandidates(sess *session.Session) map[string]bool {
+	var list []string
+	if err := json.Unmarshal([]byte(sess.GetContext(sm.CtxAIAgentOrderCandidates)), &list); err != nil {
+		return nil
+	}
+	set := make(map[string]bool, len(list))
+	for _, c := range list {
+		if c = strings.TrimSpace(c); c != "" {
+			set[c] = true
+		}
+	}
+	return set
 }

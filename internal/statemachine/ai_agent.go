@@ -66,6 +66,12 @@ const (
 	// escalación, que la copia a CtxAIAgentOrderURL únicamente si el asistente toma el caso. Nunca
 	// va en UpdateCtx.
 	CtxAIAgentOrderURLTurn = "_ai_agent_order_url_turn"
+	// CtxAIAgentOrderCandidates son los códigos candidatos de la duda de lectura (JSON, lista de
+	// cadenas), entre los que leer_orden puede decidir. CtxAIAgentOrderCandidatesTurn los lleva SOLO en
+	// memoria y en el turno, como CtxAIAgentOrderURLTurn: la escalación los copia únicamente si el
+	// asistente toma el caso. Nunca va en UpdateCtx.
+	CtxAIAgentOrderCandidates     = session.CtxAIAgentOrderCandidates
+	CtxAIAgentOrderCandidatesTurn = "_ai_agent_order_candidates_turn"
 	// CtxAIAgentHandoff ("1") marca que el asistente pasó el caso a una persona: la escalación que
 	// sigue no vuelve a ofrecerle el caso al asistente. La escalación la borra en su salida.
 	CtxAIAgentHandoff = session.CtxAIAgentHandoff

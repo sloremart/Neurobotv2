@@ -837,7 +837,9 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   el aviso virtual (`__ai_disabled_entry__` en la entrada, `__ai_disabled__` después), que decide igual que con `/state` (bitácora `disabled`);
   si el turno ya salía del asistente, reenvía ese texto sin firma. `/state` 404 o cualquier error = de una persona: el asistente calla.
 - Orden dudosa (`cups_posible_mala_lectura`, `leer_orden`): la foto de la orden va a Anthropic (autorizado por el dueño) SOLO mientras se
-  atiende, nunca al log; decide el código el bot con las reglas del catálogo de hoy (`internal/aiagent/orderrules`) y una lectura segura igual a la de OpenAI.
+  atiende, nunca al log; decide el código el bot (regla del dueño 2026-12-15): con un solo procedimiento, la lectura segura de Claude vale si es uno
+  de los candidatos de la duda (`ai_agent_order_candidates`, de VALIDATE_OCR), aunque difiera de OpenAI, y pasa las reglas del catálogo de hoy
+  (`internal/aiagent/orderrules`); si no, persona.
 - Bitácora (migración 055, `ai_agent_conversations`, sin texto del paciente): el cierre por inactividad la marca `abandoned`. Consulta:
   `GET /api/internal/ai-agent/summary?from&to` (como `/ivr/calls`: `to` exclusivo, máx. 92 días, más = 400) por motivo y desenlace (`open` = sin cerrar) y turnos.
 - Apagarlo: `AI_AGENT_ENABLED=false` y `docker compose up -d bot` (o apagarlo para la entidad en Néctar, sin redespliegue).

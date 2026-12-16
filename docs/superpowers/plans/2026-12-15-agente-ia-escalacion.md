@@ -314,13 +314,15 @@ pone, aditivo y AÚN NO desplegado (no se usa en producción hasta que Néctar a
 **Interfaces:**
 - Consumes: `Ports.ReadOrderCode` (T5); `services.CupsNamesConflict`, el catálogo activo y el detector de diagnóstico escrito (`splitDiagnosis`/`diagnosisMarker` del paquete `services`; si no son exportados, exportar un predicado `services.HasDiagnosisMarker(name string) bool` sin cambiar su lógica).
 - `leer_orden` decide en código, no el modelo: solo con motivo `cups_posible_mala_lectura` (los demás → persona con candidatos).
-  Decide el código si y solo si: `ReadOrderCode` devuelve `Confident` y el mismo código que la lectura de OpenAI guardada para
-  ese CUPS; código activo del catálogo; sin `CupsNamesConflict` con el nombre leído; misma especialidad; el nombre leído sin
-  marca de diagnóstico. Entonces `devolver_al_bot` por el campo de CUPS (`ReturnInput` del paso) con evento `code_decided`
+  Decide el código (regla del dueño 2026-12-15) si y solo si, con un solo procedimiento en la orden: `ReadOrderCode` devuelve
+  `Confident` con código; ese código es uno de los candidatos de la duda (`CtxAIAgentOrderCandidates`, que VALIDATE_OCR deja en
+  memoria del turno y la escalación copia si entra el asistente), aunque sea distinto del de OpenAI; código activo del catálogo;
+  sin `CupsNamesConflict` con el nombre leído; misma especialidad; el nombre leído sin marca de diagnóstico. Sin candidatos →
+  persona sin pagar la lectura. Entonces `devolver_al_bot` por el campo de CUPS (`ReturnInput` del paso) con evento `code_decided`
   (sin el código en la traza si hubo marca de diagnóstico: no aplica, porque con marca no decide). Si no, `pasar_a_persona`.
   `CtxAIAgentOrderURL` se borra con las demás claves.
 
-- [ ] **Step 1: Pruebas** una por condición: `TestLeerOrden_DecidesWhenAllHold`, `_DifferentCodeHandsOff`, `_NotConfidentHandsOff`,
+- [ ] **Step 1: Pruebas** una por condición: `TestLeerOrden_DecidesWhenAllHold`, `_NotACandidateHandsOff`, `_NoCandidatesHandsOff`, `_SameFailingCodeHandsOff`, `_NotConfidentHandsOff`,
   `_InactiveCodeHandsOff`, `_ConflictHandsOff`, `_OtherSpecialtyHandsOff`, `_DiagnosisMarkerHandsOff`, `_OtherReasonHandsOff`, `_NoURLHandsOff`, `_DownloadFailsHandsOff`.
 - [ ] **Step 2:** `go test ./internal/aiagent/ -run LeerOrden` → FAIL.
 - [ ] **Step 3:** Implementar.
