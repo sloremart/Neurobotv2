@@ -63,3 +63,33 @@ func TestAIAgentNumericDefaults(t *testing.T) {
 		t.Errorf("valores por defecto: %+v", cfg)
 	}
 }
+
+// AI_AGENT_EFFORT: vacío = el del modelo; uno de los cinco niveles vale; otro valor deja el
+// asistente apagado con un error que nombra la variable (sin el valor).
+func TestAIAgentEffort(t *testing.T) {
+	base := Config{AIAgentEnabled: true, AnthropicAPIKey: "k", AIAgentModel: "m"}
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+		cfg := base
+		cfg.AIAgentEffort = effort
+		if armed, reason := cfg.AIAgentArmed(); !armed || reason != "" {
+			t.Errorf("%q: got (%v, %q)", effort, armed, reason)
+		}
+	}
+	for _, effort := range []string{"bajo", "LOW ", "minimal", "none"} {
+		cfg := base
+		cfg.AIAgentEffort = effort
+		if armed, reason := cfg.AIAgentArmed(); armed || reason != "invalid AI_AGENT_EFFORT" {
+			t.Errorf("%q: got (%v, %q)", effort, armed, reason)
+		}
+	}
+
+	setRequiredEnv(t)
+	t.Setenv("AI_AGENT_EFFORT", "low")
+	if got := Load().AIAgentEffort; got != "low" {
+		t.Errorf("Load: %q", got)
+	}
+	t.Setenv("AI_AGENT_EFFORT", "")
+	if got := Load().AIAgentEffort; got != "" {
+		t.Errorf("Load vacío: %q", got)
+	}
+}

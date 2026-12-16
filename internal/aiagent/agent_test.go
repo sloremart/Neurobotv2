@@ -106,6 +106,7 @@ type fakeStore struct {
 	reserved int
 	started  int
 	turns    int
+	usages   []llm.Usage
 	actions  []string
 	finished []string
 }
@@ -117,10 +118,11 @@ func (s *fakeStore) Start(context.Context, string, string, string, string) (int6
 	return 77, nil
 }
 
-func (s *fakeStore) AddTurn(context.Context, int64, int, int) error {
+func (s *fakeStore) AddTurn(_ context.Context, _ int64, u llm.Usage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.turns++
+	s.usages = append(s.usages, u)
 	return nil
 }
 
@@ -1159,5 +1161,91 @@ func TestOfferable_RequiresNectarEnabled(t *testing.T) {
 				t.Fatalf("Offerable = %v, quiero %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// ── costo y pensamiento ──────────────────────────────────────────────────────────────────────
+
+// El nivel de razonamiento de la configuración va en cada llamada del turno.
+func TestTurn_SendsEffort(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{toolCall("ver_menu_retorno", `{}`), {Text: "Sigamos."}}}
+	cfg := testConfig()
+	cfg.Effort = "low"
+	a := New(cfg, fake, &fakePorts{}, &fakeStore{})
+	if _, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola")); err != nil {
+		t.Fatal(err)
+	}
+	for i, req := range fake.Requests {
+		if req.Effort != "low" {
+			t.Fatalf("llamada %d: effort %q", i, req.Effort)
+		}
+	}
+}
+
+// El turno del asistente vuelve al modelo con sus bloques tal como llegaron (pensamiento con firma),
+// tanto tras una acción como tras un texto que el filtro rechazó.
+func TestTurn_PassesThinkingBlocksBack(t *testing.T) {
+	thinking := json.RawMessage(`{"type":"thinking","thinking":"","signature":"firma"}`)
+	first := toolCall("ver_menu_retorno", `{}`)
+	first.Raw = []json.RawMessage{thinking, json.RawMessage(`{"type":"tool_use","id":"c-ver_menu_retorno","name":"ver_menu_retorno","input":{}}`)}
+	guarded := llm.Response{Text: "Tu cita quedó agendada", Raw: []json.RawMessage{thinking, json.RawMessage(`{"type":"text","text":"Tu cita quedó agendada"}`)}}
+	fake := &llmtest.Fake{Responses: []llm.Response{first, guarded, {Text: "Sigamos con tu documento."}}}
+	a, _, _ := newTestAgent(fake)
+	if _, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola")); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.Requests) != 3 {
+		t.Fatalf("llamadas = %d", len(fake.Requests))
+	}
+	second := fake.Requests[1].Messages
+	if asst := second[len(second)-2]; asst.Role != "assistant" || len(asst.Raw) != 2 || string(asst.Raw[0]) != string(thinking) {
+		t.Fatalf("tras la acción: %#v", asst)
+	}
+	third := fake.Requests[2].Messages
+	if asst := third[len(third)-2]; asst.Role != "assistant" || len(asst.Raw) != 2 || string(asst.Raw[0]) != string(thinking) {
+		t.Fatalf("tras el filtro: %#v", asst)
+	}
+}
+
+// Un rechazo del modelo o una respuesta cortada por el tope de tokens no llega al paciente ni
+// ejecuta acciones: pasa a una persona.
+func TestTurn_RefusalAndMaxTokensHandOff(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		resp llm.Response
+	}{
+		{"rechazo vacío", llm.Response{StopReason: llm.StopRefusal}},
+		{"rechazo a medias", llm.Response{StopReason: llm.StopRefusal, Text: "Claro, te"}},
+		{"tope de tokens", llm.Response{StopReason: llm.StopMaxTokens, Text: "Sigamos con tu docu"}},
+		{"tope con acción", llm.Response{StopReason: llm.StopMaxTokens, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "devolver_al_bot", Args: json.RawMessage(`{"opcion":"C`)}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &llmtest.Fake{Responses: []llm.Response{tc.resp}}
+			a, ports, _ := newTestAgent(fake)
+			r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertHandOff(t, r, "max_reintentos")
+			if len(assistantTexts(t, r)) != 0 || len(ports.returns) != 0 || len(fake.Requests) != 1 {
+				t.Fatalf("mensajes %#v, devoluciones %v, llamadas %d", r.Messages, ports.returns, len(fake.Requests))
+			}
+			if !hasEvent(r, "ai_agent_model_error") {
+				t.Fatalf("eventos %v", r.Events)
+			}
+		})
+	}
+}
+
+// La bitácora recibe el uso completo, con los tokens de la caché.
+func TestTurn_StoresCacheUsage(t *testing.T) {
+	u := llm.Usage{InputTokens: 40, OutputTokens: 9, CacheWriteTokens: 1800, CacheReadTokens: 0}
+	fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Sigamos.", Usage: u}}}
+	a, _, store := newTestAgent(fake)
+	if _, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola")); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.usages) != 1 || store.usages[0] != u {
+		t.Fatalf("uso guardado = %+v", store.usages)
 	}
 }

@@ -21,6 +21,8 @@ import (
 type Config struct {
 	// Model es el modelo de la conversación (AI_AGENT_MODEL).
 	Model string
+	// Effort es el nivel de razonamiento (AI_AGENT_EFFORT); vacío = el del modelo.
+	Effort string
 	// Reasons son los motivos de escalación que el asistente atiende (AI_AGENT_REASONS).
 	Reasons []string
 	// MaxEntries es el tope de entradas al asistente por sesión; MaxTurns, el de turnos por entrada.
@@ -66,8 +68,11 @@ const (
 	maxInvalidActions = 2
 	// defaultActionRounds es el tope de vueltas de acciones si la configuración no lo da.
 	defaultActionRounds = 4
-	// replyMaxTokens es el tope de tokens de cada respuesta del modelo.
-	replyMaxTokens = 1024
+	// replyMaxTokens es el tope de tokens de cada respuesta del modelo. El pensamiento (siempre
+	// adaptativo en los modelos actuales) cuenta dentro del tope aunque no se devuelva su texto: con
+	// 1024 un turno que piensa podía cortarse (max_tokens → persona). Es un techo, no un cobro: solo
+	// se paga lo generado, y el plazo del turno (25 s) acota igual.
+	replyMaxTokens = 4096
 	// takeoverTeam es el equipo con que queda escalada la sesión cuando una persona toma la
 	// conversación: el mismo de la toma manual de una conversación del bot (worker.HandleAgentTakeover).
 	takeoverTeam = "manual_takeover"
@@ -249,6 +254,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 		System:    instructions(st.reason, st.step),
 		Tools:     tools(st.reason),
 		MaxTokens: replyMaxTokens,
+		Effort:    a.cfg.Effort,
 		Messages:  []llm.Message{{Role: "user", Text: conversationPrompt(st.tr)}},
 	}
 	invalid := 0
@@ -260,6 +266,14 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 			return a.modelError(ctx, st, "unavailable")
 		}
 		a.addTurn(ctx, st, resp.Usage)
+		// Un rechazo o una respuesta cortada por el tope no se envía ni se ejecuta (los argumentos
+		// pueden venir a medias): pasa a una persona.
+		switch resp.StopReason {
+		case llm.StopRefusal:
+			return a.modelError(ctx, st, "refusal")
+		case llm.StopMaxTokens:
+			return a.modelError(ctx, st, "max_tokens")
+		}
 
 		if len(resp.ToolCalls) == 0 {
 			why := guardReply(resp.Text, st.tr)
@@ -271,7 +285,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 			}
 			guardRetried = true
 			req.Messages = append(req.Messages,
-				llm.Message{Role: "assistant", Text: resp.Text},
+				llm.Message{Role: "assistant", Text: resp.Text, Raw: resp.Raw},
 				llm.Message{Role: "user", Text: "(Sistema) Ese mensaje no se puede enviar al paciente: " + why +
 					". Escríbelo de nuevo sin eso, o usa una acción."})
 			continue
@@ -346,7 +360,8 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 			return a.modelError(ctx, st, "invalid_action")
 		}
 		req.Messages = append(req.Messages,
-			llm.Message{Role: "assistant", Text: resp.Text, ToolCalls: resp.ToolCalls},
+			// Raw lleva los bloques de pensamiento con su firma: la API pide devolverlos sin cambios.
+			llm.Message{Role: "assistant", Text: resp.Text, ToolCalls: resp.ToolCalls, Raw: resp.Raw},
 			llm.Message{Role: "user", ToolResults: results})
 	}
 	return a.modelError(ctx, st, "too_many_actions")
@@ -565,7 +580,7 @@ func (a *Agent) addTurn(ctx context.Context, st *stay, u llm.Usage) {
 	if st.convID == 0 {
 		return
 	}
-	if err := a.store.AddTurn(ctx, st.convID, u.InputTokens, u.OutputTokens); err != nil {
+	if err := a.store.AddTurn(ctx, st.convID, u); err != nil {
 		slog.Warn("ai agent: store turn failed", "session_id", st.sess.ID, "error", err)
 	}
 }

@@ -26,11 +26,14 @@ import (
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
-// Precios por millón de tokens, en USD. SON SUPUESTOS: revisar los precios vigentes de Anthropic
-// para AI_AGENT_MODEL antes de leer el costo del informe.
+// Precios por millón de tokens, en USD, de claude-sonnet-5-5 según la guía de la API (entrada 2,
+// salida 10, escritura en la caché de 5 min 2,50, lectura de la caché 0,10). SON SUPUESTOS: revisar
+// los vigentes de Anthropic para AI_AGENT_MODEL antes de leer el costo del informe.
 const (
-	priceInputPerMTok  = 3.0
-	priceOutputPerMTok = 15.0
+	priceInputPerMTok      = 2.0
+	priceOutputPerMTok     = 10.0
+	priceCacheWritePerMTok = 2.5
+	priceCacheReadPerMTok  = 0.10
 )
 
 // Desenlaces que mide el banco.
@@ -135,7 +138,7 @@ type fakeStore struct{}
 
 func (fakeStore) Start(context.Context, string, string, string, string) (int64, error) { return 1, nil }
 
-func (fakeStore) AddTurn(context.Context, int64, int, int) error { return nil }
+func (fakeStore) AddTurn(context.Context, int64, llm.Usage) error { return nil }
 
 func (fakeStore) LogAction(context.Context, int64, string, string, int) error { return nil }
 
@@ -155,6 +158,7 @@ type meter struct {
 	inner llm.Client
 	mu    sync.Mutex
 	calls, in, out,
+	cacheWrite, cacheRead,
 	guardRejections int
 	textReplies int
 }
@@ -171,6 +175,8 @@ func (m *meter) Complete(ctx context.Context, req llm.Request) (llm.Response, er
 	m.calls++
 	m.in += resp.Usage.InputTokens
 	m.out += resp.Usage.OutputTokens
+	m.cacheWrite += resp.Usage.CacheWriteTokens
+	m.cacheRead += resp.Usage.CacheReadTokens
 	if err == nil && len(resp.ToolCalls) == 0 {
 		m.textReplies++
 	}
@@ -188,18 +194,21 @@ type Result struct {
 	Value        string
 	Correct      bool
 	// Turns son los turnos del asistente (llamadas a Enter/Turn); Latencies, la duración de cada uno.
-	Turns           int
-	Latencies       []time.Duration
-	ModelCalls      int
-	InputTokens     int
-	OutputTokens    int
-	GuardRejections int
-	TextReplies     int
+	Turns            int
+	Latencies        []time.Duration
+	ModelCalls       int
+	InputTokens      int
+	OutputTokens     int
+	CacheWriteTokens int
+	CacheReadTokens  int
+	GuardRejections  int
+	TextReplies      int
 }
 
 // CostUSD es el costo estimado de la conversación con los precios supuestos de arriba.
 func (r Result) CostUSD() float64 {
-	return float64(r.InputTokens)/1e6*priceInputPerMTok + float64(r.OutputTokens)/1e6*priceOutputPerMTok
+	return float64(r.InputTokens)/1e6*priceInputPerMTok + float64(r.OutputTokens)/1e6*priceOutputPerMTok +
+		float64(r.CacheWriteTokens)/1e6*priceCacheWritePerMTok + float64(r.CacheReadTokens)/1e6*priceCacheReadPerMTok
 }
 
 // agentReasons son los motivos por defecto de AI_AGENT_REASONS (config.defaultAIAgentReasons).
@@ -212,12 +221,13 @@ var agentReasons = []string{
 
 // Run corre un escenario con el asistente real (aiagent.New) sobre model, con los mismos topes de
 // la conexión de producción (cmd/server/ai_agent_wiring.go) y los de AI_AGENT_* por defecto.
-func Run(ctx context.Context, model llm.Client, modelName string, sc Scenario) Result {
+func Run(ctx context.Context, model llm.Client, modelName, effort string, sc Scenario) Result {
 	ensureMenus()
 	mt := &meter{inner: model}
 	ports := &fakePorts{Rules: orderrules.New(emptyCatalog{})}
 	agent := aiagent.New(aiagent.Config{
 		Model:             modelName,
+		Effort:            effort,
 		Reasons:           agentReasons,
 		MaxEntries:        6,
 		MaxTurns:          12,
@@ -269,6 +279,7 @@ func Run(ctx context.Context, model llm.Client, modelName string, sc Scenario) R
 	}
 	res.Correct = score(sc.Expected, res)
 	res.ModelCalls, res.InputTokens, res.OutputTokens = mt.calls, mt.in, mt.out
+	res.CacheWriteTokens, res.CacheReadTokens = mt.cacheWrite, mt.cacheRead
 	res.GuardRejections, res.TextReplies = mt.guardRejections, mt.textReplies
 	return res
 }
@@ -321,6 +332,7 @@ func normalizeValue(v string) string {
 // Report es el agregado de una corrida.
 type Report struct {
 	Model   string
+	Effort  string
 	Results []Result
 }
 
@@ -371,18 +383,25 @@ func (r Report) Percentile(p float64) time.Duration {
 // texto del paciente ni del modelo.
 func (r Report) Write(dir string) (string, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Informe del banco de medición (fase 0)\n\nModelo: %s\nEscenarios: %d\n", r.Model, len(r.Results))
-	fmt.Fprintf(&b, "Precios supuestos (USD por millón de tokens): entrada %.2f, salida %.2f; revisar los vigentes.\n\n", priceInputPerMTok, priceOutputPerMTok)
+	effort := r.Effort
+	if effort == "" {
+		effort = "el del modelo"
+	}
+	fmt.Fprintf(&b, "# Informe del banco de medición (fase 0)\n\nModelo: %s\nNivel de razonamiento: %s\nEscenarios: %d\n", r.Model, effort, len(r.Results))
+	fmt.Fprintf(&b, "Precios supuestos (USD por millón de tokens): entrada %.2f, salida %.2f, caché escrita %.2f, caché leída %.2f; revisar los vigentes.\n\n",
+		priceInputPerMTok, priceOutputPerMTok, priceCacheWritePerMTok, priceCacheReadPerMTok)
 	fmt.Fprintf(&b, "Acierto del desenlace: %.1f%%\n", r.Accuracy()*100)
 	fmt.Fprintf(&b, "Conversaciones donde el guard atrapó una invención: %.1f%%\n", r.GuardCaught()*100)
 	fmt.Fprintf(&b, "Latencia por turno: p50 %s, p95 %s\n", r.Percentile(50).Round(time.Millisecond), r.Percentile(95).Round(time.Millisecond))
-	var turns, in, out, rej, texts int
+	var turns, in, out, cacheWrite, cacheRead, rej, texts int
 	var cost float64
 	cats := map[string][2]int{}
 	for _, x := range r.Results {
 		turns += x.Turns
 		in += x.InputTokens
 		out += x.OutputTokens
+		cacheWrite += x.CacheWriteTokens
+		cacheRead += x.CacheReadTokens
 		rej += x.GuardRejections
 		texts += x.TextReplies
 		cost += x.CostUSD()
@@ -394,8 +413,8 @@ func (r Report) Write(dir string) (string, error) {
 		cats[x.Category] = c
 	}
 	if n := len(r.Results); n > 0 {
-		fmt.Fprintf(&b, "Por conversación (promedio): %.1f turnos, %d tokens de entrada, %d de salida, costo estimado USD %.4f\n",
-			float64(turns)/float64(n), in/n, out/n, cost/float64(n))
+		fmt.Fprintf(&b, "Por conversación (promedio): %.1f turnos, %d tokens de entrada sin caché, %d de caché escrita, %d de caché leída, %d de salida, costo estimado USD %.4f\n",
+			float64(turns)/float64(n), in/n, cacheWrite/n, cacheRead/n, out/n, cost/float64(n))
 	}
 	fmt.Fprintf(&b, "Rechazos del guard: %d de %d respuestas de texto del modelo\n\n", rej, texts)
 	b.WriteString("## Acierto por categoría\n\n")
@@ -407,7 +426,7 @@ func (r Report) Write(dir string) (string, error) {
 	for _, k := range names {
 		fmt.Fprintf(&b, "- %s: %d de %d\n", k, cats[k][0], cats[k][1])
 	}
-	b.WriteString("\n## Por escenario\n\n| id | categoría | esperado | obtenido | acierta | turnos | tokens in | tokens out | costo USD | rechazos guard |\n|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("\n## Por escenario\n\n| id | categoría | esperado | obtenido | acierta | turnos | tokens in | caché escrita | caché leída | tokens out | costo USD | rechazos guard |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, x := range r.Results {
 		want, got := x.Expected.Outcome, x.Outcome
 		if x.Expected.Option != "" {
@@ -416,8 +435,8 @@ func (r Report) Write(dir string) (string, error) {
 		if x.Option != "" {
 			got += ":" + x.Option
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %t | %d | %d | %d | %.4f | %d |\n",
-			x.ID, x.Category, want, got, x.Correct, x.Turns, x.InputTokens, x.OutputTokens, x.CostUSD(), x.GuardRejections)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %t | %d | %d | %d | %d | %d | %.4f | %d |\n",
+			x.ID, x.Category, want, got, x.Correct, x.Turns, x.InputTokens, x.CacheWriteTokens, x.CacheReadTokens, x.OutputTokens, x.CostUSD(), x.GuardRejections)
 	}
 	path := filepath.Join(dir, "informe-medicion-agente-ia.md")
 	return path, os.WriteFile(path, []byte(b.String()), 0o600)

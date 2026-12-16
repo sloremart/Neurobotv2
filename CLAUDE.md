@@ -821,7 +821,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   devuelve el chat al bot por el MISMO camino que un asesor (`worker.AgentCommand` con `Source: ai_agent`) o lo pasa a una persona
   con la escalación de siempre. Fase 1: no agenda, ni da horarios, precios, médicos, preparaciones ni indicaciones clínicas. Bird nunca lo usa.
 - Variables (`.env.example`): `AI_AGENT_ENABLED` (por defecto false = el bot como siempre), `ANTHROPIC_API_KEY`, `AI_AGENT_MODEL`,
-  `AI_AGENT_ORDER_MODEL` (segunda lectura de la orden; vacía = `AI_AGENT_MODEL`), `AI_AGENT_REASONS` (sin definir = lista por defecto de
+  `AI_AGENT_ORDER_MODEL` (segunda lectura de la orden; vacía = `AI_AGENT_MODEL`), `AI_AGENT_EFFORT` (`output_config.effort` de la
+  conversación Y de la segunda lectura: low|medium|high|xhigh|max; vacía = la del modelo; otro valor = apagado + error; recomendado `low`), `AI_AGENT_REASONS` (sin definir = lista por defecto de
   `config.defaultAIAgentReasons`; definida vacía = ninguno), `AI_AGENT_MAX_ENTRIES` (6), `AI_AGENT_MAX_TURNS` (12), `AI_AGENT_MAX_MINUTES`
   (30), `AI_AGENT_MONTHLY_LIMIT` (0 = sin tope). Encendido a medias (sin clave o sin modelo) = apagado + un error que nombra la variable,
   sin valores; sin puente de Néctar = apagado. Conexión en `cmd/server/ai_agent_wiring.go`; `/health` publica `"ai_agent":"on"|"off"`.
@@ -841,6 +842,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   de los candidatos de la duda (`ai_agent_order_candidates`, de VALIDATE_OCR), aunque difiera de OpenAI, pasa las reglas del catálogo de hoy
   (`internal/aiagent/orderrules`) y el nombre leído es el MISMO procedimiento que el de ese código (`CompareCupsNames` igual; por prefijo,
   singular/plural, es duda); si no, persona.
-- Bitácora (migración 055, `ai_agent_conversations`, sin texto del paciente): el cierre por inactividad la marca `abandoned`. Consulta:
+- Costo (`internal/llm/anthropic`, HTTP sin SDK): el sistema va como bloques con `cache_control` efímero en el último (cachea herramientas +
+  sistema, que dependen solo de motivo y paso: no meter nada variable ahí); sin marca en los mensajes (la transcripción se rehace cada turno).
+  Sin `thinking` ni `temperature`/`top_p`: el modelo piensa adaptativo y los bloques de pensamiento (con firma) vuelven sin cambios en el
+  bucle de herramientas (`llm.Message.Raw`). `refusal` o `max_tokens` = persona, sin enviar ni ejecutar nada (en la orden, «sin código»).
+  Topes 4096 (conversación) y 1024 (orden): el pensamiento cuenta dentro.
+- Bitácora (migraciones 055 y 056, `ai_agent_conversations`, sin texto del paciente; `input_tokens` es solo la entrada sin caché, la caché va en
+  `cache_write_tokens`/`cache_read_tokens`; el despliegue deja la BD en la 56): el cierre por inactividad la marca `abandoned`. Consulta:
   `GET /api/internal/ai-agent/summary?from&to` (como `/ivr/calls`: `to` exclusivo, máx. 92 días, más = 400) por motivo y desenlace (`open` = sin cerrar) y turnos.
 - Apagarlo: `AI_AGENT_ENABLED=false` y `docker compose up -d bot` (o apagarlo para la entidad en Néctar, sin redespliegue).

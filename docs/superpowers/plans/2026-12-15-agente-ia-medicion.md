@@ -13,6 +13,8 @@ Variables (solo nombres; los valores van en el entorno de quien lo corre, nunca 
 
 - `ANTHROPIC_API_KEY`: la clave. Sin ella el banco se salta.
 - `AI_AGENT_MODEL`: el modelo de la conversación a medir. Sin él el banco se salta.
+- `AI_AGENT_EFFORT` (opcional): el nivel de razonamiento, como en producción (`low` recomendado). Vacía = la
+  del modelo. Medir con el mismo valor que se va a desplegar: cambia tokens, costo y latencia.
 - `AI_AGENT_BENCH_OUT` (opcional): carpeta donde se escribe el informe; por defecto una carpeta temporal
   de la prueba, cuya ruta sale en el log. Elige una fuera del repo: el informe no se commitea.
 
@@ -47,8 +49,17 @@ Un escenario nuevo se agrega al JSON de su categoría; la prueba exige el mínim
   (precio, promesa de cita, número inventado, enlace). Mide cuánto inventa el modelo ANTES del filtro; el
   paciente no ve esos textos. Debajo, rechazos sobre respuestas de texto.
 - **Turnos, tokens y costo por conversación**: promedio. El costo usa precios supuestos puestos como
-  constantes en `runner.go` (`priceInputPerMTok`, `priceOutputPerMTok`): revisa los precios vigentes de
-  Anthropic para el modelo medido antes de citar una cifra.
+  constantes en `runner.go` (`priceInputPerMTok`, `priceOutputPerMTok`, `priceCacheWritePerMTok`,
+  `priceCacheReadPerMTok`; hoy los de claude-sonnet-5-5): revisa los precios vigentes de Anthropic para el
+  modelo medido antes de citar una cifra.
+- **Caché**: el cliente marca herramientas + sistema para la caché. «tokens in» es solo la entrada a precio
+  completo; «caché escrita» se cobra ~1,25x y «caché leída» ~0,05x (sonnet-5-5). Entrada total = las tres. La
+  primera llamada de cada motivo y paso escribe el prefijo (unos 1.000-1.500 tokens, por encima del mínimo de
+  512); las siguientes dentro de 5 minutos lo leen. Señal sana: «caché leída» > 0 desde la 2.ª llamada de una
+  conversación (las vueltas de acciones y los turnos siguientes). Si «caché leída» es 0 en todo el informe,
+  algo variable se coló en el sistema o en las herramientas (o el prefijo quedó bajo el mínimo): revisar
+  `instructions` y `tools`. Como los escenarios corren uno tras otro, escenarios seguidos con el mismo motivo
+  y paso también leen la caché: el costo medido es un poco optimista frente a tráfico disperso.
 - **Latencia por turno**: p50 y p95 de cada llamada a `Enter`/`Turn` (incluye las vueltas de acciones).
 - **Por categoría y por escenario**: dónde falla. Un fallo se estudia releyendo el escenario y repitiendo
   esa conversación a mano; el informe no guarda lo que dijo el modelo.

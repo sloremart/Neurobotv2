@@ -1,6 +1,6 @@
 //go:build integration
 
-// Repositorio del asistente con IA (migración 055) contra MySQL real. Correr con: make test-integration
+// Repositorio del asistente con IA (migraciones 055 y 056) contra MySQL real. Correr con: make test-integration
 // (requiere LOCAL_TEST_DSN).
 package local
 
@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/llm"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 )
 
@@ -29,10 +30,10 @@ func TestAIAgentRepo_Lifecycle(t *testing.T) {
 	})
 	from := time.Now().Add(-time.Minute)
 
-	if err := repo.AddTurn(ctx, id, 100, 20); err != nil {
+	if err := repo.AddTurn(ctx, id, llm.Usage{InputTokens: 100, OutputTokens: 20, CacheWriteTokens: 1800}); err != nil {
 		t.Fatalf("turn 1: %v", err)
 	}
-	if err := repo.AddTurn(ctx, id, 50, 10); err != nil {
+	if err := repo.AddTurn(ctx, id, llm.Usage{InputTokens: 50, OutputTokens: 10, CacheReadTokens: 1800}); err != nil {
 		t.Fatalf("turn 2: %v", err)
 	}
 	if err := repo.LogAction(ctx, id, "search_slots", "ok", 120); err != nil {
@@ -42,16 +43,16 @@ func TestAIAgentRepo_Lifecycle(t *testing.T) {
 		t.Fatalf("finish: %v", err)
 	}
 
-	var turns, in, out int
+	var turns, in, out, cacheWrite, cacheRead int
 	var outcome string
 	if err := db.QueryRowContext(
 		ctx,
-		"SELECT turns, input_tokens, output_tokens, outcome FROM ai_agent_conversations WHERE id = ?", id,
-	).Scan(&turns, &in, &out, &outcome); err != nil {
+		"SELECT turns, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, outcome FROM ai_agent_conversations WHERE id = ?", id,
+	).Scan(&turns, &in, &out, &cacheWrite, &cacheRead, &outcome); err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	if turns != 2 || in != 150 || out != 30 || outcome != "returned_to_bot" {
-		t.Fatalf("row = turns %d in %d out %d outcome %q", turns, in, out, outcome)
+	if turns != 2 || in != 150 || out != 30 || cacheWrite != 1800 || cacheRead != 1800 || outcome != "returned_to_bot" {
+		t.Fatalf("row = turns %d in %d out %d cache %d/%d outcome %q", turns, in, out, cacheWrite, cacheRead, outcome)
 	}
 
 	sum, err := repo.Summary(ctx, from, time.Now().Add(time.Minute))

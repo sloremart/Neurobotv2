@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -174,6 +175,9 @@ type Config struct {
 	AnthropicAPIKey   string
 	AIAgentModel      string
 	AIAgentOrderModel string
+	// AIAgentEffort es el nivel de razonamiento del modelo (AI_AGENT_EFFORT: low|medium|high|xhigh|max;
+	// vacío = el del modelo; otro valor deja el asistente apagado).
+	AIAgentEffort string
 	// AIAgentReasons son los motivos de escalación que el asistente atiende (AI_AGENT_REASONS:
 	// sin definir = lista por defecto; definida vacía = ninguno).
 	AIAgentReasons      []string
@@ -483,6 +487,7 @@ func Load() *Config {
 		AnthropicAPIKey:     os.Getenv("ANTHROPIC_API_KEY"),
 		AIAgentModel:        os.Getenv("AI_AGENT_MODEL"),
 		AIAgentOrderModel:   os.Getenv("AI_AGENT_ORDER_MODEL"),
+		AIAgentEffort:       strings.ToLower(strings.TrimSpace(os.Getenv("AI_AGENT_EFFORT"))),
 		AIAgentReasons:      aiAgentReasons(),
 		AIAgentMaxEntries:   getEnvInt("AI_AGENT_MAX_ENTRIES", 6),
 		AIAgentMaxTurns:     getEnvInt("AI_AGENT_MAX_TURNS", 12),
@@ -802,9 +807,14 @@ func (c *Config) AIAgentArmed() (bool, string) {
 		return false, "missing ANTHROPIC_API_KEY"
 	case c.AIAgentModel == "":
 		return false, "missing AI_AGENT_MODEL"
+	case c.AIAgentEffort != "" && !slices.Contains(aiAgentEffortLevels, c.AIAgentEffort):
+		return false, "invalid AI_AGENT_EFFORT"
 	}
 	return true, ""
 }
+
+// aiAgentEffortLevels son los niveles de razonamiento que acepta la API (output_config.effort).
+var aiAgentEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 
 // parseCSVList parte una lista separada por comas, recortando espacios y descartando entradas vacías.
 func parseCSVList(s string) []string {

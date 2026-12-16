@@ -40,7 +40,7 @@ type takeoverStore struct{}
 func (takeoverStore) Start(context.Context, string, string, string, string) (int64, error) {
 	return 1, nil
 }
-func (takeoverStore) AddTurn(context.Context, int64, int, int) error              { return nil }
+func (takeoverStore) AddTurn(context.Context, int64, llm.Usage) error             { return nil }
 func (takeoverStore) LogAction(context.Context, int64, string, string, int) error { return nil }
 func (takeoverStore) Finish(context.Context, int64, string) error                 { return nil }
 func (takeoverStore) TryReserveMonth(context.Context, int) (bool, error)          { return true, nil }

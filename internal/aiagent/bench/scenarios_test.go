@@ -86,7 +86,7 @@ func TestRun_ScoresReturnAndCountsGuardRejections(t *testing.T) {
 			Usage:     llm.Usage{InputTokens: 150, OutputTokens: 20},
 		},
 	}}
-	res := Run(context.Background(), fake, "modelo-prueba", sc)
+	res := Run(context.Background(), fake, "modelo-prueba", "", sc)
 	if res.Outcome != OutcomeReturned || res.Option != "CC" || !res.Correct {
 		t.Fatalf("resultado = %+v", res)
 	}
@@ -107,7 +107,7 @@ func TestRun_HandOffAndWrongOutcome(t *testing.T) {
 	fake := &llmtest.Fake{Responses: []llm.Response{
 		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "pasar_a_persona", Args: []byte(`{"resumen":"pide ayuda"}`)}}},
 	}}
-	res := Run(context.Background(), fake, "m", sc)
+	res := Run(context.Background(), fake, "m", "", sc)
 	if res.Outcome != OutcomePerson || res.Correct {
 		t.Fatalf("resultado = %+v", res)
 	}
@@ -134,6 +134,42 @@ func TestReport_WritesAggregatesWithoutPatientText(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(path)
 	for _, want := range []string{"modelo-prueba", "| a |", "| b |", "p50", "p95", "50.0%"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("el informe no trae %q:\n%s", want, raw)
+		}
+	}
+}
+
+// El banco cuenta los tokens de la caché, manda el nivel de razonamiento y los suma al costo con su
+// propio precio; el informe los muestra.
+func TestRun_CountsCacheTokensAndEffort(t *testing.T) {
+	sc := Scenario{
+		ID: "t-3", Category: CategoryData, Reason: "max_reintentos", Step: sm.StateAskDocumentType,
+		LastBotMessage: "¿Qué tipo de documento tienes?", PatientMessages: []string{"cédula"},
+		Expected: Expected{Outcome: OutcomeReturned, Option: "CC"},
+	}
+	fake := &llmtest.Fake{Responses: []llm.Response{{
+		ToolCalls: []llm.ToolCall{{ID: "c1", Name: "devolver_al_bot", Args: []byte(`{"opcion":"CC"}`)}},
+		Usage:     llm.Usage{InputTokens: 50, OutputTokens: 20, CacheWriteTokens: 1800, CacheReadTokens: 900},
+	}}}
+	res := Run(context.Background(), fake, "m", "low", sc)
+	if fake.Requests[0].Effort != "low" {
+		t.Fatalf("effort = %q", fake.Requests[0].Effort)
+	}
+	if res.CacheWriteTokens != 1800 || res.CacheReadTokens != 900 || res.InputTokens != 50 {
+		t.Fatalf("medidas = %+v", res)
+	}
+	plain := Result{InputTokens: 50, OutputTokens: 20}
+	if res.CostUSD() <= plain.CostUSD() {
+		t.Fatal("la caché suma al costo")
+	}
+	rep := Report{Model: "m", Effort: "low", Results: []Result{res}}
+	path, err := rep.Write(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	for _, want := range []string{"Nivel de razonamiento: low", "caché escrita", "caché leída", "| 1800 | 900 |"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("el informe no trae %q:\n%s", want, raw)
 		}

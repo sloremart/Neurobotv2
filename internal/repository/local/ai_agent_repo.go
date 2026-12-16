@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/llm"
 )
 
 // AIAgentRepo guarda la bitácora del asistente con IA de la escalación (migración 055): una fila por
@@ -38,11 +40,13 @@ func (r *AIAgentRepo) Start(ctx context.Context, sessionID, convID, reason, step
 	return res.LastInsertId()
 }
 
-// AddTurn suma un turno del modelo y sus tokens.
-func (r *AIAgentRepo) AddTurn(ctx context.Context, id int64, in, out int) error {
+// AddTurn suma una llamada al modelo y sus tokens: input_tokens es la entrada a precio completo
+// (sin la caché); los de la caché van aparte (migración 056), porque se cobran distinto.
+func (r *AIAgentRepo) AddTurn(ctx context.Context, id int64, u llm.Usage) error {
 	_, err := r.db.ExecContext(ctx,
-		"UPDATE ai_agent_conversations SET turns = turns + 1, input_tokens = input_tokens + ?, output_tokens = output_tokens + ? WHERE id = ?",
-		in, out, id)
+		"UPDATE ai_agent_conversations SET turns = turns + 1, input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, "+
+			"cache_write_tokens = cache_write_tokens + ?, cache_read_tokens = cache_read_tokens + ? WHERE id = ?",
+		u.InputTokens, u.OutputTokens, u.CacheWriteTokens, u.CacheReadTokens, id)
 	return err
 }
 

@@ -65,9 +65,10 @@ type imageSource struct {
 	Data      string `json:"data"`
 }
 
+// message lleva los bloques ya codificados: así el turno del asistente puede volver tal como llegó.
 type message struct {
-	Role    string  `json:"role"`
-	Content []block `json:"content"`
+	Role    string            `json:"role"`
+	Content []json.RawMessage `json:"content"`
 }
 
 type toolDef struct {
@@ -76,30 +77,64 @@ type toolDef struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
+// systemBlock es un bloque del sistema; el último lleva la marca de la caché.
+type systemBlock struct {
+	Type         string        `json:"type"`
+	Text         string        `json:"text"`
+	CacheControl *cacheControl `json:"cache_control,omitempty"`
+}
+
+type cacheControl struct {
+	Type string `json:"type"`
+}
+
+type outputConfig struct {
+	Effort string `json:"effort"`
+}
+
+// apiRequest no manda thinking (el modelo piensa por defecto, adaptativo) ni temperature/top_p.
 type apiRequest struct {
-	Model     string    `json:"model"`
-	MaxTokens int       `json:"max_tokens"`
-	System    string    `json:"system,omitempty"`
-	Messages  []message `json:"messages"`
-	Tools     []toolDef `json:"tools,omitempty"`
+	Model        string        `json:"model"`
+	MaxTokens    int           `json:"max_tokens"`
+	System       []systemBlock `json:"system,omitempty"`
+	Messages     []message     `json:"messages"`
+	Tools        []toolDef     `json:"tools,omitempty"`
+	OutputConfig *outputConfig `json:"output_config,omitempty"`
 }
 
 type apiResponse struct {
-	Content    []block `json:"content"`
-	StopReason string  `json:"stop_reason"`
+	Content    []json.RawMessage `json:"content"`
+	StopReason string            `json:"stop_reason"`
 	Usage      struct {
-		InputTokens  int `json:"input_tokens"`
-		OutputTokens int `json:"output_tokens"`
+		InputTokens              int `json:"input_tokens"`
+		OutputTokens             int `json:"output_tokens"`
+		CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+		CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 	} `json:"usage"`
 }
 
-func buildRequest(req llm.Request) apiRequest {
+func buildRequest(req llm.Request) (apiRequest, error) {
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = 1024
 	}
-	out := apiRequest{Model: req.Model, MaxTokens: maxTokens, System: req.System, Messages: []message{}}
+	out := apiRequest{Model: req.Model, MaxTokens: maxTokens, Messages: []message{}}
+	if req.System != "" {
+		// Orden de la caché: tools → system → messages. La marca en el último bloque del sistema
+		// cachea herramientas y sistema juntos; un prefijo bajo el mínimo del modelo no se cachea y
+		// no cuesta nada (cache_creation_input_tokens = 0).
+		out.System = []systemBlock{{Type: "text", Text: req.System, CacheControl: &cacheControl{Type: "ephemeral"}}}
+	}
+	if req.Effort != "" {
+		out.OutputConfig = &outputConfig{Effort: req.Effort}
+	}
 	for _, m := range req.Messages {
+		if m.Role == "assistant" && len(m.Raw) > 0 {
+			// Turno del asistente tal como llegó: los bloques de pensamiento (y su firma) vuelven
+			// sin cambios, como pide la API en el bucle de herramientas.
+			out.Messages = append(out.Messages, message{Role: m.Role, Content: m.Raw})
+			continue
+		}
 		var blocks []block
 		// tool_result debe ir primero en el mensaje de usuario.
 		for _, tr := range m.ToolResults {
@@ -123,18 +158,41 @@ func buildRequest(req llm.Request) apiRequest {
 		if len(blocks) == 0 {
 			continue
 		}
-		out.Messages = append(out.Messages, message{Role: m.Role, Content: blocks})
+		content := make([]json.RawMessage, 0, len(blocks))
+		for _, b := range blocks {
+			raw, err := json.Marshal(b)
+			if err != nil {
+				return apiRequest{}, err
+			}
+			content = append(content, raw)
+		}
+		out.Messages = append(out.Messages, message{Role: m.Role, Content: content})
 	}
 	for _, t := range req.Tools {
 		out.Tools = append(out.Tools, toolDef{Name: t.Name, Description: t.Description, InputSchema: t.Schema})
 	}
-	return out
+	return out, nil
+}
+
+// encodeRequest codifica sin escapar <, > y & (los bloques devueltos conservan sus bytes).
+func encodeRequest(req llm.Request) ([]byte, error) {
+	ar, err := buildRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(ar); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // Complete hace un POST a /v1/messages. Sin reintentos propios: 5xx, 429, red y plazo
 // devuelven llm.ErrUnavailable. Nunca registra la clave ni el contenido.
 func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
-	body, err := json.Marshal(buildRequest(req))
+	body, err := encodeRequest(req)
 	if err != nil {
 		return llm.Response{}, fmt.Errorf("anthropic: codificar petición: %w", err)
 	}
@@ -166,9 +224,23 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 	if err := json.Unmarshal(raw, &ar); err != nil {
 		return llm.Response{}, errors.New("anthropic: respuesta ilegible")
 	}
-	out := llm.Response{StopReason: ar.StopReason, Usage: llm.Usage{InputTokens: ar.Usage.InputTokens, OutputTokens: ar.Usage.OutputTokens}}
+	out := llm.Response{StopReason: ar.StopReason, Raw: ar.Content, Usage: llm.Usage{
+		InputTokens: ar.Usage.InputTokens, OutputTokens: ar.Usage.OutputTokens,
+		CacheWriteTokens: ar.Usage.CacheCreationInputTokens, CacheReadTokens: ar.Usage.CacheReadInputTokens,
+	}}
 	var texts []string
-	for _, b := range ar.Content {
+	for _, raw := range ar.Content {
+		// Solo se leen texto y tool_use; los demás bloques (pensamiento) siguen opacos en Raw.
+		var b struct {
+			Type  string          `json:"type"`
+			Text  string          `json:"text"`
+			ID    string          `json:"id"`
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+		}
+		if err := json.Unmarshal(raw, &b); err != nil {
+			return llm.Response{}, errors.New("anthropic: respuesta ilegible")
+		}
 		switch b.Type {
 		case "text":
 			texts = append(texts, b.Text)

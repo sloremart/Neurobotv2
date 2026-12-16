@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/neuro-bot/neuro-bot/internal/llm"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 )
 
@@ -61,10 +62,11 @@ type OrderRules interface {
 	HasDiagnosisMarker(read string) bool
 }
 
-// Store es la bitácora del asistente (local.AIAgentRepo, migración 055).
+// Store es la bitácora del asistente (local.AIAgentRepo, migraciones 055 y 056).
 type Store interface {
 	Start(ctx context.Context, sessionID, convID, reason, step string) (int64, error)
-	AddTurn(ctx context.Context, id int64, in, out int) error
+	// AddTurn suma una llamada al modelo con su uso (entrada sin caché, salida y tokens de la caché).
+	AddTurn(ctx context.Context, id int64, u llm.Usage) error
 	LogAction(ctx context.Context, id int64, name, result string, ms int) error
 	Finish(ctx context.Context, id int64, outcome string) error
 	TryReserveMonth(ctx context.Context, limit int) (bool, error)

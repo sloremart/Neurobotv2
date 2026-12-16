@@ -222,7 +222,7 @@ type nopAIAgentStore struct{}
 func (nopAIAgentStore) Start(context.Context, string, string, string, string) (int64, error) {
 	return 1, nil
 }
-func (nopAIAgentStore) AddTurn(context.Context, int64, int, int) error              { return nil }
+func (nopAIAgentStore) AddTurn(context.Context, int64, llm.Usage) error             { return nil }
 func (nopAIAgentStore) LogAction(context.Context, int64, string, string, int) error { return nil }
 func (nopAIAgentStore) Finish(context.Context, int64, string) error                 { return nil }
 func (nopAIAgentStore) TryReserveMonth(context.Context, int) (bool, error)          { return true, nil }
@@ -380,6 +380,36 @@ func TestAIAgentHealthState_FollowsWiring(t *testing.T) {
 	} {
 		if got != "off" {
 			t.Fatalf("%s: %q", name, got)
+		}
+	}
+}
+
+// AI_AGENT_EFFORT va a la conversación y a la segunda lectura de la orden (una extracción: el mismo
+// nivel), con un tope de tokens que deja sitio al pensamiento.
+func TestAIAgentEffort_ConversationAndOrderReading(t *testing.T) {
+	cfg := aiAgentTestConfig()
+	cfg.AIAgentEffort = "low"
+	if got := aiAgentConfig(cfg); got.Effort != "low" || got.Model != "modelo-conversacion" || !got.Enabled {
+		t.Fatalf("config del asistente = %+v", got)
+	}
+	model := &llmtest.Fake{Responses: []llm.Response{{Text: `{"cups":"890274","confianza":"alta"}`}}}
+	p := &aiAgentPorts{images: &fakeOrderImages{uris: []string{pngURI()}}, model: model, orderModel: "m", effort: cfg.AIAgentEffort}
+	if _, err := p.ReadOrderCode(context.Background(), "u", "RM CEREBRO"); err != nil {
+		t.Fatal(err)
+	}
+	if req := model.Requests[0]; req.Effort != "low" || req.MaxTokens < 1024 {
+		t.Fatalf("petición de la orden: effort %q, max_tokens %d", req.Effort, req.MaxTokens)
+	}
+}
+
+// Una lectura rechazada o cortada por el tope no es segura aunque traiga un JSON con forma de CUPS.
+func TestAIAgentPorts_ReadOrderCodeRefusalOrCutIsNotSafe(t *testing.T) {
+	for _, stop := range []string{llm.StopRefusal, llm.StopMaxTokens} {
+		model := &llmtest.Fake{Responses: []llm.Response{{Text: `{"cups":"890274","confianza":"alta"}`, StopReason: stop}}}
+		p := &aiAgentPorts{images: &fakeOrderImages{uris: []string{pngURI()}}, model: model, orderModel: "m"}
+		r, err := p.ReadOrderCode(context.Background(), "u", "RM CEREBRO")
+		if err != nil || r.Code != "" || r.Confident {
+			t.Fatalf("%s: lectura %+v, err %v", stop, r, err)
 		}
 	}
 }

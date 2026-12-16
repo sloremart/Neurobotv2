@@ -32,8 +32,10 @@ const (
 	// 4 acciones; se miden en la fase 0).
 	aiAgentTurnBudget     = 25 * time.Second
 	aiAgentActionsPerTurn = 4
-	// aiAgentOrderMaxTokens acota la respuesta de la segunda lectura (un JSON corto).
-	aiAgentOrderMaxTokens = 200
+	// aiAgentOrderMaxTokens acota la respuesta de la segunda lectura (un JSON corto). El pensamiento
+	// (siempre encendido en claude-opus-5-5) cuenta dentro del tope: con 200 la lectura podía cortarse
+	// antes del JSON. Es un techo, no un cobro.
+	aiAgentOrderMaxTokens = 1024
 	// aiAgentOutcomeAbandoned es el desenlace de la bitácora cuando la sesión se cierra por
 	// inactividad estando con el asistente.
 	aiAgentOutcomeAbandoned = "abandoned"
@@ -100,9 +102,23 @@ func wireAIAgent(m *statemachine.Machine, pool *worker.MessageWorkerPool, w aiAg
 		images:     w.images,
 		model:      model,
 		orderModel: aiAgentOrderModel(cfg),
+		// La segunda lectura es una extracción: el mismo nivel que la conversación (la guía de la API
+		// pone `low` para extracción y clasificación). Vacío = el del modelo.
+		effort: cfg.AIAgentEffort,
 	}
-	agent := aiagent.New(aiagent.Config{
+	agent := aiagent.New(aiAgentConfig(cfg), model, ports, w.store)
+	m.SetAIAgent(agent)
+	pool.SetAIAgentReturnHook(agent)
+	slog.Info("asistente virtual con IA encendido (habla solo si Néctar lo tiene encendido para la entidad)",
+		"reasons", len(cfg.AIAgentReasons), "max_turns", cfg.AIAgentMaxTurns, "monthly_limit", cfg.AIAgentMonthlyLimit)
+	return agent
+}
+
+// aiAgentConfig son los topes y el modelo del asistente desde AI_AGENT_*.
+func aiAgentConfig(cfg *config.Config) aiagent.Config {
+	return aiagent.Config{
 		Model:             cfg.AIAgentModel,
+		Effort:            cfg.AIAgentEffort,
 		Reasons:           cfg.AIAgentReasons,
 		MaxEntries:        cfg.AIAgentMaxEntries,
 		MaxTurns:          cfg.AIAgentMaxTurns,
@@ -111,12 +127,7 @@ func wireAIAgent(m *statemachine.Machine, pool *worker.MessageWorkerPool, w aiAg
 		MaxActionsPerTurn: aiAgentActionsPerTurn,
 		MonthlyLimit:      cfg.AIAgentMonthlyLimit,
 		Enabled:           true,
-	}, model, ports, w.store)
-	m.SetAIAgent(agent)
-	pool.SetAIAgentReturnHook(agent)
-	slog.Info("asistente virtual con IA encendido (habla solo si Néctar lo tiene encendido para la entidad)",
-		"reasons", len(cfg.AIAgentReasons), "max_turns", cfg.AIAgentMaxTurns, "monthly_limit", cfg.AIAgentMonthlyLimit)
-	return agent
+	}
 }
 
 // aiAgentHealthState es "ai_agent" de /health: "on" si wireAIAgent dejó el asistente armado y
@@ -167,6 +178,7 @@ type aiAgentPorts struct {
 	images     aiAgentOrderImages
 	model      llm.Client
 	orderModel string
+	effort     string
 }
 
 var _ aiagent.Ports = (*aiAgentPorts)(nil)
@@ -243,6 +255,7 @@ func (p *aiAgentPorts) ReadOrderCode(ctx context.Context, orderURL, procedureNam
 		Model:     p.orderModel,
 		System:    aiAgentOrderPrompt,
 		MaxTokens: aiAgentOrderMaxTokens,
+		Effort:    p.effort,
 		Messages: []llm.Message{{
 			Role:   "user",
 			Text:   "Transcribe el código CUPS del procedimiento: " + strings.TrimSpace(procedureName),
@@ -251,6 +264,10 @@ func (p *aiAgentPorts) ReadOrderCode(ctx context.Context, orderURL, procedureNam
 	})
 	if err != nil {
 		return aiagent.OrderReading{}, err
+	}
+	if resp.StopReason == llm.StopRefusal || resp.StopReason == llm.StopMaxTokens {
+		// Rechazada o cortada: el texto no es una lectura completa (sin código, decide una persona).
+		return aiagent.OrderReading{}, nil
 	}
 	return parseOrderReading(resp.Text), nil
 }
