@@ -69,9 +69,15 @@
   misma migración, `agenda_bot = 0` para los códigos especiales de sueño/EEG/video existentes (`891402`, `891401`,
   `891704`, `891703`, `891901` y los que empiecen por esos códigos con sufijo). Así los procedimientos normales siguen
   agendándose y los especiales quedan apagados. Idempotente. Número: el siguiente libre al fusionar (hoy `055` ya lo
-  usan dos ramas sin fusionar: `docs/agente-ia-escalacion` 055-056 y `feat/metricas-voz` 055; tomar `057` salvo que
-  cambie).
+  está en `main` el asistente con 055-056 (PR #58); esta rama toma `057`. `feat/metricas-voz`, sin fusionar, usa
+  055 y tendrá que renumerarse).
 - `domain.Procedure` y el repo local leen la columna (`COALESCE(agenda_bot, 1)`).
+- **Qué fila manda (llamada mía):** la del **código base** (`891402`, no `891402-1`): los pediátricos no se usan
+  (área, 16-dic) y la cita siempre se graba con el código base. Para que el bot agende un EEG hacen falta las dos
+  cosas en la fila base: `activo = 1` y `agenda_bot = 1` (más médico y asunto). La nota del dashboard lo explica.
+- **Apagar la casilla = el bot deja de agendar ese estudio por cualquier camino** (llamada mía; es la vuelta atrás
+  sin desplegar): flujo normal (→ asesor), reprogramación (→ asesor, ver D) y lista de espera (sus avisos no ofrecen
+  cupos de un especial apagado; la entrada sigue en espera).
 - Dashboard (`neuro-dashboard/internal/catalog`): la casilla en el listado y en el editor (crear/editar), con una
   nota de que solo aplica a estudios especiales. Un CUPS nuevo creado desde el dashboard nace con 1 (la columna
   manda); para un especial, el cliente lo apaga o lo deja encendido a propósito.
@@ -93,17 +99,22 @@
   `eeg_cantidad`). Llamada mía: no se adivina si son dos estudios o un error de lectura.
 - EEG junto a procedimientos normales: el EEG va en su propio grupo (cita aparte), como hoy cualquier otro asunto.
 
-### D. Búsqueda de cupos (`SlotService`)
+### D. Búsqueda de cupos (`SlotService`) y reprogramación
+- Reprogramación (`appointments.go` ~382-470): una cita cuyo CUPS (base) es especial va al asesor con el motivo de
+  estudios especiales, salvo que sea EEG con su casilla encendida. Así video y sueño no se reprograman por el bot
+  aunque el cliente llene su médico antes de sus fases (llamada mía).
 - `cupTimeRestriction`: `891402` y `891401` (código base) → ventana [8, 17): deja fuera la franja de video (5:30–6:00)
   y el cupo de las 17:00. Como vive en `SlotService`, aplica también a la reprogramación y a la lista de espera,
   aunque la casilla esté apagada (arregla el riesgo de la reprogramación).
 - Festivos: `NewSlotService` recibe una función `isHoliday(date) bool`; para los especiales se descartan los cupos en
   festivo. Fuente: el calendario de Néctar (`cfg.Hours().IsHoliday`). Sin puente no hay calendario: no se filtra (como
-  hoy) y el arranque deja un Warn si algún especial tiene `agenda_bot = 1`. Llamada mía.
+  hoy) y la búsqueda de un especial deja un Warn (una vez por hora), no solo al arrancar, porque la casilla se
+  enciende en caliente. Llamada mía: el calendario de Néctar es el que ya usa la atención de la entidad.
 
 ### E. Grabar la cita como SIESA
 - Flujo B de procedimiento, 1 cupo, `Cantidad = 1`, `id_sede` de la agenda (2), `tipo_servicio` y
-  `citas_procedimientos.Servicio` desde `servicios` de SIESA (debe dar 15; comprobar en el paso 0).
+  `citas_procedimientos.Servicio` desde `servicios` de SIESA, como cualquier procedimiento (debe dar 15; el paso 0 lo
+  comprueba). Sin respaldo fijo: si un contrato no trae fila, queda como hoy en los demás procedimientos.
 - `primera_vez_control = 1` para el asunto 14 (`appointment_repo.go` ~573-576). Llamada mía: copiar lo que graba SIESA
   (>90 %); el área dice que ya no se maneja.
 - Pediátrico `-1`: se graba con el código de adulto (ya ocurre: `findActiveProcedure` cae a la base).
@@ -118,7 +129,7 @@
 ### G. Paso 0: lectura de control en producción (solo lectura, sin PII)
 - `GET /api/internal/siesa/estudios-sueno?from&to` (máx. 92 días): conteos de citas de los médicos 24/25 por CUPS ×
   día de la semana × hora × `tipo_servicio` × `primera_vez_control` × `Cantidad` × creador (bot / no bot).
-- Sirve para: confirmar servicio 15 y `primera_vez_control`, explicar las 6 citas de EEG con el usuario del bot de
+- Va en el mismo despliegue (no condiciona el resto: la casilla está apagada). Sirve para: confirmar servicio 15 y `primera_vez_control`, explicar las 6 citas de EEG con el usuario del bot de
   diciembre, y vigilar las citas que agende el bot al encender.
 
 ## Riesgos
@@ -137,7 +148,11 @@
   agrupación, escalación y resumen del asesor).
 - Pruebas: cada rama de B, C, D, F con TDD; integración del INSERT contra la SIESA local si está disponible.
 
-## Pendiente con el área (no bloquea esta fase)
+## Respuestas del área (16-dic, segunda tanda)
 
-7 (preparación: la llena el cliente en el catálogo antes de encender), 8 (facturación del video: fase 2), 12 (apertura
-de agenda), 13 (edad mínima y sedación de niños).
+- `891401` (EEG convencional) sí se hace.
+- La agenda se abre según la disponibilidad del médico: sin regla de fechas en el bot.
+- Los códigos pediátricos no se usan: se agenda con el código de adulto, sin preguntar la edad.
+- Videotelemetría (fase 2): las horas van en el código alterno (`-12`, `-24`… según la orden) y ocupa **un solo cupo**
+  sea cual sea la duración. Pendiente: una orden de 8 h (`891901-8` no existe hoy en SIESA).
+- La preparación de cada estudio: el área la pidió en un documento; el cliente la pone en el catálogo antes de encender.
