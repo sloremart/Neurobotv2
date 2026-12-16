@@ -54,10 +54,6 @@ const (
 // aplicó (la bitácora se cierra como «devuelta al bot» recién entonces, no al pedirla).
 type AIAgentReturnHook interface {
 	ReturnApplied(ctx context.Context, sess *session.Session, convID, step string)
-	// AssistantDisabled avisa que Néctar apagó el asistente al enviar su texto (409
-	// assistant_disabled): la bitácora convID se cierra como apagada. Devuelve el aviso (sin firma)
-	// que sale antes del menú.
-	AssistantDisabled(ctx context.Context, sess *session.Session, convID string) string
 }
 
 // SetAIAgentReturnHook conecta el asistente (nil = sin asistente).

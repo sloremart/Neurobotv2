@@ -1871,8 +1871,9 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	// siguiente estado) se fusionan en el mínimo de envíos — Bird cobra cada uno por separado.
 	result.Messages = statemachine.CoalesceMessages(result.Messages)
 	turn := p.currentTurn(phone)
-	// assistantOff: Néctar apagó el asistente a mitad de su turno; tras guardar sale el menú.
-	assistantOff, assistantOffNotice := false, ""
+	// assistantOffMarker: Néctar apagó el asistente en este turno; tras guardar, el asistente recibe
+	// este aviso virtual (ai_agent_send.go). Vacío = no.
+	assistantOffMarker := ""
 
 	// Send messages — route via Conversations API when conversationID is available.
 	// Add a short delay between consecutive messages so WhatsApp preserves order
@@ -1895,8 +1896,8 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 		sendCancel()
 		if signedText, ok := outMsg.(*statemachine.TextMessage); ok && errors.Is(err, nectar.ErrAssistantDisabled) {
 			// Néctar apagó el asistente (409): este texto no salió. Ver assistantDisabled.
-			if notice, leave := p.assistantDisabled(ctx, sess, result); leave {
-				assistantOff, assistantOffNotice = true, notice
+			if marker, leave := p.assistantDisabled(sess, result); leave {
+				assistantOffMarker = marker
 				break
 			}
 			unsigned := *signedText
@@ -2090,8 +2091,8 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	}
 	logResultEvents(sess.ID, phone, result.Events)
 	traceChatEvents(sess.ID, phone, result.Events)
-	if assistantOff && sess.Status == session.StatusActive {
-		return p.sendAssistantDisabledMenu(ctx, sess, phone, assistantOffNotice)
+	if assistantOffMarker != "" && sess.Status == session.StatusActive {
+		return p.sendAssistantDisabledTurn(ctx, sess, phone, assistantOffMarker)
 	}
 	return windowClosed
 }

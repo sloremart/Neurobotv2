@@ -830,10 +830,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Topes: 2 entradas por paso (la 3.ª a persona), `AI_AGENT_MAX_ENTRIES` por sesión, `AI_AGENT_MAX_TURNS` turnos o `AI_AGENT_MAX_MINUTES` por
   atención, el mensual y, por turno, 25 s y 4 acciones. Hablar con el asistente no suma al tope de 3 escalaciones; pasar a persona sí.
 - Néctar (Plan 63, AÚN NO desplegado): el asistente habla solo si `GET …/state` trae `assistant_enabled=true` (ausente = false: con el Néctar de
-  hoy queda apagado aunque `AI_AGENT_ENABLED=true`: al entrar, la escalación sigue como sin asistente; con una atención en curso, sale al
-  menú sin firmar). Sus textos llevan `"author":"assistant"`; un 409
-  `assistant_disabled` (`nectar.ErrAssistantDisabled`) = no salió: el worker deja el asistente (bitácora `disabled`) y manda sin firma un aviso
-  y el menú; si el turno ya salía del asistente, reenvía ese texto sin firma. `/state` 404 o cualquier error = de una persona: el asistente calla.
+  hoy queda apagado aunque `AI_AGENT_ENABLED=true`: al entrar, la escalación sigue como sin asistente; con una atención en curso
+  (`aiagent.disabledExit`), si el paciente pidió una persona —`patient_asked_for_agent` o un motivo de `PatientRequestedReasons`— va a una
+  persona con la escalación de siempre, y si no, sale al menú con un aviso sin firmar). Sus textos llevan `"author":"assistant"`; un 409
+  `assistant_disabled` (`nectar.ErrAssistantDisabled`) = no salió: el worker no lo reenvía, guarda el turno sin mensajes y le da al asistente
+  el aviso virtual (`__ai_disabled_entry__` en la entrada, `__ai_disabled__` después), que decide igual que con `/state` (bitácora `disabled`);
+  si el turno ya salía del asistente, reenvía ese texto sin firma. `/state` 404 o cualquier error = de una persona: el asistente calla.
 - Orden dudosa (`cups_posible_mala_lectura`, `leer_orden`): la foto de la orden va a Anthropic (autorizado por el dueño) SOLO mientras se
   atiende, nunca al log; decide el código el bot con las reglas del catálogo de hoy (`internal/aiagent/orderrules`) y una lectura segura igual a la de OpenAI.
 - Bitácora (migración 055, `ai_agent_conversations`, sin texto del paciente): el cierre por inactividad la marca `abandoned`. Consulta:

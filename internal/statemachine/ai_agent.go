@@ -76,6 +76,14 @@ const (
 // responde en el acto, porque el paciente no escribió nada y nadie más movería la conversación.
 const AIAgentReturnRejectedText = "__ai_return_rejected__"
 
+// AIAgentDisabledText y AIAgentDisabledEntryText son los textos del mensaje virtual con que el worker
+// le avisa al asistente que Néctar rechazó su texto firmado (409 assistant_disabled: no salió), a
+// mitad de la estancia o en el turno de entrada. El asistente decide la salida en el acto.
+const (
+	AIAgentDisabledText      = "__ai_disabled__"
+	AIAgentDisabledEntryText = "__ai_disabled_entry__"
+)
+
 // aiAgentEntriesTotal es la clave del total dentro de CtxAIAgentEntries.
 const aiAgentEntriesTotal = "_total"
 

@@ -401,27 +401,114 @@ func TestReturnApplied_FinishesReturnedToBot(t *testing.T) {
 	}
 }
 
-// Néctar apagó el asistente al enviar (409 del worker): la bitácora se cierra como apagada, con su
-// traza «ended», y el aviso es el mismo que con el interruptor de /state.
-func TestAssistantDisabled_FinishesDisabled(t *testing.T) {
-	sink := &observability.CaptureSink{}
-	stop := observability.StartCapture(sink)
-	a, _, store := newTestAgent(&llmtest.Fake{})
-	notice := a.AssistantDisabled(context.Background(), agentSession("max_reintentos"), "77")
-	stop()
-	if notice != disabledNoticeText {
-		t.Fatalf("aviso = %q", notice)
+// disabledMsg es el mensaje virtual con que el worker avisa del 409 assistant_disabled.
+func disabledMsg(text string) bird.InboundMessage {
+	return bird.InboundMessage{ID: "virtual-ai-off-x-1", Phone: "nectar:42", MessageType: "text", Text: text}
+}
+
+// patientAskedSession es una estancia cuya escalación pidió el paciente.
+func patientAskedSession(how string) *session.Session {
+	if how == "marca" {
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxPatientAskedForAgent, "1")
+		return sess
+	}
+	return agentSession(how) // un motivo pedido por el paciente (paciente_pidio_asesor, siau…)
+}
+
+func assertDisabledToPerson(t *testing.T, r *sm.StateResult, store *fakeStore, reason string) {
+	t.Helper()
+	if r.NextState != sm.StateEscalateToAgent {
+		t.Fatalf("NextState = %s, debe ir a una persona", r.NextState)
+	}
+	if len(assistantTexts(t, r)) != 0 {
+		t.Fatalf("nada firmado: %#v", r.Messages)
+	}
+	if r.UpdateCtx[sm.CtxEscalationReason] != reason || r.UpdateCtx[sm.CtxAIAgentHandoff] != "1" {
+		t.Fatalf("motivo original y marca de paso a persona: %v", r.UpdateCtx)
 	}
 	if len(store.finished) != 1 || store.finished[0] != outcomeDisabled {
 		t.Fatalf("cierres = %v", store.finished)
 	}
-	if ev := sink.FindStep("asistente", "ended"); ev == nil || ev.Reason != "disabled" {
-		t.Fatalf("traza ended: %+v", ev)
+}
+
+// Ruling del coordinador: con Néctar apagado a mitad de la estancia, quien PIDIÓ una persona va a una
+// persona (la escalación de siempre); los demás salen al menú sin firma.
+func TestTurn_DisabledPatientAskedGoesToPerson(t *testing.T) {
+	for _, how := range []string{"marca", sm.EscalationReasonPatientAsked, sm.EscalationReasonSIAU} {
+		t.Run(how, func(t *testing.T) {
+			fake := &llmtest.Fake{}
+			a, ports, store := newTestAgent(fake)
+			ports.disabled = true
+			sess := patientAskedSession(how)
+			r, err := a.Turn(context.Background(), sess, textMsg("hola"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertDisabledToPerson(t, r, store, sess.GetContext(sm.CtxAIAgentReason))
+			if len(fake.Requests) != 0 {
+				t.Fatalf("sin modelo: peticiones %d", len(fake.Requests))
+			}
+			// Con la marca o el motivo «pidió asesor», el paso a persona lo sigue diciendo.
+			if how != sm.EscalationReasonSIAU && r.UpdateCtx[sm.CtxPatientAskedForAgent] != "1" {
+				t.Fatalf("pedido por el paciente: %v", r.UpdateCtx)
+			}
+		})
 	}
-	// Sin id de bitácora no hay nada que cerrar, pero el aviso sale igual.
-	if a.AssistantDisabled(context.Background(), agentSession("max_reintentos"), "") != disabledNoticeText || len(store.finished) != 1 {
-		t.Fatalf("sin id: cierres = %v", store.finished)
+}
+
+// 409 a mitad de la estancia (aviso del worker): la misma decisión que con /state.
+func TestTurn_DisabledOnSendMidStay(t *testing.T) {
+	t.Run("motivo del bot: menú", func(t *testing.T) {
+		a, _, store := newTestAgent(&llmtest.Fake{})
+		r, err := a.Turn(context.Background(), agentSession("max_reintentos"), disabledMsg(sm.AIAgentDisabledText))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.NextState != sm.StateCheckBusinessHours || len(r.Messages) != 1 || len(assistantTexts(t, r)) != 0 {
+			t.Fatalf("aviso sin firma y menú: %#v", r)
+		}
+		if !clears(r, sm.CtxAIAgentTranscript) || len(store.finished) != 1 || store.finished[0] != outcomeDisabled {
+			t.Fatalf("claves %v, cierres %v", r.ClearCtx, store.finished)
+		}
+	})
+	t.Run("pedido por el paciente: persona", func(t *testing.T) {
+		a, _, store := newTestAgent(&llmtest.Fake{})
+		sess := patientAskedSession(sm.EscalationReasonPatientAsked)
+		r, err := a.Turn(context.Background(), sess, disabledMsg(sm.AIAgentDisabledText))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertDisabledToPerson(t, r, store, sm.EscalationReasonPatientAsked)
+	})
+}
+
+// 409 en el turno de ENTRADA: como Enter con Néctar apagado, la escalación sigue a una persona con el
+// motivo original (aunque sea del bot), y la bitácora abierta se cierra como apagada.
+func TestTurn_DisabledOnEntryGoesToPerson(t *testing.T) {
+	a, _, store := newTestAgent(&llmtest.Fake{})
+	sess := agentSession("max_reintentos")
+	sess.SetContext(sm.CtxPatientAskedForAgent, "1")
+	r, err := a.Turn(context.Background(), sess, disabledMsg(sm.AIAgentDisabledEntryText))
+	if err != nil {
+		t.Fatal(err)
 	}
+	assertDisabledToPerson(t, r, store, "max_reintentos")
+	if r.UpdateCtx[sm.CtxPatientAskedForAgent] != "1" {
+		t.Fatalf("la marca del paciente se conserva: %v", r.UpdateCtx)
+	}
+
+	a, _, store = newTestAgent(&llmtest.Fake{})
+	r, _ = a.Turn(context.Background(), agentSession("max_reintentos"), disabledMsg(sm.AIAgentDisabledEntryText))
+	assertDisabledToPerson(t, r, store, "max_reintentos")
+}
+
+// Una persona que ya tomó la conversación manda sobre el aviso del 409: callar.
+func TestTurn_DisabledOnSendButHumanOwns(t *testing.T) {
+	a, ports, _ := newTestAgent(&llmtest.Fake{})
+	ports.owns = []bool{true}
+	r, _ := a.Turn(context.Background(), agentSession("max_reintentos"), disabledMsg(sm.AIAgentDisabledText))
+	assertSilentTakeover(t, r)
 }
 
 // La traza returned_to_bot lleva el paso al que volvió.
@@ -957,6 +1044,10 @@ func TestTurn_LeaveToMenuClearsEscalationKeys(t *testing.T) {
 		},
 		"disabled": func(a *Agent, p *fakePorts, s *session.Session) (*sm.StateResult, error) {
 			p.disabled = true
+			// Una escalación del bot: la pedida por el paciente va a una persona (ruling del coordinador,
+			// TestTurn_DisabledPatientAskedGoesToPerson).
+			s.SetContext(sm.CtxAIAgentReason, "max_reintentos")
+			delete(s.Context, sm.CtxPatientAskedForAgent)
 			return a.Turn(context.Background(), s, textMsg("hola"))
 		},
 	} {

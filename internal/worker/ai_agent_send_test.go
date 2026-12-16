@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -53,21 +54,9 @@ func (n *nectarMessages) authors() []any {
 	return out
 }
 
-type disabledHookCall struct{ sessionID, convID string }
-
-type fakeAIAgentHook struct {
-	fakeReturnHook
-	disabled []disabledHookCall
-}
-
-func (h *fakeAIAgentHook) AssistantDisabled(_ context.Context, sess *session.Session, convID string) string {
-	h.disabled = append(h.disabled, disabledHookCall{sess.ID, convID})
-	return "El asistente virtual no está disponible."
-}
-
 // aiAgentSendFixture es una sesión de Néctar en AI_AGENT con el cliente de Bird real contra un falso
 // Néctar: el texto del asistente sale firmado por el camino de siempre.
-func aiAgentSendFixture(t *testing.T, n *nectarMessages) (*MessageWorkerPool, *session.Session, *fakeAIAgentHook, *[]bird.InboundMessage) {
+func aiAgentSendFixture(t *testing.T, n *nectarMessages) (*MessageWorkerPool, *session.Session, *mockSessionMgmt, *[]bird.InboundMessage) {
 	t.Helper()
 	srv := n.server(t)
 	bc := bird.NewClientForTest(srv.URL)
@@ -93,18 +82,22 @@ func aiAgentSendFixture(t *testing.T, n *nectarMessages) (*MessageWorkerPool, *s
 		return nil
 	}
 	var processed []bird.InboundMessage
-	machine := &mockMessageProcessor{processFn: func(_ context.Context, _ *session.Session, msg bird.InboundMessage) (*statemachine.StateResult, error) {
+	machine := &mockMessageProcessor{processFn: func(_ context.Context, s *session.Session, msg bird.InboundMessage) (*statemachine.StateResult, error) {
+		// Lo que el asistente ve al recibir el aviso: la sesión ya guardada en AI_AGENT.
+		if s.CurrentState != statemachine.StateAIAgent || s.GetContext(statemachine.CtxAIAgentConvID) != "91" {
+			t.Errorf("el aviso llega con la estancia guardada: estado %s, contexto %v", s.CurrentState, s.Context)
+		}
 		processed = append(processed, msg)
-		// La máquina real pasa por el horario hasta el menú.
+		// El asistente decide (menú o persona); aquí, aviso sin firma y menú.
 		return &statemachine.StateResult{NextState: statemachine.StateMainMenu, Messages: []statemachine.OutboundMessage{
+			&statemachine.TextMessage{Text: "El asistente no está disponible."},
 			&statemachine.ButtonMessage{Text: "Menú principal", Buttons: []statemachine.Button{{Text: "Agendar", Payload: "agendar"}}},
 		}}, nil
 	}}
 	pool := NewMessageWorkerPool(1, 10)
 	pool.SetDependencies(sm, bc, machine)
-	hook := &fakeAIAgentHook{}
-	pool.SetAIAgentReturnHook(hook)
-	return pool, sess, hook, &processed
+	pool.SetAIAgentReturnHook(&fakeReturnHook{})
+	return pool, sess, sm, &processed
 }
 
 func assistantReply() *statemachine.StateResult {
@@ -118,26 +111,24 @@ func assistantReply() *statemachine.StateResult {
 // El texto del asistente sale con `author`; los demás, sin él.
 func TestSend_AssistantTextIsSigned(t *testing.T) {
 	n := &nectarMessages{}
-	pool, sess, hook, _ := aiAgentSendFixture(t, n)
+	pool, sess, _, processed := aiAgentSendFixture(t, n)
 	pool.sendAndSave(context.Background(), sess, sess.PhoneNumber, assistantReply())
 	if got := n.authors(); len(got) != 1 || got[0] != "assistant" {
 		t.Fatalf("autores: %v", got)
 	}
-	if sess.CurrentState != statemachine.StateAIAgent || len(hook.disabled) != 0 {
-		t.Fatalf("estado %s, apagados %v", sess.CurrentState, hook.disabled)
+	if sess.CurrentState != statemachine.StateAIAgent || len(*processed) != 0 {
+		t.Fatalf("estado %s, avisos %v", sess.CurrentState, *processed)
 	}
 }
 
-// Empalme punto 2: 409 assistant_disabled = el admin lo apagó y el texto NO salió. El bot deja al
-// asistente (bitácora «disabled»), y manda SIN author un aviso breve y el menú.
-func TestSend_AssistantDisabledResendsPlain(t *testing.T) {
-	n := &nectarMessages{disabled: true}
-	pool, sess, hook, processed := aiAgentSendFixture(t, n)
-	pool.sendAndSave(context.Background(), sess, sess.PhoneNumber, assistantReply())
-
+// assertDisabledTurn comprueba lo común del 409 con la sesión quedándose en AI_AGENT: el texto firmado
+// no se reenvía, la estancia se guarda tal cual (con su bitácora) y el asistente recibe el aviso
+// virtual; lo que él decide sale sin firma.
+func assertDisabledTurn(t *testing.T, n *nectarMessages, processed []bird.InboundMessage, marker string) {
+	t.Helper()
 	got := n.authors()
 	if len(got) < 2 || got[0] != "assistant" {
-		t.Fatalf("primero el firmado (rechazado), después lo demás: %v", got)
+		t.Fatalf("primero el firmado (rechazado), después lo que decide el asistente: %v", got)
 	}
 	for _, a := range got[1:] {
 		if a != nil {
@@ -146,37 +137,56 @@ func TestSend_AssistantDisabledResendsPlain(t *testing.T) {
 	}
 	n.mu.Lock()
 	for _, b := range n.bodies[1:] {
-		if b["text"] == "Hola, soy el asistente." {
+		if text, _ := b["text"].(string); strings.Contains(text, "Hola, soy el asistente.") {
 			t.Fatalf("el texto del asistente no se reenvía: %v", b)
 		}
 	}
 	n.mu.Unlock()
+	if len(processed) != 1 || processed[0].Text != marker {
+		t.Fatalf("el asistente recibe el aviso %q: %v", marker, processed)
+	}
+}
+
+// Empalme punto 2: 409 assistant_disabled a mitad de la estancia = el admin lo apagó y el texto NO
+// salió. El asistente decide la salida (menú sin firma, o persona si el paciente la pidió).
+func TestSend_AssistantDisabledResendsPlain(t *testing.T) {
+	n := &nectarMessages{disabled: true}
+	pool, sess, _, processed := aiAgentSendFixture(t, n)
+	pool.sendAndSave(context.Background(), sess, sess.PhoneNumber, assistantReply())
+	assertDisabledTurn(t, n, *processed, statemachine.AIAgentDisabledText)
 	if sess.CurrentState != statemachine.StateMainMenu {
-		t.Fatalf("estado = %s, se queda en el menú", sess.CurrentState)
+		t.Fatalf("estado = %s", sess.CurrentState)
 	}
-	for _, k := range statemachine.AIAgentFlowKeys() {
-		if sess.GetContext(k) != "" {
-			t.Fatalf("la estancia se borra: %s", k)
-		}
+}
+
+// 409 en el turno de ENTRADA: la sesión venía de la escalación (no estaba en AI_AGENT) y el id de la
+// bitácora solo está en el resultado. Se guarda la estancia (con el id, para cerrar la bitácora) y el
+// aviso es el de entrada (el asistente sigue la escalación a una persona).
+func TestSend_AssistantDisabledOnEntryKeepsConvID(t *testing.T) {
+	n := &nectarMessages{disabled: true}
+	pool, sess, _, processed := aiAgentSendFixture(t, n)
+	sess.CurrentState = statemachine.StateEscalateToAgent
+	delete(sess.Context, statemachine.CtxAIAgentConvID)
+	delete(sess.Context, statemachine.CtxAIAgentTranscript)
+	entry := &statemachine.StateResult{
+		NextState: statemachine.StateAIAgent,
+		Messages: []statemachine.OutboundMessage{
+			&statemachine.TextMessage{Text: "Soy el asistente virtual.", Author: statemachine.AuthorAssistant},
+			&statemachine.TextMessage{Text: "Hola, soy el asistente.", Author: statemachine.AuthorAssistant},
+		},
+		UpdateCtx: map[string]string{
+			statemachine.CtxAIAgentConvID: "91", statemachine.CtxAIAgentReason: "max_reintentos",
+			statemachine.CtxAIAgentTranscript: `[{"r":"asistente","t":"x"}]`, statemachine.CtxAIAgentTurns: "1",
+		},
 	}
-	if sess.GetContext(statemachine.CtxEscalationReason) != "" {
-		t.Fatal("la escalación que trajo al asistente se borra")
-	}
-	if sess.GetContext(statemachine.CtxAIAgentEntries) == "" {
-		t.Fatal("el contador de entradas se conserva")
-	}
-	if len(hook.disabled) != 1 || hook.disabled[0].convID != "91" {
-		t.Fatalf("la bitácora se cierra como apagada: %v", hook.disabled)
-	}
-	if len(*processed) != 1 || (*processed)[0].Text != "__resume__" {
-		t.Fatalf("el menú sale con el turno sin dato: %v", *processed)
-	}
+	pool.sendAndSave(context.Background(), sess, sess.PhoneNumber, entry)
+	assertDisabledTurn(t, n, *processed, statemachine.AIAgentDisabledEntryText)
 }
 
 // Si el turno ya salía del asistente (despedida + menú), el 409 solo reenvía ese texto sin firma.
 func TestSend_AssistantDisabledOnFarewellResendsSameTextPlain(t *testing.T) {
 	n := &nectarMessages{disabled: true}
-	pool, sess, hook, processed := aiAgentSendFixture(t, n)
+	pool, sess, _, processed := aiAgentSendFixture(t, n)
 	result := &statemachine.StateResult{
 		NextState: statemachine.StateMainMenu,
 		Messages:  []statemachine.OutboundMessage{&statemachine.TextMessage{Text: "Hasta luego.", Author: statemachine.AuthorAssistant}},
@@ -192,7 +202,7 @@ func TestSend_AssistantDisabledOnFarewellResendsSameTextPlain(t *testing.T) {
 	if second != "Hasta luego." {
 		t.Fatalf("reenvío: %v", second)
 	}
-	if len(hook.disabled) != 0 || len(*processed) != 0 || sess.CurrentState != statemachine.StateMainMenu {
-		t.Fatalf("nada más cambia: hook=%v processed=%v estado=%s", hook.disabled, *processed, sess.CurrentState)
+	if len(*processed) != 0 || sess.CurrentState != statemachine.StateMainMenu {
+		t.Fatalf("nada más cambia: processed=%v estado=%s", *processed, sess.CurrentState)
 	}
 }

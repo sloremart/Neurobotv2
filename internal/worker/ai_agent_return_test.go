@@ -59,10 +59,6 @@ func (h *fakeReturnHook) ReturnApplied(_ context.Context, sess *session.Session,
 	h.calls = append(h.calls, appliedCall{sess.ID, convID, step})
 }
 
-func (h *fakeReturnHook) AssistantDisabled(context.Context, *session.Session, string) string {
-	return ""
-}
-
 type aiReturnFixture struct {
 	pool      *MessageWorkerPool
 	sm        *mockSessionMgmt

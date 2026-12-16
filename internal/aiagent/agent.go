@@ -173,6 +173,19 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 		}
 		return a.returnRejected(ctx, a.load(sess)), nil
 	}
+	// Néctar rechazó el texto firmado (409 assistant_disabled, aviso del worker): el asistente está
+	// apagado para la entidad. En la entrada, la escalación sigue como sin asistente; a mitad de la
+	// estancia, disabledExit.
+	if msg.Text == sm.AIAgentDisabledText || msg.Text == sm.AIAgentDisabledEntryText {
+		st := a.load(sess)
+		if a.humanOwns(ctx, sess) {
+			return a.takeover(ctx, st), nil
+		}
+		if msg.Text == sm.AIAgentDisabledEntryText {
+			return a.handOff(ctx, st, "disabled", outcomeDisabled, ""), nil
+		}
+		return a.disabledExit(ctx, st), nil
+	}
 	// Un mensaje virtual del worker (__resume__, comandos del asesor) no es del paciente.
 	if isVirtual(msg) {
 		return sm.NewResult(sm.StateAIAgent), nil
@@ -190,7 +203,7 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 		on = false
 	}
 	if !on {
-		return a.leaveToMenu(ctx, st, outcomeDisabled, "disabled", &sm.TextMessage{Text: disabledNoticeText}), nil
+		return a.disabledExit(ctx, st), nil
 	}
 	text := strings.TrimSpace(msg.Text)
 	if !msg.IsPostback && isMenuWord(text) {
@@ -370,18 +383,6 @@ func (a *Agent) ReturnApplied(ctx context.Context, sess *session.Session, convID
 	a.finish(ctx, &stay{sess: sess, step: step, convID: id}, outcomeReturned)
 }
 
-// AssistantDisabled cierra la bitácora como apagada: Néctar rechazó el texto firmado del asistente
-// (409 assistant_disabled) y el worker lo deja en el menú (worker.AIAgentReturnHook). convID es el
-// CtxAIAgentConvID que la sesión tenía; devuelve el aviso sin firma que sale antes del menú.
-func (a *Agent) AssistantDisabled(ctx context.Context, sess *session.Session, convID string) string {
-	observability.Emit(observability.TraceSession(sess.ID), "asistente", "ended",
-		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "disabled"})
-	if id, err := strconv.ParseInt(convID, 10, 64); err == nil && id != 0 {
-		a.finish(ctx, &stay{sess: sess, convID: id}, outcomeDisabled)
-	}
-	return disabledNoticeText
-}
-
 // returnRejected atiende una devolución que el paso rechazó: el motivo entra a la transcripción
 // como nota del sistema y el modelo responde en el acto. A la segunda de la estancia, el caso va a
 // una persona con el motivo original. Antes, como en Turn, una persona que tomó la conversación
@@ -392,7 +393,7 @@ func (a *Agent) returnRejected(ctx context.Context, st *stay) *sm.StateResult {
 		return a.takeover(ctx, st)
 	}
 	if !a.enabled(ctx, st.sess) {
-		return a.leaveToMenu(ctx, st, outcomeDisabled, "disabled", &sm.TextMessage{Text: disabledNoticeText})
+		return a.disabledExit(ctx, st)
 	}
 	if n, _ := strconv.Atoi(st.sess.GetContext(sm.CtxAIAgentReturnRejections)); n >= maxReturnRejections {
 		observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "return_rejected_twice",
@@ -483,6 +484,16 @@ func (a *Agent) leaveToMenu(ctx context.Context, st *stay, outcome, cause string
 	return r
 }
 
+// disabledExit es la salida cuando Néctar apagó el asistente a mitad de la estancia (/state o un 409
+// al enviar): si el paciente PIDIÓ una persona (la marca o un motivo pedido por él), va a una persona
+// con la escalación de siempre; si no, sale al menú con un aviso sin firma.
+func (a *Agent) disabledExit(ctx context.Context, st *stay) *sm.StateResult {
+	if st.patientAsked || sm.EscalationPatientRequested(st.reason) {
+		return a.handOff(ctx, st, "disabled", outcomeDisabled, "")
+	}
+	return a.leaveToMenu(ctx, st, outcomeDisabled, "disabled", &sm.TextMessage{Text: disabledNoticeText})
+}
+
 // enabled es el interruptor de Néctar; un error cuenta como apagado.
 func (a *Agent) enabled(ctx context.Context, sess *session.Session) bool {
 	on, err := a.ports.Enabled(ctx, sess)
@@ -521,6 +532,8 @@ func (a *Agent) load(sess *session.Session) *stay {
 		reason: sess.GetContext(sm.CtxAIAgentReason),
 		step:   originStep(sess.GetContext(sm.CtxAIAgentStep)),
 		tr:     loadTranscript(sess),
+		// La marca de la escalación que trajo al asistente sigue en la sesión durante la estancia.
+		patientAsked: sess.GetContext(sm.CtxPatientAskedForAgent) == "1",
 	}
 	st.convID, _ = strconv.ParseInt(sess.GetContext(sm.CtxAIAgentConvID), 10, 64)
 	st.turns, _ = strconv.Atoi(sess.GetContext(sm.CtxAIAgentTurns))

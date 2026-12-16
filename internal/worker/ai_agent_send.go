@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -14,57 +13,48 @@ import (
 )
 
 // Néctar apagó el asistente virtual (409 assistant_disabled al texto con `author`, Plan 63): ese
-// texto NO salió. El Plan 63 pide salir al menú principal y reenviar sin `author`.
+// texto NO salió.
 //
-//   - Si el turno dejaba la sesión con el asistente (su respuesta de siempre), esa respuesta ya no
-//     vale —el asistente no va a seguir—: no se reenvía. Se deja la estancia (bitácora «disabled»,
-//     sin la transcripción ni la escalación que lo trajo; el contador de entradas se conserva) y,
-//     tras guardar, sale sin firma el aviso breve del asistente y el menú, pasando por el horario
-//     como «menú».
+//   - Si el turno dejaba la sesión con el asistente, esa respuesta ya no vale y no se reenvía. El turno
+//     se guarda SIN sus mensajes (la estancia, con el id de su bitácora, queda en AI_AGENT) y el
+//     asistente recibe en el acto el aviso virtual (statemachine.AIAgentDisabledText, o
+//     AIAgentDisabledEntryText si el turno era el de entrada): él decide la salida —en la entrada, la
+//     escalación a una persona como sin asistente; a mitad de la estancia, una persona si el paciente
+//     la pidió o el menú con un aviso— y cierra la bitácora como «disabled». Lo que decide sale sin firma.
 //   - Si el turno ya salía del asistente (despedida, paso a persona), ese texto sigue valiendo: se
 //     reenvía tal cual sin firma y nada más cambia.
 
-// assistantDisabled decide qué hacer con el 409 en el turno de result. leave=true: result se
-// reescribe para dejar al asistente (sin mensajes, al horario) y notice es el aviso que sale antes
-// del menú.
-func (p *MessageWorkerPool) assistantDisabled(ctx context.Context, sess *session.Session, result *statemachine.StateResult) (notice string, leave bool) {
+// assistantDisabled decide qué hacer con el 409 en el turno de result. leave=true: result pierde sus
+// mensajes y, tras guardarlo, sale el aviso virtual marker.
+func (p *MessageWorkerPool) assistantDisabled(sess *session.Session, result *statemachine.StateResult) (marker string, leave bool) {
 	slog.Warn("nectar: asistente apagado (409 assistant_disabled), el texto firmado no salió",
 		"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber), "next_state", result.NextState)
 	if result.NextState != statemachine.StateAIAgent {
 		return "", false
 	}
-	// El asistente deja su traza «ended» (disabled) y cierra la bitácora.
-	if p.aiAgentReturnHook != nil {
-		notice = p.aiAgentReturnHook.AssistantDisabled(ctx, sess, sess.GetContext(statemachine.CtxAIAgentConvID))
-	}
-	clearKeys := slices.Concat(statemachine.AIAgentFlowKeys(), statemachine.EscalationCaseKeys())
-	for _, k := range clearKeys {
-		delete(result.UpdateCtx, k) // SaveState pone después de borrar: lo puesto ganaría
-	}
-	result.ClearCtx = append(result.ClearCtx, clearKeys...)
 	result.Messages = nil
-	result.NextState = statemachine.StateCheckBusinessHours
-	return notice, true
+	// Antes de guardar, la sesión sigue en el estado previo al turno: si no era AI_AGENT, era la entrada.
+	if sess.CurrentState != statemachine.StateAIAgent {
+		return statemachine.AIAgentDisabledEntryText, true
+	}
+	return statemachine.AIAgentDisabledText, true
 }
 
-// sendAssistantDisabledMenu manda, sin firma, el aviso y el menú con el turno sin dato (la sesión ya
-// quedó en el horario, que lleva al menú). Devuelve windowClosed del envío.
-func (p *MessageWorkerPool) sendAssistantDisabledMenu(ctx context.Context, sess *session.Session, phone, notice string) bool {
-	sess.SetContext(statemachine.CtxAgentResumeTurn, "1")
+// sendAssistantDisabledTurn le entrega al asistente el aviso del 409 (la sesión ya quedó guardada en
+// AI_AGENT) y manda lo que decide. Devuelve windowClosed del envío.
+func (p *MessageWorkerPool) sendAssistantDisabledTurn(ctx context.Context, sess *session.Session, phone, marker string) bool {
 	result, err := p.machine.Process(ctx, sess, bird.InboundMessage{
 		ID:          fmt.Sprintf("virtual-ai-off-%s-%d", phone, time.Now().UnixNano()),
 		Phone:       phone,
-		Text:        "__resume__",
+		Text:        marker,
 		MessageType: "text",
 		ReceivedAt:  time.Now(),
 	})
 	if err != nil || result == nil {
-		slog.Error("asistente apagado: el menú no se pudo armar", "error", err,
+		// Sin decisión la sesión sigue con el asistente: el siguiente mensaje del paciente lee /state.
+		slog.Error("asistente apagado: no se pudo atender el aviso", "error", err,
 			"session_id", sess.ID, "phone", utils.MaskPhone(phone))
-		result = statemachine.NewResult(sess.CurrentState)
-	}
-	if notice != "" {
-		result.Messages = append([]statemachine.OutboundMessage{&statemachine.TextMessage{Text: notice}}, result.Messages...)
+		return false
 	}
 	return p.sendAndSave(ctx, sess, phone, result)
 }
