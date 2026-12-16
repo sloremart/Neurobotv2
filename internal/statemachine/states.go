@@ -185,6 +185,9 @@ const (
 	// StateEscalationRetake es la pregunta «¿Qué prefieres?» cuando ningún asesor atiende: no hay
 	// asesores conectados al escalar, o nadie tomó el caso a tiempo (escalation_retake.go).
 	StateEscalationRetake = "ESCALATION_RETAKE"
+	// StateAIAgent es el asistente virtual con IA atendiendo al paciente en lugar de un asesor
+	// (ai_agent.go). Interactivo: cada mensaje lo atiende AIAgentInterceptor.
+	StateAIAgent = "AI_AGENT"
 )
 
 // StateType indica si un estado es automático o interactivo
@@ -348,6 +351,7 @@ var stateTypes = map[string]StateType{
 	StateEscalateToAgent:  StateTypeAutomatic,
 	StateEscalated:        StateTypeAutomatic,
 	StateEscalationRetake: StateTypeInteractive,
+	StateAIAgent:          StateTypeInteractive,
 }
 
 // IsAutomatic retorna true si el estado es automático.

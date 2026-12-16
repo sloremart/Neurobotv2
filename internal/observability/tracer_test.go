@@ -434,3 +434,35 @@ func TestCatalog_NewTerminalsAreTerminal(t *testing.T) {
 		}
 	}
 }
+
+// TestCatalog_AsistenteSteps fija los pasos del flujo `asistente` (asistente virtual con IA) y su
+// clasificación: los desenlaces cierran la traza del flujo; los hitos no.
+func TestCatalog_AsistenteSteps(t *testing.T) {
+	want := map[string]struct {
+		level   Level
+		outcome string
+	}{
+		"entered":               {LvMilestone, "info"},
+		"returned_to_bot":       {LvOutcome, "ok"},
+		"return_rejected":       {LvMilestone, "retry"},
+		"return_requested":      {LvMilestone, "info"},
+		"return_dropped":        {LvMilestone, "info"},
+		"return_rejected_twice": {LvMilestone, "blocked"},
+		"handed_to_person":      {LvOutcome, "escalated"},
+		"human_took_over":       {LvOutcome, "escalated"},
+		"cap_reached":           {LvMilestone, "blocked"},
+		"model_error":           {LvError, "error"},
+		"code_decided":          {LvMilestone, "ok"},
+		"ended":                 {LvOutcome, "info"},
+	}
+	for step, w := range want {
+		spec, ok := catalog["asistente/"+step]
+		if !ok {
+			t.Errorf("asistente/%s: sin entrada en el catálogo", step)
+			continue
+		}
+		if spec.level != w.level || spec.outcome != w.outcome {
+			t.Errorf("asistente/%s = (%d,%q), esperaba (%d,%q)", step, spec.level, spec.outcome, w.level, w.outcome)
+		}
+	}
+}

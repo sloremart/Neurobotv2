@@ -814,3 +814,43 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   cuando Néctar tenga desplegado el lote 11 (adjuntos del bot; una bandera sirve a las dos líneas); 3) al mover el número del chatbot de
   resultados a Néctar, en n8n desactivar el chatbot de resultados («Samuel Bot - Solo Resultados v2 prod»), «Re-engagement 24h» y «SIAU -
   Finalizar sesión»; ENVIOAUTO (`neurodx-wa-send`) y el cierre de tickets de GLPI se quedan en n8n. Recargar la BD de integración tras la 050.
+
+## ASISTENTE VIRTUAL CON IA (2026-12-15; spec `docs/superpowers/specs/2026-12-15-agente-ia-escalacion-design.md`)
+
+- Antes del asesor, ciertas escalaciones de sesiones `nectar:*` van a un asistente (Claude, `internal/aiagent`) que conversa y
+  devuelve el chat al bot por el MISMO camino que un asesor (`worker.AgentCommand` con `Source: ai_agent`) o lo pasa a una persona
+  con la escalación de siempre. Fase 1: no agenda, ni da horarios, precios, médicos, preparaciones ni indicaciones clínicas. Bird nunca lo usa.
+- Variables (`.env.example`): `AI_AGENT_ENABLED` (por defecto false = el bot como siempre), `ANTHROPIC_API_KEY`, `AI_AGENT_MODEL`,
+  `AI_AGENT_ORDER_MODEL` (segunda lectura de la orden; vacía = `AI_AGENT_MODEL`), `AI_AGENT_ORDER_CHAT_MODEL` (modelo de la
+  CONVERSACIÓN en los motivos de duda de la orden, `orderReasons`; vacía = `AI_AGENT_MODEL`; con espacios = apagado + error; fijo por
+  conversación porque sale del motivo, `aiagent.Config.ModelFor`; el banco lo usa igual y nombra el informe `…-<modelo>+orden-<modelo>.md`), `AI_AGENT_EFFORT` (`output_config.effort` de la
+  conversación Y de la segunda lectura: low|medium|high|xhigh|max; vacía = la del modelo; otro valor = apagado + error; recomendado `low`), `AI_AGENT_REASONS` (sin definir = lista por defecto de
+  `config.defaultAIAgentReasons`; definida vacía = ninguno), `AI_AGENT_MAX_ENTRIES` (6), `AI_AGENT_MAX_TURNS` (12), `AI_AGENT_MAX_MINUTES`
+  (30), `AI_AGENT_MONTHLY_LIMIT` (0 = sin tope). Encendido a medias (sin clave o sin modelo) = apagado + un error que nombra la variable,
+  sin valores; sin puente de Néctar = apagado. Conexión en `cmd/server/ai_agent_wiring.go`; `/health` publica `"ai_agent":"on"|"off"`.
+- Nota de la orden: en los motivos de orden (`orderReasons`) el asistente ve además la `escalation_note` del bot (nombre leído, candidatos), copiada al entrar en `ai_agent_note` (≤600 caracteres, una línea, se borra al salir) como primera línea del mensaje de cada turno, nunca en el prompt de sistema; jamás se registra en logs.
+- Motivos: los de `AI_AGENT_REASONS`, nunca los «siempre humano» (`aiagent.alwaysHumanReasons`: SANITAS, cobertura, póliza, SOAT, liga,
+  medicamentos, entidades, EMG, sueño, resultados, dato rechazado, bot desactivado, notificaciones y reprogramar) aunque se listen.
+- Topes: 2 entradas por paso (la 3.ª a persona), `AI_AGENT_MAX_ENTRIES` por sesión, `AI_AGENT_MAX_TURNS` turnos o `AI_AGENT_MAX_MINUTES` por
+  atención, el mensual y, por turno, 25 s y 4 acciones. Hablar con el asistente no suma al tope de 3 escalaciones; pasar a persona sí.
+- Néctar (Plan 63, AÚN NO desplegado): el asistente habla solo si `GET …/state` trae `assistant_enabled=true` (ausente = false: con el Néctar de
+  hoy queda apagado aunque `AI_AGENT_ENABLED=true`: al entrar, la escalación sigue como sin asistente; con una atención en curso
+  (`aiagent.disabledExit`), si el paciente pidió una persona —`patient_asked_for_agent` o un motivo de `PatientRequestedReasons`— va a una
+  persona con la escalación de siempre, y si no, sale al menú con un aviso sin firmar). Sus textos llevan `"author":"assistant"`; un 409
+  `assistant_disabled` (`nectar.ErrAssistantDisabled`) = no salió: el worker no lo reenvía, guarda el turno sin mensajes y le da al asistente
+  el aviso virtual (`__ai_disabled_entry__` en la entrada, `__ai_disabled__` después), que decide igual que con `/state` (bitácora `disabled`);
+  si el turno ya salía del asistente, reenvía ese texto sin firma. `/state` 404 o cualquier error = de una persona: el asistente calla.
+- Orden dudosa (`cups_posible_mala_lectura`, `leer_orden`): la foto de la orden va a Anthropic (autorizado por el dueño) SOLO mientras se
+  atiende, nunca al log; decide el código el bot (regla del dueño 2026-12-15): con un solo procedimiento, la lectura segura de Claude vale si es uno
+  de los candidatos de la duda (`ai_agent_order_candidates`, de VALIDATE_OCR), aunque difiera de OpenAI, pasa las reglas del catálogo de hoy
+  (`internal/aiagent/orderrules`) y el nombre leído es el MISMO procedimiento que el de ese código (`CompareCupsNames` igual; por prefijo,
+  singular/plural, es duda); si no, persona.
+- Costo (`internal/llm/anthropic`, HTTP sin SDK, `anthropic-version: 2026-10-21`): el sistema va como bloques con `cache_control` efímero en el último (cachea herramientas +
+  sistema, que dependen solo de motivo y paso: no meter nada variable ahí); sin marca en los mensajes (la transcripción se rehace cada turno).
+  Sin `thinking` ni `temperature`/`top_p`: el modelo piensa adaptativo y los bloques de pensamiento (con firma) vuelven sin cambios en el
+  bucle de herramientas (`llm.Message.Raw`). `refusal` o `max_tokens` = persona, sin enviar ni ejecutar nada (en la orden, «sin código»).
+  Topes 4096 (conversación) y 1024 (orden): el pensamiento cuenta dentro.
+- Bitácora (migraciones 055 y 056, `ai_agent_conversations`, sin texto del paciente; `input_tokens` es solo la entrada sin caché, la caché va en
+  `cache_write_tokens`/`cache_read_tokens`; el despliegue deja la BD en la 56): el cierre por inactividad la marca `abandoned`. Consulta:
+  `GET /api/internal/ai-agent/summary?from&to` (como `/ivr/calls`: `to` exclusivo, máx. 92 días, más = 400) por motivo y desenlace (`open` = sin cerrar) y turnos.
+- Apagarlo: `AI_AGENT_ENABLED=false` y `docker compose up -d bot` (o apagarlo para la entidad en Néctar, sin redespliegue).

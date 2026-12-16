@@ -226,3 +226,15 @@ func EscalationExpectsAgentClose(reason string) bool {
 func EscalationPatientRequested(reason string) bool {
 	return slices.Contains(PatientRequestedReasons, reason)
 }
+
+// EscalationCaseKeys son las claves que describen UNA escalación (quién la pidió, su motivo, lo
+// último que escribió el paciente, la lista de espera atada al caso y lo que dejó la lectura de la
+// orden). Las borra toda salida que cierra la escalación: la de la escalación (escalationExit) y
+// la del asistente cuando termina sin pasar a una persona. Vivas, la escalación siguiente que
+// dispare el bot se leería como pedida por el paciente y heredaría el resumen de esta.
+func EscalationCaseKeys() []string {
+	return []string{
+		CtxPatientAskedForAgent, CtxEscalationReason, CtxEscalationLastInput, CtxEscalationWaitingListID,
+		CtxOCRFailureCause, CtxOCRUnreadNames, CtxOCRFailedReads,
+	}
+}

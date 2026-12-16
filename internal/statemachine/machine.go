@@ -40,6 +40,8 @@ type Machine struct {
 	configs map[string]HandlerConfig
 	// recovery es la capa de recuperación asistida por IA (opcional). nil = desactivada.
 	recovery RecoveryCoordinator
+	// aiAgent es el asistente virtual con IA (ai_agent.go). nil = apagado.
+	aiAgent AIAgent
 	// preEscalationFlush, si está puesto, recibe los mensajes acumulados JUSTO ANTES de
 	// encadenar a ESCALATE_TO_AGENT. Si devuelve true ya los envió y no se vuelven a mandar.
 	// Existe por Néctar: tras el escalate la conversación pasa al agente y el bot ya no puede
@@ -98,6 +100,13 @@ func (m *Machine) SetRecoveryCoordinator(rc RecoveryCoordinator) {
 func (m *Machine) Recovery() RecoveryCoordinator {
 	return m.recovery
 }
+
+// SetAIAgent inyecta el asistente virtual con IA (opcional). Se llama desde main después de
+// construir la máquina. nil = apagado: el bot escala como siempre.
+func (m *Machine) SetAIAgent(a AIAgent) { m.aiAgent = a }
+
+// AIAgent devuelve el asistente virtual con IA (nil si está apagado).
+func (m *Machine) AIAgent() AIAgent { return m.aiAgent }
 
 // RegisterRecovery adjunta metadatos de recuperación IA a un estado registrado con Register (no con
 // RegisterWithConfig). Hace merge sobre la config existente del estado, sin tocar su handler.

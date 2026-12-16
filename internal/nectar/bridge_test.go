@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 )
@@ -198,5 +199,61 @@ func TestBridge_SendTemplateAcortaLosNombresLargosDeParametro(t *testing.T) {
 		if len(k) > 20 {
 			t.Errorf("nombre de parámetro de %d caracteres: %q", len(k), k)
 		}
+	}
+}
+
+// La ventana de la conversación con su vencimiento (GET …/state): la cola para la apertura del
+// asistente la necesita para no dejar al paciente esperando fuera de las 24 h.
+func TestBridge_WindowGivesItsExpiry(t *testing.T) {
+	f := newFakeNectar(t)
+	f.stateBody = `{"state":"bot","window_open":true,"window_expires_at":"2026-12-16T13:00:00Z"}`
+	b := NewBridge(newTestClient(f), nil)
+	open, expires, err := b.Window(context.Background(), 1234)
+	if err != nil || !open || expires == nil || !expires.Equal(time.Date(2026, 12, 16, 13, 0, 0, 0, time.UTC)) {
+		t.Fatalf("open=%v expires=%v err=%v", open, expires, err)
+	}
+
+	f.stateBody = `{"state":"bot","window_open":false,"window_expires_at":null}`
+	open, expires, err = b.Window(context.Background(), 1234)
+	if err != nil || open || expires != nil {
+		t.Fatalf("sin vencimiento: open=%v expires=%v err=%v", open, expires, err)
+	}
+}
+
+// has_free_capacity (Plan 63 de Néctar) es opcional: ausente = nil (Néctar viejo), presente = su valor.
+func TestBridge_AvailabilityCarriesOptionalFreeCapacity(t *testing.T) {
+	f := newFakeNectar(t)
+	b := NewBridge(newTestClient(f), nil)
+
+	f.availBody = `{"available":true,"reason":"available"}`
+	a, err := b.Availability(context.Background(), 1234)
+	if err != nil || !a.Available || a.Reason != "available" || a.HasFreeCapacity != nil {
+		t.Fatalf("sin el campo: %+v err=%v", a, err)
+	}
+
+	f.availBody = `{"available":true,"reason":"available","has_free_capacity":false}`
+	a, err = b.Availability(context.Background(), 1234)
+	if err != nil || a.HasFreeCapacity == nil || *a.HasFreeCapacity {
+		t.Fatalf("con el campo en false: %+v err=%v", a, err)
+	}
+
+	f.availBody = `{"available":true,"reason":"available","has_free_capacity":true}`
+	a, err = b.Availability(context.Background(), 1234)
+	if err != nil || a.HasFreeCapacity == nil || !*a.HasFreeCapacity {
+		t.Fatalf("con el campo en true: %+v err=%v", a, err)
+	}
+}
+
+// El router también las lee (por la línea de la conversación) y las publica como lectura opcional.
+func TestLineRouter_WindowAndAvailability(t *testing.T) {
+	f := newFakeNectar(t)
+	f.stateBody = `{"state":"bot","window_open":true,"window_expires_at":"2026-12-16T13:00:00Z"}`
+	f.availBody = `{"available":true,"reason":"available","has_free_capacity":true}`
+	var details bird.NectarConversationDetails = NewLineRouter(nil, map[Line]*Bridge{LineMain: NewBridge(newTestClient(f), nil)})
+	if open, expires, err := details.Window(context.Background(), 1234); err != nil || !open || expires == nil {
+		t.Fatalf("ventana: open=%v expires=%v err=%v", open, expires, err)
+	}
+	if a, err := details.Availability(context.Background(), 1234); err != nil || !a.Available || a.HasFreeCapacity == nil {
+		t.Fatalf("disponibilidad: %+v err=%v", a, err)
 	}
 }

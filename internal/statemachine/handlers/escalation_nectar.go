@@ -162,13 +162,20 @@ func escalationEnvelope(cfg *config.Config, m *sm.Machine, sess *session.Session
 // del tope la vuelve a escribir (el set del resultado gana sobre el clear al guardar). Viva tras una
 // salida exenta del tope, haría callar al bot en un FALLBACK_MENU al que la sesión llegue por otro
 // camino (escalado apagado, fallo del canal). El contador no se borra: el tope sigue contando.
+//
+// (6) LAS CLAVES DE LA ESTANCIA EN EL ASISTENTE (sm.AIAgentFlowKeys), salvo cuando la salida es
+// entrar a él: la marca CtxAIAgentHandoff describe ESTA escalación (vino del asistente); viva, una
+// escalación posterior de la sesión no podría ofrecerle el caso. El contador de entradas se conserva.
 func escalationExit(r *sm.StateResult) *sm.StateResult {
 	if r == nil {
 		return r
 	}
-	return r.WithClearCtx(sm.CtxAgentInputRejection, sm.CtxPatientAskedForAgent, sm.CtxEscalationReason,
-		sm.CtxEscalationLastInput, sm.CtxEscalationWaitingListID, sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames,
-		sm.CtxOCRFailedReads, sm.CtxEscalationCapped, sm.CtxRetakeWaitTurn).
+	if r.NextState != sm.StateAIAgent {
+		r.WithClearCtx(sm.AIAgentFlowKeys()...)
+	}
+	return r.WithClearCtx(sm.CtxAgentInputRejection).
+		WithClearCtx(sm.EscalationCaseKeys()...).
+		WithClearCtx(sm.CtxEscalationCapped, sm.CtxRetakeWaitTurn, sm.CtxAskedPersonTurn, sm.CtxAIAgentEnterHandoff).
 		// Datos personales del flujo de resultados: no deben sobrevivir a una escalación.
 		WithClearCtx(resultsFlowKeys...)
 }

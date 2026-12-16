@@ -34,7 +34,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(wlRepo, ocrSvc, birdClient))
 	m.Register(sm.StateSelectWaitingList, selectWaitingListHandler(wlRepo))
 	sm.RegisterReturnMenu(sm.StateSelectWaitingList, waitingListReturnOptions)
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, birdClient))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandlerFor(m, ocrSvc, birdClient))
 	// La segunda lectura del código la hace el OCR; sin él (nil) se salta ese paso.
 	var cupsReader CupsCodeReader
 	if ocrSvc != nil {
@@ -543,6 +543,12 @@ func selectWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 
 // UPLOAD_MEDICAL_ORDER (interactivo) — espera imagen, procesa OCR
 func uploadMedicalOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
+	return uploadMedicalOrderHandlerFor(nil, ocrSvc, birdClient)
+}
+
+// uploadMedicalOrderHandlerFor es uploadMedicalOrderHandler con la máquina, para saber si el asistente
+// virtual atendería «Hablar con agente» (m nil = sin asistente, como siempre).
+func uploadMedicalOrderHandlerFor(m *sm.Machine, ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
 	return withFreshOrderURL(func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		switch msg.MessageType {
 		case "image", "document":
@@ -562,6 +568,12 @@ func uploadMedicalOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Cli
 
 		default:
 			// (el resto del switch sigue abajo)
+			// «Hablar con agente» con el asistente virtual: se escala aunque no haya asesores, porque
+			// sin ellos entra el asistente (y con ellos el paciente elige).
+			if msg.IsPostback && msg.PostbackPayload == "escalate_agent" &&
+				aiAgentTakesAskedEscalation(ctx, m, sess, sm.EscalationReasonOCRAskedForAgent) {
+				return ocrAskedForAgentResult(), nil
+			}
 			return uploadNonMedia(sess, birdClient, msg)
 		}
 	})
@@ -785,6 +797,15 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 	return r, nil
 }
 
+// ocrAskedForAgentResult es la escalación del botón «Hablar con agente» de la orden.
+func ocrAskedForAgentResult() *sm.StateResult {
+	return sm.NewResult(sm.StateEscalateToAgent).
+		WithEscalationText("", "Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte con tu orden médica.").
+		WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRAskedForAgent).
+		WithContext(sm.CtxPatientAskedForAgent, "1").
+		WithEvent("ocr_escalate_to_agent", nil)
+}
+
 // uploadNonMedia maneja texto/postbacks en UPLOAD_MEDICAL_ORDER (extraído del default del switch,
 // sin cambios de lógica).
 func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.InboundMessage) (*sm.StateResult, error) {
@@ -804,11 +825,7 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 					).
 					WithEvent("agent_unavailable_at_escalation", nil), nil
 			}
-			return sm.NewResult(sm.StateEscalateToAgent).
-				WithEscalationText("", "Te voy a comunicar con uno de nuestros agentes para que pueda ayudarte con tu orden médica.").
-				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRAskedForAgent).
-				WithContext(sm.CtxPatientAskedForAgent, "1").
-				WithEvent("ocr_escalate_to_agent", nil), nil
+			return ocrAskedForAgentResult(), nil
 		}
 	}
 
@@ -889,10 +906,27 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// unreadNames: los procedimientos sin código que no se asignaron (con duda o descartados). Quedan
 		// para el agente en CtxOCRUnreadNames en toda salida, también si la orden escala por otro motivo.
 		var unreadNames []string
+		// doubtCandidates: los códigos candidatos de las dudas de la cascada (los mismos de la nota del
+		// agente). La duda del modificador no los da: exige dos procedimientos y leer_orden decide solo uno.
+		var doubtCandidates []string
 		validated := false
 		defer func() {
+			// La foto y los candidatos de la duda para el asistente virtual (leer_orden): solo en memoria
+			// y solo si la orden va a una persona por posible mala lectura. La escalación los copia si el
+			// asistente toma el caso.
+			delete(sess.Context, sm.CtxAIAgentOrderURLTurn)
+			delete(sess.Context, sm.CtxAIAgentOrderCandidatesTurn)
 			if res == nil {
 				return
+			}
+			if res.NextState == sm.StateEscalateToAgent &&
+				res.UpdateCtx[sm.CtxEscalationReason] == sm.EscalationReasonCupsPossibleMisread {
+				if url := sess.GetContext(ctxOCROrderURL); url != "" {
+					sess.SetContext(sm.CtxAIAgentOrderURLTurn, url)
+				}
+				if raw, merr := json.Marshal(doubtCandidates); merr == nil && len(doubtCandidates) > 0 {
+					sess.SetContext(sm.CtxAIAgentOrderCandidatesTurn, string(raw))
+				}
 			}
 			res.WithClearCtx(ctxOCROrderURL)
 			if !validated {
@@ -1044,6 +1078,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"leido": cup.Code, "candidatos": codes},
 						})
 						doubts = append(doubts, cupsDoubtNote(cup, r.candidates))
+						doubtCandidates = append(doubtCandidates, codes...)
 						continue
 					default:
 						skipped = append(skipped, code)
@@ -1677,56 +1712,8 @@ func procedureReturnOptions(sess *session.Session) []sm.ReturnOption {
 	return append(options, searchAgain)
 }
 
-// ocrSpecialtyMismatch detecta cuando el nombre leído por el OCR indica una especialidad médica
-// claramente distinta a la que tiene el catálogo para el código encontrado. Esto ocurre cuando el
-// OCR confunde dígitos similares (ej: 890382 Otorrinolaringología → 890364 Fisiatría). Si hay
-// discordancia, el CUPS se descarta para que el flujo escale al agente en lugar de agendar el
-// procedimiento equivocado.
-//
-// Solo detecta especialidades ajenas a la clínica (neurología, fisiatría, imágenes) — no genera
-// falsos positivos en procedimientos propios aunque tengan palabras genéricas compartidas.
+// ocrSpecialtyMismatch es la validación cruzada de especialidad (services.OCRSpecialtyMismatch, que
+// también usa el asistente virtual con IA al decidir un código de la orden).
 func ocrSpecialtyMismatch(ocrName, catalogName string) bool {
-	ocr := strings.ToUpper(ocrName)
-	cat := strings.ToUpper(catalogName)
-
-	// Especialidades externas: si el OCR las menciona pero el catálogo NO → error de dígito.
-	externalKeywords := []string{
-		"OTORRINOLARING", "OTORRIN",
-		"CARDIOLOG",
-		"GASTROENTEROLOG", "GASTRO",
-		"DERMATOLOG",
-		"OFTALMOLOG",
-		"UROLOG",
-		"GINECOLOG", "OBSTETRIC",
-		"ORTOPED", "TRAUMATOLOG",
-		"PSIQUIAT",
-		"ENDOCRINOLOG",
-		"ONCOLOG",
-		"REUMATOLOG",
-		"ANESTESIOL",
-		"NEUMOLOG",
-		"INFECTOLOG",
-		"HEMATOLOG",
-	}
-	for _, kw := range externalKeywords {
-		if strings.Contains(ocr, kw) && !strings.Contains(cat, kw) {
-			return true
-		}
-	}
-
-	// Términos de sub-procedimiento críticos: si el OCR los menciona pero el catálogo NO,
-	// el código CUPS fue probablemente mal leído (ej: 881436 translucencia → 881431 transabdominal).
-	// Se chequea en ambas direcciones para cubrir OCR correcto con código erróneo.
-	specificKeywords := []string{
-		"TRASLUCENCIA", "TRANSLUCENCIA", // ecografía obstétrica semana 11-14
-		"DETALLE ANATOMICO", // ecografía semana 22-24
-	}
-	for _, kw := range specificKeywords {
-		ocrHas := strings.Contains(ocr, kw)
-		catHas := strings.Contains(cat, kw)
-		if ocrHas != catHas {
-			return true
-		}
-	}
-	return false
+	return services.OCRSpecialtyMismatch(ocrName, catalogName)
 }

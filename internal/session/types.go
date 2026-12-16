@@ -73,6 +73,7 @@ type InactiveSession struct {
 	Reminders      int    // number of inactivity reminders already sent
 	CupsCode       string // session_context cups_code (CUPS en curso), para el evento de cierre
 	OCRCupsJSON    string // session_context ocr_cups_json (orden leída), para el evento de cierre
+	AIAgentConvID  string // session_context ai_agent_conv_id (bitácora del asistente abierta), para cerrarla
 }
 
 // ExpiredEscalatedSession holds minimal data for closing expired escalated sessions.
@@ -141,6 +142,39 @@ var ResultsFlowKeys = []string{
 	CtxResultsDocType, CtxResultsDoc, CtxResultsDocHash,
 	CtxResultsFirstName, CtxResultsFirstSurname, CtxResultsSecondName, CtxResultsSecondSurname,
 	CtxResultsStudies, CtxResultsChoice,
+}
+
+// Claves del asistente virtual con IA. Viven aquí porque el cierre por inactividad las borra y
+// session no puede importar a statemachine (ciclo); statemachine las re-exporta (ai_agent.go).
+const (
+	CtxAIAgentEntries    = "ai_agent_entries"
+	CtxAIAgentReason     = "ai_agent_reason"
+	CtxAIAgentStep       = "ai_agent_step"
+	CtxAIAgentTranscript = "ai_agent_transcript"
+	CtxAIAgentStartedAt  = "ai_agent_started_at"
+	CtxAIAgentTurns      = "ai_agent_turns"
+	CtxAIAgentConvID     = "ai_agent_conv_id"
+	CtxAIAgentOrderURL   = "ai_agent_order_url"
+	// CtxAIAgentOrderCandidates son los códigos candidatos (JSON, lista de cadenas) de la duda de
+	// lectura de la orden que dejó VALIDATE_OCR: leer_orden solo decide uno de ellos.
+	CtxAIAgentOrderCandidates = "ai_agent_order_candidates"
+	CtxAIAgentHandoff         = "ai_agent_handoff"
+	// CtxAIAgentNote es la nota de la duda de la orden (la «escalation_note» de VALIDATE_OCR) que el
+	// asistente copia al entrar, solo en los motivos de orden, para seguir viéndola en sus turnos.
+	CtxAIAgentNote = "ai_agent_note"
+	// CtxAIAgentReturnRejected es el motivo por el que el worker no aceptó la última devolución del
+	// asistente (devolver_al_bot); el asistente lo lee como nota del sistema y lo borra.
+	CtxAIAgentReturnRejected = "ai_agent_return_rejected"
+	// CtxAIAgentReturnRejections cuenta las devoluciones rechazadas en la estancia.
+	CtxAIAgentReturnRejections = "ai_agent_return_rejections"
+)
+
+// AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries
+// (el contador que limita las entradas). Se borran al salir de AI_AGENT y al cerrar la sesión.
+var AIAgentFlowKeys = []string{
+	CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
+	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentOrderCandidates, CtxAIAgentHandoff, CtxAIAgentReturnRejected,
+	CtxAIAgentReturnRejections, CtxAIAgentNote,
 }
 
 // ContactPhoneOf devuelve el teléfono del paciente de una sesión de Néctar en la forma de

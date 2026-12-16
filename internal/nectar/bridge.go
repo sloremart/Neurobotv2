@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -42,6 +43,21 @@ func id64(id int64) string { return strconv.FormatInt(id, 10) }
 func (b *Bridge) SendText(ctx context.Context, conversationID int64, text string) (string, error) {
 	id, err := b.c.SendText(ctx, conversationID, text)
 	return id64(id), err
+}
+
+// SendTextAs envía un texto firmado por author (Plan 63; vacío = SendText).
+func (b *Bridge) SendTextAs(ctx context.Context, conversationID int64, text, author string) (string, error) {
+	id, err := b.c.SendTextAs(ctx, conversationID, text, author)
+	return id64(id), err
+}
+
+// AssistantEnabled es `assistant_enabled` de GET …/state (ausente = false). Un 404 es ErrNotMine.
+func (b *Bridge) AssistantEnabled(ctx context.Context, conversationID int64) (bool, error) {
+	st, err := b.c.GetState(ctx, conversationID)
+	if err != nil {
+		return false, err
+	}
+	return st.AssistantEnabled, nil
 }
 
 // SendButtons envía botones de respuesta: Payload es id y Text es title (§8.5, tabla del envío).
@@ -162,6 +178,24 @@ func (b *Bridge) WindowOpen(ctx context.Context, conversationID int64) (bool, er
 func (b *Bridge) Available(ctx context.Context, conversationID int64) (bool, string, error) {
 	a, err := b.c.GetAvailability(ctx, conversationID)
 	return a.Available, a.Reason, err
+}
+
+// Window es la ventana de 24 h con su vencimiento (GET …/state; nil = Néctar no lo dice).
+func (b *Bridge) Window(ctx context.Context, conversationID int64) (bool, *time.Time, error) {
+	st, err := b.c.GetState(ctx, conversationID)
+	if err != nil {
+		return false, nil, err
+	}
+	return st.WindowOpen, st.WindowExpiresAt, nil
+}
+
+// Availability es GET …/availability entero, con `has_free_capacity` si Néctar lo publica.
+func (b *Bridge) Availability(ctx context.Context, conversationID int64) (bird.NectarAvailability, error) {
+	a, err := b.c.GetAvailability(ctx, conversationID)
+	if err != nil {
+		return bird.NectarAvailability{}, err
+	}
+	return bird.NectarAvailability{Available: a.Available, Reason: a.Reason, HasFreeCapacity: a.HasFreeCapacity}, nil
 }
 
 // Escalate pasa la conversación a un agente con el sobre entero; el equipo sugerido viaja en él.

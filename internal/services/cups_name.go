@@ -180,6 +180,19 @@ func splitDiagnosis(folded string) (head, tail string, found bool) {
 	return strings.TrimSpace(folded[:loc[0]]), strings.TrimSpace(folded[loc[1]:]), true
 }
 
+// HasDiagnosisMarker dice si la lectura trae el diagnóstico escrito junto al nombre (diagnosisMarker), sobre la
+// misma forma que mira ResolveCupsByName (normalizada y sin las colas de la orden) y, cerrado a fallos, también
+// sobre la lectura entera. Una lectura con diagnóstico nunca se asigna (ronda 8); el asistente virtual con IA
+// tampoco decide su código.
+func HasDiagnosisMarker(read string) bool {
+	full := prefoldProcedureText(read)
+	if _, _, found := splitDiagnosis(withoutOrderTails(full)); found {
+		return true
+	}
+	_, _, found := splitDiagnosis(full)
+	return found
+}
+
 // tailsChangeMeaning dice si quitar las colas cambió lo que la lectura dice de algún grupo excluyente —el
 // contraste entre ellos— (INVARIANTE de la ronda 6): entonces la cola no era cola, y la lectura es duda.
 func tailsChangeMeaning(fullCanon, strippedCanon string) bool {

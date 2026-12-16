@@ -394,11 +394,12 @@ func (r *SessionRepo) MarkAbandoned(ctx context.Context, sessionID string) error
 func (r *SessionRepo) FindInactiveSessions(ctx context.Context, idleMinutes int) ([]session.InactiveSession, error) {
 	query := `SELECT s.id, s.phone_number, COALESCE(s.conversation_id, ''), s.current_state,
 	          s.last_activity_at, COALESCE(sc.ctx_value, '0'),
-	          COALESCE(scc.ctx_value, ''), COALESCE(sco.ctx_value, '')
+	          COALESCE(scc.ctx_value, ''), COALESCE(sco.ctx_value, ''), COALESCE(sca.ctx_value, '')
 	          FROM sessions s
 	          LEFT JOIN session_context sc ON sc.session_id = s.id AND sc.ctx_key = 'inactivity_reminders'
 	          LEFT JOIN session_context scc ON scc.session_id = s.id AND scc.ctx_key = 'cups_code'
 	          LEFT JOIN session_context sco ON sco.session_id = s.id AND sco.ctx_key = 'ocr_cups_json'
+	          LEFT JOIN session_context sca ON sca.session_id = s.id AND sca.ctx_key = 'ai_agent_conv_id'
 	          WHERE s.status = 'active'
 	          AND s.last_activity_at < DATE_SUB(NOW(), INTERVAL ? MINUTE)
 	          ORDER BY s.last_activity_at ASC`
@@ -414,7 +415,7 @@ func (r *SessionRepo) FindInactiveSessions(ctx context.Context, idleMinutes int)
 		var s session.InactiveSession
 		var remStr string
 		if err := rows.Scan(&s.ID, &s.PhoneNumber, &s.ConversationID, &s.CurrentState, &s.LastActivity, &remStr,
-			&s.CupsCode, &s.OCRCupsJSON); err != nil {
+			&s.CupsCode, &s.OCRCupsJSON, &s.AIAgentConvID); err != nil {
 			return nil, fmt.Errorf("scan inactive session: %w", err)
 		}
 		fmt.Sscanf(remStr, "%d", &s.Reminders)

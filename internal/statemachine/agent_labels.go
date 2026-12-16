@@ -22,6 +22,7 @@ var stateLabels = map[string]string{
 	"ESCALATE_TO_AGENT":           "Pasa a un asesor",
 	"ESCALATED":                   "Con un asesor",
 	"ESCALATION_RETAKE":           "Elige qué hacer sin asesor",
+	"AI_AGENT":                    "Con el asistente virtual",
 	"ASK_CLIENT_TYPE":             "Tipo de cliente",
 	"ASK_ENTITY_NUMBER":           "Entidad",
 	"SHOW_ENTITY_LIST":            "Lista de entidades",
