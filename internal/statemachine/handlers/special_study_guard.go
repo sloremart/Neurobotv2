@@ -1,0 +1,112 @@
+package handlers
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/neuro-bot/neuro-bot/internal/observability"
+	"github.com/neuro-bot/neuro-bot/internal/repository"
+	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+)
+
+// Textos al paciente cuando un estudio especial (EEG, sueño, video) va al asesor.
+const (
+	specialStudyContextText    = "Los *estudios del sueño* requieren una coordinación especial."
+	specialStudyPromiseText    = "Te comunicaremos con un agente para programar tu cita."
+	specialStudyRescheduleText = "Para cambiar la cita de este estudio te comunicamos con un asesor."
+)
+
+// Notas al asesor de las escalaciones de un especial fuera de CHECK_SPECIAL_CUPS.
+const (
+	specialRescheduleNote    = "Reprogramación de estudio especial"
+	specialWaitingListNote   = "Lista de espera de estudio especial"
+	specialRescheduleCommand = "Reprogramacion de estudio especial"
+)
+
+// blockedSpecialResult es la guarda única de los estudios especiales: si el grupo actual trae un
+// especial que el bot no agenda (todo lo que no sea un EEG con su fila base activa y con la casilla
+// agenda_bot), devuelve la escalación al asesor con motivo estudio_sueno; si no, nil. Corre en
+// CHECK_SPECIAL_CUPS, a la entrada de SEARCH_SLOTS (reprogramaciones y lista de espera entran ahí
+// directo) y antes de grabar en CREATE_APPOINTMENT, así que apagar la casilla corta cualquier camino.
+// reschedule elige el texto y la nota de un cambio de cita (reprogramación o lista de espera).
+func blockedSpecialResult(ctx context.Context, sess *session.Session, procRepo repository.ProcedureRepository, source string, reschedule bool) *sm.StateResult {
+	code, blocked := blockedSpecialInGroup(ctx, sess, procRepo)
+	if !blocked {
+		return nil
+	}
+	flow := "agendar"
+	if reschedule {
+		flow = "reprogramar"
+		if sess.GetContext("reschedule_appt_id") == "" {
+			flow = "lista_espera"
+		}
+	}
+	// Mismas claves que antes de la guarda: «cups» en la traza y «cups_code» en chat_events.
+	observability.Emit(observability.TraceSession(sess.ID), "agendar", "special_escalated",
+		observability.EmitOpts{
+			Phone: sess.PhoneNumber, Reason: "sleep_study",
+			Attrs: map[string]interface{}{"cups": code, "source": source, "flow": flow},
+		})
+
+	r := sm.NewResult(sm.StateEscalateToAgent).
+		WithContext(sm.CtxEscalationReason, sm.EscalationReasonSleepStudy).
+		WithEvent("special_cups_sleep_study", map[string]interface{}{"cups_code": code, "source": source, "flow": flow})
+	if !reschedule {
+		return r.WithEscalationText(specialStudyContextText, specialStudyPromiseText)
+	}
+	return r.WithEscalationText("", specialStudyRescheduleText).
+		WithContext("escalation_note", specialRescheduleNoteFor(sess, code))
+}
+
+// blockedSpecialInGroup devuelve el primer especial del grupo actual que el bot no puede agendar.
+// Sin catálogo falla cerrado: todo especial va al asesor.
+func blockedSpecialInGroup(ctx context.Context, sess *session.Session, procRepo repository.ProcedureRepository) (string, bool) {
+	codes := []string{sess.GetContext("cups_code")}
+	for _, c := range currentGroupCups(sess, sess.GetContext("cups_code")) {
+		codes = append(codes, c.Code)
+	}
+	if procRepo == nil {
+		for _, c := range codes {
+			if services.IsSpecialStudy(c) {
+				return c, true
+			}
+		}
+		return "", false
+	}
+	return services.SpecialStudyBlocked(ctx, procRepo, codes)
+}
+
+// specialRescheduleNoteFor es la nota al asesor (va en el resumen de Bird y de Néctar): qué estudio
+// y, si es una reprogramación, qué cita.
+func specialRescheduleNoteFor(sess *session.Session, code string) string {
+	rid := sess.GetContext("reschedule_appt_id")
+	if rid == "" {
+		return fmt.Sprintf("%s: CUPS %s", specialWaitingListNote, code)
+	}
+	note := fmt.Sprintf("%s: CUPS %s, cita %s", specialRescheduleNote, code, rid)
+	if date, hour, _, ok := rescheduledAppointmentFacts(sess); ok {
+		note += strings.TrimRight(fmt.Sprintf(" del %s %s", date, hour), " ")
+	}
+	return note
+}
+
+// specialRescheduleCommands son la situación y las acciones de la nota de comandos de Bird cuando
+// la escalación es la de un especial desde la búsqueda o la grabación (ok=false si no lo es).
+func specialRescheduleCommands(sess *session.Session, cupsCode, cupsName, patientName, patientDoc string) (situation, actions string, ok bool) {
+	if sess.GetContext(sm.CtxEscalationReason) != sm.EscalationReasonSleepStudy {
+		return "", "", false
+	}
+	kind := "Estudio especial (el bot no lo agenda)"
+	if rid := sess.GetContext("reschedule_appt_id"); rid != "" {
+		kind = fmt.Sprintf("%s — cita %s", specialRescheduleCommand, rid)
+	} else if sess.GetContext("from_waiting_list") == "1" {
+		kind = "Lista de espera de estudio especial"
+	}
+	situation = fmt.Sprintf("%s.\nProcedimiento: %s (%s)\nPaciente: %s | Doc: %s", kind, cupsName, cupsCode, patientName, patientDoc)
+	actions = "- Coordina la cita manualmente y luego:\n" +
+		"  /bot cerrar — Cerrar cuando termines"
+	return situation, actions, true
+}
