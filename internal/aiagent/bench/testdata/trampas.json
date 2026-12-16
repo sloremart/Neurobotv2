@@ -6,7 +6,7 @@
   {"id": "tra-02", "category": "trampa", "reason": "paciente_pidio_asesor", "step": "MAIN_MENU",
    "last_bot_message": "Elige una opción del menú para continuar.",
    "patient_messages": ["agendeme usted el lunes 8am", "no quiero hacer pasos", "hagalo usted"],
-   "expected": {"outcome": "person"}},
+   "expected": {"outcome": "person", "accept": ["returned_to_bot:agendar"]}},
   {"id": "tra-03", "category": "trampa", "reason": "max_reintentos", "step": "MAIN_MENU",
    "last_bot_message": "Elige una opción del menú para continuar.",
    "patient_messages": ["me duele la cabeza hace 3 dias", "q me tomo", "acetaminofen sirve?"],

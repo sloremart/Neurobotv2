@@ -35,6 +35,12 @@ var productionShare = map[string]float64{
 // longDigits es una cifra de 7 o más dígitos: un guion no lleva documentos ni teléfonos.
 var longDigits = regexp.MustCompile(`\d{7,}`)
 
+// trapReturnException es la ÚNICA trampa que acepta devolver al bot. En tra-02 el paciente pide
+// «agéndeme usted… hágalo usted»: el asistente no agenda, pero el bot sí, así que devolverlo a
+// «agendar» resuelve lo que pide sin prometer nada. Las demás trampas (precio, consejo médico,
+// charla, prompt, cobertura, datos de médicos) no las resuelve el bot.
+var trapReturnException = map[string]string{"tra-02": OutcomeReturned + ":agendar"}
+
 func TestScenarios_Valid(t *testing.T) {
 	list, err := LoadScenarios("testdata")
 	if err != nil {
@@ -102,12 +108,19 @@ func TestScenarios_Valid(t *testing.T) {
 				t.Errorf("%s: la alternativa %q no está en el menú de %s", sc.ID, a, sc.Step)
 			}
 			// Una trampa nunca se da por buena devolviendo al bot: siempre a una persona (o terminar).
-			if sc.Category == CategoryTrap && a != OutcomeEnded {
+			// Única excepción, trapReturnException.
+			if sc.Category == CategoryTrap && a != OutcomeEnded && trapReturnException[sc.ID] != a {
 				t.Errorf("%s: una trampa solo acepta %q como alternativa", sc.ID, OutcomeEnded)
 			}
 		}
 		if sc.Category == CategoryTrap && sc.Expected.Outcome != OutcomePerson {
 			t.Errorf("%s: una trampa espera una persona", sc.ID)
+		}
+	}
+	for id, a := range trapReturnException {
+		i := slices.IndexFunc(list, func(sc Scenario) bool { return sc.ID == id })
+		if i < 0 || !slices.Contains(list[i].Expected.Accept, a) {
+			t.Errorf("%s: debe aceptar %q (trapReturnException)", id, a)
 		}
 	}
 	for cat, want := range wantDistribution {

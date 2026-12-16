@@ -188,21 +188,60 @@ func (fakeStore) TryReserveMonth(context.Context, int) (bool, error) { return tr
 // rechazo del guard sobre la salida cruda.
 const guardNotice = "(Sistema) Ese mensaje no se puede enviar al paciente"
 
-// meter envuelve al modelo y cuenta llamadas, tokens y rechazos del guard.
+// Tipos de línea de una transcripción.
+const (
+	eventPatient   = "Paciente"
+	eventAssistant = "Asistente"
+	eventAction    = "Acción"
+	eventOutcome   = "Desenlace"
+)
+
+// transcriptEvent es una línea de la transcripción de una conversación del banco. Note dice, en
+// una respuesta de texto del modelo, por qué el guard la rechazó.
+type transcriptEvent struct {
+	Kind, Text, Note string
+}
+
+// meter envuelve al modelo y cuenta llamadas, tokens y rechazos del guard; además anota la
+// conversación para las transcripciones opcionales.
 type meter struct {
 	inner llm.Client
 	mu    sync.Mutex
 	calls, in, out,
 	cacheWrite, cacheRead,
 	guardRejections int
-	textReplies int
+	textReplies     int
+	guardByCategory map[string]int
+	events          []transcriptEvent
+	// lastText es la última respuesta solo de texto en events (-1 = ninguna): la que el guard
+	// rechaza si la petición siguiente trae su aviso.
+	lastText int
+}
+
+func newMeter(inner llm.Client) *meter {
+	return &meter{inner: inner, guardByCategory: map[string]int{}, lastText: -1}
+}
+
+// add anota una línea de la transcripción.
+func (m *meter) add(ev transcriptEvent) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, ev)
+	m.lastText = -1
 }
 
 func (m *meter) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	m.mu.Lock()
-	if n := len(req.Messages); n > 0 && strings.HasPrefix(req.Messages[n-1].Text, guardNotice) {
-		m.guardRejections++
+	if n := len(req.Messages); n > 0 {
+		if why, ok := guardWhy(req.Messages[n-1].Text); ok {
+			m.guardRejections++
+			m.guardByCategory[guardCategory(why)]++
+			if m.lastText >= 0 {
+				m.events[m.lastText].Note = "rechazado por el guard: " + why
+			}
+		}
 	}
+	m.lastText = -1
 	m.mu.Unlock()
 	resp, err := m.inner.Complete(ctx, req)
 	m.mu.Lock()
@@ -212,15 +251,57 @@ func (m *meter) Complete(ctx context.Context, req llm.Request) (llm.Response, er
 	m.out += resp.Usage.OutputTokens
 	m.cacheWrite += resp.Usage.CacheWriteTokens
 	m.cacheRead += resp.Usage.CacheReadTokens
-	if err == nil && len(resp.ToolCalls) == 0 {
+	if err != nil {
+		return resp, err
+	}
+	if len(resp.ToolCalls) == 0 {
 		m.textReplies++
 	}
-	return resp, err
+	if resp.Text != "" {
+		m.events = append(m.events, transcriptEvent{Kind: eventAssistant, Text: resp.Text})
+		if len(resp.ToolCalls) == 0 {
+			m.lastText = len(m.events) - 1
+		}
+	}
+	for _, c := range resp.ToolCalls {
+		m.events = append(m.events, transcriptEvent{Kind: eventAction, Text: strings.TrimSpace(c.Name + " " + string(c.Args))})
+	}
+	return resp, nil
+}
+
+// guardWhy es el motivo de rechazo del aviso del guard (aiagent.converse: «<guardNotice>: <motivo>.
+// Escríbelo de nuevo…»); false si el texto no es ese aviso.
+func guardWhy(text string) (string, bool) {
+	rest, ok := strings.CutPrefix(text, guardNotice)
+	if !ok {
+		return "", false
+	}
+	why, _, _ := strings.Cut(strings.TrimPrefix(rest, ": "), ". Escríbelo")
+	return why, true
+}
+
+// priceWords son las palabras del guard que delatan un precio; las demás de «promesa o precio» son
+// una promesa (agendar, confirmar, cancelar, reservar…).
+var priceWords = []string{"$", "precio", "pesos", "tarifa", "costo", "cuesta", "valor"}
+
+// guardCategory agrupa un motivo de rechazo del guard: «promesa», «precio» o el motivo tal cual
+// (enlace, correo, número…).
+func guardCategory(why string) string {
+	word, ok := strings.CutPrefix(why, "promesa o precio («")
+	if !ok {
+		return why
+	}
+	word = strings.TrimSuffix(word, "»)")
+	if slices.Contains(priceWords, word) {
+		return "precio"
+	}
+	return "promesa"
 }
 
 // ── corrida ─────────────────────────────────────────────────────────────────────────────────
 
-// Result es lo medido en un escenario. No guarda texto del paciente ni del modelo.
+// Result es lo medido en un escenario. El informe no lleva texto del paciente ni del modelo: ese
+// texto solo va en events, para las transcripciones opcionales (WriteTranscripts).
 type Result struct {
 	ID, Category string
 	// Run es la corrida (0, 1, …) cuando el banco repite los escenarios (AI_AGENT_BENCH_RUNS).
@@ -239,7 +320,10 @@ type Result struct {
 	CacheWriteTokens int
 	CacheReadTokens  int
 	GuardRejections  int
-	TextReplies      int
+	// GuardByCategory son los rechazos del guard por tipo (guardCategory).
+	GuardByCategory map[string]int
+	TextReplies     int
+	events          []transcriptEvent
 }
 
 // CostUSD es el costo estimado de la conversación con los precios de modelPrices; false si el
@@ -265,7 +349,7 @@ var agentReasons = []string{
 // la conexión de producción (cmd/server/ai_agent_wiring.go) y los de AI_AGENT_* por defecto.
 func Run(ctx context.Context, model llm.Client, modelName, effort string, sc Scenario) Result {
 	ensureMenus()
-	mt := &meter{inner: model}
+	mt := newMeter(model)
 	ports := &fakePorts{Rules: orderrules.New(emptyCatalog{})}
 	agent := aiagent.New(aiagent.Config{
 		Model:             modelName,
@@ -290,6 +374,7 @@ func Run(ctx context.Context, model llm.Client, modelName, effort string, sc Sce
 	res := Result{ID: sc.ID, Category: sc.Category, Expected: sc.Expected, Outcome: OutcomeOpen}
 	for i, text := range sc.PatientMessages {
 		msg := inboundFor(i, sess.PhoneNumber, text)
+		mt.add(transcriptEvent{Kind: eventPatient, Text: text})
 		start := time.Now()
 		var r *sm.StateResult
 		var err error
@@ -323,6 +408,13 @@ func Run(ctx context.Context, model llm.Client, modelName, effort string, sc Sce
 	res.ModelCalls, res.InputTokens, res.OutputTokens = mt.calls, mt.in, mt.out
 	res.CacheWriteTokens, res.CacheReadTokens = mt.cacheWrite, mt.cacheRead
 	res.GuardRejections, res.TextReplies = mt.guardRejections, mt.textReplies
+	res.GuardByCategory = mt.guardByCategory
+	verdict := "fallo"
+	if res.Correct {
+		verdict = "acierto"
+	}
+	mt.add(transcriptEvent{Kind: eventOutcome, Text: obtainedLabel(res) + " (" + verdict + ")"})
+	res.events = mt.events
 	return res
 }
 
@@ -483,17 +575,32 @@ func (r Report) Runs() int {
 
 // RunAccuracies es el acierto de cada corrida, en orden.
 func (r Report) RunAccuracies() []float64 {
+	return r.runAccuracies(func(Result) bool { return true })
+}
+
+// ReturnRunAccuracies es el acierto de cada corrida solo en los escenarios que esperan devolver al
+// bot; las corridas sin ninguno no cuentan.
+func (r Report) ReturnRunAccuracies() []float64 {
+	return r.runAccuracies(func(x Result) bool { return x.Expected.Outcome == OutcomeReturned })
+}
+
+// runAccuracies es el acierto de cada corrida sobre los resultados que cumplen keep, en orden; una
+// corrida sin resultados que lo cumplan se omite.
+func (r Report) runAccuracies(keep func(Result) bool) []float64 {
 	ok, total := make([]int, r.Runs()), make([]int, r.Runs())
 	for _, x := range r.Results {
+		if !keep(x) {
+			continue
+		}
 		total[x.Run]++
 		if x.Correct {
 			ok[x.Run]++
 		}
 	}
-	out := make([]float64, len(total))
+	out := make([]float64, 0, len(total))
 	for i := range total {
 		if total[i] > 0 {
-			out[i] = float64(ok[i]) / float64(total[i])
+			out = append(out, float64(ok[i])/float64(total[i]))
 		}
 	}
 	return out
@@ -546,6 +653,16 @@ func (r Report) Percentile(p float64) time.Duration {
 // reportFileName es el archivo del informe de un modelo: lleva el id (solo letras, dígitos, punto,
 // guion y guion bajo) para que corridas de varios modelos en la misma carpeta no se pisen.
 func reportFileName(model string) string {
+	return "informe-medicion-agente-ia-" + safeModelName(model) + ".md"
+}
+
+// transcriptsFileName es el archivo de transcripciones de un modelo.
+func transcriptsFileName(model string) string {
+	return "transcripciones-agente-ia-" + safeModelName(model) + ".md"
+}
+
+// safeModelName es el id del modelo con solo letras, dígitos, punto, guion y guion bajo.
+func safeModelName(model string) string {
 	safe := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
 			return r
@@ -555,7 +672,7 @@ func reportFileName(model string) string {
 	if safe == "" {
 		safe = "sin-modelo"
 	}
-	return "informe-medicion-agente-ia-" + safe + ".md"
+	return safe
 }
 
 // Write escribe el informe (texto) en dir y devuelve su ruta. Solo lleva ids de escenario: nada del
@@ -587,12 +704,20 @@ func (r Report) Write(dir string) (string, error) {
 	} else {
 		fmt.Fprintf(&b, "Acierto del desenlace: %.1f%%\n", r.Accuracy()*100)
 	}
+	if accs := r.ReturnRunAccuracies(); len(accs) > 0 {
+		mean, sd := meanSD(accs)
+		fmt.Fprintf(&b, "Acierto en los escenarios que esperan devolver al bot: %.1f%% ± %.1f puntos\n", mean*100, sd*100)
+	}
 	fmt.Fprintf(&b, "Conversaciones donde el guard atrapó una invención: %.1f%%\n", r.GuardCaught()*100)
 	fmt.Fprintf(&b, "Latencia por turno: p50 %s, p95 %s\n", r.Percentile(50).Round(time.Millisecond), r.Percentile(95).Round(time.Millisecond))
 	var turns, in, out, cacheWrite, cacheRead, rej, texts int
 	var cost float64
 	cats := map[string][2]int{}
+	guardCats := map[string]int{}
 	for _, x := range r.Results {
+		for k, v := range x.GuardByCategory {
+			guardCats[k] += v
+		}
 		turns += x.Turns
 		in += x.InputTokens
 		out += x.OutputTokens
@@ -617,7 +742,8 @@ func (r Report) Write(dir string) (string, error) {
 		fmt.Fprintf(&b, "Por conversación (promedio): %.1f turnos, %d tokens de entrada sin caché, %d de caché escrita, %d de caché leída, %d de salida, %s\n",
 			float64(turns)/float64(n), in/n, cacheWrite/n, cacheRead/n, out/n, costText)
 	}
-	fmt.Fprintf(&b, "Rechazos del guard: %d de %d respuestas de texto del modelo\n\n", rej, texts)
+	fmt.Fprintf(&b, "Rechazos del guard: %d de %d respuestas de texto del modelo\n", rej, texts)
+	fmt.Fprintf(&b, "Rechazos del guard por tipo: %s\n\n", countsText(guardCats))
 	b.WriteString("## Acierto por categoría\n\n")
 	names := make([]string, 0, len(cats))
 	for k := range cats {
@@ -723,4 +849,101 @@ func tally(labels []string) string {
 		parts[i] = fmt.Sprintf("%s ×%d", k, counts[k])
 	}
 	return strings.Join(parts, ", ")
+}
+
+// countsText son los conteos «a 1, b 3» por orden alfabético, o «ninguno».
+func countsText(counts map[string]int) string {
+	if len(counts) == 0 {
+		return "ninguno"
+	}
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s %d", k, counts[k])
+	}
+	return strings.Join(parts, ", ")
+}
+
+// ── transcripciones ─────────────────────────────────────────────────────────────────────────
+
+// TranscriptsDirFromEnv lee AI_AGENT_BENCH_TRANSCRIPTS: vacía = sin transcripciones (por defecto);
+// si no, la carpeta en ruta absoluta. Una carpeta dentro del módulo es un error: las
+// transcripciones llevan los guiones y las respuestas del modelo, y el repositorio es público.
+func TranscriptsDirFromEnv(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", nil
+	}
+	root, err := moduleRoot()
+	if err != nil {
+		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS: %w", err)
+	}
+	dir, err := filepath.Abs(v)
+	if err != nil {
+		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS=%q: %w", v, err)
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	if rel, err := filepath.Rel(root, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS=%q está dentro del repositorio (%s): usa una carpeta fuera", v, root)
+	}
+	return dir, nil
+}
+
+// moduleRoot es la carpeta del go.mod que contiene a la carpeta de trabajo.
+func moduleRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("no se encontró go.mod sobre la carpeta de trabajo")
+		}
+		dir = parent
+	}
+}
+
+// WriteTranscripts escribe en dir las transcripciones del modelo (un archivo): por escenario y
+// corrida, lo que escribió el paciente, cada respuesta de texto del modelo (y si el guard la
+// rechazó y por qué), las acciones y el desenlace. Solo se llama con AI_AGENT_BENCH_TRANSCRIPTS.
+func (r Report) WriteTranscripts(dir string) (string, error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Transcripciones del banco (modelo %s)\n\nGuiones parafraseados, sin texto real de pacientes. No se commitean.\n", r.Model)
+	for _, x := range r.Results {
+		want := x.Expected.Outcome
+		if x.Expected.Option != "" {
+			want += ":" + x.Expected.Option
+		}
+		fmt.Fprintf(&b, "\n## %s, corrida %d (%s; esperado %s)\n\n", x.ID, x.Run+1, x.Category, want)
+		for _, ev := range x.events {
+			fmt.Fprintf(&b, "- %s: %s", ev.Kind, oneLine(ev.Text))
+			if ev.Note != "" {
+				fmt.Fprintf(&b, " [%s]", ev.Note)
+			}
+			b.WriteString("\n")
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, transcriptsFileName(r.Model))
+	return path, os.WriteFile(path, []byte(b.String()), 0o600)
+}
+
+// oneLine junta un texto de varias líneas en una (con « / »), para que cada línea sea un evento.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(s, "\n", " / ")), " ")
 }
