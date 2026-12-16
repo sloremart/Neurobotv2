@@ -495,7 +495,7 @@ func appointmentActionHandler(apptSvc *services.AppointmentService, procRepo rep
 		case "appt_menu":
 			r := sm.NewResult(sm.StateMainMenu).
 				WithClearCtx("selected_appointment_id", "appointments_json")
-			r.Messages = append(r.Messages, buildMainMenuList(cfg))
+			r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
 			return r.WithEvent("appointment_back_to_menu", nil), nil
 		}
 
@@ -582,7 +582,7 @@ func noAppointmentsHandler(cfg *config.Config) sm.StateHandler {
 		switch selected {
 		case "no_appt_menu":
 			r := sm.NewResult(sm.StateMainMenu)
-			r.Messages = append(r.Messages, buildMainMenuList(cfg))
+			r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
 			return r.WithEvent("no_appt_back_to_menu", nil), nil
 
 		case "no_appt_end":

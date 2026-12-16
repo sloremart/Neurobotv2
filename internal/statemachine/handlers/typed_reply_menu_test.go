@@ -14,7 +14,7 @@ import (
 // ya daba su TextToOption cuando lo traduce: la traducción genérica no cambia lo que el paso entendía.
 func TestTypedReply_AgreesWithStepTextToOption(t *testing.T) {
 	cfg := &config.Config{}
-	menu := buildMainMenuList(cfg)
+	menu := buildMainMenuList(cfg, nil)
 	textToOption := mainMenuTextToOption(nil)
 	var got bird.InboundMessage
 	m := sm.NewMachine()
