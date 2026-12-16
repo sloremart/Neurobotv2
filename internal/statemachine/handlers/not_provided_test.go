@@ -90,3 +90,22 @@ func TestValidateOCR_891804WithoutNameTakesTheOldPath(t *testing.T) {
 		t.Error("no debe avisar sin el nombre")
 	}
 }
+
+// Solo 891804 más algo que el asesor debe ver (un nombre sin leer o un código de diagnóstico): no se
+// cierra solo; va al asesor y el aviso de «no lo realizamos» sigue delante.
+func TestValidateOCR_891804WithUnreadOrDiagnosis_GoesToAgent(t *testing.T) {
+	for name, other := range map[string]services.CUPSEntry{
+		"nombre sin leer":       {Code: "", Name: "ESTUDIO QUE NO EXISTE EN EL CATALOGO", Quantity: 1},
+		"código de diagnóstico": {Code: "M518", Name: "OTROS TRASTORNOS ESPECIFICADOS DE LOS DISCOS INTERVERTEBRALES", Quantity: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, _ := runDx(t, notProvidedCatalog, []services.CUPSEntry{cpapEntry, other})
+			if res.NextState != sm.StateEscalateToAgent {
+				t.Fatalf("estado = %s", res.NextState)
+			}
+			if txt := firstText(t, res); !strings.HasPrefix(txt, "El monitoreo de presión positiva durante el sueño no lo realizamos en Neuro.") {
+				t.Errorf("el aviso va primero: %q", txt)
+			}
+		})
+	}
+}
