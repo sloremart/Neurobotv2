@@ -72,22 +72,18 @@ func TestHumanOwns_NotMine404(t *testing.T) {
 	}
 }
 
-// Cualquier otro error de la lectura: cerrado a fallos, si no se sabe, no escribe.
-func TestHumanOwns_OtherErrorMeansHuman(t *testing.T) {
-	p := &aiAgentPorts{nectar: fakeAssistantNectar{err: errors.New("nectar: status 502")}}
-	owns, err := p.HumanOwns(context.Background(), aiSession())
-	if !owns || err != nil {
-		t.Fatalf("owns=%v err=%v", owns, err)
+// Solo el 404 es de una persona. Cualquier otro error de la lectura (plazo, 5xx, puente apagado) NO
+// es una toma: el turno sigue (Enabled, cerrado a fallos, decide), y una toma real aparece como 404
+// al enviar (ErrNotMine). Con 200, del bot.
+func TestHumanOwns_OnlyNotFoundMeansHuman(t *testing.T) {
+	for _, err := range []error{errors.New("nectar: status 502"), context.DeadlineExceeded, bird.ErrNectarBridgeOff} {
+		p := &aiAgentPorts{nectar: fakeAssistantNectar{err: err}}
+		owns, gotErr := p.HumanOwns(context.Background(), aiSession())
+		if owns || errors.Is(gotErr, aiagent.ErrNotMine) {
+			t.Fatalf("%v: owns=%v err=%v", err, owns, gotErr)
+		}
 	}
-}
-
-// También sin dato (puente apagado): de una persona. Con 200, del bot.
-func TestHumanOwns_ErrorMeansHuman(t *testing.T) {
-	p := &aiAgentPorts{nectar: fakeAssistantNectar{err: bird.ErrNectarBridgeOff}}
-	if owns, _ := p.HumanOwns(context.Background(), aiSession()); !owns {
-		t.Fatal("sin dato = de una persona")
-	}
-	p.nectar = fakeAssistantNectar{on: false}
+	p := &aiAgentPorts{nectar: fakeAssistantNectar{on: false}}
 	if owns, err := p.HumanOwns(context.Background(), aiSession()); owns || err != nil {
 		t.Fatalf("200: owns=%v err=%v", owns, err)
 	}

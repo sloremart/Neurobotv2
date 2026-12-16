@@ -68,6 +68,9 @@ const (
 	defaultActionRounds = 4
 	// replyMaxTokens es el tope de tokens de cada respuesta del modelo.
 	replyMaxTokens = 1024
+	// takeoverTeam es el equipo con que queda escalada la sesión cuando una persona toma la
+	// conversación: el mismo de la toma manual de una conversación del bot (worker.HandleAgentTakeover).
+	takeoverTeam = "manual_takeover"
 )
 
 // alwaysHumanReasons son los motivos «Siempre humano» del spec (sección «Qué motivos toma el
@@ -459,6 +462,14 @@ func (a *Agent) takeover(ctx context.Context, st *stay) *sm.StateResult {
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "human_took_over",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber})
 	a.finish(ctx, st, outcomeHumanTookOver)
+	// La sesión queda escalada de verdad, como cuando un asesor toma una conversación del bot
+	// (worker.HandleAgentTakeover, session.Manager.Escalate): sin el estado, la devolución o la
+	// resolución de Néctar se descartaría («no escalated session») y el cierre por inactividad la
+	// trataría como abandonada mientras la persona atiende. El worker lo persiste con el turno.
+	now := a.now()
+	st.sess.Status = session.StatusEscalated
+	st.sess.EscalatedAt = &now
+	st.sess.EscalatedTeam = takeoverTeam
 	return sm.NewResult(sm.StateEscalated).
 		WithClearCtx(sm.AIAgentFlowKeys()...).
 		// La escalación que trajo al asistente terminó: una persona tiene la conversación.

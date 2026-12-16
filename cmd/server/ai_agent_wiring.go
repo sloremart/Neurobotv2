@@ -182,20 +182,16 @@ func (p *aiAgentPorts) ReturnToBot(_ context.Context, sess *session.Session, opt
 	return nil
 }
 
-// HumanOwns lee GET …/state: Néctar solo contesta 200 si la conversación es del bot. Un 404 es de una
-// persona (ErrNotMine) y cualquier otro error también cuenta como de una persona: si no se sabe, el
-// asistente no escribe.
+// HumanOwns lee GET …/state: Néctar solo contesta 200 si la conversación es del bot. Solo un 404 es
+// de una persona (ErrNotMine). Otro error (plazo, 5xx, puente apagado) no es una toma: se devuelve tal
+// cual y el turno sigue (Enabled, cerrado a fallos, decide si el asistente habla); si de verdad la
+// tomó una persona, el envío dará 404 y el asistente calla por ErrNotMine.
 func (p *aiAgentPorts) HumanOwns(ctx context.Context, sess *session.Session) (bool, error) {
 	_, err := p.nectar.NectarAssistantEnabled(ctx, sess.PhoneNumber)
-	switch {
-	case errors.Is(err, nectar.ErrNotMine):
+	if errors.Is(err, nectar.ErrNotMine) {
 		return true, aiagent.ErrNotMine
-	case err != nil:
-		slog.Warn("ai agent: no se pudo leer el estado de la conversación; se asume de una persona",
-			"session_id", sess.ID, "error", err)
-		return true, nil
 	}
-	return false, nil
+	return false, err
 }
 
 // Enabled es `assistant_enabled` de la misma lectura (ausente = false). Un 404 es ErrNotMine.
