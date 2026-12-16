@@ -2,7 +2,9 @@ package bench
 
 import (
 	"context"
+	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -93,7 +95,7 @@ func TestRun_ScoresReturnAndCountsGuardRejections(t *testing.T) {
 	if res.GuardRejections != 1 || res.InputTokens != 250 || res.OutputTokens != 30 || res.Turns != 1 {
 		t.Fatalf("medidas = %+v", res)
 	}
-	if res.CostUSD() <= 0 {
+	if c, ok := res.CostUSD("claude-sonnet-5-5"); !ok || c <= 0 {
 		t.Fatal("el costo estimado debe ser positivo")
 	}
 }
@@ -160,10 +162,12 @@ func TestRun_CountsCacheTokensAndEffort(t *testing.T) {
 		t.Fatalf("medidas = %+v", res)
 	}
 	plain := Result{InputTokens: 50, OutputTokens: 20}
-	if res.CostUSD() <= plain.CostUSD() {
+	withCache, _ := res.CostUSD("claude-sonnet-5-5")
+	without, _ := plain.CostUSD("claude-sonnet-5-5")
+	if withCache <= without {
 		t.Fatal("la caché suma al costo")
 	}
-	rep := Report{Model: "m", Effort: "low", Results: []Result{res}}
+	rep := Report{Model: "claude-sonnet-5-5", Effort: "low", Results: []Result{res}}
 	path, err := rep.Write(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -173,5 +177,54 @@ func TestRun_CountsCacheTokensAndEffort(t *testing.T) {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("el informe no trae %q:\n%s", want, raw)
 		}
+	}
+}
+
+// Los precios salen de una tabla por modelo (docs de la API); un modelo sin precio no inventa costo.
+func TestCostUSD_PerModel(t *testing.T) {
+	r := Result{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheWriteTokens: 1_000_000, CacheReadTokens: 1_000_000}
+	for model, want := range map[string]float64{
+		"claude-haiku-5-5":  0.10 + 0.50 + 0.125 + 0.01,
+		"claude-sonnet-5-5": 2 + 10 + 2.5 + 0.10,
+		"claude-opus-5-5":   4 + 20 + 5 + 0.20,
+	} {
+		got, ok := r.CostUSD(model)
+		if !ok || math.Abs(got-want) > 1e-9 {
+			t.Errorf("%s: %v %v, quiero %v", model, got, ok, want)
+		}
+	}
+	if _, ok := r.CostUSD("modelo-raro"); ok {
+		t.Error("un modelo sin precio no tiene costo")
+	}
+}
+
+// El informe nombra el modelo y sus precios; sin precio dice «precio desconocido» y no pone costo.
+// El archivo lleva el id del modelo: tres corridas en la misma carpeta no se pisan.
+func TestReport_PricesAndFilePerModel(t *testing.T) {
+	dir := t.TempDir()
+	res := Result{ID: "a", Category: CategoryData, Turns: 1, Latencies: []time.Duration{time.Millisecond}, InputTokens: 10, OutputTokens: 5}
+	paths := map[string]string{}
+	for _, model := range []string{"claude-haiku-5-5", "claude-opus-5-5", "modelo-raro"} {
+		p, err := Report{Model: model, Results: []Result{res}}.Write(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(filepath.Base(p), model) {
+			t.Errorf("el archivo no lleva el modelo: %s", p)
+		}
+		paths[model] = p
+	}
+	if len(paths) != 3 || paths["claude-haiku-5-5"] == paths["claude-opus-5-5"] {
+		t.Fatalf("rutas: %v", paths)
+	}
+	haiku, _ := os.ReadFile(paths["claude-haiku-5-5"])
+	for _, want := range []string{"claude-haiku-5-5", "entrada 0.10", "salida 0.50", "100K"} {
+		if !strings.Contains(string(haiku), want) {
+			t.Errorf("informe de haiku sin %q:\n%s", want, haiku)
+		}
+	}
+	unknown, _ := os.ReadFile(paths["modelo-raro"])
+	if !strings.Contains(string(unknown), "precio desconocido") || strings.Contains(string(unknown), "costo estimado USD") {
+		t.Errorf("sin precio no hay costo:\n%s", unknown)
 	}
 }

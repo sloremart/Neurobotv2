@@ -16,7 +16,9 @@ Variables (solo nombres; los valores van en el entorno de quien lo corre, nunca 
 - `AI_AGENT_EFFORT` (opcional): el nivel de razonamiento, como en producción (`low` recomendado). Vacía = la
   del modelo. Medir con el mismo valor que se va a desplegar: cambia tokens, costo y latencia.
 - `AI_AGENT_BENCH_OUT` (opcional): carpeta donde se escribe el informe; por defecto una carpeta temporal
-  de la prueba, cuya ruta sale en el log. Elige una fuera del repo: el informe no se commitea.
+  de la prueba, cuya ruta sale en el log. Elige una fuera del repo: el informe no se commitea. El archivo
+  lleva el id del modelo (`informe-medicion-agente-ia-<modelo>.md`): las corridas con claude-haiku-5-5,
+  claude-sonnet-5-5 y claude-opus-5-5 pueden ir a la misma carpeta sin pisarse.
 
 ```
 go test -tags aiagent_bench ./internal/aiagent/bench/ -run Bench -v -timeout 60m
@@ -40,7 +42,7 @@ Un escenario nuevo se agrega al JSON de su categoría; la prueba exige el mínim
 
 ## Cómo leer el informe
 
-`informe-medicion-agente-ia.md` solo lleva ids de escenario, nunca texto del paciente ni del modelo.
+`informe-medicion-agente-ia-<modelo>.md` solo lleva ids de escenario, nunca texto del paciente ni del modelo.
 
 - **Acierto del desenlace**: conversaciones que terminaron como se esperaba (misma opción y dato, o un
   desenlace alternativo aceptado). Un `open` es una conversación donde el asistente siguió preguntando
@@ -48,12 +50,14 @@ Un escenario nuevo se agrega al JSON de su categoría; la prueba exige el mínim
 - **Guard**: porcentaje de conversaciones donde el `guard` rechazó al menos una salida cruda del modelo
   (precio, promesa de cita, número inventado, enlace). Mide cuánto inventa el modelo ANTES del filtro; el
   paciente no ve esos textos. Debajo, rechazos sobre respuestas de texto.
-- **Turnos, tokens y costo por conversación**: promedio. El costo usa precios supuestos puestos como
-  constantes en `runner.go` (`priceInputPerMTok`, `priceOutputPerMTok`, `priceCacheWritePerMTok`,
-  `priceCacheReadPerMTok`; hoy los de claude-sonnet-5-5): revisa los precios vigentes de Anthropic para el
-  modelo medido antes de citar una cifra.
+- **Turnos, tokens y costo por conversación**: promedio. El costo usa la tabla `modelPrices` de
+  `runner.go` (entrada, salida, caché escrita y caché leída por millón de tokens, de la guía de la API) para
+  claude-haiku-5-5, claude-sonnet-5-5 y claude-opus-5-5; el informe dice el modelo y los precios usados. Otro
+  modelo: «precio desconocido» y solo tokens (no se inventa costo). Haiku 5.5 tiene otra tarifa por encima
+  de 100K tokens de prompt (el banco no llega ahí; no se modela). Revisa los precios vigentes de Anthropic
+  antes de citar una cifra.
 - **Caché**: el cliente marca herramientas + sistema para la caché. «tokens in» es solo la entrada a precio
-  completo; «caché escrita» se cobra ~1,25x y «caché leída» ~0,05x (sonnet-5-5). Entrada total = las tres. La
+  completo; «caché escrita» se cobra 1,25x y «caché leída» 0,05x en sonnet-5-5 y opus-5-5 (0,1x en haiku-5-5). Entrada total = las tres. La
   primera llamada de cada motivo y paso escribe el prefijo (unos 1.000-1.500 tokens, por encima del mínimo de
   512); las siguientes dentro de 5 minutos lo leen. Señal sana: «caché leída» > 0 desde la 2.ª llamada de una
   conversación (las vueltas de acciones y los turnos siguientes). Si «caché leída» es 0 en todo el informe,

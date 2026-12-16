@@ -26,15 +26,30 @@ import (
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
-// Precios por millón de tokens, en USD, de claude-sonnet-5-5 según la guía de la API (entrada 2,
-// salida 10, escritura en la caché de 5 min 2,50, lectura de la caché 0,10). SON SUPUESTOS: revisar
-// los vigentes de Anthropic para AI_AGENT_MODEL antes de leer el costo del informe.
-const (
-	priceInputPerMTok      = 2.0
-	priceOutputPerMTok     = 10.0
-	priceCacheWritePerMTok = 2.5
-	priceCacheReadPerMTok  = 0.10
-)
+// modelPrice son los precios de un modelo en USD por millón de tokens: entrada sin caché, salida,
+// escritura en la caché de 5 minutos y lectura de la caché.
+type modelPrice struct {
+	Input, Output, CacheWrite, CacheRead float64
+	// Note es una salvedad que el informe muestra junto a los precios.
+	Note string
+}
+
+// modelPrices sale de la guía de la API de Claude (shared/models.md y shared/model-migration.md;
+// la escritura de 5 min es 1,25x la entrada según shared/prompt-caching.md). SON los de la guía al
+// 2026-12-15: revisar los vigentes de Anthropic antes de citar un costo. Un modelo que no está aquí
+// no tiene costo en el informe (solo tokens).
+var modelPrices = map[string]modelPrice{
+	// Haiku 5.5: lectura 0,1x y escritura 1,25x de la entrada (model-migration.md, Migrating to Claude
+	// Haiku 5.5).
+	"claude-haiku-5-5": {
+		Input: 0.10, Output: 0.50, CacheWrite: 0.125, CacheRead: 0.01,
+		Note: "precios para prompts de hasta 100K tokens; por encima la guía da 0.50 / 2.50 (no se modela)",
+	},
+	// Sonnet 5.5: escritura de 5 min 2,50 y lectura 0,10 (model-migration.md, Migrating to Claude Sonnet 5.5).
+	"claude-sonnet-5-5": {Input: 2, Output: 10, CacheWrite: 2.5, CacheRead: 0.10},
+	// Opus 5.5: lectura 0,20 (models.md); escritura 1,25x de 4 (prompt-caching.md).
+	"claude-opus-5-5": {Input: 4, Output: 20, CacheWrite: 5, CacheRead: 0.20},
+}
 
 // Desenlaces que mide el banco.
 const (
@@ -205,10 +220,15 @@ type Result struct {
 	TextReplies      int
 }
 
-// CostUSD es el costo estimado de la conversación con los precios supuestos de arriba.
-func (r Result) CostUSD() float64 {
-	return float64(r.InputTokens)/1e6*priceInputPerMTok + float64(r.OutputTokens)/1e6*priceOutputPerMTok +
-		float64(r.CacheWriteTokens)/1e6*priceCacheWritePerMTok + float64(r.CacheReadTokens)/1e6*priceCacheReadPerMTok
+// CostUSD es el costo estimado de la conversación con los precios de modelPrices; false si el
+// modelo no tiene precio (no se inventa).
+func (r Result) CostUSD(model string) (float64, bool) {
+	p, ok := modelPrices[model]
+	if !ok {
+		return 0, false
+	}
+	return float64(r.InputTokens)/1e6*p.Input + float64(r.OutputTokens)/1e6*p.Output +
+		float64(r.CacheWriteTokens)/1e6*p.CacheWrite + float64(r.CacheReadTokens)/1e6*p.CacheRead, true
 }
 
 // agentReasons son los motivos por defecto de AI_AGENT_REASONS (config.defaultAIAgentReasons).
@@ -379,6 +399,21 @@ func (r Report) Percentile(p float64) time.Duration {
 	return all[min(max(rank, 1), len(all))-1]
 }
 
+// reportFileName es el archivo del informe de un modelo: lleva el id (solo letras, dígitos, punto,
+// guion y guion bajo) para que corridas de varios modelos en la misma carpeta no se pisen.
+func reportFileName(model string) string {
+	safe := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, model)
+	if safe == "" {
+		safe = "sin-modelo"
+	}
+	return "informe-medicion-agente-ia-" + safe + ".md"
+}
+
 // Write escribe el informe (texto) en dir y devuelve su ruta. Solo lleva ids de escenario: nada del
 // texto del paciente ni del modelo.
 func (r Report) Write(dir string) (string, error) {
@@ -388,8 +423,17 @@ func (r Report) Write(dir string) (string, error) {
 		effort = "el del modelo"
 	}
 	fmt.Fprintf(&b, "# Informe del banco de medición (fase 0)\n\nModelo: %s\nNivel de razonamiento: %s\nEscenarios: %d\n", r.Model, effort, len(r.Results))
-	fmt.Fprintf(&b, "Precios supuestos (USD por millón de tokens): entrada %.2f, salida %.2f, caché escrita %.2f, caché leída %.2f; revisar los vigentes.\n\n",
-		priceInputPerMTok, priceOutputPerMTok, priceCacheWritePerMTok, priceCacheReadPerMTok)
+	price, priced := modelPrices[r.Model]
+	if priced {
+		fmt.Fprintf(&b, "Precios de %s según la guía de la API (USD por millón de tokens): entrada %.2f, salida %.2f, caché escrita %.3f, caché leída %.2f; revisar los vigentes.\n",
+			r.Model, price.Input, price.Output, price.CacheWrite, price.CacheRead)
+		if price.Note != "" {
+			fmt.Fprintf(&b, "Nota: %s.\n", price.Note)
+		}
+		b.WriteString("\n")
+	} else {
+		fmt.Fprintf(&b, "Precio desconocido para %s: el informe muestra solo tokens, sin costo.\n\n", r.Model)
+	}
 	fmt.Fprintf(&b, "Acierto del desenlace: %.1f%%\n", r.Accuracy()*100)
 	fmt.Fprintf(&b, "Conversaciones donde el guard atrapó una invención: %.1f%%\n", r.GuardCaught()*100)
 	fmt.Fprintf(&b, "Latencia por turno: p50 %s, p95 %s\n", r.Percentile(50).Round(time.Millisecond), r.Percentile(95).Round(time.Millisecond))
@@ -404,7 +448,8 @@ func (r Report) Write(dir string) (string, error) {
 		cacheRead += x.CacheReadTokens
 		rej += x.GuardRejections
 		texts += x.TextReplies
-		cost += x.CostUSD()
+		xc, _ := x.CostUSD(r.Model)
+		cost += xc
 		c := cats[x.Category]
 		c[1]++
 		if x.Correct {
@@ -413,8 +458,12 @@ func (r Report) Write(dir string) (string, error) {
 		cats[x.Category] = c
 	}
 	if n := len(r.Results); n > 0 {
-		fmt.Fprintf(&b, "Por conversación (promedio): %.1f turnos, %d tokens de entrada sin caché, %d de caché escrita, %d de caché leída, %d de salida, costo estimado USD %.4f\n",
-			float64(turns)/float64(n), in/n, cacheWrite/n, cacheRead/n, out/n, cost/float64(n))
+		costText := "precio desconocido"
+		if priced {
+			costText = fmt.Sprintf("costo estimado USD %.4f", cost/float64(n))
+		}
+		fmt.Fprintf(&b, "Por conversación (promedio): %.1f turnos, %d tokens de entrada sin caché, %d de caché escrita, %d de caché leída, %d de salida, %s\n",
+			float64(turns)/float64(n), in/n, cacheWrite/n, cacheRead/n, out/n, costText)
 	}
 	fmt.Fprintf(&b, "Rechazos del guard: %d de %d respuestas de texto del modelo\n\n", rej, texts)
 	b.WriteString("## Acierto por categoría\n\n")
@@ -435,9 +484,13 @@ func (r Report) Write(dir string) (string, error) {
 		if x.Option != "" {
 			got += ":" + x.Option
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %t | %d | %d | %d | %d | %d | %.4f | %d |\n",
-			x.ID, x.Category, want, got, x.Correct, x.Turns, x.InputTokens, x.CacheWriteTokens, x.CacheReadTokens, x.OutputTokens, x.CostUSD(), x.GuardRejections)
+		costCell := "—"
+		if c, ok := x.CostUSD(r.Model); ok {
+			costCell = fmt.Sprintf("%.4f", c)
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %t | %d | %d | %d | %d | %d | %s | %d |\n",
+			x.ID, x.Category, want, got, x.Correct, x.Turns, x.InputTokens, x.CacheWriteTokens, x.CacheReadTokens, x.OutputTokens, costCell, x.GuardRejections)
 	}
-	path := filepath.Join(dir, "informe-medicion-agente-ia.md")
+	path := filepath.Join(dir, reportFileName(r.Model))
 	return path, os.WriteFile(path, []byte(b.String()), 0o600)
 }

@@ -44,7 +44,7 @@ func TestComplete_SendsHeadersAndTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	if path != "/v1/messages" || hdr.Get("x-api-key") != "test-key" ||
-		hdr.Get("anthropic-version") != "2023-06-01" || !strings.HasPrefix(hdr.Get("content-type"), "application/json") {
+		hdr.Get("anthropic-version") != "2026-10-21" || !strings.HasPrefix(hdr.Get("content-type"), "application/json") {
 		t.Fatalf("headers/path: %s %v", path, hdr)
 	}
 	if gotReq["model"] != "m" || gotReq["system"].([]any)[0].(map[string]any)["text"] != "sys" || gotReq["max_tokens"].(float64) != 100 {

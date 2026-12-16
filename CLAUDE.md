@@ -842,7 +842,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   de los candidatos de la duda (`ai_agent_order_candidates`, de VALIDATE_OCR), aunque difiera de OpenAI, pasa las reglas del catálogo de hoy
   (`internal/aiagent/orderrules`) y el nombre leído es el MISMO procedimiento que el de ese código (`CompareCupsNames` igual; por prefijo,
   singular/plural, es duda); si no, persona.
-- Costo (`internal/llm/anthropic`, HTTP sin SDK): el sistema va como bloques con `cache_control` efímero en el último (cachea herramientas +
+- Costo (`internal/llm/anthropic`, HTTP sin SDK, `anthropic-version: 2026-10-21`): el sistema va como bloques con `cache_control` efímero en el último (cachea herramientas +
   sistema, que dependen solo de motivo y paso: no meter nada variable ahí); sin marca en los mensajes (la transcripción se rehace cada turno).
   Sin `thinking` ni `temperature`/`top_p`: el modelo piensa adaptativo y los bloques de pensamiento (con firma) vuelven sin cambios en el
   bucle de herramientas (`llm.Message.Raw`). `refusal` o `max_tokens` = persona, sin enviar ni ejecutar nada (en la orden, «sin código»).

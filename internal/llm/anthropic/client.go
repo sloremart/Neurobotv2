@@ -18,8 +18,11 @@ import (
 
 const (
 	defaultBaseURL = "https://api.anthropic.com"
-	apiVersion     = "2023-06-01"
-	maxRespBytes   = 4 << 20
+	// apiVersion: 2026-10-21 quita temperature/top_p/top_k (este cliente no los manda), rechaza un
+	// document en un turno del asistente y citations en un turno del usuario (no los construye) y
+	// cambia campos de la Admin API (no se usa). Ver shared/api-version-migration.md de la guía.
+	apiVersion   = "2026-10-21"
+	maxRespBytes = 4 << 20
 )
 
 // Client es el adaptador de la API Messages de Anthropic.
