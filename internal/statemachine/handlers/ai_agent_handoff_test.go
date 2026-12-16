@@ -724,3 +724,49 @@ func TestOffer_DisabledInNectar_OrderAgentButtonAsToday(t *testing.T) {
 		t.Fatal("el asistente no entra")
 	}
 }
+
+// «Hablar con agente» de la orden de la EMG (UPLOAD_EMG_ORDER) se comporta como el de la orden
+// médica: sin asesores y con el asistente ofrecible, entra al asistente con el motivo de la EMG; con
+// el asistente apagado en Néctar, exactamente lo de hoy. La EMG no necesita el atajo de la orden
+// (aiAgentTakesAskedEscalation): su botón escala siempre, sin volver a mirar los asesores, y la
+// escalación le ofrece el caso al asistente antes del gate.
+func TestAsesorWord_EmgOrderAgentButton(t *testing.T) {
+	build := func(agent sm.AIAgent) (*sm.Machine, *detailsNectarBridge) {
+		client := bird.NewClientForTest("http://nectar.invalid")
+		db := &detailsNectarBridge{fakeNectarBridge: &fakeNectarBridge{unavailable: true}}
+		client.SetNectar(db)
+		m := sm.NewMachine()
+		RegisterEscalationHandlers(m, client, testEscalationConfig(), nil)
+		if agent != nil {
+			m.SetAIAgent(agent)
+		}
+		m.Register(sm.StateUploadEmgOrder, uploadEmgOrderHandler(nil, client))
+		return m, db
+	}
+	emgSess := func() *session.Session {
+		sess := nectarSession(false)
+		sess.CurrentState = sm.StateUploadEmgOrder
+		return sess
+	}
+
+	agent := &fakeAIAgent{admitsFn: nectarOnlyAdmits}
+	m, _ := build(agent)
+	res := processMsg(t, m, emgSess(), nectarPostback("escalate_agent"))
+	if res.NextState != sm.StateAIAgent || agent.enterCalls != 1 {
+		t.Fatalf("entra al asistente: %s %d", res.NextState, agent.enterCalls)
+	}
+	want := sm.AIAgentEntry{Reason: sm.EscalationReasonEmgAskedForAgent, Step: sm.StateUploadEmgOrder, PatientAsked: true}
+	if agent.lastEntry != want {
+		t.Fatalf("entrada %+v, quiero %+v", agent.lastEntry, want)
+	}
+
+	mOff, dbOff := build(nil)
+	off := processMsg(t, mOff, emgSess(), nectarPostback("escalate_agent"))
+	disabled := disabledInNectar()
+	mOn, dbOn := build(disabled)
+	on := processMsg(t, mOn, emgSess(), nectarPostback("escalate_agent"))
+	assertSameAsOff(t, off, on, len(dbOff.escalations), len(dbOn.escalations))
+	if disabled.enterCalls != 0 {
+		t.Fatal("apagado en Néctar: el asistente no entra")
+	}
+}
