@@ -565,27 +565,36 @@ func (r *AnalyticsRepo) OpportunityHistogram(ctx context.Context, botCedula, fro
 	return out, nil
 }
 
-// SleepStudyCounts cuenta las citas no canceladas de los médicos de sueño y EEG (24 y 25) con fecha de
-// cita en [from, to), por CUPS, día de la semana (0 = domingo), hora (la de `hora`; si no se lee, la de
-// `fecha`), tipo de servicio, primera vez/control, cantidad y si las creó el bot. Solo agregados: ninguna
-// columna de paciente. NOLOCK, MAXDOP 1, caché TTL como el resto del repo.
-func (r *AnalyticsRepo) SleepStudyCounts(ctx context.Context, botCedula, from, to string) ([]domain.SleepStudyCount, error) {
-	key := "sleep:" + botCedula + ":" + from + "|" + to
-	if v, ok := r.cached(key); ok {
-		return v.([]domain.SleepStudyCount), nil
-	}
-	rows, err := r.db.QueryContext(ctx, `
+// sleepStudyCountsQuery cuenta por celda las citas no canceladas de los médicos 24 y 25. La hora sale del
+// primer cupo que ocupa la cita (programacion_medico_detalle.Fecha, en 24 h; OUTER APPLY con TOP 1: una
+// cita puede ocupar varios cupos y un JOIN multiplicaría sus filas). Sin cupo, c.hora con su meridiano
+// pasada a 24 h (12 am → 0, pm suma 12 salvo las 12); sin hora legible, la de c.fecha. Las citas creadas
+// desde SIESA guardan c.hora en 12 h, a veces sin meridiano (ver timecodeFromAppointment).
+const sleepStudyCountsQuery = `
 		WITH base AS (
 		    SELECT c.id,
 		           cups = RTRIM(ISNULL(cp.id_procedimiento, '')),
 		           weekday = DATEDIFF(DAY, '19000107', CAST(c.fecha AS DATE)) % 7,
-		           hour = COALESCE(TRY_CAST(LEFT(LTRIM(c.hora), 2) AS INT), DATEPART(HOUR, c.fecha)),
+		           hour = COALESCE(DATEPART(HOUR, slot.Fecha),
+		                  CASE WHEN h.h12 IS NULL OR h.h12 > 23 THEN DATEPART(HOUR, c.fecha)
+		                       WHEN h.mer = 'p' AND h.h12 < 12 THEN h.h12 + 12
+		                       WHEN h.mer = 'a' AND h.h12 = 12 THEN 0
+		                       ELSE h.h12 END),
 		           tipo = ISNULL(c.tipo_servicio, 0),
 		           pvc = ISNULL(c.primera_vez_control, 0),
 		           cantidad = ISNULL(cp.Cantidad, 1),
 		           bot = CASE WHEN @p3 <> '' AND c.cod_user_asigna_cita = @p3 THEN 1 ELSE 0 END
 		    FROM citas c WITH (NOLOCK)
 		    JOIN citas_procedimientos cp WITH (NOLOCK) ON cp.id_cita = c.id
+		    OUTER APPLY (
+		        SELECT TOP 1 pmd.Fecha
+		        FROM programacion_medico_detalle pmd WITH (NOLOCK)
+		        WHERE pmd.IdCita = c.id ORDER BY pmd.Fecha
+		    ) slot
+		    CROSS APPLY (
+		        SELECT h12 = TRY_CAST(LEFT(LTRIM(ISNULL(c.hora, '')), CHARINDEX(':', LTRIM(ISNULL(c.hora, '')) + ':') - 1) AS INT),
+		               mer = LOWER(LEFT(LTRIM(ISNULL(c.meridiano, '')), 1))
+		    ) h
 		    WHERE c.cod_medi IN (24, 25)
 		      AND c.fecha >= @p1 AND c.fecha < @p2
 		      AND ISNULL(c.estado,'') <> 'C'
@@ -594,7 +603,18 @@ func (r *AnalyticsRepo) SleepStudyCounts(ctx context.Context, botCedula, from, t
 		FROM base
 		GROUP BY cups, weekday, hour, tipo, pvc, cantidad, bot
 		ORDER BY cups, weekday, hour
-		OPTION (MAXDOP 1)`, from, to, botCedula)
+		OPTION (MAXDOP 1)`
+
+// SleepStudyCounts cuenta las citas no canceladas de los médicos de sueño y EEG (24 y 25) con fecha de
+// cita en [from, to), por CUPS, día de la semana (0 = domingo), hora (la del cupo que ocupa; ver
+// sleepStudyCountsQuery), tipo de servicio, primera vez/control, cantidad y si las creó el bot. Solo
+// agregados: ninguna columna de paciente. NOLOCK, MAXDOP 1, caché TTL como el resto del repo.
+func (r *AnalyticsRepo) SleepStudyCounts(ctx context.Context, botCedula, from, to string) ([]domain.SleepStudyCount, error) {
+	key := "sleep:" + botCedula + ":" + from + "|" + to
+	if v, ok := r.cached(key); ok {
+		return v.([]domain.SleepStudyCount), nil
+	}
+	rows, err := r.db.QueryContext(ctx, sleepStudyCountsQuery, from, to, botCedula)
 	if err != nil {
 		return nil, fmt.Errorf("siesa estudios-sueno: %w", err)
 	}
