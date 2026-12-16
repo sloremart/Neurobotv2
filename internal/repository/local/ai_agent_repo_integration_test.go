@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/session"
 )
 
 func TestAIAgentRepo_Lifecycle(t *testing.T) {
@@ -93,5 +95,51 @@ func TestAIAgentRepo_TryReserveMonth(t *testing.T) {
 		if err != nil || ok != want {
 			t.Fatalf("reserve %d = %v, %v; want %v", i+1, ok, err, want)
 		}
+	}
+}
+
+// FindInactiveSessions trae el id de la bitácora del asistente (ai_agent_conv_id) para cerrarla como
+// abandonada; sin la clave, vacío.
+func TestFindInactiveSessions_ReadsAIAgentConvID(t *testing.T) {
+	db := openLocalTestDB(t)
+	ctx := context.Background()
+	repo := NewSessionRepo(db)
+	base := time.Now().UnixNano()
+	withID, withoutID := fmt.Sprintf("itest-ai-%d", base), fmt.Sprintf("itest-ai-%d", base+1)
+	t.Cleanup(func() {
+		for _, id := range []string{withID, withoutID} {
+			_, _ = db.ExecContext(ctx, "DELETE FROM session_context WHERE session_id = ?", id)
+			_, _ = db.ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", id)
+		}
+	})
+	for i, id := range []string{withID, withoutID} {
+		s := &session.Session{
+			ID: id, PhoneNumber: fmt.Sprintf("nectar:%d", base%1000000+int64(i)), CurrentState: "AI_AGENT",
+			Status: session.StatusActive, ExpiresAt: time.Now().Add(time.Hour),
+		}
+		if err := repo.Create(ctx, s); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		if _, err := db.ExecContext(ctx,
+			"UPDATE sessions SET last_activity_at = DATE_SUB(NOW(), INTERVAL 30 MINUTE) WHERE id = ?", id); err != nil {
+			t.Fatalf("age: %v", err)
+		}
+	}
+	if err := repo.SetContext(ctx, withID, "ai_agent_conv_id", "91"); err != nil {
+		t.Fatalf("set ctx: %v", err)
+	}
+	list, err := repo.FindInactiveSessions(ctx, 10)
+	if err != nil {
+		t.Fatalf("find inactive: %v", err)
+	}
+	got := map[string]string{}
+	for _, s := range list {
+		got[s.ID] = s.AIAgentConvID
+	}
+	if v, ok := got[withID]; !ok || v != "91" {
+		t.Fatalf("con la clave: %q (%v)", v, ok)
+	}
+	if v, ok := got[withoutID]; !ok || v != "" {
+		t.Fatalf("sin la clave: %q (%v)", v, ok)
 	}
 }
