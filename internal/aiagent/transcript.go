@@ -12,6 +12,8 @@ import (
 const (
 	maxTranscriptEntries = 20
 	maxTranscriptRunes   = 1000
+	// maxNoteRunes es el tope de la nota de la duda de la orden que ve el asistente.
+	maxNoteRunes = 600
 )
 
 // Quién dijo cada cosa en la transcripción.

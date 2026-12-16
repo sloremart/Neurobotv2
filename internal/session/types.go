@@ -159,6 +159,9 @@ const (
 	// lectura de la orden que dejó VALIDATE_OCR: leer_orden solo decide uno de ellos.
 	CtxAIAgentOrderCandidates = "ai_agent_order_candidates"
 	CtxAIAgentHandoff         = "ai_agent_handoff"
+	// CtxAIAgentNote es la nota de la duda de la orden (la «escalation_note» de VALIDATE_OCR) que el
+	// asistente copia al entrar, solo en los motivos de orden, para seguir viéndola en sus turnos.
+	CtxAIAgentNote = "ai_agent_note"
 	// CtxAIAgentReturnRejected es el motivo por el que el worker no aceptó la última devolución del
 	// asistente (devolver_al_bot); el asistente lo lee como nota del sistema y lo borra.
 	CtxAIAgentReturnRejected = "ai_agent_return_rejected"
@@ -171,7 +174,7 @@ const (
 var AIAgentFlowKeys = []string{
 	CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
 	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentOrderCandidates, CtxAIAgentHandoff, CtxAIAgentReturnRejected,
-	CtxAIAgentReturnRejections,
+	CtxAIAgentReturnRejections, CtxAIAgentNote,
 }
 
 // ContactPhoneOf devuelve el teléfono del paciente de una sesión de Néctar en la forma de

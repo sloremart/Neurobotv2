@@ -103,6 +103,7 @@ type stay struct {
 	turns        int
 	startedAt    time.Time
 	tr           transcript
+	note         string // nota de la duda de la orden (vacía fuera de los motivos de orden)
 }
 
 // Admits decide sin efectos si el asistente toma esta escalación: encendido, sesión de Néctar,
@@ -155,6 +156,9 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 	if !isVirtual(msg) {
 		st.tr = st.tr.add(rolePatient, patientText(msg))
 	}
+	if slices.Contains(orderReasons, st.reason) {
+		st.note = cleanNote(sess.GetContext("escalation_note"))
+	}
 	observability.Emit(observability.TraceSession(sess.ID), "asistente", "entered",
 		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: st.reason})
 
@@ -169,6 +173,9 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 			sm.CtxAIAgentStartedAt: st.startedAt.Format(time.RFC3339),
 			sm.CtxAIAgentConvID:    strconv.FormatInt(convID, 10),
 		})
+		if st.note != "" {
+			r.WithContext(sm.CtxAIAgentNote, st.note)
+		}
 		if len(r.Messages) > 0 {
 			r.Messages = append([]sm.OutboundMessage{signed(PresentationText)}, r.Messages...)
 		}
@@ -255,7 +262,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 		Tools:     tools(st.reason),
 		MaxTokens: replyMaxTokens,
 		Effort:    a.cfg.Effort,
-		Messages:  []llm.Message{{Role: "user", Text: conversationPrompt(st.tr)}},
+		Messages:  []llm.Message{{Role: "user", Text: conversationPrompt(st.note, st.tr)}},
 	}
 	invalid := 0
 	guardRetried := false
@@ -565,6 +572,7 @@ func (a *Agent) load(sess *session.Session) *stay {
 		reason: sess.GetContext(sm.CtxAIAgentReason),
 		step:   originStep(sess.GetContext(sm.CtxAIAgentStep)),
 		tr:     loadTranscript(sess),
+		note:   sess.GetContext(sm.CtxAIAgentNote),
 		// La marca de la escalación que trajo al asistente sigue en la sesión durante la estancia.
 		patientAsked: sess.GetContext(sm.CtxPatientAskedForAgent) == "1",
 	}
@@ -669,8 +677,14 @@ func patientText(msg bird.InboundMessage) string {
 }
 
 // conversationPrompt es el mensaje del usuario con la conversación hasta ahora.
-func conversationPrompt(tr transcript) string {
-	return "Conversación hasta ahora (el último mensaje es el del paciente):\n" + tr.render() +
+// La nota interna de la duda de la orden, si la hay, va primero y plegada a una línea.
+func conversationPrompt(note string, tr transcript) string {
+	head := ""
+	if note != "" {
+		head = "Nota interna del bot sobre la duda de la orden (solo para que entiendas el caso): " +
+			oneLine(note) + "\n\n"
+	}
+	return head + "Conversación hasta ahora (el último mensaje es el del paciente):\n" + tr.render() +
 		"\nResponde al paciente o usa una acción."
 }
 
@@ -700,3 +714,13 @@ func bumpEntries(sess *session.Session, step string) string {
 }
 
 func sinceMs(t time.Time) int { return int(time.Since(t) / time.Millisecond) }
+
+// cleanNote deja la nota de la orden lista para el asistente: plegada a una línea y cortada limpio
+// en maxNoteRunes (sin espacios sobrantes al final). Nunca se registra en logs.
+func cleanNote(raw string) string {
+	note := oneLine(raw)
+	if r := []rune(note); len(r) > maxNoteRunes {
+		note = strings.TrimSpace(string(r[:maxNoteRunes]))
+	}
+	return note
+}

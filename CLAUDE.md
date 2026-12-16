@@ -826,6 +826,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   `config.defaultAIAgentReasons`; definida vacía = ninguno), `AI_AGENT_MAX_ENTRIES` (6), `AI_AGENT_MAX_TURNS` (12), `AI_AGENT_MAX_MINUTES`
   (30), `AI_AGENT_MONTHLY_LIMIT` (0 = sin tope). Encendido a medias (sin clave o sin modelo) = apagado + un error que nombra la variable,
   sin valores; sin puente de Néctar = apagado. Conexión en `cmd/server/ai_agent_wiring.go`; `/health` publica `"ai_agent":"on"|"off"`.
+- Nota de la orden: en los motivos de orden (`orderReasons`) el asistente ve además la `escalation_note` del bot (nombre leído, candidatos), copiada al entrar en `ai_agent_note` (≤600 caracteres, una línea, se borra al salir) como primera línea del mensaje de cada turno, nunca en el prompt de sistema; jamás se registra en logs.
 - Motivos: los de `AI_AGENT_REASONS`, nunca los «siempre humano» (`aiagent.alwaysHumanReasons`: SANITAS, cobertura, póliza, SOAT, liga,
   medicamentos, entidades, EMG, sueño, resultados, dato rechazado, bot desactivado, notificaciones y reprogramar) aunque se listen.
 - Topes: 2 entradas por paso (la 3.ª a persona), `AI_AGENT_MAX_ENTRIES` por sesión, `AI_AGENT_MAX_TURNS` turnos o `AI_AGENT_MAX_MINUTES` por

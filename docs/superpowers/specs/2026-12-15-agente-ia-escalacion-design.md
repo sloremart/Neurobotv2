@@ -161,6 +161,11 @@ Solo sesiones de Néctar (`nectar:*`). En Bird no hay `GET …/state` ni disponi
 - **Contexto que recibe el modelo** [Propuesta]: el motivo de la escalación y el paso; los últimos mensajes del chat
   (texto del paciente y del bot, recortados); lo leído de la orden (códigos y nombres); los datos del flujo que hagan
   falta para el paso (entidad, procedimientos). Nunca el documento completo ni datos de otros pacientes.
+  Solo en los motivos de orden, además, la nota interna de la duda (la `escalation_note` que ve el asesor: nombre leído,
+  candidatos), copiada UNA vez al entrar (`ai_agent_note`, ≤600 caracteres, plegada a una línea, se borra al salir) y puesta
+  como primera línea del mensaje de cada turno, nunca en el prompt de sistema (que se mantiene estable para el caché). La
+  instrucción de orden le pide explicar con palabras simples qué procedimiento no quedó claro, sin leer códigos ni prometer.
+  Nunca se registra en logs.
 - **Tono**: natural, breve, en español de Colombia, sin listas largas ni asteriscos de menú; sin emojis en exceso.
 - **Topes** [Propuesta]: máx. 12 turnos del paciente o 30 min por conversación; tope mensual de conversaciones (como
   `AI_RECOVERY_MONTHLY_LIMIT`); al tope → pasar a persona.

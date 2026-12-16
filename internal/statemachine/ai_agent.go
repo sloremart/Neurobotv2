@@ -75,6 +75,8 @@ const (
 	// CtxAIAgentHandoff ("1") marca que el asistente pasó el caso a una persona: la escalación que
 	// sigue no vuelve a ofrecerle el caso al asistente. La escalación la borra en su salida.
 	CtxAIAgentHandoff = session.CtxAIAgentHandoff
+	// CtxAIAgentNote es la nota de la duda de la orden que el asistente ve (solo motivos de orden).
+	CtxAIAgentNote = session.CtxAIAgentNote
 	// CtxAIAgentReturnRejected es el motivo por el que el worker no aceptó la última devolución del
 	// asistente; CtxAIAgentReturnRejections, cuántas rechazó en la estancia.
 	CtxAIAgentReturnRejected   = session.CtxAIAgentReturnRejected
