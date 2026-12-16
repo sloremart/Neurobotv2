@@ -1327,7 +1327,7 @@ func TestValidateOCR_UnknownSpecialSkipsResolver(t *testing.T) {
 	if res.NextState != sm.StateConfirmOCRResult {
 		t.Fatalf("esperaba CONFIRM_OCR_RESULT, got %s %v", res.NextState, res.UpdateCtx)
 	}
-	if got := validatedCodes(t, res); !slices.Equal(got, []string{"891402PED"}) {
+	if got := validatedCodes(t, res); !slices.Equal(got, []string{"891402"}) {
 		t.Errorf("códigos: %v", got)
 	}
 	if reader.calls != 0 || reader.choiceCalls != 0 {
@@ -1361,6 +1361,10 @@ func TestValidateOCR_SameSpecialBaseTwice_NotMultiple(t *testing.T) {
 	}, "", nil)
 	if res.UpdateCtx[sm.CtxEscalationReason] == sm.EscalationReasonSpecialStudiesMultiple {
 		t.Errorf("891402 y 891402-1 son un solo especial")
+	}
+	// Los dos son el mismo EEG (891402) dos veces: como un EEG con cantidad 2, lo ve un asesor.
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonEEGQuantity {
+		t.Errorf("esperaba eeg_cantidad: %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
 	}
 }
 

@@ -115,6 +115,10 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 	if len(groupCups) == 0 {
 		groupCups = []string{query.CupsCode}
 	}
+	// Un EEG busca con su fila base (asunto y médicos), aunque llegue con «-1» o «PED» (p. ej. la
+	// reprogramación de una cita de asesor): la fila con sufijo se ignora.
+	query.CupsCode = eegBaseCode(query.CupsCode)
+	groupCups = eegBaseCodes(groupCups)
 
 	// Estudios especiales (EEG, sueño, video): el bot solo agenda el EEG con la casilla agenda_bot
 	// encendida; los demás y el EEG apagado dan cero cupos (la lista de espera sigue esperando).

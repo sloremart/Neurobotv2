@@ -241,3 +241,70 @@ func TestEscalationDiverted_SpecialRescheduleDropsTramite(t *testing.T) {
 		t.Error("otro motivo desde SEARCH_SLOTS sigue como hoy")
 	}
 }
+
+// Un EEG leído con sufijo o letras se valida y se queda con su código base (y el nombre de la fila base,
+// como cualquier código activo), aunque exista una fila -1 activa.
+func TestValidateOCR_EEGVariantNormalizedToBase(t *testing.T) {
+	catalog := append(slices.Clone(eegCatalog), domain.Procedure{ID: 13, Code: "891402-1", Name: "EEG DIGITAL 1", IsActive: true})
+	for _, code := range []string{"891402-1", "891402PED"} {
+		t.Run(code, func(t *testing.T) {
+			res, _, _ := runValidateWith(t, catalog, []services.CUPSEntry{
+				{Code: code, Name: "ELECTROENCEFALOGRAMA PEDIATRICO", Quantity: 1},
+			}, "", nil)
+			if res.NextState != sm.StateConfirmOCRResult {
+				t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
+			}
+			var cups []services.CUPSEntry
+			if err := json.Unmarshal([]byte(res.UpdateCtx["ocr_cups_json"]), &cups); err != nil {
+				t.Fatal(err)
+			}
+			if len(cups) != 1 || cups[0].Code != "891402" || cups[0].Name != "ELECTROENCEFALOGRAMA DIGITAL" {
+				t.Fatalf("cups: %+v", cups)
+			}
+		})
+	}
+}
+
+// La cita de un EEG con sufijo o letras (p. ej. una reprogramación de una cita de asesor con -1) se
+// graba con el código base y el asunto de la fila base.
+func TestCreateAppointment_EEGVariantSavedWithBase(t *testing.T) {
+	for _, code := range []string{"891402-1", "891402PED"} {
+		t.Run(code, func(t *testing.T) {
+			var got domain.CreateAppointmentInput
+			apptRepo := &testutil.MockAppointmentRepo{
+				CreateFn: func(_ context.Context, in domain.CreateAppointmentInput) (*domain.Appointment, error) {
+					got = in
+					return &domain.Appointment{ID: "100"}, nil
+				},
+			}
+			repo, _ := specialCatalog("891402")
+			repo.FindSubjectTypeForCupsFn = func(_ context.Context, c string) (int, error) {
+				switch c {
+				case "891402":
+					return 14, nil
+				case "891402-1":
+					return 99, nil
+				}
+				return 0, nil
+			}
+			h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+			slots := sampleSlots()
+			sess := specialSess(sm.StateCreateAppointment, code)
+			sess.Context["available_slots_json"] = slotsJSON(slots)
+			sess.Context["selected_slot_id"] = slotKey(&slots[0])
+			sess.Context["patient_id"] = "PAT001"
+			sess.Context["espacios"] = "1"
+			sess.Context["total_procedures"] = "1"
+			res, err := h(context.Background(), sess, textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.NextState != sm.StateBookingSuccess {
+				t.Fatalf("got %s", res.NextState)
+			}
+			if len(got.Procedures) != 1 || got.Procedures[0].CupCode != "891402" || got.SubjectType != 14 {
+				t.Fatalf("procedimientos=%+v asunto=%d", got.Procedures, got.SubjectType)
+			}
+		})
+	}
+}

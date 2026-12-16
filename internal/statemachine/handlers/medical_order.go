@@ -1033,6 +1033,11 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				continue
 			}
 			if cup.Code != "" {
+				// Todo EEG se valida y se graba con su código base: la fila base manda (casilla, asunto y
+				// médicos), aunque exista una fila «-1» activa o se lea «891402PED». El nombre no se toca aquí.
+				if services.IsEEG(cup.Code) {
+					cup.Code = services.SpecialBase(cup.Code)
+				}
 				proc, code, exists := findActiveProcedure(ctx, procedureRepo, cup.Code)
 
 				// Un estudio especial (EEG, sueño, video) inactivo o fuera del catálogo no se omite ni
@@ -1170,16 +1175,27 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// Estudios especiales (junto al tope B-10, para que también los vean la búsqueda manual y la
 		// preselección): más de uno distinto por código base, o un EEG con cantidad mayor que 1, los
 		// coordina un asesor. No se adivina si dos EEG son dos estudios o un error de lectura.
-		var specialCodes, eegOverQuantity []string
+		// El mismo EEG en dos líneas (891402 y 891402-1 quedan los dos en 891402) suma como su cantidad.
+		var specialCodes, eegOverQuantity, eegOrder []string
 		specialBases := map[string]bool{}
+		eegQuantity := map[string]int{}
 		for _, cup := range cups {
 			if !services.IsSpecialStudy(cup.Code) {
 				continue
 			}
 			specialCodes = append(specialCodes, cup.Code)
-			specialBases[services.SpecialBase(cup.Code)] = true
-			if services.IsEEG(cup.Code) && cup.Quantity > 1 {
-				eegOverQuantity = append(eegOverQuantity, fmt.Sprintf("%s (cantidad %d)", cup.Code, cup.Quantity))
+			base := services.SpecialBase(cup.Code)
+			specialBases[base] = true
+			if services.IsEEG(cup.Code) {
+				if _, seen := eegQuantity[base]; !seen {
+					eegOrder = append(eegOrder, base)
+				}
+				eegQuantity[base] += max(cup.Quantity, 1)
+			}
+		}
+		for _, base := range eegOrder {
+			if eegQuantity[base] > 1 {
+				eegOverQuantity = append(eegOverQuantity, fmt.Sprintf("%s (cantidad %d)", base, eegQuantity[base]))
 			}
 		}
 		if len(specialBases) > 1 {

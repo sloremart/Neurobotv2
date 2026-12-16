@@ -1049,3 +1049,50 @@ func TestSlotService_NoHolidaysWarnThrottle(t *testing.T) {
 		t.Fatal("a la hora: want true")
 	}
 }
+
+// Un EEG con sufijo o letras busca con la fila BASE: su asunto y sus médicos (la fila -1 se ignora,
+// y 891402PED, que no está en el catálogo, no se queda sin asunto).
+func TestGetAvailableSlots_EEG_UsesBaseRowForSubjectAndDoctors(t *testing.T) {
+	repo := eegProcRepo(true)
+	repo.findSubjectTypeForCupsFn = func(_ context.Context, code string) (int, error) {
+		switch code {
+		case "891402":
+			return 14, nil
+		case "891402-1":
+			return 99, nil
+		}
+		return 0, nil
+	}
+	repo.findMedicosForCupsFn = func(_ context.Context, code string) ([]int, error) {
+		switch code {
+		case "891402":
+			return []int{24}, nil
+		case "891402-1":
+			return []int{25}, nil
+		}
+		return nil, nil
+	}
+	for _, code := range []string{"891402-1", "891402PED"} {
+		t.Run(code, func(t *testing.T) {
+			var gotSubject int
+			var gotDoctors []int
+			sched := &mockScheduleRepo{
+				findAvailableSlotsFn: func(_ context.Context, subject int, _ string, doctors []int) ([]domain.AvailableSlotRow, error) {
+					gotSubject, gotDoctors = subject, doctors
+					return dayRows("12345", "Dr. EEG", "2026-03-16", 1, 30, 8*60, 12*60), nil
+				},
+			}
+			svc := NewSlotService(repo, sched)
+			svc.SetHolidaySource(func() config.BusinessHours {
+				return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true})
+			})
+			slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: code, GroupCups: []string{code}, MaxSlots: 10})
+			if err != nil || len(slots) == 0 {
+				t.Fatalf("got %d slots, err=%v", len(slots), err)
+			}
+			if gotSubject != 14 || fmt.Sprint(gotDoctors) != "[24]" {
+				t.Fatalf("asunto=%d médicos=%v; want 14 [24]", gotSubject, gotDoctors)
+			}
+		})
+	}
+}

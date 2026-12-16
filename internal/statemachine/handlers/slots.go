@@ -2025,8 +2025,14 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 				quantity = 1
 			}
 
+			// Un EEG se graba con su código base (la cita de un asesor con «-1» o «PED» que se reprograma,
+			// también); el asunto sale de la fila base.
+			cupCode := cupEntry.Code
+			if services.IsEEG(cupCode) {
+				cupCode = services.SpecialBase(cupCode)
+			}
 			procedures = append(procedures, domain.CreateProcedureInput{
-				CupCode:   cupEntry.Code,
+				CupCode:   cupCode,
 				Quantity:  quantity,
 				UnitValue: unitValue,
 				ServiceID: serviceID,
