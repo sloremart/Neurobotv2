@@ -436,6 +436,13 @@ func ReturnInputOffered(step string) bool {
 	return ok
 }
 
+// ReturnInputCommand es el comando del asesor al que el paso entrega lo escrito (ReturnCommandCups o
+// ReturnCommandOrder); "" si lo inyecta como mensaje o si el paso no ofrece campo.
+func ReturnInputCommand(step string) string {
+	in, _ := returnInputFor(step)
+	return in.Command
+}
+
 // ReturnInputEmptyProblem es el motivo de un campo requerido que volvió vacío o sin `valores`.
 const ReturnInputEmptyProblem = "Se devolvió el campo vacío."
 

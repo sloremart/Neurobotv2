@@ -71,6 +71,10 @@ func instructions(reason, step string) string {
 	b.WriteString("- pasar_a_persona: cuando el paciente lo pide, no puedes ayudar o hay riesgo de equivocarte; ")
 	b.WriteString("deja un resumen breve para la persona.\n")
 	b.WriteString("- terminar: cuando el paciente ya no necesita nada más.\n")
+	if slices.Contains(orderReasons, reason) {
+		b.WriteString("- leer_orden: cuando la duda es el código de la orden; el bot lo vuelve a leer y él decide ")
+		b.WriteString("si sigue con ese código o pasa el caso a una persona. Tú no eliges códigos.\n")
+	}
 	b.WriteString("Si respondes con texto, ese texto le llega al paciente tal cual.\n")
 	return b.String()
 }

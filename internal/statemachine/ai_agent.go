@@ -57,6 +57,11 @@ const (
 	CtxAIAgentConvID = session.CtxAIAgentConvID
 	// CtxAIAgentOrderURL es la orden que el asistente puede releer en los motivos de orden.
 	CtxAIAgentOrderURL = session.CtxAIAgentOrderURL
+	// CtxAIAgentOrderURLTurn lleva, SOLO en memoria y solo en el turno, la foto de la orden de
+	// VALIDATE_OCR cuando escala por posible mala lectura: la cadena borra ocr_order_url antes de la
+	// escalación, que la copia a CtxAIAgentOrderURL únicamente si el asistente toma el caso. Nunca
+	// va en UpdateCtx.
+	CtxAIAgentOrderURLTurn = "_ai_agent_order_url_turn"
 	// CtxAIAgentHandoff ("1") marca que el asistente pasó el caso a una persona: la escalación que
 	// sigue no vuelve a ofrecerle el caso al asistente. La escalación la borra en su salida.
 	CtxAIAgentHandoff = session.CtxAIAgentHandoff

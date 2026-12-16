@@ -224,7 +224,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 	req := llm.Request{
 		Model:     a.cfg.Model,
 		System:    instructions(st.reason, st.step),
-		Tools:     tools(),
+		Tools:     tools(st.reason),
 		MaxTokens: replyMaxTokens,
 		Messages:  []llm.Message{{Role: "user", Text: conversationPrompt(st.tr)}},
 	}
@@ -298,6 +298,16 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					farewell = signed(resp.Text)
 				}
 				return a.leaveToMenu(ctx, st, outcomeEnded, "assistant", farewell)
+			case actionReadOrder:
+				if !slices.Contains(orderReasons, st.reason) {
+					fail(call, errors.New("acción desconocida: usa solo las acciones declaradas"))
+					continue
+				}
+				if err := parseEmpty(call.Args); err != nil {
+					fail(call, err)
+					continue
+				}
+				return a.readOrder(ctx, st)
 			case actionReturnMenu:
 				if err := parseEmpty(call.Args); err != nil {
 					fail(call, err)

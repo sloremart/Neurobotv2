@@ -29,6 +29,13 @@ import (
 func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, sess *session.Session,
 	msg bird.InboundMessage, preState, reason string, patientAsked bool,
 ) (taken, handoff *sm.StateResult) {
+	// La foto de la orden que VALIDATE_OCR dejó para este turno (solo en memoria): se saca aquí para
+	// que no sobreviva a la escalación, tome o no el caso el asistente.
+	orderURL := sess.GetContext(sm.CtxAIAgentOrderURLTurn)
+	delete(sess.Context, sm.CtxAIAgentOrderURLTurn)
+	if reason != sm.EscalationReasonCupsPossibleMisread {
+		orderURL = ""
+	}
 	agent := m.AIAgent()
 	if agent == nil ||
 		sess.GetContext(sm.CtxAIAgentHandoff) != "" ||
@@ -46,10 +53,18 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, s
 		sm.DropPendingPreEscalation(ctx)
 		return choice, nil
 	}
+	// Antes de Enter: su primer turno ya puede pedir leer_orden. Si el caso no se queda con el
+	// asistente, las salidas borran la clave con las demás de la estancia (AIAgentFlowKeys).
+	if orderURL != "" {
+		sess.SetContext(sm.CtxAIAgentOrderURL, orderURL)
+	}
 	res := enterAIAgent(ctx, agent, sess, entry, msg)
 	if res.NextState != sm.StateEscalateToAgent {
 		sm.DropPendingPreEscalation(ctx)
 		if res.NextState == sm.StateAIAgent {
+			if orderURL != "" {
+				res.WithContext(sm.CtxAIAgentOrderURL, orderURL)
+			}
 			return aiAgentEntryExit(res), nil
 		}
 		// El primer turno ya cerró la escalación (menú, una persona tomó la conversación).

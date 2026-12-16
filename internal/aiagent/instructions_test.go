@@ -31,3 +31,12 @@ func TestInstructions_ListsGuardedWords(t *testing.T) {
 		}
 	}
 }
+
+func TestInstructions_ReadOrderOnlyForOrderReasons(t *testing.T) {
+	if !strings.Contains(instructions("cups_posible_mala_lectura", "VALIDATE_OCR"), "leer_orden") {
+		t.Error("en las dudas de la orden se explica leer_orden")
+	}
+	if strings.Contains(instructions("max_reintentos", "ASK_DOCUMENT"), "leer_orden") {
+		t.Error("fuera de la orden no se menciona leer_orden")
+	}
+}

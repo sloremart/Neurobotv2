@@ -28,14 +28,33 @@ type Ports interface {
 	HumanOwns(ctx context.Context, sess *session.Session) (bool, error)
 	// Enabled es el interruptor del asistente en Néctar (`assistant_enabled` de GET …/state).
 	Enabled(ctx context.Context, sess *session.Session) (bool, error)
-	// ReadOrderCode es la segunda lectura del código de la orden (acción leer_orden, tarea 9).
-	ReadOrderCode(ctx context.Context, sess *session.Session) (OrderReading, error)
+	// ReadOrderCode es la segunda lectura del código de UN procedimiento de la orden (acción
+	// leer_orden) con otro proveedor (AI_AGENT_ORDER_MODEL): baja la orden de orderURL y devuelve el
+	// código impreso junto a procedureName, o vacío si no es legible.
+	ReadOrderCode(ctx context.Context, orderURL, procedureName string) (OrderReading, error)
+	// OrderRules son las reglas del catálogo de hoy con que se decide un código (orderrules.Rules).
+	OrderRules
 }
 
 // OrderReading es el resultado de la segunda lectura de la orden.
 type OrderReading struct {
 	Code      string
 	Confident bool
+}
+
+// OrderRules son las reglas del catálogo de hoy que decide leer_orden. El núcleo del asistente no
+// conoce el catálogo ni services: las implementa orderrules.Rules con las MISMAS funciones que
+// VALIDATE_OCR.
+type OrderRules interface {
+	// ActiveProcedureName es el nombre del catálogo del código si está activo (o, con sufijo, su
+	// código base, como VALIDATE_OCR); ok=false si no está o está inactivo.
+	ActiveProcedureName(ctx context.Context, code string) (name string, ok bool, err error)
+	// NamesConflict es services.CupsNamesConflict (lo leído contradice el nombre del catálogo).
+	NamesConflict(read, catalog string) bool
+	// OtherSpecialty es services.OCRSpecialtyMismatch (lo leído es de otra especialidad).
+	OtherSpecialty(read, catalog string) bool
+	// HasDiagnosisMarker es services.HasDiagnosisMarker (diagnóstico escrito junto al nombre).
+	HasDiagnosisMarker(read string) bool
 }
 
 // Store es la bitácora del asistente (local.AIAgentRepo, migración 055).

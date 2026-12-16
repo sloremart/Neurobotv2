@@ -908,8 +908,15 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		var unreadNames []string
 		validated := false
 		defer func() {
+			// La foto para el asistente virtual (leer_orden): solo en memoria y solo si la orden va a
+			// una persona por posible mala lectura. La escalación la copia si el asistente toma el caso.
+			delete(sess.Context, sm.CtxAIAgentOrderURLTurn)
 			if res == nil {
 				return
+			}
+			if url := sess.GetContext(ctxOCROrderURL); url != "" && res.NextState == sm.StateEscalateToAgent &&
+				res.UpdateCtx[sm.CtxEscalationReason] == sm.EscalationReasonCupsPossibleMisread {
+				sess.SetContext(sm.CtxAIAgentOrderURLTurn, url)
 			}
 			res.WithClearCtx(ctxOCROrderURL)
 			if !validated {
@@ -1694,56 +1701,8 @@ func procedureReturnOptions(sess *session.Session) []sm.ReturnOption {
 	return append(options, searchAgain)
 }
 
-// ocrSpecialtyMismatch detecta cuando el nombre leído por el OCR indica una especialidad médica
-// claramente distinta a la que tiene el catálogo para el código encontrado. Esto ocurre cuando el
-// OCR confunde dígitos similares (ej: 890382 Otorrinolaringología → 890364 Fisiatría). Si hay
-// discordancia, el CUPS se descarta para que el flujo escale al agente en lugar de agendar el
-// procedimiento equivocado.
-//
-// Solo detecta especialidades ajenas a la clínica (neurología, fisiatría, imágenes) — no genera
-// falsos positivos en procedimientos propios aunque tengan palabras genéricas compartidas.
+// ocrSpecialtyMismatch es la validación cruzada de especialidad (services.OCRSpecialtyMismatch, que
+// también usa el asistente virtual con IA al decidir un código de la orden).
 func ocrSpecialtyMismatch(ocrName, catalogName string) bool {
-	ocr := strings.ToUpper(ocrName)
-	cat := strings.ToUpper(catalogName)
-
-	// Especialidades externas: si el OCR las menciona pero el catálogo NO → error de dígito.
-	externalKeywords := []string{
-		"OTORRINOLARING", "OTORRIN",
-		"CARDIOLOG",
-		"GASTROENTEROLOG", "GASTRO",
-		"DERMATOLOG",
-		"OFTALMOLOG",
-		"UROLOG",
-		"GINECOLOG", "OBSTETRIC",
-		"ORTOPED", "TRAUMATOLOG",
-		"PSIQUIAT",
-		"ENDOCRINOLOG",
-		"ONCOLOG",
-		"REUMATOLOG",
-		"ANESTESIOL",
-		"NEUMOLOG",
-		"INFECTOLOG",
-		"HEMATOLOG",
-	}
-	for _, kw := range externalKeywords {
-		if strings.Contains(ocr, kw) && !strings.Contains(cat, kw) {
-			return true
-		}
-	}
-
-	// Términos de sub-procedimiento críticos: si el OCR los menciona pero el catálogo NO,
-	// el código CUPS fue probablemente mal leído (ej: 881436 translucencia → 881431 transabdominal).
-	// Se chequea en ambas direcciones para cubrir OCR correcto con código erróneo.
-	specificKeywords := []string{
-		"TRASLUCENCIA", "TRANSLUCENCIA", // ecografía obstétrica semana 11-14
-		"DETALLE ANATOMICO", // ecografía semana 22-24
-	}
-	for _, kw := range specificKeywords {
-		ocrHas := strings.Contains(ocr, kw)
-		catHas := strings.Contains(cat, kw)
-		if ocrHas != catHas {
-			return true
-		}
-	}
-	return false
+	return services.OCRSpecialtyMismatch(ocrName, catalogName)
 }

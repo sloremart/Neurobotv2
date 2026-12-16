@@ -13,6 +13,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/llm"
 	"github.com/neuro-bot/neuro-bot/internal/llm/llmtest"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
+	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
@@ -34,6 +35,10 @@ type fakePorts struct {
 	enabledErr error
 	returnErr  error
 	returns    []returnCall
+	// Segunda lectura de la orden (leer_orden).
+	orderReading OrderReading
+	orderErr     error
+	orderReads   []string
 }
 
 func (p *fakePorts) ReturnToBot(_ context.Context, _ *session.Session, option string, values json.RawMessage) error {
@@ -64,9 +69,32 @@ func (p *fakePorts) Enabled(context.Context, *session.Session) (bool, error) {
 	return !p.disabled, p.enabledErr
 }
 
-func (p *fakePorts) ReadOrderCode(context.Context, *session.Session) (OrderReading, error) {
-	return OrderReading{}, errors.New("no implementado en T5")
+func (p *fakePorts) ReadOrderCode(_ context.Context, orderURL, procedureName string) (OrderReading, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.orderReads = append(p.orderReads, orderURL+"|"+procedureName)
+	return p.orderReading, p.orderErr
 }
+
+// Reglas del catálogo de las pruebas: las MISMAS funciones de services sobre testCatalog.
+func (p *fakePorts) ActiveProcedureName(_ context.Context, code string) (string, bool, error) {
+	for _, c := range testCatalog {
+		if c.code == code {
+			return c.name, c.active, nil
+		}
+	}
+	return "", false, nil
+}
+
+func (p *fakePorts) NamesConflict(read, catalog string) bool {
+	return services.CupsNamesConflict(read, catalog)
+}
+
+func (p *fakePorts) OtherSpecialty(read, catalog string) bool {
+	return services.OCRSpecialtyMismatch(read, catalog)
+}
+
+func (p *fakePorts) HasDiagnosisMarker(read string) bool { return services.HasDiagnosisMarker(read) }
 
 type fakeStore struct {
 	mu       sync.Mutex

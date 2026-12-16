@@ -16,11 +16,13 @@ const (
 	actionHandOff     = "pasar_a_persona"
 	actionEnd         = "terminar"
 	actionReturnMenu  = "ver_menu_retorno"
+	actionReadOrder   = "leer_orden"
 )
 
-// tools es el catálogo de acciones que se declara al modelo. leer_orden (tarea 9) aún no está.
-func tools() []llm.Tool {
-	return []llm.Tool{
+// tools es el catálogo de acciones que se declara al modelo; leer_orden, solo en los motivos de la
+// orden.
+func tools(reason string) []llm.Tool {
+	list := []llm.Tool{
 		{
 			Name: actionReturnToBot,
 			Description: "Devuelve la conversación al bot en el paso donde se quedó el paciente, eligiendo una opción " +
@@ -48,6 +50,16 @@ func tools() []llm.Tool {
 			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
 		},
 	}
+	if slices.Contains(orderReasons, reason) {
+		list = append(list, llm.Tool{
+			Name: actionReadOrder,
+			Description: "Pide una segunda lectura del código de la orden médica. El bot decide con esa lectura: " +
+				"si el código queda seguro, devuelve al paciente al bot con él; si no, pasa el caso a una persona. " +
+				"Úsala cuando la duda sea el código de la orden y el paciente ya no tenga nada más que aclarar.",
+			Schema: json.RawMessage(`{"type":"object","properties":{}}`),
+		})
+	}
+	return list
 }
 
 // errUnknownOption es una opción que no está en el menú de retorno del paso.
