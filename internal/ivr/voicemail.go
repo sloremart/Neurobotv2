@@ -27,11 +27,12 @@ var noticeClientState = base64.StdEncoding.EncodeToString([]byte(`{"s":"notice"}
 // startDetecting dice el aviso y espera el veredicto. Se llama con c.mu tomado.
 func (e *Engine) startDetecting(c *call) {
 	c.stage = stageDetecting
-	e.speak(c.id, NoticeText, noticeClientState)
+	e.speak(c.id, c.notice, noticeClientState)
 	c.waitTimer = time.AfterFunc(e.cfg.DetectWait, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.stage == stageDetecting {
+		c.detectTimedOut = true
+		if c.stage == stageDetecting && c.noticeDone {
 			e.startMenu(c, c.greet+" "+MenuText)
 		}
 	})
@@ -79,7 +80,7 @@ func (e *Engine) onNoticeEnded(ev telnyx.Event) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.noticeDone = true
-	if c.stage == stageDetecting && c.human {
+	if c.stage == stageDetecting && (c.human || c.detectTimedOut) {
 		e.startMenu(c, c.greet+" "+MenuText)
 	}
 }
@@ -103,7 +104,7 @@ func (e *Engine) onDetection(ev telnyx.Event) {
 	switch c.stage {
 	case stageRinging:
 		c.machine = true // el aviso de «contestada» viene detrás
-	case stageDetecting:
+	case stagePausing, stageDetecting:
 		e.startVoicemail(c)
 	case stageMenu:
 		e.gatherStop(c.id) // veredicto tardío: el recordatorio ya sonaba
@@ -123,7 +124,7 @@ func (e *Engine) onGreetingEnded(ev telnyx.Event) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stage == stageDetecting && !c.human && ev.Result == "beep_detected" {
+	if (c.stage == stagePausing || c.stage == stageDetecting) && !c.human && ev.Result == "beep_detected" {
 		e.startVoicemail(c) // Telnyx omite el veredicto si el tono sonó antes
 	}
 	if c.stage == stageVoicemail {
