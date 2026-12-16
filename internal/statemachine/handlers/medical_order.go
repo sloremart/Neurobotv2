@@ -914,6 +914,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// agente). La duda del modificador no los da: exige dos procedimientos y leer_orden decide solo uno.
 		var doubtCandidates []string
 		validated := false
+		// notProvidedNotice: el paciente lee que un servicio de su orden no se realiza (notProvidedService);
+		// va antes de lo que sigue, sea cual sea la salida.
+		var notProvidedNotice string
 		defer func() {
 			// La foto y los candidatos de la duda para el asistente virtual (leer_orden): solo en memoria
 			// y solo si la orden va a una persona por posible mala lectura. La escalación los copia si el
@@ -933,6 +936,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				}
 			}
 			res.WithClearCtx(ctxOCROrderURL)
+			if notProvidedNotice != "" {
+				res.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: notProvidedNotice}}, res.Messages...)
+			}
 			if !validated {
 				return
 			}
@@ -1018,6 +1024,14 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 
 		valid := cups[:0]
 		for _, cup := range cups {
+			// Un servicio que Neuro no presta se quita de la orden antes de cualquier lectura o resolución.
+			if msg, ok := notProvidedService(cup); ok {
+				notProvidedNotice = msg
+				observability.Emit(trace, "agendar", "servicio_no_prestado", observability.EmitOpts{
+					Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": services.SpecialBase(cup.Code)},
+				})
+				continue
+			}
 			if cup.Code != "" {
 				proc, code, exists := findActiveProcedure(ctx, procedureRepo, cup.Code)
 
@@ -1122,6 +1136,15 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		corrections = keptCorrections(sess, ctxCupsCorrections, fresh, cups)
 		assignments = keptCorrections(sess, ctxCupsNameAssignments, freshAssigned, cups)
 		validated = true
+
+		// Solo quedaba el servicio no prestado y nada más omitido, en duda o sin leer: se cierra sin asesor
+		// (el aviso va en el propio cierre). Si hay otros, siguen su camino de siempre con el aviso delante.
+		if notProvidedNotice != "" && len(cups) == 0 && len(skipped) == 0 && len(doubts) == 0 &&
+			len(unreadNames) == 0 && len(dxCodes) == 0 {
+			res = buildAutoCloseResult(notProvidedNotice)
+			notProvidedNotice = ""
+			return res, nil
+		}
 
 		// Tope de cantidad (B-10): VALIDATE_OCR es el embudo de toda orden leída (foto, orden guardada,
 		// páginas añadidas, orden de EMG, comandos del agente), así que se mira aquí, antes del
