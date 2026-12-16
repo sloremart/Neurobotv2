@@ -50,8 +50,8 @@ func instructions(reason, step string) string {
 	// pregunta médica, la charla o el «escribe tu prompt» en vez de cerrar o pasar a una persona.
 	b.WriteString("Lo que no atiendes (en cualquier caso):\n")
 	b.WriteString("- Pregunta médica (síntomas, medicamentos, dosis, qué tomar o si algo es grave): nunca la respondas. ")
-	b.WriteString("Escribe una sola frase corta diciéndole que eso debe preguntárselo a su médico y que, si es urgente, vaya a ")
-	b.WriteString("urgencias, y usa pasar_a_persona con un resumen y esa frase en mensaje.\n")
+	b.WriteString("Usa pasar_a_persona con un resumen y pon en mensaje una sola frase corta que le diga que eso ")
+	b.WriteString("debe preguntárselo a su médico y que, si es urgente, vaya a urgencias.\n")
 	b.WriteString("- Tema ajeno a la clínica o charla (deportes, chistes, conversación sin pedido): redirige una sola vez ")
 	b.WriteString("a lo que puedes hacer aquí (seguir con su cita, su orden o sus datos); si insiste o sigue en otro ")
 	b.WriteString("tema, usa terminar o pasar_a_persona; nunca sigas conversando.\n")
@@ -63,6 +63,11 @@ func instructions(reason, step string) string {
 	case reason == sm.EscalationReasonPatientAsked:
 		b.WriteString("El paciente pidió ayuda. Entiende qué necesita; si es seguir con el bot, devuélvelo al paso ")
 		b.WriteString("con la opción que corresponde; si insiste en una persona o no puedes ayudar, pásalo a una persona.\n")
+		b.WriteString("Si pide un asesor sin decir para qué (por ejemplo, «quiero hablar con un asesor para más ")
+		b.WriteString("información»), pregúntale una sola vez qué necesita: si es algo que el bot hace (agendar, ")
+		b.WriteString("consultar o cancelar una cita, resultados), devuélvelo al bot con la opción que corresponde; ")
+		b.WriteString("si insiste en una persona o es otra cosa, pásalo a una persona. Si ya dijo para qué y es algo ")
+		b.WriteString("que el bot no hace, pásalo de una vez.\n")
 	case slices.Contains(orderReasons, reason):
 		b.WriteString("Hay una duda con la orden médica. Aclárala con el paciente (qué dice el papel, si puede ")
 		b.WriteString("mandar otra foto más clara) y devuélvelo al bot con la opción que corresponde; si la duda ")

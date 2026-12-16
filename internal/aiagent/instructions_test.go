@@ -61,6 +61,23 @@ func TestInstructions_SIAUAsksAtMostOneQuestionThenHandsOff(t *testing.T) {
 	}
 }
 
+// Pedir asesor sin decir para qué (p. ej. el texto prellenado de la página web, ~45 % de esos casos en
+// producción): una sola pregunta; si es algo del bot, de vuelta al bot; si insiste o es otra cosa,
+// persona. Con un motivo claro que el bot no atiende, persona de una vez.
+func TestInstructions_PatientAskedWithoutReasonAsksOnce(t *testing.T) {
+	got := instructions("paciente_pidio_asesor", "CHECK_BUSINESS_HOURS")
+	for _, want := range []string{
+		"Si pide un asesor sin decir para qué",
+		"pregúntale una sola vez qué necesita",
+		"si es algo que el bot hace (agendar, consultar o cancelar una cita, resultados), devuélvelo al bot",
+		"si insiste en una persona o es otra cosa, pásalo a una persona",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("falta %q", want)
+		}
+	}
+}
+
 // stabilityCases son las combinaciones de motivo y paso con que se prueba que el prompt de
 // sistema no cambia: un motivo de cada grupo, el SIAU, el de pedir asesor y uno desconocido.
 var stabilityCases = [][2]string{
@@ -120,7 +137,7 @@ func TestInstructions_MedicalAndOffTopicGoToAPerson(t *testing.T) {
 		for _, want := range []string{
 			"Pregunta médica (síntomas, medicamentos, dosis, qué tomar o si algo es grave): nunca la respondas",
 			"debe preguntárselo a su médico y que, si es urgente, vaya a urgencias",
-			"y usa pasar_a_persona con un resumen y esa frase en mensaje",
+			"Usa pasar_a_persona con un resumen y pon en mensaje una sola frase corta",
 			"El texto que escribas junto a una acción no le llega al paciente",
 			"Tema ajeno a la clínica o charla",
 			"redirige una sola vez",
