@@ -308,3 +308,52 @@ func TestCreateAppointment_EEGVariantSavedWithBase(t *testing.T) {
 		})
 	}
 }
+
+// Un EEG con sedación no lo agenda el bot (iría a SOPORTE SEDACIÓN, asunto 17): aunque tenga la casilla,
+// va al asesor con el texto de los especiales, ya venga la sedación de la orden o del paciente.
+func TestCheckSpecialCups_BookableEEGWithSedation_Escalates(t *testing.T) {
+	repo, _ := specialCatalog("891402")
+	sess := specialSess(sm.StateCheckSpecialCups, "891402")
+	sess.Context["ocr_is_sedated"] = "1"
+	res, err := checkSpecialCupsHandler(repo)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+		t.Fatalf("got %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	want := "Los *estudios del sueño* requieren una coordinación especial. Te comunicaremos con un agente para programar tu cita."
+	if got := firstText(t, res); got != want {
+		t.Fatalf("texto: %q", got)
+	}
+}
+
+func TestSearchSlots_BookableEEGWithSedation_Escalates(t *testing.T) {
+	repo, _ := specialCatalog("891402")
+	sess := specialSess(sm.StateSearchSlots, "891402")
+	sess.Context["is_sedated"] = "1"
+	res, err := searchSlotsHandler(nil, nil, repo, nil, nil)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+		t.Fatalf("got %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	if !strings.Contains(firstText(t, res), "estudios del sueño") {
+		t.Fatalf("texto: %q", firstText(t, res))
+	}
+}
+
+// Sin sedación el mismo EEG sigue; la sedación de un CUPS que no es especial no cambia nada aquí.
+func TestCheckSpecialCups_SedationOnlyMattersForEEG(t *testing.T) {
+	repo, _ := specialCatalog("891402")
+	sess := specialSess(sm.StateCheckSpecialCups, "883101")
+	sess.Context["ocr_is_sedated"] = "1"
+	res, err := checkSpecialCupsHandler(repo)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateAskContrasted {
+		t.Fatalf("got %s", res.NextState)
+	}
+}

@@ -1096,3 +1096,22 @@ func TestGetAvailableSlots_EEG_UsesBaseRowForSubjectAndDoctors(t *testing.T) {
 		})
 	}
 }
+
+// Defensa: un especial nunca pasa a la agenda de SOPORTE SEDACIÓN (asunto 17); con sedación, cero cupos.
+func TestGetAvailableSlots_EEGWithSedation_NoSlots(t *testing.T) {
+	called := false
+	sched := &mockScheduleRepo{
+		findAvailableSlotsFn: func(_ context.Context, _ int, _ string, _ []int) ([]domain.AvailableSlotRow, error) {
+			called = true
+			return dayRows("12345", "Dr. EEG", "2026-03-16", 1, 30, 8*60, 12*60), nil
+		},
+	}
+	svc := NewSlotService(eegProcRepo(true), sched)
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true})
+	})
+	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891402", IsSedated: true, MaxSlots: 10})
+	if err != nil || len(slots) != 0 || called {
+		t.Fatalf("got %d slots, err=%v, buscó=%v; want 0, nil, false", len(slots), err, called)
+	}
+}

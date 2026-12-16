@@ -136,6 +136,11 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 			slog.Info("special_study_not_bookable_no_slots", "cups_code", code)
 			return nil, nil
 		}
+		// Un especial nunca pasa a la agenda de SOPORTE SEDACIÓN (asunto 17): con sedación, cero cupos.
+		if query.IsSedated {
+			slog.Info("special_study_sedated_no_slots", "cups_code", query.CupsCode)
+			return nil, nil
+		}
 		var hours config.BusinessHours
 		if s.holidaySource != nil {
 			hours = s.holidaySource()
