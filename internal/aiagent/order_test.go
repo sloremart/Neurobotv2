@@ -25,6 +25,7 @@ var testCatalog = []struct {
 	{"881431", "ECOGRAFIA OBSTETRICA TRANSABDOMINAL", true},
 	{"883102", "RESONANCIA MAGNETICA DE SILLA TURCA", false},
 	{"883210", "RESONANCIA MAGNETICA DE COLUMNA LUMBAR SIMPLE", true},
+	{"873420", "RADIOGRAFIA DE MIEMBROS INFERIORES", true},
 }
 
 // Lectura de OpenAI de las pruebas: un código que no existe (883211) con el nombre de la resonancia
@@ -136,6 +137,14 @@ func TestLeerOrden_NoCandidatesHandsOff(t *testing.T) {
 			t.Fatalf("%s: sin candidatos no se paga la segunda lectura", name)
 		}
 	}
+}
+
+// Un candidato que solo se parece por prefijo (singular/plural: unilateral frente a bilateral) no es
+// el mismo procedimiento: VALIDATE_OCR tampoco lo corrige. Persona.
+func TestLeerOrden_PrefixOnlyCandidateHandsOff(t *testing.T) {
+	so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, "873429", "RADIOGRAFIA DE MIEMBRO INFERIOR", "873420")
+	r, ports, sink := leerOrden(t, so, OrderReading{Code: "873420", Confident: true}, nil)
+	assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_name_not_equal")
 }
 
 // Claude lee el mismo código de OpenAI, el que falló las reglas: no es candidato, persona.

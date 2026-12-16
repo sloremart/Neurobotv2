@@ -317,12 +317,14 @@ pone, aditivo y AÚN NO desplegado (no se usa en producción hasta que Néctar a
   Decide el código (regla del dueño 2026-12-15) si y solo si, con un solo procedimiento en la orden: `ReadOrderCode` devuelve
   `Confident` con código; ese código es uno de los candidatos de la duda (`CtxAIAgentOrderCandidates`, que VALIDATE_OCR deja en
   memoria del turno y la escalación copia si entra el asistente), aunque sea distinto del de OpenAI; código activo del catálogo;
-  sin `CupsNamesConflict` con el nombre leído; misma especialidad; el nombre leído sin marca de diagnóstico. Sin candidatos →
+  sin `CupsNamesConflict` con el nombre leído; misma especialidad; el nombre leído es el MISMO procedimiento que el del
+  catálogo de ese código (`CompareCupsNames` = `CupsNamesEqual`; solo por prefijo, singular/plural, es duda → persona); el
+  nombre leído sin marca de diagnóstico. Sin candidatos →
   persona sin pagar la lectura. Entonces `devolver_al_bot` por el campo de CUPS (`ReturnInput` del paso) con evento `code_decided`
   (sin el código en la traza si hubo marca de diagnóstico: no aplica, porque con marca no decide). Si no, `pasar_a_persona`.
   `CtxAIAgentOrderURL` se borra con las demás claves.
 
-- [ ] **Step 1: Pruebas** una por condición: `TestLeerOrden_DecidesWhenAllHold`, `_NotACandidateHandsOff`, `_NoCandidatesHandsOff`, `_SameFailingCodeHandsOff`, `_NotConfidentHandsOff`,
+- [ ] **Step 1: Pruebas** una por condición: `TestLeerOrden_DecidesWhenAllHold`, `_NotACandidateHandsOff`, `_PrefixOnlyCandidateHandsOff`, `_NoCandidatesHandsOff`, `_SameFailingCodeHandsOff`, `_NotConfidentHandsOff`,
   `_InactiveCodeHandsOff`, `_ConflictHandsOff`, `_OtherSpecialtyHandsOff`, `_DiagnosisMarkerHandsOff`, `_OtherReasonHandsOff`, `_NoURLHandsOff`, `_DownloadFailsHandsOff`.
 - [ ] **Step 2:** `go test ./internal/aiagent/ -run LeerOrden` → FAIL.
 - [ ] **Step 3:** Implementar.

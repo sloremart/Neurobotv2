@@ -207,13 +207,14 @@ mismo, sino que se cumplan TODAS: [Propuesta]
 1. **La segunda lectura elige un candidato de la duda** (cambiado por el dueño el 2026-12-15): solo en
    `cups_posible_mala_lectura` con un solo procedimiento en la orden, la segunda lectura con un modelo superior de otro
    proveedor (Claude, `AI_AGENT_ORDER_MODEL`) es segura y su código es uno de los candidatos que VALIDATE_OCR halló para
-   esa duda (los vecinos del mismo nombre de la nota del agente; `ai_agent_order_candidates`). Puede ser distinto del
-   de OpenAI. Antes se exigía el MISMO código de OpenAI: casi nunca decidía, porque la duda existe justo porque ese
+   esa duda (los códigos de la nota del agente; `ai_agent_order_candidates`). Puede ser distinto del de OpenAI. Antes se exigía el MISMO código de OpenAI: casi nunca decidía, porque la duda existe justo porque ese
    código falló las reglas del catálogo. Sin candidatos (p. ej. la guarda de contradicción), o si Claude repite el
    código de OpenAI que falló, va a persona. La foto (`ocr_order_url`) y los candidatos se conservan solo mientras el
    asistente atiende ese caso y se borran al salir (excepción acotada al invariante de VALIDATE_OCR).
 2. **Ese código pasa las reglas del catálogo de hoy**: activo; sin contradicción explícita con el nombre leído
-   (`CupsNamesConflict`: contraste, lado, región, nivel, primera vez/control…); misma especialidad.
+   (`CupsNamesConflict`: contraste, lado, región, nivel, primera vez/control…); misma especialidad; y el nombre leído es
+   el MISMO procedimiento que el del catálogo de ese código (`CompareCupsNames` = igual, el criterio con que VALIDATE_OCR
+   corrige): si solo se parecen por prefijo (singular/plural, bilateral/unilateral) es duda y va a persona.
 3. **No es un caso que el dueño reservó para personas**: la lectura con diagnóstico escrito junto al nombre «NUNCA se
    asigna» (CLAUDE.md, ronda 8). Sigue igual salvo que el dueño lo cambie. [Dueño: pendiente de confirmar]
 

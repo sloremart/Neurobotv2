@@ -51,6 +51,10 @@ type OrderRules interface {
 	ActiveProcedureName(ctx context.Context, code string) (name string, ok bool, err error)
 	// NamesConflict es services.CupsNamesConflict (lo leído contradice el nombre del catálogo).
 	NamesConflict(read, catalog string) bool
+	// SameProcedure dice si lo leído es el MISMO procedimiento que el nombre del catálogo
+	// (services.CompareCupsNames == CupsNamesEqual, el criterio con que VALIDATE_OCR corrige; solo por
+	// prefijo, singular/plural, es duda).
+	SameProcedure(read, catalog string) bool
 	// OtherSpecialty es services.OCRSpecialtyMismatch (lo leído es de otra especialidad).
 	OtherSpecialty(read, catalog string) bool
 	// HasDiagnosisMarker es services.HasDiagnosisMarker (diagnóstico escrito junto al nombre).

@@ -90,6 +90,10 @@ func (p *fakePorts) NamesConflict(read, catalog string) bool {
 	return services.CupsNamesConflict(read, catalog)
 }
 
+func (p *fakePorts) SameProcedure(read, catalog string) bool {
+	return services.CompareCupsNames(read, catalog) == services.CupsNamesEqual
+}
+
 func (p *fakePorts) OtherSpecialty(read, catalog string) bool {
 	return services.OCRSpecialtyMismatch(read, catalog)
 }

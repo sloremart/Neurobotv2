@@ -32,6 +32,7 @@ func (takeoverPorts) ActiveProcedureName(context.Context, string) (string, bool,
 }
 func (takeoverPorts) NamesConflict(string, string) bool  { return false }
 func (takeoverPorts) OtherSpecialty(string, string) bool { return false }
+func (takeoverPorts) SameProcedure(string, string) bool  { return false }
 func (takeoverPorts) HasDiagnosisMarker(string) bool     { return false }
 
 type takeoverStore struct{}

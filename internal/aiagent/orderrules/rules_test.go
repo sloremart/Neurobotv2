@@ -58,4 +58,8 @@ func TestRulesDelegateToServices(t *testing.T) {
 	if !r.HasDiagnosisMarker("RM CEREBRO DX: CEFALEA") || r.HasDiagnosisMarker("RM CEREBRO") {
 		t.Error("marca de diagnóstico")
 	}
+	if !r.SameProcedure("RESONANCIA MAGNETICA DE CEREBRO", "RESONANCIA MAGNÉTICA DE CEREBRO") ||
+		r.SameProcedure("RADIOGRAFIA DE MIEMBRO INFERIOR", "RADIOGRAFIA DE MIEMBROS INFERIORES") {
+		t.Error("mismo procedimiento solo con nombres iguales (por prefijo es duda)")
+	}
 }

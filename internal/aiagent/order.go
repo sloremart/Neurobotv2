@@ -25,15 +25,16 @@ import (
 //     cuál es el dudoso ni se puede devolver la orden entera por el campo de CUPS sin tocar los demás.
 //  4. El paso de origen recibe los CUPS por el campo del asesor (ReturnCommandCups).
 //  5. El nombre leído sin diagnóstico escrito (nunca se asigna, ronda 8).
-//  6. Los candidatos de la duda (CtxAIAgentOrderCandidates: los vecinos del mismo nombre que encontró
-//     VALIDATE_OCR). Sin ellos no hay entre qué elegir.
+//  6. Los candidatos de la duda (CtxAIAgentOrderCandidates: los códigos que VALIDATE_OCR puso en la
+//     nota del agente). Sin ellos no hay entre qué elegir.
 //
 // Las condiciones 1-6 son gratis y van antes de la segunda lectura (de pago). Después:
 //
 //  7. La segunda lectura (otro proveedor) segura y con código.
 //  8. Ese código es uno de los candidatos (el código de OpenAI que falló nunca lo es).
 //  9. Las reglas del catálogo de hoy sobre ESE código: activo, sin contradicción con el nombre leído,
-//     misma especialidad.
+//     misma especialidad, y el nombre leído es el MISMO procedimiento que el del catálogo
+//     (CompareCupsNames igual, el criterio con que VALIDATE_OCR corrige; solo por prefijo es duda).
 //
 // Entonces devuelve al bot ese código por el campo de CUPS (el mismo camino del asesor: el worker
 // aplica los validadores, p. ej. AgentCupsQuantityProblem) con la cantidad leída. Si no, pasa a una
@@ -136,6 +137,8 @@ func (a *Agent) decideOrderCode(ctx context.Context, st *stay) (orderEntry, stri
 		return orderEntry{}, "order_names_conflict"
 	case a.ports.OtherSpecialty(name, catalogName):
 		return orderEntry{}, "order_other_specialty"
+	case !a.ports.SameProcedure(name, catalogName):
+		return orderEntry{}, "order_name_not_equal"
 	}
 	entry.Code = code
 	return entry, ""

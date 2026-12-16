@@ -53,6 +53,11 @@ func (Rules) NamesConflict(read, catalog string) bool {
 	return services.CupsNamesConflict(read, catalog)
 }
 
+// SameProcedure es services.CompareCupsNames == services.CupsNamesEqual.
+func (Rules) SameProcedure(read, catalog string) bool {
+	return services.CompareCupsNames(read, catalog) == services.CupsNamesEqual
+}
+
 // OtherSpecialty es services.OCRSpecialtyMismatch.
 func (Rules) OtherSpecialty(read, catalog string) bool {
 	return services.OCRSpecialtyMismatch(read, catalog)

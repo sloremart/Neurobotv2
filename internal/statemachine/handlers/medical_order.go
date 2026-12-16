@@ -906,7 +906,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// unreadNames: los procedimientos sin código que no se asignaron (con duda o descartados). Quedan
 		// para el agente en CtxOCRUnreadNames en toda salida, también si la orden escala por otro motivo.
 		var unreadNames []string
-		// doubtCandidates: los códigos candidatos de las dudas de lectura (los mismos de la nota del agente).
+		// doubtCandidates: los códigos candidatos de las dudas de la cascada (los mismos de la nota del
+		// agente). La duda del modificador no los da: exige dos procedimientos y leer_orden decide solo uno.
 		var doubtCandidates []string
 		validated := false
 		defer func() {
@@ -1026,7 +1027,6 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							// es duda para un agente, como una corrección que repite un código.
 							if resolver.inOrder[bcode] {
 								doubts = append(doubts, cupsDoubtNote(cup, []domain.Procedure{*bp}))
-								doubtCandidates = append(doubtCandidates, bp.Code)
 								continue
 							}
 							// El evento solo cuando la base se aplica (no cuando queda en duda).

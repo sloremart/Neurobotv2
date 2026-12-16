@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/services"
@@ -121,9 +122,24 @@ func TestEscalate_MisreadWithoutAssistantKeepsTodayFlow(t *testing.T) {
 		}
 	}
 	// La sesión no guarda el contexto en memoria (solo UpdateCtx): la marca del turno no llega a la BD.
+	// La nota y los mensajes son exactamente los de antes.
 	want := cupsDoubtNote(services.CUPSEntry{Code: "890999", Name: "CONSULTA PRIMERA VEZ NEUROLOGIA"},
 		resolveCatalog[:1])
-	if got := sess.GetContext("escalation_note"); got != want && res.UpdateCtx["escalation_note"] != want {
-		t.Fatalf("la nota del agente es la de siempre: %q", got)
+	if got := res.UpdateCtx["escalation_note"]; got != want {
+		t.Fatalf("la nota del agente es la de siempre:\n%q\nquiero\n%q", got, want)
+	}
+	// Los mensajes al paciente, tal cual: la aclaración de la recuperación IA falsa de la máquina de
+	// prueba y el aviso de siempre de la orden que no se pudo procesar.
+	wantMsgs := []string{"aclaración", orderUnprocessableEscalationText + " " + orderUnprocessablePromise}
+	var gotMsgs []string
+	for _, msg := range res.Messages {
+		text, ok := msg.(*sm.TextMessage)
+		if !ok {
+			t.Fatalf("mensaje inesperado: %#v", msg)
+		}
+		gotMsgs = append(gotMsgs, text.Text)
+	}
+	if !slices.Equal(gotMsgs, wantMsgs) {
+		t.Fatalf("mensajes al paciente = %q, quiero %q", gotMsgs, wantMsgs)
 	}
 }
