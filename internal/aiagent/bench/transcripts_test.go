@@ -158,3 +158,20 @@ func TestTranscriptsDirFromEnv(t *testing.T) {
 		t.Fatalf("fuera del repositorio: %q %v", dir, err)
 	}
 }
+
+// AI_AGENT_BENCH_SCENARIOS: vacía = los escenarios del repositorio (testdata); si no, una carpeta
+// FUERA del repositorio (escenarios con texto real de pacientes, que nunca se commitean).
+func TestScenariosDirFromEnv(t *testing.T) {
+	if dir, err := ScenariosDirFromEnv(""); err != nil || dir != "testdata" {
+		t.Fatalf("vacía: %q %v", dir, err)
+	}
+	for _, inside := range []string{".", "testdata"} {
+		if _, err := ScenariosDirFromEnv(inside); err == nil {
+			t.Errorf("%q está dentro del repositorio: debe ser un error", inside)
+		}
+	}
+	out := t.TempDir()
+	if dir, err := ScenariosDirFromEnv(out); err != nil || dir == "" || dir == "testdata" {
+		t.Fatalf("fuera del repositorio: %q %v", dir, err)
+	}
+}

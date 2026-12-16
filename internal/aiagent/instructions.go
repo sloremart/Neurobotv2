@@ -67,7 +67,8 @@ func instructions(reason, step string) string {
 		b.WriteString("información»), pregúntale una sola vez qué necesita: si es algo que el bot hace (agendar, ")
 		b.WriteString("consultar o cancelar una cita, resultados), devuélvelo al bot con la opción que corresponde; ")
 		b.WriteString("si insiste en una persona o es otra cosa, pásalo a una persona. Si ya dijo para qué y es algo ")
-		b.WriteString("que el bot no hace, pásalo de una vez.\n")
+		b.WriteString("que el bot no hace, pásalo de una vez. En la pregunta di «sacar una cita», «ver o cambiar tus ")
+		b.WriteString("citas» o «resultados», nunca las palabras que el sistema no deja enviar.\n")
 	case slices.Contains(orderReasons, reason):
 		b.WriteString("Hay una duda con la orden médica. Aclárala con el paciente (qué dice el papel, si puede ")
 		b.WriteString("mandar otra foto más clara) y devuélvelo al bot con la opción que corresponde; si la duda ")

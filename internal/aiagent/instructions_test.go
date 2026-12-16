@@ -71,6 +71,8 @@ func TestInstructions_PatientAskedWithoutReasonAsksOnce(t *testing.T) {
 		"pregúntale una sola vez qué necesita",
 		"si es algo que el bot hace (agendar, consultar o cancelar una cita, resultados), devuélvelo al bot",
 		"si insiste en una persona o es otra cosa, pásalo a una persona",
+		// El banco 6: la pregunta repetía «agendar» de la instrucción y el guard la frenaba.
+		"En la pregunta di «sacar una cita», «ver o cambiar tus citas» o «resultados»",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("falta %q", want)

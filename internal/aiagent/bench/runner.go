@@ -947,20 +947,40 @@ func countsText(counts map[string]int) string {
 // si no, la carpeta en ruta absoluta. Una carpeta dentro del módulo es un error: las
 // transcripciones llevan los guiones y las respuestas del modelo, y el repositorio es público.
 func TranscriptsDirFromEnv(v string) (string, error) {
+	return outsideRepoDirFromEnv("AI_AGENT_BENCH_TRANSCRIPTS", v)
+}
+
+// ScenariosDirFromEnv lee AI_AGENT_BENCH_SCENARIOS: vacía = los escenarios del repositorio
+// (testdata); si no, una carpeta FUERA del repositorio con escenarios en el mismo formato (p. ej.
+// conversaciones reales exportadas de Néctar, que llevan texto de pacientes y nunca se commitean).
+func ScenariosDirFromEnv(v string) (string, error) {
+	if strings.TrimSpace(v) == "" {
+		return "testdata", nil
+	}
+	return outsideRepoDirFromEnv("AI_AGENT_BENCH_SCENARIOS", v)
+}
+
+// outsideRepoDirFromEnv resuelve la carpeta v de la variable name contra la carpeta de trabajo.
+func outsideRepoDirFromEnv(name, v string) (string, error) {
 	if strings.TrimSpace(v) == "" {
 		return "", nil
 	}
 	wd, err := os.Getwd()
 	if err != nil {
-		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS: %w", err)
+		return "", fmt.Errorf("%s: %w", name, err)
 	}
-	return transcriptsDir(v, wd)
+	return outsideRepoDir(name, v, wd)
 }
 
-// transcriptsDir es TranscriptsDirFromEnv con la carpeta de trabajo wd: la carpeta resuelta (enlaces
-// incluidos, aunque su final aún no exista) o un error si cae dentro de algún repositorio (el módulo,
-// el worktree o la copia principal de la que cuelga).
+// transcriptsDir es TranscriptsDirFromEnv con la carpeta de trabajo wd.
 func transcriptsDir(v, wd string) (string, error) {
+	return outsideRepoDir("AI_AGENT_BENCH_TRANSCRIPTS", v, wd)
+}
+
+// outsideRepoDir es la carpeta v (de la variable name) resuelta con la carpeta de trabajo wd
+// (enlaces incluidos, aunque su final aún no exista) o un error si cae dentro de algún repositorio
+// (el módulo, el worktree o la copia principal de la que cuelga).
+func outsideRepoDir(name, v, wd string) (string, error) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return "", nil
@@ -971,15 +991,15 @@ func transcriptsDir(v, wd string) (string, error) {
 	}
 	dir, err := resolveExisting(filepath.Clean(dir))
 	if err != nil {
-		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS=%q: %w", v, err)
+		return "", fmt.Errorf("%s=%q: %w", name, v, err)
 	}
 	roots, err := repositoryRoots(wd)
 	if err != nil {
-		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS: %w", err)
+		return "", fmt.Errorf("%s: %w", name, err)
 	}
 	for _, root := range roots {
 		if within(root, dir) {
-			return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS=%q está dentro del repositorio (%s): usa una carpeta fuera", v, root)
+			return "", fmt.Errorf("%s=%q está dentro del repositorio (%s): usa una carpeta fuera", name, v, root)
 		}
 	}
 	return dir, nil
