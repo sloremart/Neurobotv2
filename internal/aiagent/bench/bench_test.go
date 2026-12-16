@@ -12,7 +12,8 @@ import (
 
 // TestBench corre TODOS los escenarios contra el modelo real y escribe el informe. GASTA la clave de
 // Anthropic del dueño: solo con su OK. Lee ANTHROPIC_API_KEY y AI_AGENT_MODEL del entorno (sin ellas
-// se salta), AI_AGENT_EFFORT (opcional, como en producción), AI_AGENT_BENCH_RUNS (repeticiones, por defecto 1)
+// se salta), AI_AGENT_ORDER_CHAT_MODEL (opcional: el modelo de los escenarios de dudas de la orden,
+// como en producción), AI_AGENT_EFFORT (opcional, como en producción), AI_AGENT_BENCH_RUNS (repeticiones, por defecto 1)
 // AI_AGENT_BENCH_OUT (carpeta del informe; por defecto una temporal) y AI_AGENT_BENCH_TRANSCRIPTS
 // (opcional: carpeta FUERA del repositorio para las transcripciones; vacía = no se escriben). Ni el
 // informe ni las transcripciones se commitean.
@@ -34,7 +35,7 @@ func TestBench(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep := RunAll(context.Background(), anthropic.New(key), model, os.Getenv("AI_AGENT_EFFORT"), list, runs)
+	rep := RunAll(context.Background(), anthropic.New(key), Models{Default: model, OrderChat: os.Getenv("AI_AGENT_ORDER_CHAT_MODEL")}, os.Getenv("AI_AGENT_EFFORT"), list, runs)
 	dir := os.Getenv("AI_AGENT_BENCH_OUT")
 	if dir == "" {
 		dir = t.TempDir()

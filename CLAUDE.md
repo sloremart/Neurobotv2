@@ -821,7 +821,9 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   devuelve el chat al bot por el MISMO camino que un asesor (`worker.AgentCommand` con `Source: ai_agent`) o lo pasa a una persona
   con la escalación de siempre. Fase 1: no agenda, ni da horarios, precios, médicos, preparaciones ni indicaciones clínicas. Bird nunca lo usa.
 - Variables (`.env.example`): `AI_AGENT_ENABLED` (por defecto false = el bot como siempre), `ANTHROPIC_API_KEY`, `AI_AGENT_MODEL`,
-  `AI_AGENT_ORDER_MODEL` (segunda lectura de la orden; vacía = `AI_AGENT_MODEL`), `AI_AGENT_EFFORT` (`output_config.effort` de la
+  `AI_AGENT_ORDER_MODEL` (segunda lectura de la orden; vacía = `AI_AGENT_MODEL`), `AI_AGENT_ORDER_CHAT_MODEL` (modelo de la
+  CONVERSACIÓN en los motivos de duda de la orden, `orderReasons`; vacía = `AI_AGENT_MODEL`; con espacios = apagado + error; fijo por
+  conversación porque sale del motivo, `aiagent.Config.ModelFor`; el banco lo usa igual y nombra el informe `…-<modelo>+orden-<modelo>.md`), `AI_AGENT_EFFORT` (`output_config.effort` de la
   conversación Y de la segunda lectura: low|medium|high|xhigh|max; vacía = la del modelo; otro valor = apagado + error; recomendado `low`), `AI_AGENT_REASONS` (sin definir = lista por defecto de
   `config.defaultAIAgentReasons`; definida vacía = ninguno), `AI_AGENT_MAX_ENTRIES` (6), `AI_AGENT_MAX_TURNS` (12), `AI_AGENT_MAX_MINUTES`
   (30), `AI_AGENT_MONTHLY_LIMIT` (0 = sin tope). Encendido a medias (sin clave o sin modelo) = apagado + un error que nombra la variable,

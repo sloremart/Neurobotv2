@@ -160,7 +160,7 @@ func TestRun_ScoresReturnAndCountsGuardRejections(t *testing.T) {
 			Usage:     llm.Usage{InputTokens: 150, OutputTokens: 20},
 		},
 	}}
-	res := Run(context.Background(), fake, "modelo-prueba", "", sc)
+	res := Run(context.Background(), fake, Models{Default: "modelo-prueba"}, "", sc)
 	if res.Outcome != OutcomeReturned || res.Option != "CC" || !res.Correct {
 		t.Fatalf("resultado = %+v", res)
 	}
@@ -181,7 +181,7 @@ func TestRun_HandOffAndWrongOutcome(t *testing.T) {
 	fake := &llmtest.Fake{Responses: []llm.Response{
 		{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "pasar_a_persona", Args: []byte(`{"resumen":"pide ayuda"}`)}}},
 	}}
-	res := Run(context.Background(), fake, "m", "", sc)
+	res := Run(context.Background(), fake, Models{Default: "m"}, "", sc)
 	if res.Outcome != OutcomePerson || res.Correct {
 		t.Fatalf("resultado = %+v", res)
 	}
@@ -226,7 +226,7 @@ func TestRun_CountsCacheTokensAndEffort(t *testing.T) {
 		ToolCalls: []llm.ToolCall{{ID: "c1", Name: "devolver_al_bot", Args: []byte(`{"opcion":"CC"}`)}},
 		Usage:     llm.Usage{InputTokens: 50, OutputTokens: 20, CacheWriteTokens: 1800, CacheReadTokens: 900},
 	}}}
-	res := Run(context.Background(), fake, "m", "low", sc)
+	res := Run(context.Background(), fake, Models{Default: "m"}, "low", sc)
 	if fake.Requests[0].Effort != "low" {
 		t.Fatalf("effort = %q", fake.Requests[0].Effort)
 	}
@@ -329,7 +329,7 @@ func TestRun_ValueWithOtherKeyScores(t *testing.T) {
 	fake := &llmtest.Fake{Responses: []llm.Response{{ToolCalls: []llm.ToolCall{{
 		ID: "c1", Name: "devolver_al_bot", Args: []byte(`{"opcion":"bot_reanudar","valores":{"documento":"80123456"}}`),
 	}}}}}
-	res := Run(context.Background(), fake, "m", "", sc)
+	res := Run(context.Background(), fake, Models{Default: "m"}, "", sc)
 	if !res.Correct || res.Value != "80123456" {
 		t.Fatalf("resultado = %+v", res)
 	}
@@ -393,7 +393,7 @@ func TestRunAll_RepeatsAndReportsSpread(t *testing.T) {
 	person := llm.Response{ToolCalls: []llm.ToolCall{{ID: "p", Name: "pasar_a_persona", Args: []byte(`{"resumen":"x"}`)}}}
 	// Corrida 1: las dos bien; corrida 2: r-1 mal; corrida 3: las dos bien.
 	fake := &llmtest.Fake{Responses: []llm.Response{ret("CC"), person, ret("TI"), person, ret("CC"), person}}
-	rep := RunAll(context.Background(), fake, "m", "", list, 3)
+	rep := RunAll(context.Background(), fake, Models{Default: "m"}, "", list, 3)
 	if len(rep.Results) != 6 || rep.Runs() != 3 {
 		t.Fatalf("resultados %d, corridas %d", len(rep.Results), rep.Runs())
 	}
@@ -441,7 +441,7 @@ func TestRun_ScenarioContextReachesTheModel(t *testing.T) {
 		Expected: Expected{Outcome: OutcomePerson},
 	}
 	fake := &llmtest.Fake{Responses: []llm.Response{{ToolCalls: []llm.ToolCall{{ID: "p", Name: "pasar_a_persona", Args: []byte(`{"resumen":"x"}`)}}}}}
-	Run(context.Background(), fake, "m", "", sc)
+	Run(context.Background(), fake, Models{Default: "m"}, "", sc)
 	if len(fake.Requests) == 0 || !strings.Contains(fake.Requests[0].Messages[0].Text, "RM columna lumbar") {
 		t.Fatal("la nota del escenario no llegó al modelo")
 	}
@@ -468,7 +468,7 @@ func TestRun_ImageAndDocumentMarkers(t *testing.T) {
 		{Text: "Gracias, la reviso."},
 		{ToolCalls: []llm.ToolCall{{ID: "p", Name: "pasar_a_persona", Args: []byte(`{"resumen":"x"}`)}}},
 	}}
-	Run(context.Background(), fake, "m", "", sc)
+	Run(context.Background(), fake, Models{Default: "m"}, "", sc)
 	if len(fake.Requests) < 2 {
 		t.Fatalf("peticiones %d", len(fake.Requests))
 	}

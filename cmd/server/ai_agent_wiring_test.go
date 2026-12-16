@@ -235,6 +235,7 @@ func TestWireAIAgent_HalfConfigIsOffWithError(t *testing.T) {
 	}{
 		{"sin clave", "ANTHROPIC_API_KEY", func(c *config.Config) { c.AnthropicAPIKey = "" }},
 		{"sin modelo", "AI_AGENT_MODEL", func(c *config.Config) { c.AIAgentModel = "" }},
+		{"modelo de las dudas de la orden inválido", "AI_AGENT_ORDER_CHAT_MODEL", func(c *config.Config) { c.AIAgentOrderChatModel = "modelo orden" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := aiAgentTestConfig()
@@ -311,6 +312,23 @@ func TestAIAgentOrderModel_FallsBackToModel(t *testing.T) {
 	cfg.AIAgentOrderModel = "modelo-orden"
 	if got := aiAgentOrderModel(cfg); got != "modelo-orden" {
 		t.Fatalf("puesto: %q", got)
+	}
+}
+
+// AI_AGENT_ORDER_CHAT_MODEL llega a la configuración del asistente; la lectura de la orden
+// (AI_AGENT_ORDER_MODEL) no cambia por él.
+func TestAIAgentConfig_OrderChatModel(t *testing.T) {
+	cfg := aiAgentTestConfig()
+	if got := aiAgentConfig(cfg); got.OrderChatModel != "" || got.ModelFor("cups_no_validos") != "modelo-conversacion" {
+		t.Fatalf("vacío: %+v", got)
+	}
+	cfg.AIAgentOrderChatModel = "modelo-dudas-orden"
+	got := aiAgentConfig(cfg)
+	if got.ModelFor("cups_no_validos") != "modelo-dudas-orden" || got.ModelFor("max_reintentos") != "modelo-conversacion" {
+		t.Fatalf("puesto: %+v", got)
+	}
+	if aiAgentOrderModel(cfg) != "modelo-conversacion" {
+		t.Fatalf("la lectura de la orden sigue con AI_AGENT_ORDER_MODEL o el de la conversación: %q", aiAgentOrderModel(cfg))
 	}
 }
 

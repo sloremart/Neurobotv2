@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/joho/godotenv"
 )
@@ -175,6 +176,10 @@ type Config struct {
 	AnthropicAPIKey   string
 	AIAgentModel      string
 	AIAgentOrderModel string
+	// AIAgentOrderChatModel es el modelo de la CONVERSACIÓN cuando el motivo es una duda de la orden
+	// (AI_AGENT_ORDER_CHAT_MODEL; vacío = AIAgentModel). No es AIAgentOrderModel, que es el de la
+	// lectura de la imagen de la orden (leer_orden).
+	AIAgentOrderChatModel string
 	// AIAgentEffort es el nivel de razonamiento del modelo (AI_AGENT_EFFORT: low|medium|high|xhigh|max;
 	// vacío = el del modelo; otro valor deja el asistente apagado).
 	AIAgentEffort string
@@ -483,16 +488,17 @@ func Load() *Config {
 		AIRecoveryMonthlyLimit:       getEnvInt("AI_RECOVERY_MONTHLY_LIMIT", 0),
 
 		// Asistente virtual con IA
-		AIAgentEnabled:      getEnvBool("AI_AGENT_ENABLED", false),
-		AnthropicAPIKey:     os.Getenv("ANTHROPIC_API_KEY"),
-		AIAgentModel:        os.Getenv("AI_AGENT_MODEL"),
-		AIAgentOrderModel:   os.Getenv("AI_AGENT_ORDER_MODEL"),
-		AIAgentEffort:       strings.ToLower(strings.TrimSpace(os.Getenv("AI_AGENT_EFFORT"))),
-		AIAgentReasons:      aiAgentReasons(),
-		AIAgentMaxEntries:   getEnvInt("AI_AGENT_MAX_ENTRIES", 6),
-		AIAgentMaxTurns:     getEnvInt("AI_AGENT_MAX_TURNS", 12),
-		AIAgentMaxMinutes:   getEnvInt("AI_AGENT_MAX_MINUTES", 30),
-		AIAgentMonthlyLimit: getEnvInt("AI_AGENT_MONTHLY_LIMIT", 0),
+		AIAgentEnabled:        getEnvBool("AI_AGENT_ENABLED", false),
+		AnthropicAPIKey:       os.Getenv("ANTHROPIC_API_KEY"),
+		AIAgentModel:          os.Getenv("AI_AGENT_MODEL"),
+		AIAgentOrderModel:     os.Getenv("AI_AGENT_ORDER_MODEL"),
+		AIAgentOrderChatModel: os.Getenv("AI_AGENT_ORDER_CHAT_MODEL"),
+		AIAgentEffort:         strings.ToLower(strings.TrimSpace(os.Getenv("AI_AGENT_EFFORT"))),
+		AIAgentReasons:        aiAgentReasons(),
+		AIAgentMaxEntries:     getEnvInt("AI_AGENT_MAX_ENTRIES", 6),
+		AIAgentMaxTurns:       getEnvInt("AI_AGENT_MAX_TURNS", 12),
+		AIAgentMaxMinutes:     getEnvInt("AI_AGENT_MAX_MINUTES", 30),
+		AIAgentMonthlyLimit:   getEnvInt("AI_AGENT_MONTHLY_LIMIT", 0),
 
 		// Tope anti-emisor-desbocado (send_rate_limit.go). 30/h por teléfono: una conversación real
 		// nunca lo toca (cada inbound del paciente resetea la cuota); un bucle sin paciente sí.
@@ -809,6 +815,9 @@ func (c *Config) AIAgentArmed() (bool, string) {
 		return false, "missing AI_AGENT_MODEL"
 	case c.AIAgentEffort != "" && !slices.Contains(aiAgentEffortLevels, c.AIAgentEffort):
 		return false, "invalid AI_AGENT_EFFORT"
+	case strings.ContainsFunc(c.AIAgentOrderChatModel, unicode.IsSpace):
+		// Vacío = el de la conversación; con espacios no es un id de modelo (error de escritura).
+		return false, "invalid AI_AGENT_ORDER_CHAT_MODEL"
 	}
 	return true, ""
 }

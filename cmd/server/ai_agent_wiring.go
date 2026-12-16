@@ -118,6 +118,7 @@ func wireAIAgent(m *statemachine.Machine, pool *worker.MessageWorkerPool, w aiAg
 func aiAgentConfig(cfg *config.Config) aiagent.Config {
 	return aiagent.Config{
 		Model:             cfg.AIAgentModel,
+		OrderChatModel:    cfg.AIAgentOrderChatModel,
 		Effort:            cfg.AIAgentEffort,
 		Reasons:           cfg.AIAgentReasons,
 		MaxEntries:        cfg.AIAgentMaxEntries,

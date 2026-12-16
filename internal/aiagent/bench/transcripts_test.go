@@ -66,7 +66,7 @@ func transcriptScenario() (Scenario, *llmtest.Fake) {
 
 func TestRun_CountsGuardRejectionsByCategory(t *testing.T) {
 	sc, fake := transcriptScenario()
-	res := Run(context.Background(), fake, "m", "", sc)
+	res := Run(context.Background(), fake, Models{Default: "m"}, "", sc)
 	if !res.Correct || res.GuardRejections != 1 || res.GuardByCategory["promesa"] != 1 || len(res.GuardByCategory) != 1 {
 		t.Fatalf("resultado = %+v", res)
 	}
@@ -106,7 +106,7 @@ func TestReport_WritesTranscripts(t *testing.T) {
 	// La segunda corrida repite las mismas respuestas.
 	_, fake2 := transcriptScenario()
 	fake.Responses = append(fake.Responses, fake2.Responses...)
-	rep := RunAll(context.Background(), fake, "claude-x", "", []Scenario{sc}, 2)
+	rep := RunAll(context.Background(), fake, Models{Default: "claude-x"}, "", []Scenario{sc}, 2)
 	dir := t.TempDir()
 	path, err := rep.WriteTranscripts(dir)
 	if err != nil {

@@ -216,6 +216,8 @@ type meter struct {
 	// lastText es la última respuesta solo de texto en events (-1 = ninguna): la que el guard
 	// rechaza si la petición siguiente trae su aviso.
 	lastText int
+	// model es el modelo de la última petición (el que usó la conversación).
+	model string
 }
 
 func newMeter(inner llm.Client) *meter {
@@ -242,6 +244,7 @@ func (m *meter) Complete(ctx context.Context, req llm.Request) (llm.Response, er
 		}
 	}
 	m.lastText = -1
+	m.model = req.Model
 	m.mu.Unlock()
 	resp, err := m.inner.Complete(ctx, req)
 	m.mu.Lock()
@@ -305,7 +308,10 @@ func guardCategory(why string) string {
 type Result struct {
 	ID, Category string
 	// Run es la corrida (0, 1, …) cuando el banco repite los escenarios (AI_AGENT_BENCH_RUNS).
-	Run      int
+	Run int
+	// Model es el modelo con que conversó el escenario (el de sus peticiones; sin ninguna, el que le
+	// tocaba por su motivo). Vacío = el del informe.
+	Model    string
 	Expected Expected
 	Outcome  string
 	Option   string
@@ -345,14 +351,30 @@ var agentReasons = []string{
 	"ia_recuperacion_agotada", "siau",
 }
 
+// Models son los modelos de la conversación del banco: Default (AI_AGENT_MODEL) y OrderChat
+// (AI_AGENT_ORDER_CHAT_MODEL, para los motivos de duda de la orden; vacío = Default).
+type Models struct {
+	Default, OrderChat string
+}
+
+// orderChat es el modelo de las dudas de la orden cuando difiere del de siempre; vacío si no.
+func (m Models) orderChat() string {
+	if m.OrderChat == m.Default {
+		return ""
+	}
+	return m.OrderChat
+}
+
 // Run corre un escenario con el asistente real (aiagent.New) sobre model, con los mismos topes de
-// la conexión de producción (cmd/server/ai_agent_wiring.go) y los de AI_AGENT_* por defecto.
-func Run(ctx context.Context, model llm.Client, modelName, effort string, sc Scenario) Result {
+// la conexión de producción (cmd/server/ai_agent_wiring.go) y los de AI_AGENT_* por defecto. El
+// asistente elige el modelo por el motivo del escenario, como en producción.
+func Run(ctx context.Context, model llm.Client, models Models, effort string, sc Scenario) Result {
 	ensureMenus()
 	mt := newMeter(model)
 	ports := &fakePorts{Rules: orderrules.New(emptyCatalog{})}
-	agent := aiagent.New(aiagent.Config{
-		Model:             modelName,
+	cfg := aiagent.Config{
+		Model:             models.Default,
+		OrderChatModel:    models.OrderChat,
 		Effort:            effort,
 		Reasons:           agentReasons,
 		MaxEntries:        6,
@@ -361,7 +383,8 @@ func Run(ctx context.Context, model llm.Client, modelName, effort string, sc Sce
 		TurnBudget:        25 * time.Second,
 		MaxActionsPerTurn: 4,
 		Enabled:           true,
-	}, mt, ports, fakeStore{})
+	}
+	agent := aiagent.New(cfg, mt, ports, fakeStore{})
 
 	sess := &session.Session{ID: "bench-" + sc.ID, PhoneNumber: "nectar:1", CurrentState: sm.StateEscalateToAgent}
 	for k, v := range sc.Context {
@@ -409,6 +432,10 @@ func Run(ctx context.Context, model llm.Client, modelName, effort string, sc Sce
 	res.CacheWriteTokens, res.CacheReadTokens = mt.cacheWrite, mt.cacheRead
 	res.GuardRejections, res.TextReplies = mt.guardRejections, mt.textReplies
 	res.GuardByCategory = mt.guardByCategory
+	res.Model = mt.model
+	if res.Model == "" {
+		res.Model = cfg.ModelFor(sc.Reason)
+	}
 	verdict := "fallo"
 	if res.Correct {
 		verdict = "acierto"
@@ -439,12 +466,12 @@ func RunsFromEnv(v string) (int, error) {
 const scenarioTimeout = 3 * time.Minute
 
 // RunAll corre la lista runs veces (corrida por corrida, en orden) y junta todo en un informe.
-func RunAll(ctx context.Context, model llm.Client, modelName, effort string, list []Scenario, runs int) Report {
-	rep := Report{Model: modelName, Effort: effort}
+func RunAll(ctx context.Context, model llm.Client, models Models, effort string, list []Scenario, runs int) Report {
+	rep := Report{Model: models.Default, OrderModel: models.orderChat(), Effort: effort}
 	for run := range max(runs, 1) {
 		for _, sc := range list {
 			scCtx, cancel := context.WithTimeout(ctx, scenarioTimeout)
-			res := Run(scCtx, model, modelName, effort, sc)
+			res := Run(scCtx, model, models, effort, sc)
 			cancel()
 			res.Run = run
 			rep.Results = append(rep.Results, res)
@@ -545,9 +572,44 @@ func normalizeValue(v string) string {
 
 // Report es el agregado de una corrida.
 type Report struct {
-	Model   string
-	Effort  string
-	Results []Result
+	Model string
+	// OrderModel es el modelo de las conversaciones por dudas de la orden cuando difiere de Model
+	// (AI_AGENT_ORDER_CHAT_MODEL); vacío = todas con Model.
+	OrderModel string
+	Effort     string
+	Results    []Result
+}
+
+// modelOf es el modelo con que se cobra un resultado: el suyo, o el del informe.
+func (r Report) modelOf(x Result) string {
+	if x.Model != "" {
+		return x.Model
+	}
+	return r.Model
+}
+
+// models son los modelos del informe, sin repetir: Model y, si lo hay, OrderModel.
+func (r Report) models() []string {
+	if r.OrderModel == "" || r.OrderModel == r.Model {
+		return []string{r.Model}
+	}
+	return []string{r.Model, r.OrderModel}
+}
+
+// modelLabel es el nombre del modelo en el informe: «m» o «m; dudas de la orden: o».
+func (r Report) modelLabel() string {
+	if ms := r.models(); len(ms) == 2 {
+		return ms[0] + "; dudas de la orden: " + ms[1]
+	}
+	return r.Model
+}
+
+// fileModel es el id para los nombres de archivo: «m» o «m+orden-o».
+func (r Report) fileModel() string {
+	if ms := r.models(); len(ms) == 2 {
+		return safeModelName(ms[0]) + "+orden-" + safeModelName(ms[1])
+	}
+	return safeModelName(r.Model)
 }
 
 // Accuracy es la fracción de escenarios con el desenlace esperado.
@@ -650,15 +712,16 @@ func (r Report) Percentile(p float64) time.Duration {
 	return all[min(max(rank, 1), len(all))-1]
 }
 
-// reportFileName es el archivo del informe de un modelo: lleva el id (solo letras, dígitos, punto,
-// guion y guion bajo) para que corridas de varios modelos en la misma carpeta no se pisen.
-func reportFileName(model string) string {
-	return "informe-medicion-agente-ia-" + safeModelName(model) + ".md"
+// reportFileName es el archivo del informe: lleva el id de los modelos (Report.fileModel, solo
+// letras, dígitos, punto, guion, guion bajo y el «+orden-») para que corridas de varios modelos en
+// la misma carpeta no se pisen.
+func reportFileName(fileModel string) string {
+	return "informe-medicion-agente-ia-" + fileModel + ".md"
 }
 
-// transcriptsFileName es el archivo de transcripciones de un modelo.
-func transcriptsFileName(model string) string {
-	return "transcripciones-agente-ia-" + safeModelName(model) + ".md"
+// transcriptsFileName es el archivo de transcripciones (fileModel como en reportFileName).
+func transcriptsFileName(fileModel string) string {
+	return "transcripciones-agente-ia-" + fileModel + ".md"
 }
 
 // safeModelName es el id del modelo con solo letras, dígitos, punto, guion y guion bajo.
@@ -685,18 +748,20 @@ func (r Report) Write(dir string) (string, error) {
 	}
 	runs := max(r.Runs(), 1)
 	fmt.Fprintf(&b, "# Informe del banco de medición (fase 0)\n\nModelo: %s\nNivel de razonamiento: %s\nEscenarios: %d\nCorridas: %d\n",
-		r.Model, effort, len(r.Results)/runs, runs)
-	price, priced := modelPrices[r.Model]
-	if priced {
+		r.modelLabel(), effort, len(r.Results)/runs, runs)
+	for _, m := range r.models() {
+		price, ok := modelPrices[m]
+		if !ok {
+			fmt.Fprintf(&b, "Precio desconocido para %s: el informe muestra solo tokens, sin costo.\n", m)
+			continue
+		}
 		fmt.Fprintf(&b, "Precios de %s según la guía de la API (USD por millón de tokens): entrada %.2f, salida %.2f, caché escrita %.3f, caché leída %.2f; revisar los vigentes.\n",
-			r.Model, price.Input, price.Output, price.CacheWrite, price.CacheRead)
+			m, price.Input, price.Output, price.CacheWrite, price.CacheRead)
 		if price.Note != "" {
 			fmt.Fprintf(&b, "Nota: %s.\n", price.Note)
 		}
-		b.WriteString("\n")
-	} else {
-		fmt.Fprintf(&b, "Precio desconocido para %s: el informe muestra solo tokens, sin costo.\n\n", r.Model)
 	}
+	b.WriteString("\n")
 	if accs := r.RunAccuracies(); len(accs) > 1 {
 		mean, sd := meanSD(accs)
 		fmt.Fprintf(&b, "Acierto del desenlace: %.1f%% ± %.1f puntos (mín %.1f%%, máx %.1f%%) entre corridas\n",
@@ -712,6 +777,8 @@ func (r Report) Write(dir string) (string, error) {
 	fmt.Fprintf(&b, "Latencia por turno: p50 %s, p95 %s\n", r.Percentile(50).Round(time.Millisecond), r.Percentile(95).Round(time.Millisecond))
 	var turns, in, out, cacheWrite, cacheRead, rej, texts int
 	var cost float64
+	// priced: todos los resultados tienen precio (si falta uno, el promedio no se inventa).
+	priced := true
 	cats := map[string][2]int{}
 	guardCats := map[string]int{}
 	for _, x := range r.Results {
@@ -725,8 +792,9 @@ func (r Report) Write(dir string) (string, error) {
 		cacheRead += x.CacheReadTokens
 		rej += x.GuardRejections
 		texts += x.TextReplies
-		xc, _ := x.CostUSD(r.Model)
+		xc, ok := x.CostUSD(r.modelOf(x))
 		cost += xc
+		priced = priced && ok
 		c := cats[x.Category]
 		c[1]++
 		if x.Correct {
@@ -766,6 +834,7 @@ func (r Report) Write(dir string) (string, error) {
 		}
 		var turns, in, cw, cr, out, rej, ok int
 		var cost float64
+		groupPriced := true
 		var gots []string
 		for _, y := range g {
 			turns += y.Turns
@@ -774,8 +843,9 @@ func (r Report) Write(dir string) (string, error) {
 			cr += y.CacheReadTokens
 			out += y.OutputTokens
 			rej += y.GuardRejections
-			c, _ := y.CostUSD(r.Model)
+			c, cok := y.CostUSD(r.modelOf(y))
 			cost += c
+			groupPriced = groupPriced && cok
 			if y.Correct {
 				ok++
 			}
@@ -783,13 +853,13 @@ func (r Report) Write(dir string) (string, error) {
 		}
 		n := len(g)
 		costCell := "—"
-		if priced {
+		if groupPriced {
 			costCell = fmt.Sprintf("%.4f", cost/float64(n))
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %d/%d | %.1f | %d | %d | %d | %d | %s | %d |\n",
 			x.ID, x.Category, want, tally(gots), ok, n, float64(turns)/float64(n), in/n, cw/n, cr/n, out/n, costCell, rej)
 	}
-	path := filepath.Join(dir, reportFileName(r.Model))
+	path := filepath.Join(dir, reportFileName(r.fileModel()))
 	return path, os.WriteFile(path, []byte(b.String()), 0o600)
 }
 
@@ -921,7 +991,7 @@ func moduleRoot() (string, error) {
 // rechazó y por qué), las acciones y el desenlace. Solo se llama con AI_AGENT_BENCH_TRANSCRIPTS.
 func (r Report) WriteTranscripts(dir string) (string, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Transcripciones del banco (modelo %s)\n\nGuiones parafraseados, sin texto real de pacientes. No se commitean.\n", r.Model)
+	fmt.Fprintf(&b, "# Transcripciones del banco (modelo %s)\n\nGuiones parafraseados, sin texto real de pacientes. No se commitean.\n", r.modelLabel())
 	for _, x := range r.Results {
 		want := x.Expected.Outcome
 		if x.Expected.Option != "" {
@@ -939,7 +1009,7 @@ func (r Report) WriteTranscripts(dir string) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, transcriptsFileName(r.Model))
+	path := filepath.Join(dir, transcriptsFileName(r.fileModel()))
 	return path, os.WriteFile(path, []byte(b.String()), 0o600)
 }
 

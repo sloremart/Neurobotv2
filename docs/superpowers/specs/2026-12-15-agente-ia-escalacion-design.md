@@ -284,6 +284,7 @@ autoriza enviar el chat y la foto de la orden a Anthropic además de OpenAI (202
 | `ANTHROPIC_API_KEY` | — | Clave de Anthropic (solo en el `.env`, nunca en el repo) [Dueño] |
 | `AI_AGENT_MODEL` | — | Modelo de la conversación (candidato: Claude Sonnet 5.5) [Dueño: en variable] |
 | `AI_AGENT_ORDER_MODEL` | — | Modelo de la segunda lectura de la orden [Dueño: en variable] |
+| `AI_AGENT_ORDER_CHAT_MODEL` | vacía = `AI_AGENT_MODEL` | Modelo de la CONVERSACIÓN cuando el motivo es una duda de la orden (`orderReasons`); los demás motivos siguen con `AI_AGENT_MODEL`. Fijo por conversación (sale del motivo). No es `AI_AGENT_ORDER_MODEL` (la lectura de la imagen) [Dueño, 2026-12-16] |
 | `AI_AGENT_MAX_ENTRIES` | 6 | Entradas al asistente por sesión |
 | `AI_AGENT_MAX_TURNS` / `AI_AGENT_MAX_MINUTES` / `AI_AGENT_MONTHLY_LIMIT` | 12 / 30 / — | Topes |
 

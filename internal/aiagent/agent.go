@@ -21,6 +21,9 @@ import (
 type Config struct {
 	// Model es el modelo de la conversación (AI_AGENT_MODEL).
 	Model string
+	// OrderChatModel es el modelo de la conversación cuando el motivo es una duda de la orden
+	// (orderReasons; AI_AGENT_ORDER_CHAT_MODEL); vacío = Model. No es el de leer_orden (Ports).
+	OrderChatModel string
 	// Effort es el nivel de razonamiento (AI_AGENT_EFFORT); vacío = el del modelo.
 	Effort string
 	// Reasons son los motivos de escalación que el asistente atiende (AI_AGENT_REASONS).
@@ -35,6 +38,17 @@ type Config struct {
 	MonthlyLimit int
 	// Enabled es el interruptor maestro del bot (AI_AGENT_ENABLED).
 	Enabled bool
+}
+
+// ModelFor es el modelo de la conversación para un motivo: el de las dudas de la orden si el motivo
+// es de la orden y está puesto; si no, Model. El motivo no cambia en la estancia, así que una
+// conversación usa siempre el mismo modelo (y el pensamiento devuelto en las vueltas de acciones
+// vuelve al modelo que lo produjo).
+func (c Config) ModelFor(reason string) string {
+	if c.OrderChatModel != "" && slices.Contains(orderReasons, reason) {
+		return c.OrderChatModel
+	}
+	return c.Model
 }
 
 // Agent es el asistente virtual con IA (statemachine.AIAgent).
@@ -257,7 +271,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 		rounds = defaultActionRounds
 	}
 	req := llm.Request{
-		Model:     a.cfg.Model,
+		Model:     a.cfg.ModelFor(st.reason),
 		System:    instructions(st.reason, st.step),
 		Tools:     tools(st.reason),
 		MaxTokens: replyMaxTokens,

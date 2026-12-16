@@ -93,3 +93,38 @@ func TestAIAgentEffort(t *testing.T) {
 		t.Errorf("Load vacío: %q", got)
 	}
 }
+
+// AI_AGENT_ORDER_CHAT_MODEL: vacío = el de AI_AGENT_MODEL (válido); un id de modelo vale; un valor con
+// espacios (un id nunca los lleva) deja el asistente apagado con un error que nombra la variable.
+func TestAIAgentOrderChatModel(t *testing.T) {
+	base := Config{AIAgentEnabled: true, AnthropicAPIKey: "k", AIAgentModel: "m"}
+	for _, model := range []string{"", "claude-opus-5-5"} {
+		cfg := base
+		cfg.AIAgentOrderChatModel = model
+		if armed, reason := cfg.AIAgentArmed(); !armed || reason != "" {
+			t.Errorf("%q: got (%v, %q)", model, armed, reason)
+		}
+	}
+	for _, model := range []string{" ", "claude opus", "claude-opus-5-5 "} {
+		cfg := base
+		cfg.AIAgentOrderChatModel = model
+		if armed, reason := cfg.AIAgentArmed(); armed || reason != "invalid AI_AGENT_ORDER_CHAT_MODEL" {
+			t.Errorf("%q: got (%v, %q)", model, armed, reason)
+		}
+	}
+	// Sin AI_AGENT_MODEL sigue faltando ese, aunque esté el de las dudas de la orden.
+	cfg := Config{AIAgentEnabled: true, AnthropicAPIKey: "k", AIAgentOrderChatModel: "o"}
+	if armed, reason := cfg.AIAgentArmed(); armed || reason != "missing AI_AGENT_MODEL" {
+		t.Errorf("sin AI_AGENT_MODEL: got (%v, %q)", armed, reason)
+	}
+
+	setRequiredEnv(t)
+	t.Setenv("AI_AGENT_ORDER_CHAT_MODEL", "claude-opus-5-5")
+	if got := Load().AIAgentOrderChatModel; got != "claude-opus-5-5" {
+		t.Errorf("Load: %q", got)
+	}
+	t.Setenv("AI_AGENT_ORDER_CHAT_MODEL", "")
+	if got := Load().AIAgentOrderChatModel; got != "" {
+		t.Errorf("Load vacío: %q", got)
+	}
+}
