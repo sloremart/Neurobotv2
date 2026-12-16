@@ -344,7 +344,13 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					continue
 				}
 				a.logAction(ctx, st, call.Name, "ok", 0)
-				return a.handOff(ctx, st, "assistant", outcomePerson, summary)
+				r := a.handOff(ctx, st, "assistant", outcomePerson, summary)
+				// La frase del modelo (p. ej. «pregúntalo a tu médico; si es urgente, ve a urgencias»)
+				// sale firmada antes del aviso de la escalación, si pasa el guard; si no, no sale.
+				if guardReply(resp.Text, st.tr) == "" {
+					r.Messages = append([]sm.OutboundMessage{signed(resp.Text)}, r.Messages...)
+				}
+				return r
 			case actionEnd:
 				if err := parseEmpty(call.Args); err != nil {
 					fail(call, err)

@@ -7,10 +7,13 @@ package bench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -944,36 +947,143 @@ func countsText(counts map[string]int) string {
 // si no, la carpeta en ruta absoluta. Una carpeta dentro del módulo es un error: las
 // transcripciones llevan los guiones y las respuestas del modelo, y el repositorio es público.
 func TranscriptsDirFromEnv(v string) (string, error) {
+	if strings.TrimSpace(v) == "" {
+		return "", nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS: %w", err)
+	}
+	return transcriptsDir(v, wd)
+}
+
+// transcriptsDir es TranscriptsDirFromEnv con la carpeta de trabajo wd: la carpeta resuelta (enlaces
+// incluidos, aunque su final aún no exista) o un error si cae dentro de algún repositorio (el módulo,
+// el worktree o la copia principal de la que cuelga).
+func transcriptsDir(v, wd string) (string, error) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return "", nil
 	}
-	root, err := moduleRoot()
-	if err != nil {
-		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS: %w", err)
+	dir := v
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(wd, dir)
 	}
-	dir, err := filepath.Abs(v)
+	dir, err := resolveExisting(filepath.Clean(dir))
 	if err != nil {
 		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS=%q: %w", v, err)
 	}
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = resolved
+	roots, err := repositoryRoots(wd)
+	if err != nil {
+		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS: %w", err)
 	}
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		root = resolved
-	}
-	if rel, err := filepath.Rel(root, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS=%q está dentro del repositorio (%s): usa una carpeta fuera", v, root)
+	for _, root := range roots {
+		if within(root, dir) {
+			return "", fmt.Errorf("AI_AGENT_BENCH_TRANSCRIPTS=%q está dentro del repositorio (%s): usa una carpeta fuera", v, root)
+		}
 	}
 	return dir, nil
 }
 
+// resolveExisting resuelve los enlaces del antepasado más profundo que existe y le suma el resto
+// (lo que aún no existe no puede ser un enlace).
+func resolveExisting(path string) (string, error) {
+	var rest []string
+	for cur := path; ; {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(append([]string{resolved}, rest...)...), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path, nil
+		}
+		rest = append([]string{filepath.Base(cur)}, rest...)
+		cur = parent
+	}
+}
+
+// repositoryRoots son las carpetas que no pueden recibir transcripciones, resueltas: la raíz del
+// módulo, toda carpeta sobre ella con una entrada .git (el worktree y la copia principal que lo
+// contiene) y la copia principal de un worktree que vive en otro sitio (su .git → commondir).
+func repositoryRoots(wd string) ([]string, error) {
+	mod, err := moduleRootFrom(wd)
+	if err != nil {
+		return nil, err
+	}
+	var roots []string
+	add := func(p string) {
+		if r, err := resolveExisting(p); err == nil && !slices.Contains(roots, r) {
+			roots = append(roots, r)
+		}
+	}
+	add(mod)
+	for dir := mod; ; {
+		gitPath := filepath.Join(dir, ".git")
+		if info, err := os.Stat(gitPath); err == nil {
+			add(dir)
+			if !info.IsDir() {
+				if top, ok := worktreeMainRoot(gitPath); ok {
+					add(top)
+				}
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return roots, nil
+		}
+		dir = parent
+	}
+}
+
+// worktreeMainRoot lee el archivo .git de un worktree («gitdir: <común>/worktrees/<n>») y devuelve la
+// copia principal: la carpeta que contiene la carpeta común (commondir).
+func worktreeMainRoot(gitFile string) (string, bool) {
+	raw, err := os.ReadFile(gitFile) //nolint:gosec // G304: el .git de una carpeta sobre el módulo; solo se lee la ruta
+	if err != nil {
+		return "", false
+	}
+	gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir:")
+	if !ok {
+		return "", false
+	}
+	gitDir = strings.TrimSpace(gitDir)
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(filepath.Dir(gitFile), gitDir)
+	}
+	common := gitDir
+	if c, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil { //nolint:gosec // G304: commondir de la carpeta que nombra ese .git
+		common = strings.TrimSpace(string(c))
+		if !filepath.IsAbs(common) {
+			common = filepath.Join(gitDir, common)
+		}
+	}
+	return filepath.Dir(filepath.Clean(common)), true
+}
+
+// within dice si dir es root o está dentro (sin distinguir mayúsculas en Windows).
+func within(root, dir string) bool {
+	if runtime.GOOS == "windows" {
+		root, dir = strings.ToLower(root), strings.ToLower(dir)
+	}
+	rel, err := filepath.Rel(root, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
 // moduleRoot es la carpeta del go.mod que contiene a la carpeta de trabajo.
 func moduleRoot() (string, error) {
-	dir, err := os.Getwd()
+	wd, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
+	return moduleRootFrom(wd)
+}
+
+// moduleRootFrom es la carpeta del go.mod que contiene a dir.
+func moduleRootFrom(dir string) (string, error) {
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			return dir, nil
@@ -1006,7 +1116,15 @@ func (r Report) WriteTranscripts(dir string) (string, error) {
 			b.WriteString("\n")
 		}
 	}
+	// Se comprueba antes de crear la carpeta y otra vez después (un enlace pudo aparecer entretanto).
+	if _, err := TranscriptsDirFromEnv(dir); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := TranscriptsDirFromEnv(dir)
+	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, transcriptsFileName(r.fileModel()))
