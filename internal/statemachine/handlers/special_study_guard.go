@@ -17,6 +17,8 @@ const (
 	specialStudyContextText    = "Los *estudios del sueño* requieren una coordinación especial."
 	specialStudyPromiseText    = "Te comunicaremos con un agente para programar tu cita."
 	specialStudyRescheduleText = "Para cambiar la cita de este estudio te comunicamos con un asesor."
+	// Quien llega de la lista de espera no tiene una cita que cambiar.
+	specialStudyWaitingListText = "Para agendar este estudio te comunicamos con un asesor."
 )
 
 // Notas al asesor de las escalaciones de un especial fuera de CHECK_SPECIAL_CUPS.
@@ -31,7 +33,8 @@ const (
 // agenda_bot), devuelve la escalación al asesor con motivo estudio_sueno; si no, nil. Corre en
 // CHECK_SPECIAL_CUPS, a la entrada de SEARCH_SLOTS (reprogramaciones y lista de espera entran ahí
 // directo) y antes de grabar en CREATE_APPOINTMENT, así que apagar la casilla corta cualquier camino.
-// reschedule elige el texto y la nota de un cambio de cita (reprogramación o lista de espera).
+// reschedule elige el texto y la nota de un cambio de cita: el de reprogramar, o el de agendar si viene
+// de la lista de espera (no hay cita que cambiar).
 func blockedSpecialResult(ctx context.Context, sess *session.Session, procRepo repository.ProcedureRepository, source string, reschedule bool) *sm.StateResult {
 	code, blocked := blockedSpecialInGroup(ctx, sess, procRepo)
 	if !blocked {
@@ -57,7 +60,11 @@ func blockedSpecialResult(ctx context.Context, sess *session.Session, procRepo r
 	if !reschedule {
 		return r.WithEscalationText(specialStudyContextText, specialStudyPromiseText)
 	}
-	return r.WithEscalationText("", specialStudyRescheduleText).
+	text := specialStudyRescheduleText
+	if flow == "lista_espera" {
+		text = specialStudyWaitingListText
+	}
+	return r.WithEscalationText("", text).
 		WithContext("escalation_note", specialRescheduleNoteFor(sess, code))
 }
 

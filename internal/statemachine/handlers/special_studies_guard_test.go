@@ -122,7 +122,16 @@ func TestSearchSlots_FromWaitingListBlockedSpecial_Escalates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertSpecialRescheduleEscalation(t, res)
+	// Quien llega de la lista de espera no tiene una cita que cambiar: el texto es el de agendar.
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+		t.Fatalf("got %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	if got, want := firstText(t, res), "Para agendar este estudio te comunicamos con un asesor."; got != want {
+		t.Fatalf("texto:\n got %q\nwant %q", got, want)
+	}
+	if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, "Lista de espera de estudio especial") {
+		t.Fatalf("nota: %q", note)
+	}
 }
 
 // Una primera cita que llegara a SEARCH_SLOTS sin pasar por CHECK_SPECIAL_CUPS: el texto de siempre.
