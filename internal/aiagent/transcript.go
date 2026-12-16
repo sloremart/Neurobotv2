@@ -75,14 +75,35 @@ func (t transcript) encode() string {
 	return string(data)
 }
 
-// render es la transcripción como texto para el modelo, una línea por mensaje.
+// render es la transcripción como texto para el modelo, una línea por mensaje. Los saltos de línea
+// de cada mensaje se pliegan en « / »: un mensaje nunca abre otra línea, así que el paciente no puede
+// escribir una línea «sistema:» o «asistente:» que el modelo lea como de otro.
 func (t transcript) render() string {
 	var b strings.Builder
 	for _, e := range t {
 		b.WriteString(e.Role)
 		b.WriteString(": ")
-		b.WriteString(e.Text)
+		b.WriteString(oneLine(e.Text))
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// oneLine pliega cada tramo de saltos de línea (\n, \r, \v, \f, NEL, U+2028, U+2029) en « / ».
+func oneLine(text string) string {
+	var parts []string
+	for _, f := range strings.FieldsFunc(text, isLineBreak) {
+		if f = strings.TrimSpace(f); f != "" {
+			parts = append(parts, f)
+		}
+	}
+	return strings.Join(parts, " / ")
+}
+
+func isLineBreak(r rune) bool {
+	switch r {
+	case '\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029':
+		return true
+	}
+	return false
 }
