@@ -758,6 +758,7 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/siesa/conciliacion", internalHandler.HandleSiesaConciliacion)
 		internalMux.HandleFunc("GET /api/internal/siesa/slot-recovery", internalHandler.HandleSiesaSlotRecovery)
 		internalMux.HandleFunc("GET /api/internal/siesa/oportunidad", internalHandler.HandleSiesaOportunidad)
+		internalMux.HandleFunc("GET /api/internal/siesa/estudios-sueno", internalHandler.HandleSiesaEstudiosSueno)
 		internalMux.HandleFunc("GET /api/internal/siesa/direccion", internalHandler.HandleSiesaDireccion)
 		internalMux.HandleFunc("GET /api/internal/siesa/detalle", internalHandler.HandleSiesaDetalle)
 		internalRoutes = internalMux

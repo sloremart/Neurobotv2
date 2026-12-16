@@ -702,6 +702,7 @@ type mockSiesaAnalyticsReader struct {
 	citasEstadoFn     func(ctx context.Context, from, to string) ([]domain.AppointmentStateRow, error)
 	noShowFn          func(ctx context.Context, from, to string) ([]domain.NoShowRow, error)
 	slotRecoveryFn    func(ctx context.Context, from, to string) (domain.SlotRecoveryData, error)
+	sleepStudiesFn    func(ctx context.Context, botCedula, from, to string) ([]domain.SleepStudyCount, error)
 	opportunityFn     func(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
 	citaValuesFn      func(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error)
 	occupancyFn       func(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error)
@@ -742,6 +743,13 @@ func (m *mockSiesaAnalyticsReader) OpportunityHistogram(ctx context.Context, bot
 		return m.opportunityFn(ctx, botCedula, from, to)
 	}
 	return domain.OpportunityData{}, nil
+}
+
+func (m *mockSiesaAnalyticsReader) SleepStudyCounts(ctx context.Context, botCedula, from, to string) ([]domain.SleepStudyCount, error) {
+	if m.sleepStudiesFn != nil {
+		return m.sleepStudiesFn(ctx, botCedula, from, to)
+	}
+	return nil, nil
 }
 
 func (m *mockSiesaAnalyticsReader) SlotRecovery(ctx context.Context, from, to string) (domain.SlotRecoveryData, error) {

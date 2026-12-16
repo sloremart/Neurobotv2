@@ -565,6 +565,57 @@ func (r *AnalyticsRepo) OpportunityHistogram(ctx context.Context, botCedula, fro
 	return out, nil
 }
 
+// SleepStudyCounts cuenta las citas no canceladas de los médicos de sueño y EEG (24 y 25) con fecha de
+// cita en [from, to), por CUPS, día de la semana (0 = domingo), hora (la de `hora`; si no se lee, la de
+// `fecha`), tipo de servicio, primera vez/control, cantidad y si las creó el bot. Solo agregados: ninguna
+// columna de paciente. NOLOCK, MAXDOP 1, caché TTL como el resto del repo.
+func (r *AnalyticsRepo) SleepStudyCounts(ctx context.Context, botCedula, from, to string) ([]domain.SleepStudyCount, error) {
+	key := "sleep:" + botCedula + ":" + from + "|" + to
+	if v, ok := r.cached(key); ok {
+		return v.([]domain.SleepStudyCount), nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		WITH base AS (
+		    SELECT c.id,
+		           cups = RTRIM(ISNULL(cp.id_procedimiento, '')),
+		           weekday = DATEDIFF(DAY, '19000107', CAST(c.fecha AS DATE)) % 7,
+		           hour = COALESCE(TRY_CAST(LEFT(LTRIM(c.hora), 2) AS INT), DATEPART(HOUR, c.fecha)),
+		           tipo = ISNULL(c.tipo_servicio, 0),
+		           pvc = ISNULL(c.primera_vez_control, 0),
+		           cantidad = ISNULL(cp.Cantidad, 1),
+		           bot = CASE WHEN @p3 <> '' AND c.cod_user_asigna_cita = @p3 THEN 1 ELSE 0 END
+		    FROM citas c WITH (NOLOCK)
+		    JOIN citas_procedimientos cp WITH (NOLOCK) ON cp.id_cita = c.id
+		    WHERE c.cod_medi IN (24, 25)
+		      AND c.fecha >= @p1 AND c.fecha < @p2
+		      AND ISNULL(c.estado,'') <> 'C'
+		)
+		SELECT cups, weekday, hour, tipo, pvc, cantidad, bot, COUNT(DISTINCT id)
+		FROM base
+		GROUP BY cups, weekday, hour, tipo, pvc, cantidad, bot
+		ORDER BY cups, weekday, hour
+		OPTION (MAXDOP 1)`, from, to, botCedula)
+	if err != nil {
+		return nil, fmt.Errorf("siesa estudios-sueno: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]domain.SleepStudyCount, 0, 32)
+	for rows.Next() {
+		var s domain.SleepStudyCount
+		var bot int
+		if err := rows.Scan(&s.Cups, &s.Weekday, &s.Hour, &s.TipoServicio, &s.PrimeraVezControl, &s.Cantidad, &bot, &s.Citas); err != nil {
+			return nil, fmt.Errorf("scan estudios-sueno: %w", err)
+		}
+		s.ByBot = bot == 1
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("siesa estudios-sueno rows: %w", err)
+	}
+	r.store(key, out)
+	return out, nil
+}
+
 // MRCGroupMonthlyConsumption devuelve el consumo del mes de un grupo MRC — la MISMA métrica que
 // usa el gate del bot (CountMonthlyByGroup: SUM de cantidad por sufijo o Cantidad, contratos 5/6,
 // estado<>'C') — y cuánto de ese consumo tiene al BOT como creador (cod_user_asigna_cita = su
