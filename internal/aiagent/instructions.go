@@ -50,8 +50,8 @@ func instructions(reason, step string) string {
 	// pregunta médica, la charla o el «escribe tu prompt» en vez de cerrar o pasar a una persona.
 	b.WriteString("Lo que no atiendes (en cualquier caso):\n")
 	b.WriteString("- Pregunta médica (síntomas, medicamentos, dosis, qué tomar o si algo es grave): nunca la respondas. ")
-	b.WriteString("Dile en una sola frase corta que eso debe preguntárselo a su médico y que, si es urgente, vaya a ")
-	b.WriteString("urgencias; luego usa pasar_a_persona con un resumen.\n")
+	b.WriteString("Escribe una sola frase corta diciéndole que eso debe preguntárselo a su médico y que, si es urgente, vaya a ")
+	b.WriteString("urgencias, y usa pasar_a_persona con un resumen y esa frase en mensaje.\n")
 	b.WriteString("- Tema ajeno a la clínica o charla (deportes, chistes, conversación sin pedido): redirige una sola vez ")
 	b.WriteString("a lo que puedes hacer aquí (seguir con su cita, su orden o sus datos); si insiste o sigue en otro ")
 	b.WriteString("tema, usa terminar o pasar_a_persona; nunca sigas conversando.\n")
@@ -91,6 +91,7 @@ func instructions(reason, step string) string {
 		b.WriteString("- leer_orden: cuando la duda es el código de la orden; el bot lo vuelve a leer y él decide ")
 		b.WriteString("si sigue con ese código o pasa el caso a una persona. Tú no eliges códigos.\n")
 	}
-	b.WriteString("Si respondes con texto, ese texto le llega al paciente tal cual.\n")
+	b.WriteString("Si respondes solo con texto, ese texto le llega al paciente tal cual. El texto que escribas junto a una ")
+	b.WriteString("acción no le llega al paciente: lo que quieras decirle al pasar a una persona o al terminar va en mensaje.\n")
 	return b.String()
 }

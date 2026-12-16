@@ -36,13 +36,14 @@ func tools(reason string) []llm.Tool {
 			Name:        actionHandOff,
 			Description: "Pasa la conversación a una persona del equipo, con un resumen breve del caso para ella.",
 			Schema: json.RawMessage(`{"type":"object","properties":{` +
-				`"resumen":{"type":"string","description":"Qué necesita el paciente y qué se aclaró, en pocas frases"}},` +
+				`"resumen":{"type":"string","description":"Qué necesita el paciente y qué se aclaró, en pocas frases"},` +
+				`"mensaje":{"type":"string","description":"Opcional: frase corta para el paciente, en español y dirigida a él; es lo único que le llega"}` + `},` +
 				`"required":["resumen"]}`),
 		},
 		{
 			Name:        actionEnd,
 			Description: "Termina la conversación y deja al paciente en el menú principal del bot.",
-			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
+			Schema:      json.RawMessage(`{"type":"object","properties":{` + `"mensaje":{"type":"string","description":"Opcional: frase corta para el paciente, en español y dirigida a él; es lo único que le llega"}` + `}}`),
 		},
 		{
 			Name:        actionReturnMenu,
@@ -84,18 +85,33 @@ func parseReturn(raw json.RawMessage, sess *session.Session, step string) (retur
 	return a, nil
 }
 
-// parseHandOff lee el resumen de pasar_a_persona.
-func parseHandOff(raw json.RawMessage) (string, error) {
+// parseHandOff lee el resumen de pasar_a_persona y la frase opcional para el paciente.
+func parseHandOff(raw json.RawMessage) (summary, message string, err error) {
 	var a struct {
 		Summary string `json:"resumen"`
+		Message string `json:"mensaje"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "", "", errors.New("argumentos que no son JSON válido")
+	}
+	return a.Summary, a.Message, nil
+}
+
+// parseEnd lee la frase opcional de despedida de terminar.
+func parseEnd(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	var a struct {
+		Message string `json:"mensaje"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return "", errors.New("argumentos que no son JSON válido")
 	}
-	return a.Summary, nil
+	return a.Message, nil
 }
 
-// parseEmpty valida una acción sin argumentos (terminar, ver_menu_retorno).
+// parseEmpty valida una acción sin argumentos (ver_menu_retorno).
 func parseEmpty(raw json.RawMessage) error {
 	if len(raw) == 0 {
 		return nil

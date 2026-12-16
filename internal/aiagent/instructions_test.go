@@ -120,7 +120,8 @@ func TestInstructions_MedicalAndOffTopicGoToAPerson(t *testing.T) {
 		for _, want := range []string{
 			"Pregunta médica (síntomas, medicamentos, dosis, qué tomar o si algo es grave): nunca la respondas",
 			"debe preguntárselo a su médico y que, si es urgente, vaya a urgencias",
-			"luego usa pasar_a_persona con un resumen",
+			"y usa pasar_a_persona con un resumen y esa frase en mensaje",
+			"El texto que escribas junto a una acción no le llega al paciente",
 			"Tema ajeno a la clínica o charla",
 			"redirige una sola vez",
 			"si insiste o sigue en otro tema, usa terminar o pasar_a_persona; nunca sigas conversando",

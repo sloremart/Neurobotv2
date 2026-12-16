@@ -338,28 +338,32 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 				a.logAction(ctx, st, call.Name, "ok", sinceMs(start))
 				return a.returned(ctx, st, args.Option)
 			case actionHandOff:
-				summary, err := parseHandOff(call.Args)
+				summary, message, err := parseHandOff(call.Args)
 				if err != nil {
 					fail(call, err)
 					continue
 				}
 				a.logAction(ctx, st, call.Name, "ok", 0)
 				r := a.handOff(ctx, st, "assistant", outcomePerson, summary)
-				// La frase del modelo (p. ej. «pregúntalo a tu médico; si es urgente, ve a urgencias»)
-				// sale firmada antes del aviso de la escalación, si pasa el guard; si no, no sale.
-				if guardReply(resp.Text, st.tr) == "" {
-					r.Messages = append([]sm.OutboundMessage{signed(resp.Text)}, r.Messages...)
+				// Solo «mensaje» (p. ej. «pregúntalo a tu médico; si es urgente, ve a urgencias») llega al
+				// paciente, firmado y antes del aviso, si pasa el guard. El texto libre junto a una acción
+				// nunca sale: en el banco era narración del modelo para sí mismo (en inglés o en tercera
+				// persona).
+				if guardReply(message, st.tr) == "" {
+					r.Messages = append([]sm.OutboundMessage{signed(message)}, r.Messages...)
 				}
 				return r
 			case actionEnd:
-				if err := parseEmpty(call.Args); err != nil {
+				message, err := parseEnd(call.Args)
+				if err != nil {
 					fail(call, err)
 					continue
 				}
 				a.logAction(ctx, st, call.Name, "ok", 0)
+				// Igual que al pasar a persona: solo «mensaje» sale como despedida.
 				var farewell sm.OutboundMessage
-				if guardReply(resp.Text, st.tr) == "" {
-					farewell = signed(resp.Text)
+				if guardReply(message, st.tr) == "" {
+					farewell = signed(message)
 				}
 				return a.leaveToMenu(ctx, st, outcomeEnded, "assistant", farewell)
 			case actionReadOrder:
