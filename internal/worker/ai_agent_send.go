@@ -2,11 +2,13 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	"github.com/neuro-bot/neuro-bot/internal/statemachine"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
@@ -40,8 +42,25 @@ func (p *MessageWorkerPool) assistantDisabled(sess *session.Session, result *sta
 	return statemachine.AIAgentDisabledText, true
 }
 
-// sendAssistantDisabledTurn le entrega al asistente el aviso del 409 (la sesión ya quedó guardada en
-// AI_AGENT) y manda lo que decide. Devuelve windowClosed del envío.
+// assistantNotMine: Néctar respondió 404 («ya no es del bot») al texto firmado de un turno que dejaba
+// la sesión con el asistente. Una persona tomó la conversación y Néctar ya no le mandará al bot los
+// mensajes del paciente: sin este aviso la sesión quedaría en AI_AGENT mientras atiende la persona. El
+// turno se guarda SIN sus mensajes (nada más sale) y el asistente recibe AIAgentNotMineText, con el que
+// suelta la conversación (toma callada). Si el turno ya salía del asistente, el 404 es un error
+// permanente más.
+func (p *MessageWorkerPool) assistantNotMine(sess *session.Session, result *statemachine.StateResult, msg statemachine.OutboundMessage, err error) (marker string, leave bool) {
+	text, ok := msg.(*statemachine.TextMessage)
+	if !ok || text.Author == "" || !errors.Is(err, nectar.ErrNotMine) || result.NextState != statemachine.StateAIAgent {
+		return "", false
+	}
+	slog.Warn("nectar: la conversación ya no es del bot (404) al enviar el texto del asistente",
+		"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber))
+	result.Messages = nil
+	return statemachine.AIAgentNotMineText, true
+}
+
+// sendAssistantDisabledTurn le entrega al asistente el aviso del 409 o del 404 (la sesión ya quedó
+// guardada en AI_AGENT) y manda lo que decide. Devuelve windowClosed del envío.
 func (p *MessageWorkerPool) sendAssistantDisabledTurn(ctx context.Context, sess *session.Session, phone, marker string) bool {
 	result, err := p.machine.Process(ctx, sess, bird.InboundMessage{
 		ID:          fmt.Sprintf(statemachine.AIAgentDisabledIDPrefix+"%s-%d", phone, time.Now().UnixNano()),

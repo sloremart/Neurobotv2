@@ -209,6 +209,10 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 		}
 		return a.returnRejected(ctx, a.load(sess)), nil
 	}
+	// Néctar respondió 404 al texto firmado (aviso del worker): una persona tomó la conversación.
+	if workerNotice(msg, sm.AIAgentDisabledIDPrefix, sm.AIAgentNotMineText) {
+		return a.takeover(ctx, a.load(sess)), nil
+	}
 	// Néctar rechazó el texto firmado (409 assistant_disabled, aviso del worker): el asistente está
 	// apagado para la entidad. En la entrada, la escalación sigue como sin asistente; a mitad de la
 	// estancia, disabledExit.
@@ -573,7 +577,8 @@ func (a *Agent) enabled(ctx context.Context, sess *session.Session) bool {
 }
 
 // humanOwns consulta si una persona tomó la conversación; un 404 (ErrNotMine) también cuenta. Otro
-// error no corta el turno (el envío fallará igual si la conversación ya no es del bot).
+// error no corta el turno: si la conversación ya no es del bot, el envío del texto firmado recibe 404 y
+// el worker devuelve el aviso AIAgentNotMineText, que la suelta (toma callada).
 func (a *Agent) humanOwns(ctx context.Context, sess *session.Session) bool {
 	owns, err := a.ports.HumanOwns(ctx, sess)
 	if errors.Is(err, ErrNotMine) {

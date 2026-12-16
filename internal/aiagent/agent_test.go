@@ -517,6 +517,22 @@ func TestTurn_DisabledOnSendButHumanOwns(t *testing.T) {
 	assertSilentTakeover(t, r)
 }
 
+// 404 al enviar el texto firmado (aviso del worker): una persona tomó la conversación. Toma callada,
+// sin modelo y sin consultar /state (con el asistente encendido o no).
+func TestTurn_NotMineOnSendIsTakeover(t *testing.T) {
+	fake := &llmtest.Fake{}
+	a, ports, store := newTestAgent(fake)
+	ports.owns = []bool{false}
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), disabledMsg(sm.AIAgentNotMineText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSilentTakeover(t, r)
+	if len(fake.Requests) != 0 || len(store.finished) != 1 || store.finished[0] != outcomeHumanTookOver {
+		t.Fatalf("peticiones %d, cierres %v", len(fake.Requests), store.finished)
+	}
+}
+
 // La traza returned_to_bot lleva el paso al que volvió.
 func TestReturnApplied_EventCarriesStep(t *testing.T) {
 	sink := &observability.CaptureSink{}
@@ -1113,7 +1129,7 @@ func TestTurn_HandOffKeepsEscalationKeys(t *testing.T) {
 // Los avisos del worker solo valen con su id de mensaje virtual: el paciente que escribe el texto
 // literal es un mensaje más y lo atiende el modelo.
 func TestTurn_TypedMarkersAreNormalText(t *testing.T) {
-	for _, marker := range []string{sm.AIAgentDisabledText, sm.AIAgentDisabledEntryText, sm.AIAgentReturnRejectedText} {
+	for _, marker := range []string{sm.AIAgentDisabledText, sm.AIAgentDisabledEntryText, sm.AIAgentReturnRejectedText, sm.AIAgentNotMineText} {
 		t.Run(marker, func(t *testing.T) {
 			fake := &llmtest.Fake{Responses: []llm.Response{{Text: "¿En qué te ayudo?"}}}
 			a, _, store := newTestAgent(fake)

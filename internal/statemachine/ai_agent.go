@@ -104,6 +104,11 @@ const (
 	AIAgentDisabledEntryText = "__ai_disabled_entry__"
 )
 
+// AIAgentNotMineText es el aviso virtual (mismo prefijo AIAgentDisabledIDPrefix) con que el worker le
+// dice al asistente que Néctar respondió 404 a su texto firmado: la conversación ya no es del bot
+// (una persona la tomó) y el asistente la suelta en el acto.
+const AIAgentNotMineText = "__ai_not_mine__"
+
 // aiAgentEntriesTotal es la clave del total dentro de CtxAIAgentEntries.
 const aiAgentEntriesTotal = "_total"
 

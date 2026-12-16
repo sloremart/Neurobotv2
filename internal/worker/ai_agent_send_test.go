@@ -22,6 +22,8 @@ type nectarMessages struct {
 	mu       sync.Mutex
 	bodies   []map[string]any
 	disabled bool
+	// notMine: los textos firmados reciben 404 («ya no es del bot»: una persona tomó la conversación).
+	notMine bool
 }
 
 func (n *nectarMessages) server(t *testing.T) *httptest.Server {
@@ -31,8 +33,13 @@ func (n *nectarMessages) server(t *testing.T) *httptest.Server {
 		_ = json.Unmarshal(raw, &body)
 		n.mu.Lock()
 		n.bodies = append(n.bodies, body)
-		disabled := n.disabled
+		disabled, notMine := n.disabled, n.notMine
 		n.mu.Unlock()
+		if _, signed := body["author"]; signed && notMine {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not_found"}`))
+			return
+		}
 		if _, signed := body["author"]; signed && disabled {
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"error":"x","reason":"assistant_disabled"}`))
@@ -204,5 +211,51 @@ func TestSend_AssistantDisabledOnFarewellResendsSameTextPlain(t *testing.T) {
 	}
 	if len(*processed) != 0 || sess.CurrentState != statemachine.StateMainMenu {
 		t.Fatalf("nada más cambia: processed=%v estado=%s", *processed, sess.CurrentState)
+	}
+}
+
+// 404 al texto firmado con el turno quedándose en el asistente: una persona tomó la conversación en
+// Néctar. Nada más sale, la estancia se guarda y el asistente recibe el aviso de toma (sin él la sesión
+// quedaría en AI_AGENT mientras atiende una persona, porque Néctar ya no le manda al bot los mensajes).
+func TestSend_AssistantNotMineGoesToTakeover(t *testing.T) {
+	n := &nectarMessages{notMine: true}
+	pool, sess, _, processed := aiAgentSendFixture(t, n)
+	// Texto firmado + botones: tras el 404 del texto, los botones tampoco salen.
+	reply := assistantReply()
+	reply.Messages = append(reply.Messages, &statemachine.ButtonMessage{Text: "¿Seguimos?", Buttons: []statemachine.Button{{Text: "Sí", Payload: "si"}}})
+	pool.sendAndSave(context.Background(), sess, sess.PhoneNumber, reply)
+	n.mu.Lock()
+	first := n.bodies[0]["text"]
+	for _, b := range n.bodies[1:] {
+		if text, _ := b["text"].(string); strings.Contains(text, "¿Seguimos?") {
+			t.Errorf("tras el 404 no sale nada más del turno: %v", b)
+		}
+	}
+	n.mu.Unlock()
+	if first != "Hola, soy el asistente." {
+		t.Fatalf("primer envío: %q", first)
+	}
+	for _, a := range n.authors()[1:] {
+		if a != nil {
+			t.Fatalf("tras el 404 nada sale firmado: %v", n.authors())
+		}
+	}
+	if len(*processed) != 1 || (*processed)[0].Text != statemachine.AIAgentNotMineText ||
+		!strings.HasPrefix((*processed)[0].ID, statemachine.AIAgentDisabledIDPrefix) {
+		t.Fatalf("el asistente recibe el aviso de toma: %v", *processed)
+	}
+}
+
+// Si el turno ya salía del asistente, el 404 es un error permanente más: no hay aviso.
+func TestSend_AssistantNotMineOnExitNoNotice(t *testing.T) {
+	n := &nectarMessages{notMine: true}
+	pool, sess, _, processed := aiAgentSendFixture(t, n)
+	result := &statemachine.StateResult{
+		NextState: statemachine.StateMainMenu,
+		Messages:  []statemachine.OutboundMessage{&statemachine.TextMessage{Text: "Hasta luego.", Author: statemachine.AuthorAssistant}},
+	}
+	pool.sendAndSave(context.Background(), sess, sess.PhoneNumber, result)
+	if len(*processed) != 0 || sess.CurrentState != statemachine.StateMainMenu {
+		t.Fatalf("processed=%v estado=%s", *processed, sess.CurrentState)
 	}
 }

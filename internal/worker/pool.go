@@ -1871,8 +1871,8 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	// siguiente estado) se fusionan en el mínimo de envíos — Bird cobra cada uno por separado.
 	result.Messages = statemachine.CoalesceMessages(result.Messages)
 	turn := p.currentTurn(phone)
-	// assistantOffMarker: Néctar apagó el asistente en este turno; tras guardar, el asistente recibe
-	// este aviso virtual (ai_agent_send.go). Vacío = no.
+	// assistantOffMarker: Néctar apagó el asistente (409) o la conversación ya no es del bot (404) en
+	// este turno; tras guardar, el asistente recibe este aviso virtual (ai_agent_send.go). Vacío = no.
 	assistantOffMarker := ""
 
 	// Send messages — route via Conversations API when conversationID is available.
@@ -1907,6 +1907,10 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 			sendCtx, sendCancel = context.WithDeadline(nectar.MarkTurnSend(context.WithoutCancel(ctx)), p.sendDeadline(ctx))
 			birdMsgID, err = p.sendMessageCtx(sendCtx, phone, convID, outMsg)
 			sendCancel()
+		}
+		if marker, leave := p.assistantNotMine(sess, result, outMsg, err); leave {
+			assistantOffMarker = marker
+			break
 		}
 		if err != nil {
 			slog.Error("send message error", "phone", utils.MaskPhone(phone), "session_id", sess.ID, "conversation_id", convID, "type", outMsg.Type(), "error", err)
