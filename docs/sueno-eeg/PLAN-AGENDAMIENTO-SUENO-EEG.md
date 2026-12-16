@@ -237,3 +237,6 @@ análisis) manda sobre lo deducido.
 - 8 (aclarada): las horas van en el código alterno (`-12`, `-8`… según la orden) y el video ocupa **un solo cupo**,
   diga 12, 24 o 72 h. Confirma el §5 del análisis (Cantidad 1). Pendiente: `891901-8` no existe hoy en `sis_proc`.
 - 7: la preparación la pidió el área en un documento.
+- Duración de video que no existe en SIESA (p. ej. `891901-8`): no llega en la práctica, y si llega el bot **no la
+  agenda** (va al asesor, como el `891901` sin duración). Solo se agendan las duraciones creadas en `sis_proc`
+  (4, 6, 12, 24, 48 y 72 h).

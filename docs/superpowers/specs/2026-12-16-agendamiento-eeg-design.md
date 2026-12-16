@@ -154,5 +154,5 @@
 - La agenda se abre según la disponibilidad del médico: sin regla de fechas en el bot.
 - Los códigos pediátricos no se usan: se agenda con el código de adulto, sin preguntar la edad.
 - Videotelemetría (fase 2): las horas van en el código alterno (`-12`, `-24`… según la orden) y ocupa **un solo cupo**
-  sea cual sea la duración. Pendiente: una orden de 8 h (`891901-8` no existe hoy en SIESA).
+  sea cual sea la duración. Una duración que no existe en SIESA (p. ej. `891901-8`) no se agenda: va al asesor.
 - La preparación de cada estudio: el área la pidió en un documento; el cliente la pone en el catálogo antes de encender.
