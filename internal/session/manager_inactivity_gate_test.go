@@ -195,3 +195,26 @@ func TestInactivityClose_ClearsAIAgentKeysKeepsEntries(t *testing.T) {
 		t.Errorf("la transcripción es clave de la estancia: %v", AIAgentFlowKeys)
 	}
 }
+
+// El cierre por inactividad de una sesión con el asistente cierra también su bitácora como
+// abandonada (si no, el resumen la contaría «open» para siempre). Sin estancia no hay aviso.
+func TestInactivityClose_FinishesAIAgentConversationAbandoned(t *testing.T) {
+	repo := &mockRepo{}
+	repo.findInactiveFn = func(_ context.Context, _ int) ([]InactiveSession, error) {
+		withAgent := inactiveSess("s-ai", "AI_AGENT", 200)
+		withAgent.Reminders = 1
+		withAgent.AIAgentConvID = "91"
+		plain := inactiveSess("s-plain", "MAIN_MENU", 200)
+		plain.Reminders = 1
+		return []InactiveSession{withAgent, plain}, nil
+	}
+	var abandoned []int64
+	m := NewSessionManager(repo, 30)
+	m.checkInactiveSessions(context.Background(), InactivityDeps{
+		BirdClient: &inactivityBirdMock{}, ReminderMin: 10, CloseMin: 30,
+		AIAgentAbandoned: func(_ context.Context, id int64) { abandoned = append(abandoned, id) },
+	})
+	if len(abandoned) != 1 || abandoned[0] != 91 {
+		t.Fatalf("abandonadas = %v", abandoned)
+	}
+}

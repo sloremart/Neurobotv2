@@ -141,6 +141,14 @@ type contextSender interface {
 
 var _ contextSender = (*bird.Client)(nil)
 
+// authorSender firma un texto ante Néctar (`author`, Plan 63: el asistente virtual). Opcional: un
+// remitente sin él manda el texto sin firma.
+type authorSender interface {
+	SendTextAsCtx(ctx context.Context, phone, conversationID, text, author string) (string, error)
+}
+
+var _ authorSender = (*bird.Client)(nil)
+
 // MessageProcessor abstracts state machine processing for testability.
 type MessageProcessor interface {
 	Process(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*statemachine.StateResult, error)
@@ -1863,6 +1871,8 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	// siguiente estado) se fusionan en el mínimo de envíos — Bird cobra cada uno por separado.
 	result.Messages = statemachine.CoalesceMessages(result.Messages)
 	turn := p.currentTurn(phone)
+	// assistantOff: Néctar apagó el asistente a mitad de su turno; tras guardar sale el menú.
+	assistantOff, assistantOffNotice := false, ""
 
 	// Send messages — route via Conversations API when conversationID is available.
 	// Add a short delay between consecutive messages so WhatsApp preserves order
@@ -1883,6 +1893,20 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 		sendCtx, sendCancel := context.WithDeadline(nectar.MarkTurnSend(context.WithoutCancel(ctx)), p.sendDeadline(ctx))
 		birdMsgID, err := p.sendMessageCtx(sendCtx, phone, convID, outMsg)
 		sendCancel()
+		if signedText, ok := outMsg.(*statemachine.TextMessage); ok && errors.Is(err, nectar.ErrAssistantDisabled) {
+			// Néctar apagó el asistente (409): este texto no salió. Ver assistantDisabled.
+			if notice, leave := p.assistantDisabled(ctx, sess, result); leave {
+				assistantOff, assistantOffNotice = true, notice
+				break
+			}
+			unsigned := *signedText
+			unsigned.Author = ""
+			outMsg = &unsigned
+			result.Messages[i] = outMsg
+			sendCtx, sendCancel = context.WithDeadline(nectar.MarkTurnSend(context.WithoutCancel(ctx)), p.sendDeadline(ctx))
+			birdMsgID, err = p.sendMessageCtx(sendCtx, phone, convID, outMsg)
+			sendCancel()
+		}
 		if err != nil {
 			slog.Error("send message error", "phone", utils.MaskPhone(phone), "session_id", sess.ID, "conversation_id", convID, "type", outMsg.Type(), "error", err)
 			// Clear convID for remaining messages so they route via Channels API
@@ -2066,6 +2090,9 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	}
 	logResultEvents(sess.ID, phone, result.Events)
 	traceChatEvents(sess.ID, phone, result.Events)
+	if assistantOff && sess.Status == session.StatusActive {
+		return p.sendAssistantDisabledMenu(ctx, sess, phone, assistantOffNotice)
+	}
 	return windowClosed
 }
 
@@ -2123,6 +2150,9 @@ func (p *MessageWorkerPool) sendMessageCtx(ctx context.Context, phone, conversat
 	withCtx, hasCtx := p.birdClient.(contextSender)
 	switch m := msg.(type) {
 	case *statemachine.TextMessage:
+		if as, ok := p.birdClient.(authorSender); ok && m.Author != "" {
+			return as.SendTextAsCtx(ctx, phone, conversationID, m.Text, m.Author)
+		}
 		if hasCtx {
 			return withCtx.SendTextCtx(ctx, phone, conversationID, m.Text)
 		}

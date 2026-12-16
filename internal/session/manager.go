@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -90,6 +91,9 @@ type InactivityDeps struct {
 	// recordatorios al agente de Bird cuentan solo minutos abiertos (openWait). nil = reloj
 	// (TESTING_ALWAYS_OPEN y pruebas viejas).
 	Hours func() config.BusinessHours
+	// AIAgentAbandoned cierra como abandonada la bitácora del asistente con IA (ai_agent_conversations)
+	// de una sesión que se cierra por inactividad estando con él. nil = sin asistente.
+	AIAgentAbandoned func(ctx context.Context, conversationID int64)
 }
 
 // birdNoShowWallCap es el tope de reloj del «sin atender» de Bird desde el último mensaje del
@@ -569,6 +573,9 @@ func (m *SessionManager) checkInactiveSession(ctx context.Context, deps Inactivi
 		// conserva (no es de la estancia).
 		if err := m.repo.ClearContext(ctx, s.ID, slices.Concat(ResultsFlowKeys, AIAgentFlowKeys)...); err != nil {
 			slog.Warn("clear results context on inactivity close failed", "session_id", s.ID, "error", err)
+		}
+		if id, err := strconv.ParseInt(s.AIAgentConvID, 10, 64); err == nil && id > 0 && deps.AIAgentAbandoned != nil {
+			deps.AIAgentAbandoned(ctx, id)
 		}
 		if s.ConversationID != "" {
 			_ = deps.BirdClient.CloseFeedItems(s.PhoneNumber, s.ConversationID)

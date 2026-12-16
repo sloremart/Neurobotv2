@@ -373,3 +373,56 @@ func (c *Client) NectarAvailability(ctx context.Context, phone string) (NectarAv
 	}
 	return d.Availability(ctx, id)
 }
+
+// NectarAssistant es la interfaz OPCIONAL de un puente con las rutas del asistente virtual (Plan 63
+// de Néctar): el texto firmado con `author` y el interruptor `assistant_enabled` de GET …/state.
+// Opcional como NectarConversationDetails: un puente sin ella no firma ni publica el interruptor.
+type NectarAssistant interface {
+	// SendTextAs envía un texto firmado por author; un 409 assistant_disabled es el error tipado del
+	// puente (nectar.ErrAssistantDisabled).
+	SendTextAs(ctx context.Context, conversationID int64, text, author string) (string, error)
+	// AssistantEnabled es `assistant_enabled` de GET …/state (ausente = false).
+	AssistantEnabled(ctx context.Context, conversationID int64) (bool, error)
+}
+
+// errNoNectarAssistant es «el puente no tiene las rutas del asistente».
+var errNoNectarAssistant = errors.New("bird: el puente de Néctar no tiene las rutas del asistente")
+
+// SendTextAsCtx es SendTextCtx con `author` (el asistente virtual). Solo una conversación de Néctar
+// con un puente que firma lleva la firma; sin autor, en Bird o con un puente sin las rutas del
+// asistente, el texto sale como siempre (nunca se pierde por no poder firmarlo).
+func (c *Client) SendTextAsCtx(ctx context.Context, to, conversationID, text, author string) (string, error) {
+	if author == "" {
+		return c.SendTextCtx(ctx, to, conversationID, text)
+	}
+	id, ok := c.nectarConversation(to, conversationID)
+	if !ok {
+		return c.SendTextCtx(ctx, to, conversationID, text)
+	}
+	as, ok := c.nectar.(NectarAssistant)
+	if !ok {
+		return c.SendTextCtx(ctx, to, conversationID, text)
+	}
+	if !c.allowSend(to) {
+		return "", ErrSendRateLimited
+	}
+	return as.SendTextAs(ctx, id, text, author)
+}
+
+// NectarAssistantEnabled lee el interruptor del asistente de una conversación de Néctar. Un error es
+// «sin dato» (puente apagado, clave que no es de Néctar, puente sin las rutas o la lectura falló): el
+// error de Néctar pasa tal cual (un 404 es su ErrNotMine).
+func (c *Client) NectarAssistantEnabled(ctx context.Context, phone string) (bool, error) {
+	if c.nectarKeyWithoutBridge(phone) {
+		return false, ErrNectarBridgeOff
+	}
+	id, ok := c.nectarConversation(phone, "")
+	if !ok {
+		return false, ErrNoConversationState
+	}
+	as, ok := c.nectar.(NectarAssistant)
+	if !ok {
+		return false, errNoNectarAssistant
+	}
+	return as.AssistantEnabled(ctx, id)
+}

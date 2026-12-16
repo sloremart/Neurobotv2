@@ -45,6 +45,21 @@ func (b *Bridge) SendText(ctx context.Context, conversationID int64, text string
 	return id64(id), err
 }
 
+// SendTextAs envía un texto firmado por author (Plan 63; vacío = SendText).
+func (b *Bridge) SendTextAs(ctx context.Context, conversationID int64, text, author string) (string, error) {
+	id, err := b.c.SendTextAs(ctx, conversationID, text, author)
+	return id64(id), err
+}
+
+// AssistantEnabled es `assistant_enabled` de GET …/state (ausente = false). Un 404 es ErrNotMine.
+func (b *Bridge) AssistantEnabled(ctx context.Context, conversationID int64) (bool, error) {
+	st, err := b.c.GetState(ctx, conversationID)
+	if err != nil {
+		return false, err
+	}
+	return st.AssistantEnabled, nil
+}
+
 // SendButtons envía botones de respuesta: Payload es id y Text es title (§8.5, tabla del envío).
 func (b *Bridge) SendButtons(ctx context.Context, conversationID int64, text string, buttons []bird.Button) (string, error) {
 	out := make([]ReplyButton, len(buttons))

@@ -28,6 +28,8 @@ var (
 	_ bird.NectarLines               = (*LineRouter)(nil)
 	_ bird.NectarConversationDetails = (*LineRouter)(nil)
 	_ bird.NectarConversationDetails = (*Bridge)(nil)
+	_ bird.NectarAssistant           = (*LineRouter)(nil)
+	_ bird.NectarAssistant           = (*Bridge)(nil)
 )
 
 // NewLineRouter arma el router. Exige el puente de la línea principal (sin él no hay desvío).
@@ -78,6 +80,24 @@ func (r *LineRouter) SendText(ctx context.Context, conversationID int64, text st
 		return "", err
 	}
 	return b.SendText(ctx, conversationID, text)
+}
+
+// SendTextAs envía un texto firmado por la línea de la conversación.
+func (r *LineRouter) SendTextAs(ctx context.Context, conversationID int64, text, author string) (string, error) {
+	b, err := r.bridgeFor(ctx, conversationID)
+	if err != nil {
+		return "", err
+	}
+	return b.SendTextAs(ctx, conversationID, text, author)
+}
+
+// AssistantEnabled lee el interruptor del asistente en la línea de la conversación.
+func (r *LineRouter) AssistantEnabled(ctx context.Context, conversationID int64) (bool, error) {
+	b, err := r.bridgeFor(ctx, conversationID)
+	if err != nil {
+		return false, err
+	}
+	return b.AssistantEnabled(ctx, conversationID)
 }
 
 // SendButtons envía botones por la línea de la conversación.

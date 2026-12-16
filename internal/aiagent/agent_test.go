@@ -401,6 +401,29 @@ func TestReturnApplied_FinishesReturnedToBot(t *testing.T) {
 	}
 }
 
+// Néctar apagó el asistente al enviar (409 del worker): la bitácora se cierra como apagada, con su
+// traza «ended», y el aviso es el mismo que con el interruptor de /state.
+func TestAssistantDisabled_FinishesDisabled(t *testing.T) {
+	sink := &observability.CaptureSink{}
+	stop := observability.StartCapture(sink)
+	a, _, store := newTestAgent(&llmtest.Fake{})
+	notice := a.AssistantDisabled(context.Background(), agentSession("max_reintentos"), "77")
+	stop()
+	if notice != disabledNoticeText {
+		t.Fatalf("aviso = %q", notice)
+	}
+	if len(store.finished) != 1 || store.finished[0] != outcomeDisabled {
+		t.Fatalf("cierres = %v", store.finished)
+	}
+	if ev := sink.FindStep("asistente", "ended"); ev == nil || ev.Reason != "disabled" {
+		t.Fatalf("traza ended: %+v", ev)
+	}
+	// Sin id de bitácora no hay nada que cerrar, pero el aviso sale igual.
+	if a.AssistantDisabled(context.Background(), agentSession("max_reintentos"), "") != disabledNoticeText || len(store.finished) != 1 {
+		t.Fatalf("sin id: cierres = %v", store.finished)
+	}
+}
+
 // La traza returned_to_bot lleva el paso al que volvió.
 func TestReturnApplied_EventCarriesStep(t *testing.T) {
 	sink := &observability.CaptureSink{}

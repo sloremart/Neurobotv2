@@ -370,6 +370,18 @@ func (a *Agent) ReturnApplied(ctx context.Context, sess *session.Session, convID
 	a.finish(ctx, &stay{sess: sess, step: step, convID: id}, outcomeReturned)
 }
 
+// AssistantDisabled cierra la bitácora como apagada: Néctar rechazó el texto firmado del asistente
+// (409 assistant_disabled) y el worker lo deja en el menú (worker.AIAgentReturnHook). convID es el
+// CtxAIAgentConvID que la sesión tenía; devuelve el aviso sin firma que sale antes del menú.
+func (a *Agent) AssistantDisabled(ctx context.Context, sess *session.Session, convID string) string {
+	observability.Emit(observability.TraceSession(sess.ID), "asistente", "ended",
+		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "disabled"})
+	if id, err := strconv.ParseInt(convID, 10, 64); err == nil && id != 0 {
+		a.finish(ctx, &stay{sess: sess, convID: id}, outcomeDisabled)
+	}
+	return disabledNoticeText
+}
+
 // returnRejected atiende una devolución que el paso rechazó: el motivo entra a la transcripción
 // como nota del sistema y el modelo responde en el acto. A la segunda de la estancia, el caso va a
 // una persona con el motivo original. Antes, como en Turn, una persona que tomó la conversación

@@ -50,6 +50,10 @@ var (
 	// apagada la escalación a humanos. Es una decisión de configuración de Néctar: reintentar
 	// falla igual, y al paciente no se le puede prometer un asesor que no va a venir.
 	ErrEscalationDisabled = fmt.Errorf("nectar: escalado apagado para la entidad (403): %w", bird.ErrPermanentSend)
+	// ErrAssistantDisabled es el 409 reason=assistant_disabled de un texto con `author` (Plan 63): el
+	// admin apagó el asistente virtual y el mensaje NO salió. Reintentar igual falla: quien envía lo
+	// reenvía sin `author` y deja el asistente.
+	ErrAssistantDisabled = fmt.Errorf("nectar: asistente virtual apagado para la entidad (409): %w", bird.ErrPermanentSend)
 )
 
 // Client habla con las siete rutas /api/bot/* de Néctar. Cada petición lleva las DOS
@@ -151,6 +155,9 @@ type State struct {
 	State           string     `json:"state"`
 	WindowOpen      bool       `json:"window_open"`
 	WindowExpiresAt *time.Time `json:"window_expires_at"`
+	// AssistantEnabled es el interruptor del asistente virtual por entidad (Plan 63). Ausente (Néctar
+	// sin el Plan 63) = false: el asistente no habla.
+	AssistantEnabled bool `json:"assistant_enabled"`
 	// Contact es el bloque OPCIONAL del Plan 44 §1.2: nil cuando Néctar no lo manda (el
 	// contacto no tiene ni teléfono ni BSUID). Ausente y vacío son datos distintos. No se
 	// persiste en crudo: es PII del paciente.
@@ -223,6 +230,8 @@ type sendRequest struct {
 	List           *ListBody      `json:"list,omitempty"`
 	Template       *TemplateBody  `json:"template,omitempty"`
 	Attachment     *attachmentRef `json:"attachment,omitempty"`
+	// Author firma el texto del asistente virtual ("assistant", Plan 63); vacío no viaja.
+	Author string `json:"author,omitempty"`
 }
 
 // Escalation es el sobre del escalado, entero y en un solo valor. Es un ALIAS de
@@ -399,7 +408,13 @@ func (c *Client) Resolve(ctx context.Context, phone string, channelID int64) (Re
 // SendText / SendButtons / SendList / SendTemplate: POST /api/bot/conversations/{id}/messages.
 // Devuelven el id del mensaje en Néctar.
 func (c *Client) SendText(ctx context.Context, conversationID int64, text string) (int64, error) {
-	return c.send(ctx, conversationID, sendRequest{Type: "text", Text: text})
+	return c.SendTextAs(ctx, conversationID, text, "")
+}
+
+// SendTextAs es SendText con `author` (Plan 63: "assistant" para el asistente virtual). author vacío =
+// el cuerpo de siempre, sin la clave. Un 409 assistant_disabled es ErrAssistantDisabled.
+func (c *Client) SendTextAs(ctx context.Context, conversationID int64, text, author string) (int64, error) {
+	return c.send(ctx, conversationID, sendRequest{Type: "text", Text: text, Author: author})
 }
 
 // SendButtons envía botones de respuesta rápida.
@@ -716,6 +731,8 @@ func interpretReply(resp reply, method, path string, out any) error {
 			return ErrWindowClosed
 		case "idempotency_key_reused":
 			return ErrIdempotencyReused
+		case "assistant_disabled":
+			return ErrAssistantDisabled
 		}
 		// La subida de adjuntos manda el código de la clave reutilizada en `error`, sin reason.
 		if errorCode(raw) == "idempotency_key_reused" {

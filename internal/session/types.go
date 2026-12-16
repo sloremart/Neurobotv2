@@ -73,6 +73,7 @@ type InactiveSession struct {
 	Reminders      int    // number of inactivity reminders already sent
 	CupsCode       string // session_context cups_code (CUPS en curso), para el evento de cierre
 	OCRCupsJSON    string // session_context ocr_cups_json (orden leída), para el evento de cierre
+	AIAgentConvID  string // session_context ai_agent_conv_id (bitácora del asistente abierta), para cerrarla
 }
 
 // ExpiredEscalatedSession holds minimal data for closing expired escalated sessions.
