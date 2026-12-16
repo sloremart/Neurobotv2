@@ -100,6 +100,7 @@ Es decir: el valor está en resolver dudas de la orden y atender a quien pide ay
      y de orden, reinicio, borrado del tope), no por un camino propio; si se rechaza, el asistente recibe el motivo y puede corregir o pasar a persona.
   2. `pasar_a_persona`: llama a la escalación de hoy con el motivo original y un resumen; el asesor ve lo intentado.
   3. `terminar`: el paciente ya no necesita nada (cierra como hoy).
+  Las dos (`pasar_a_persona` y `terminar`) aceptan un `mensaje` opcional, la única frase que le llega al paciente (firmada y con el guard); el texto libre que el modelo escribe junto a una acción nunca se envía (en el banco era narración para sí mismo, en inglés o en tercera persona).
 - **Agendar** (solo con «pidió asesor», fase 2) tendrá **su propio diseño** antes de construirse [Propuesta]: la segunda
   Machine de la voz aún no existe en el código y sus sustituciones (sesión fuera de `sessions`, orden dictada, pasos
   «hablables») son de la voz; en el chat hay que decidir si corre sobre la sesión real. Idea de partida: usa la **segunda Machine** del diseño de voz
