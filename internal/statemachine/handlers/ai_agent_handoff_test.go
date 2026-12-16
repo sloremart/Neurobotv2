@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -631,5 +632,95 @@ func TestHandoff_OutOfHoursRetakeKeepsHours(t *testing.T) {
 	withTime(at(2026, 10, 27, 22, 5), func() { res = processMsg(t, m, sess, nectarText("?")) })
 	if !strings.Contains(resultText(res), hours) {
 		t.Fatalf("también al repetirla: %q", resultText(res))
+	}
+}
+
+// assertSameAsOff comprueba que, con el asistente encendido en el bot pero apagado en Néctar
+// (assistant_enabled=false), el paciente ve exactamente lo de hoy: mismo resultado completo (estado,
+// textos, botones, contexto y eventos) y la misma escalación que sin asistente.
+func assertSameAsOff(t *testing.T, off, on *sm.StateResult, offEsc, onEsc int) {
+	t.Helper()
+	if !reflect.DeepEqual(off, on) {
+		t.Fatalf("debe ser idéntico a sin asistente:\nsin: %s %q %v\ncon: %s %q %v",
+			off.NextState, resultText(off), buttonTitles(off), on.NextState, resultText(on), buttonTitles(on))
+	}
+	if offEsc != onEsc {
+		t.Fatalf("escalaciones: sin asistente %d, apagado en Néctar %d", offEsc, onEsc)
+	}
+}
+
+// disabledInNectar es el asistente encendido en el bot (admite el caso) con Néctar sin assistant_enabled.
+func disabledInNectar() *fakeAIAgent {
+	return &fakeAIAgent{admitsFn: nectarOnlyAdmits, disabled: true}
+}
+
+// I1: «asesor» con asesores disponibles y el asistente apagado en Néctar: la escalación de hoy, sin la
+// elección «Asistente virtual / Esperar a un asesor».
+func TestOffer_DisabledInNectar_AsesorWordAsToday(t *testing.T) {
+	mOff, dbOff := handoffMachine(t, testEscalationConfig(), nil)
+	off := processMsg(t, mOff, askingSess(), nectarText("asesor"))
+	agent := disabledInNectar()
+	mOn, dbOn := handoffMachine(t, testEscalationConfig(), agent)
+	on := processMsg(t, mOn, askingSess(), nectarText("asesor"))
+	assertSameAsOff(t, off, on, len(dbOff.escalations), len(dbOn.escalations))
+	if agent.enterCalls != 0 {
+		t.Fatal("el asistente no entra")
+	}
+}
+
+// I1: retomas sin asesores con el asistente apagado en Néctar: ni el botón «Asistente virtual» ni el
+// menú desplazado.
+func TestOffer_DisabledInNectar_NoAgentsRetakeAsToday(t *testing.T) {
+	t.Run("pase a persona sin asesores", func(t *testing.T) {
+		mOff, dbOff := handoffMachine(t, testEscalationConfig(), nil)
+		dbOff.unavailable = true
+		off := processMsg(t, mOff, handedOffSession(), nectarText("hola"))
+		mOn, dbOn := handoffMachine(t, testEscalationConfig(), disabledInNectar())
+		dbOn.unavailable = true
+		on := processMsg(t, mOn, handedOffSession(), nectarText("hola"))
+		assertSameAsOff(t, off, on, len(dbOff.escalations), len(dbOn.escalations))
+	})
+	t.Run("cola vencida", func(t *testing.T) {
+		sess := func() *session.Session {
+			s := unattendedRetakeSess("")
+			s.SetContext(sm.CtxAgentResumeTurn, "1")
+			return s
+		}
+		mOff, _ := handoffMachine(t, testEscalationConfig(), nil)
+		off := processMsg(t, mOff, sess(), nectarText("__resume__"))
+		mOn, _ := handoffMachine(t, testEscalationConfig(), disabledInNectar())
+		on := processMsg(t, mOn, sess(), nectarText("__resume__"))
+		assertSameAsOff(t, off, on, 0, 0)
+		if slices.Contains(retakeButtons(on), retakeAIAgent) {
+			t.Fatalf("sin el asistente en Néctar no se ofrece: %v", retakeButtons(on))
+		}
+	})
+}
+
+// I1: «Hablar con agente» de la orden sin asesores con el asistente apagado en Néctar: «no hay
+// agentes» en el mismo paso, como hoy.
+func TestOffer_DisabledInNectar_OrderAgentButtonAsToday(t *testing.T) {
+	build := func(agent sm.AIAgent) *sm.Machine {
+		client := bird.NewClientForTest("http://nectar.invalid")
+		client.SetNectar(&detailsNectarBridge{fakeNectarBridge: &fakeNectarBridge{unavailable: true}})
+		m := sm.NewMachine()
+		RegisterEscalationHandlers(m, client, testEscalationConfig(), nil)
+		if agent != nil {
+			m.SetAIAgent(agent)
+		}
+		m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandlerFor(m, nil, client))
+		return m
+	}
+	orderSess := func() *session.Session {
+		sess := nectarSession(false)
+		sess.CurrentState = sm.StateUploadMedicalOrder
+		return sess
+	}
+	off := processMsg(t, build(nil), orderSess(), nectarPostback("escalate_agent"))
+	agent := disabledInNectar()
+	on := processMsg(t, build(agent), orderSess(), nectarPostback("escalate_agent"))
+	assertSameAsOff(t, off, on, 0, 0)
+	if agent.enterCalls != 0 {
+		t.Fatal("el asistente no entra")
 	}
 }

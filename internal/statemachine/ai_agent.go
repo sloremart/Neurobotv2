@@ -32,6 +32,10 @@ type AIAgent interface {
 	// Admits decide sin efectos: activo, Néctar, motivo elegible, < 2 entradas en Step, < máx. por
 	// sesión, cupo mensual.
 	Admits(ctx context.Context, sess *session.Session, e AIAgentEntry) bool
+	// Offerable decide si se le OFRECE el caso (entrada, botón «Asistente virtual», elección al pedir
+	// asesor, «Hablar con agente» sin asesores): Admits y, además, el asistente encendido en Néctar para
+	// la entidad (`assistant_enabled`, una lectura de GET …/state). Sin eso, el paciente ve lo de hoy.
+	Offerable(ctx context.Context, sess *session.Session, e AIAgentEntry) bool
 	// Enter toma la conversación en lugar del asesor y hace el primer turno.
 	Enter(ctx context.Context, sess *session.Session, e AIAgentEntry, msg bird.InboundMessage) (*StateResult, error)
 	// Turn atiende un mensaje del paciente en AI_AGENT.

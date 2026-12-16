@@ -21,6 +21,12 @@ type fakeAIAgent struct {
 	admitsCalls int
 	enterCalls  int
 	lastEntry   sm.AIAgentEntry
+	// disabled es Néctar sin assistant_enabled: Admits sigue igual, pero no se ofrece.
+	disabled bool
+}
+
+func (f *fakeAIAgent) Offerable(ctx context.Context, sess *session.Session, e sm.AIAgentEntry) bool {
+	return f.Admits(ctx, sess, e) && !f.disabled
 }
 
 func (f *fakeAIAgent) Admits(_ context.Context, sess *session.Session, e sm.AIAgentEntry) bool {

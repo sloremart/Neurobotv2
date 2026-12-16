@@ -46,7 +46,7 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, s
 		return nil, nil
 	}
 	entry := sm.AIAgentEntry{Reason: reason, Step: preState, PatientAsked: patientAsked}
-	if !agent.Admits(ctx, sess, entry) {
+	if !agent.Offerable(ctx, sess, entry) {
 		return nil, nil
 	}
 	if choice := askChoiceResult(ctx, birdClient, sess, msg, entry); choice != nil {
@@ -194,10 +194,11 @@ func retakeAIAgentEntry(sess *session.Session) sm.AIAgentEntry {
 	}
 }
 
-// aiAgentAdmitsEntry dice si el asistente atendería esta entrada desde una pregunta de retoma.
-func aiAgentAdmitsEntry(ctx context.Context, m *sm.Machine, sess *session.Session, entry sm.AIAgentEntry) bool {
+// aiAgentOffersEntry dice si se le ofrece al paciente el asistente para esta entrada (retoma,
+// «Hablar con agente»): lo admite y Néctar lo tiene encendido.
+func aiAgentOffersEntry(ctx context.Context, m *sm.Machine, sess *session.Session, entry sm.AIAgentEntry) bool {
 	agent := m.AIAgent()
-	return agent != nil && isAIAgentOriginStep(entry.Step) && agent.Admits(ctx, sess, entry)
+	return agent != nil && isAIAgentOriginStep(entry.Step) && agent.Offerable(ctx, sess, entry)
 }
 
 // retakeEnterAIAgent lleva al asistente al paciente que lo eligió en la pregunta (retoma o elección).
@@ -265,7 +266,7 @@ func askPersonResult(sess *session.Session) *sm.StateResult {
 // sin ellos entra el asistente.
 func aiAgentTakesAskedEscalation(ctx context.Context, m *sm.Machine, sess *session.Session, reason string) bool {
 	return m != nil && session.IsNectarSession(sess.PhoneNumber) &&
-		aiAgentAdmitsEntry(ctx, m, sess, sm.AIAgentEntry{Reason: reason, Step: sess.CurrentState, PatientAsked: true})
+		aiAgentOffersEntry(ctx, m, sess, sm.AIAgentEntry{Reason: reason, Step: sess.CurrentState, PatientAsked: true})
 }
 
 // aiAgentEntryExit es la salida de la escalación cuando el asistente la toma. A diferencia de

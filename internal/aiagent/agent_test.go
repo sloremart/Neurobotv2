@@ -1129,3 +1129,31 @@ func TestTurn_TypedMarkersAreNormalText(t *testing.T) {
 		})
 	}
 }
+
+// Offerable: lo que admite Y Néctar tiene encendido; apagado, error o 404 de GET …/state = no se ofrece.
+func TestOfferable_RequiresNectarEnabled(t *testing.T) {
+	entry := sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}
+	sess := func() *session.Session {
+		return &session.Session{ID: "sess-1", PhoneNumber: "nectar:42", CurrentState: testStep}
+	}
+	for name, tc := range map[string]struct {
+		set  func(*fakePorts)
+		want bool
+	}{
+		"encendido": {func(*fakePorts) {}, true},
+		"apagado":   {func(p *fakePorts) { p.disabled = true }, false},
+		"error":     {func(p *fakePorts) { p.enabledErr = errors.New("502") }, false},
+		"404":       {func(p *fakePorts) { p.enabledErr = ErrNotMine }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, ports, _ := newTestAgent(&llmtest.Fake{})
+			tc.set(ports)
+			if !a.Admits(context.Background(), sess(), entry) {
+				t.Fatal("Admits no mira a Néctar")
+			}
+			if got := a.Offerable(context.Background(), sess(), entry); got != tc.want {
+				t.Fatalf("Offerable = %v, quiero %v", got, tc.want)
+			}
+		})
+	}
+}

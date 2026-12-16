@@ -16,6 +16,8 @@ type fakeAIAgent struct {
 
 func (f *fakeAIAgent) Admits(context.Context, *session.Session, AIAgentEntry) bool { return true }
 
+func (f *fakeAIAgent) Offerable(context.Context, *session.Session, AIAgentEntry) bool { return true }
+
 func (f *fakeAIAgent) Enter(context.Context, *session.Session, AIAgentEntry, bird.InboundMessage) (*StateResult, error) {
 	return NewResult(StateAIAgent), nil
 }

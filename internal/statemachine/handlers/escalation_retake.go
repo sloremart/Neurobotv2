@@ -169,7 +169,7 @@ func escalationRetakeHandler(m *sm.Machine, cfg *config.Config) sm.StateHandler 
 		kind := sess.GetContext(sm.CtxRetakeKind)
 		target := sess.GetContext(sm.CtxRetakeTarget)
 		aiOffered := func() bool {
-			return sess.GetContext(sm.CtxRetakeNoAIAgent) == "" && aiAgentAdmitsEntry(ctx, m, sess, retakeAIAgentEntry(sess))
+			return sess.GetContext(sm.CtxRetakeNoAIAgent) == "" && aiAgentOffersEntry(ctx, m, sess, retakeAIAgentEntry(sess))
 		}
 		closedText := ""
 		if sess.GetContext(sm.CtxRetakeClosed) != "" {

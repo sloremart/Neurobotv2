@@ -296,7 +296,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				entry := sm.AIAgentEntry{Reason: detail, Step: preState, PatientAsked: askedForAgent}
 				// Si Enter acaba de pasarlo a una persona en el acto, ofrecerlo otra vez sería un bucle.
 				enterHandoff := sess.GetContext(sm.CtxAIAgentEnterHandoff) != ""
-				ai := !enterHandoff && aiAgentAdmitsEntry(ctx, m, sess, entry)
+				ai := !enterHandoff && aiAgentOffersEntry(ctx, m, sess, entry)
 				if retakeNow || ai || retake != "" {
 					// Fuera de horario la pregunta conserva el horario de atención.
 					closed := gate == gateOutOfHours

@@ -117,6 +117,13 @@ func (a *Agent) Admits(_ context.Context, sess *session.Session, e sm.AIAgentEnt
 	return a.cfg.MaxEntries <= 0 || total < a.cfg.MaxEntries
 }
 
+// Offerable es Admits y, además, el asistente encendido en Néctar para la entidad (GET …/state; un
+// error o un 404 cuentan como apagado). Lo usan los puntos donde el bot OFRECE el asistente: sin el
+// interruptor de Néctar, el paciente ve exactamente lo de hoy.
+func (a *Agent) Offerable(ctx context.Context, sess *session.Session, e sm.AIAgentEntry) bool {
+	return a.Admits(ctx, sess, e) && a.enabled(ctx, sess)
+}
+
 // Enter toma la conversación en lugar del asesor: reserva el cupo del mes, abre la bitácora, suma la
 // entrada, siembra la transcripción y hace el primer turno tras la presentación fija. Si Néctar lo
 // tiene apagado o el mes está lleno, pasa a una persona como se habría escalado sin el asistente.
