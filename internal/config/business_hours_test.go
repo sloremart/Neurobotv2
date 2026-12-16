@@ -38,3 +38,18 @@ func TestBusinessHours_OpenDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestBusinessHours_HasHolidays(t *testing.T) {
+	if (BusinessHours{}).HasHolidays() {
+		t.Error("valor cero: want false")
+	}
+	if DefaultBusinessHours().HasHolidays() {
+		t.Error("respaldo: want false")
+	}
+	if !DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true}).HasHolidays() {
+		t.Error("con un festivo: want true")
+	}
+	if DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": false}).HasHolidays() {
+		t.Error("solo entradas en false: want false")
+	}
+}

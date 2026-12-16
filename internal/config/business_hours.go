@@ -191,6 +191,11 @@ func (b BusinessHours) IsHoliday(t time.Time) bool {
 	return b.holidays[t.Format(holidayKey)]
 }
 
+// HasHolidays dice si hay una lista de festivos cargada (de Néctar). El respaldo no trae festivos.
+func (b BusinessHours) HasHolidays() bool {
+	return len(b.holidays) > 0
+}
+
 // effectiveWindows son las ventanas con que se decide: el valor cero cae en las del respaldo.
 func (b BusinessHours) effectiveWindows() []businessWindow {
 	if len(b.windows) == 0 {

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 )
 
@@ -14,9 +15,13 @@ import (
 type mockProcedureRepo struct {
 	findSubjectTypeForCupsFn func(ctx context.Context, cupsCode string) (int, error)
 	findMedicosForCupsFn     func(ctx context.Context, cupsCode string) ([]int, error)
+	findByCodeFn             func(ctx context.Context, code string) (*domain.Procedure, error)
 }
 
 func (m *mockProcedureRepo) FindByCode(ctx context.Context, code string) (*domain.Procedure, error) {
+	if m.findByCodeFn != nil {
+		return m.findByCodeFn(ctx, code)
+	}
 	return nil, nil
 }
 
@@ -900,5 +905,147 @@ func TestContrastWindowAllows(t *testing.T) {
 		if got := contrastWindowAllows(c.subject, c.abdomen, c.start, c.dur); got != c.want {
 			t.Errorf("%s: contrastWindowAllows(%d,%v,%d,%d)=%v, quiero %v", c.name, c.subject, c.abdomen, c.start, c.dur, got, c.want)
 		}
+	}
+}
+
+// --- Estudios especiales (EEG, sueño, video): casilla, franja y festivos ---
+
+// eegProcRepo es un catálogo cuya fila BASE de cada código tiene la casilla agenda_bot indicada.
+func eegProcRepo(botSchedules bool) *mockProcedureRepo {
+	return &mockProcedureRepo{
+		findByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+			return &domain.Procedure{Code: code, IsActive: true, BotSchedules: botSchedules}, nil
+		},
+	}
+}
+
+func TestCupTimeRestriction_EEG(t *testing.T) {
+	for _, code := range []string{"891402", "891401-1", "891402PED"} {
+		mn, mx, ok := cupTimeRestriction(code)
+		if mn != 8 || mx != 17 || !ok {
+			t.Errorf("cupTimeRestriction(%q) = (%d, %d, %v), want (8, 17, true)", code, mn, mx, ok)
+		}
+	}
+	// La ventana de TAC abdomen sigue igual.
+	if mn, mx, ok := cupTimeRestriction("879420-1"); mn != 10 || mx != 15 || !ok {
+		t.Errorf("cupTimeRestriction(879420-1) = (%d, %d, %v), want (10, 15, true)", mn, mx, ok)
+	}
+}
+
+func TestGetAvailableSlots_SpecialNotBookable_NoSlots(t *testing.T) {
+	sched := &mockScheduleRepo{
+		findAvailableSlotsFn: func(_ context.Context, _ int, _ string, _ []int) ([]domain.AvailableSlotRow, error) {
+			return dayRows("12345", "Dr. Sueño", "2026-03-16", 1, 30, 8*60, 12*60), nil
+		},
+	}
+	withHolidays := func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true})
+	}
+
+	// Sueño: nunca lo agenda el bot, aun con la casilla encendida.
+	svc := NewSlotService(eegProcRepo(true), sched)
+	svc.SetHolidaySource(withHolidays)
+	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891704", MaxSlots: 10})
+	if err != nil || len(slots) != 0 {
+		t.Fatalf("891704: got %d slots, err=%v; want 0, nil", len(slots), err)
+	}
+
+	// EEG con la casilla apagada.
+	svc = NewSlotService(eegProcRepo(false), sched)
+	svc.SetHolidaySource(withHolidays)
+	slots, err = svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891402", MaxSlots: 10})
+	if err != nil || len(slots) != 0 {
+		t.Fatalf("891402 casilla apagada: got %d slots, err=%v; want 0, nil", len(slots), err)
+	}
+
+	// Un especial en el grupo (no el ancla) también corta.
+	slots, err = svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "890274", GroupCups: []string{"890274", "891402"}, MaxSlots: 10})
+	if err != nil || len(slots) != 0 {
+		t.Fatalf("grupo con 891402 apagado: got %d slots, err=%v; want 0, nil", len(slots), err)
+	}
+}
+
+func TestGetAvailableSlots_EEG_ExcludesOutsideWindowAndHolidays(t *testing.T) {
+	// 2026-03-16 es lunes; 2026-03-23 es festivo (San José).
+	sched := &mockScheduleRepo{
+		findAvailableSlotsFn: func(_ context.Context, _ int, _ string, _ []int) ([]domain.AvailableSlotRow, error) {
+			var rows []domain.AvailableSlotRow
+			for _, hhmm := range []string{"05:30", "07:40", "08:00", "16:50", "17:00"} {
+				rows = append(rows, slotRow("12345", "Dr. EEG", "S-12345", "2026-03-16", hhmm, 1, 10))
+			}
+			rows = append(rows, slotRow("12345", "Dr. EEG", "S-12345", "2026-03-23", "08:00", 1, 10))
+			return rows, nil
+		},
+	}
+	svc := NewSlotService(eegProcRepo(true), sched)
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true})
+	})
+	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891402", MaxSlots: 10})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got []string
+	for _, s := range slots {
+		got = append(got, s.TimeSlot)
+	}
+	want := []string{"202603160800", "202603161650"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("slots = %v, want %v", got, want)
+	}
+}
+
+func TestGetAvailableSlots_EEG_NoHolidayList_NoSlots(t *testing.T) {
+	sched := &mockScheduleRepo{
+		findAvailableSlotsFn: func(_ context.Context, _ int, _ string, _ []int) ([]domain.AvailableSlotRow, error) {
+			return dayRows("12345", "Dr. EEG", "2026-03-16", 1, 30, 8*60, 12*60), nil
+		},
+	}
+
+	// Sin fuente de festivos.
+	svc := NewSlotService(eegProcRepo(true), sched)
+	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891402", MaxSlots: 10})
+	if err != nil || len(slots) != 0 {
+		t.Fatalf("sin fuente: got %d slots, err=%v; want 0, nil", len(slots), err)
+	}
+	// Un procedimiento normal no cambia sin fuente.
+	slots, err = svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "890274", MaxSlots: 10})
+	if err != nil || len(slots) != 8 {
+		t.Fatalf("normal sin fuente: got %d slots, err=%v; want 8", len(slots), err)
+	}
+
+	// Fuente sin festivos cargados.
+	svc.SetHolidaySource(config.DefaultBusinessHours)
+	slots, err = svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891402", MaxSlots: 10})
+	if err != nil || len(slots) != 0 {
+		t.Fatalf("fuente sin festivos: got %d slots, err=%v; want 0, nil", len(slots), err)
+	}
+	slots, err = svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "890274", MaxSlots: 10})
+	if err != nil || len(slots) != 8 {
+		t.Fatalf("normal con fuente sin festivos: got %d slots, err=%v; want 8", len(slots), err)
+	}
+
+	// La fuente se lee en cada búsqueda: al cargar festivos aparecen los cupos.
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true})
+	})
+	slots, err = svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891402", MaxSlots: 10})
+	if err != nil || len(slots) != 8 {
+		t.Fatalf("con festivos: got %d slots, err=%v; want 8", len(slots), err)
+	}
+}
+
+// El Warn de «sin festivos» sale como máximo una vez por hora.
+func TestSlotService_NoHolidaysWarnThrottle(t *testing.T) {
+	svc := NewSlotService(&mockProcedureRepo{}, &mockScheduleRepo{})
+	t0 := time.Date(2026, 3, 16, 8, 0, 0, 0, time.UTC)
+	if !svc.shouldWarnNoHolidays(t0) {
+		t.Fatal("primer aviso: want true")
+	}
+	if svc.shouldWarnNoHolidays(t0.Add(59 * time.Minute)) {
+		t.Fatal("a los 59 min: want false")
+	}
+	if !svc.shouldWarnNoHolidays(t0.Add(time.Hour)) {
+		t.Fatal("a la hora: want true")
 	}
 }
