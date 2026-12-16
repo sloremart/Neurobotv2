@@ -81,6 +81,7 @@ func aiAgentFixture(t *testing.T, step string) *aiReturnFixture {
 	f.sess = &session.Session{
 		ID: "s-ai", PhoneNumber: testNectarPhone, Status: session.StatusActive,
 		ConversationID: "12", CurrentState: statemachine.StateAIAgent, Context: map[string]string{
+			"escalation_note":                    "nota vieja de una orden",
 			statemachine.CtxAIAgentStep:          step,
 			statemachine.CtxAIAgentReason:        "max_reintentos",
 			statemachine.CtxAIAgentTranscript:    `[{"r":"paciente","t":"hola"}]`,
@@ -140,6 +141,9 @@ func (f *aiReturnFixture) assertLeftAssistant(t *testing.T) {
 		if f.sess.GetContext(k) != "" {
 			t.Fatalf("la devolución aplicada debe borrar %s", k)
 		}
+	}
+	if f.sess.GetContext("escalation_note") != "" {
+		t.Fatal("la devolución aplicada borra la nota de la escalación (si no, una orden futura la mostraría)")
 	}
 	if f.sess.GetContext(statemachine.CtxAIAgentEntries) == "" {
 		t.Fatal("el contador de entradas al asistente se conserva")

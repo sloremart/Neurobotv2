@@ -255,7 +255,7 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 		cmd.FreshTurn = false
 	}
 	convID := sess.GetContext(statemachine.CtxAIAgentConvID)
-	clearKeys := slices.Concat(cmd.ClearCtx, statemachine.AIAgentFlowKeys(), statemachine.EscalationCaseKeys())
+	clearKeys := slices.Concat(cmd.ClearCtx, statemachine.AIAgentFlowKeys(), statemachine.EscalationCaseKeys(), []string{"escalation_note"})
 	if err := p.sessionManager.SaveState(ctx, sess, target, update, clearKeys); err != nil {
 		// La sesión sigue con el asistente: el siguiente mensaje del paciente le llega a él.
 		slog.Error("ai agent return: could not save the target step", "error", err,
