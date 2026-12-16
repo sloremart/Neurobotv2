@@ -219,6 +219,10 @@ func isBilateral(obs string) bool {
 	return strings.Contains(strings.ToLower(obs), "bilateral")
 }
 
+// SpecialStudyServiceType es el grupo propio de los estudios especiales (EEG, sueño, video): nunca
+// comparten la cita con otro CUPS de la orden, aunque el catálogo los ponga en «General».
+const SpecialStudyServiceType = "Estudio especial"
+
 type enrichedCup struct {
 	CUPSEntry
 	ServiceName    string
@@ -274,8 +278,9 @@ func GroupByServiceFromDB(ctx context.Context, cups []CUPSEntry, procRepo reposi
 			proc, err := procRepo.FindByCode(ctx, c.Code)
 			if err != nil || proc == nil || !proc.IsActive {
 				// Un estudio especial inactivo o desconocido no se pierde: entra con el nombre leído en
-				// el grupo General (1 espacio) para que CHECK_SPECIAL_CUPS lo mande al asesor.
+				// su propio grupo (1 espacio) para que CHECK_SPECIAL_CUPS lo mande al asesor.
 				if IsSpecialStudy(c.Code) {
+					ec.ServiceName = SpecialStudyServiceType
 					enriched = append(enriched, ec)
 					continue
 				}
@@ -290,6 +295,10 @@ func GroupByServiceFromDB(ctx context.Context, cups []CUPSEntry, procRepo reposi
 			// Force-mapping overrides DB when code belongs to a known service
 			if forced := forceServiceByCode(c.Code); forced != "" {
 				ec.ServiceName = forced
+			}
+			// Un especial (p. ej. el EEG agendable, asunto 14 = «General») es siempre su propia cita.
+			if IsSpecialStudy(c.Code) {
+				ec.ServiceName = SpecialStudyServiceType
 			}
 			if proc.RequiredSpaces >= 1 {
 				ec.RequiredSpaces = proc.RequiredSpaces
