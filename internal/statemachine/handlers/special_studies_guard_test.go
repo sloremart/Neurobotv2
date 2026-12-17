@@ -1,0 +1,368 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/testutil"
+)
+
+// specialCatalog es un catálogo donde toda fila está activa (con médico) y solo las bases de
+// withCheckbox tienen la casilla agenda_bot. Anota cada código que se lee.
+func specialCatalog(withCheckbox ...string) (*testutil.MockProcedureRepo, *[]string) {
+	var reads []string
+	return &testutil.MockProcedureRepo{
+		FindByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+			reads = append(reads, code)
+			return &domain.Procedure{Code: code, IsActive: true, BotSchedules: slices.Contains(withCheckbox, code)}, nil
+		},
+	}, &reads
+}
+
+// specialSess es una sesión con un solo grupo cuyo único CUPS es code.
+func specialSess(state, code string) *session.Session {
+	sess := testSess(state)
+	sess.Context["cups_code"] = code
+	sess.Context["cups_name"] = "ESTUDIO ESPECIAL"
+	raw, _ := json.Marshal([]services.CUPSGroup{{Cups: []services.CUPSEntry{{Code: code, Name: "ESTUDIO ESPECIAL", Quantity: 1}}, Espacios: 1}})
+	sess.Context["procedures_json"] = string(raw)
+	sess.Context["current_procedure_idx"] = "0"
+	return sess
+}
+
+func TestCheckSpecialCups_BookableEEG_Proceeds(t *testing.T) {
+	for _, code := range []string{"891402", "891401", "891402PED", "891402-1"} {
+		t.Run(code, func(t *testing.T) {
+			repo, _ := specialCatalog("891402", "891401")
+			res, err := checkSpecialCupsHandler(repo)(context.Background(), specialSess(sm.StateCheckSpecialCups, code), textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.NextState != sm.StateAskContrasted {
+				t.Fatalf("un EEG con la casilla sigue como cualquier CUPS: got %s", res.NextState)
+			}
+		})
+	}
+}
+
+func TestCheckSpecialCups_SpecialNotBookable_Escalates(t *testing.T) {
+	// La casilla está puesta en el sueño y el video: igual van al asesor (solo EEG agenda el bot).
+	for _, code := range []string{"891402-1", "891402PED", "891704", "891901-12", "891401"} {
+		t.Run(code, func(t *testing.T) {
+			repo, _ := specialCatalog("891704", "891901")
+			res, err := checkSpecialCupsHandler(repo)(context.Background(), specialSess(sm.StateCheckSpecialCups, code), textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.NextState != sm.StateEscalateToAgent {
+				t.Fatalf("debía ir al asesor: got %s", res.NextState)
+			}
+			if got := res.UpdateCtx[sm.CtxEscalationReason]; got != sm.EscalationReasonSleepStudy {
+				t.Fatalf("motivo: got %q", got)
+			}
+			want := "Los *estudios del sueño* requieren una coordinación especial. Te comunicaremos con un agente para programar tu cita."
+			if got := firstText(t, res); got != want {
+				t.Fatalf("texto:\n got %q\nwant %q", got, want)
+			}
+		})
+	}
+}
+
+// Sin repositorio (arranques de prueba, menús del asistente) un especial no se agenda: falla cerrado.
+func TestCheckSpecialCups_NilRepo_FailsClosed(t *testing.T) {
+	res, err := checkSpecialCupsHandler(nil)(context.Background(), specialSess(sm.StateCheckSpecialCups, "891402"), textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent {
+		t.Fatalf("got %s", res.NextState)
+	}
+}
+
+const specialRescheduleText = "Para cambiar la cita de este estudio te comunicamos con un asesor."
+
+func assertSpecialRescheduleEscalation(t *testing.T, res *sm.StateResult) {
+	t.Helper()
+	if res.NextState != sm.StateEscalateToAgent {
+		t.Fatalf("debía ir al asesor: got %s", res.NextState)
+	}
+	if got := res.UpdateCtx[sm.CtxEscalationReason]; got != sm.EscalationReasonSleepStudy {
+		t.Fatalf("motivo: got %q", got)
+	}
+	if got := firstText(t, res); got != specialRescheduleText {
+		t.Fatalf("texto: got %q", got)
+	}
+}
+
+// Review Focus 2: las cuatro entradas a reprogramar caen en SEARCH_SLOTS con reschedule_appt_id.
+// slotSvc es nil: si buscara cupos, la prueba entraría en pánico.
+func TestSearchSlots_RescheduleOfBlockedSpecial_Escalates(t *testing.T) {
+	repo, _ := specialCatalog("891704") // el sueño con casilla tampoco lo agenda el bot
+	sess := specialSess(sm.StateSearchSlots, "891704")
+	sess.Context["reschedule_appt_id"] = "APT-9"
+	res, err := searchSlotsHandler(nil, nil, repo, nil, nil)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSpecialRescheduleEscalation(t, res)
+}
+
+func TestSearchSlots_FromWaitingListBlockedSpecial_Escalates(t *testing.T) {
+	repo, _ := specialCatalog()
+	sess := specialSess(sm.StateSearchSlots, "891402")
+	sess.Context["from_waiting_list"] = "1"
+	res, err := searchSlotsHandler(nil, nil, repo, nil, nil)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Quien llega de la lista de espera no tiene una cita que cambiar: el texto es el de agendar.
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+		t.Fatalf("got %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	if got, want := firstText(t, res), "Para agendar este estudio te comunicamos con un asesor."; got != want {
+		t.Fatalf("texto:\n got %q\nwant %q", got, want)
+	}
+	if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, "Lista de espera de estudio especial") {
+		t.Fatalf("nota: %q", note)
+	}
+}
+
+// Una primera cita que llegara a SEARCH_SLOTS sin pasar por CHECK_SPECIAL_CUPS: el texto de siempre.
+func TestSearchSlots_FirstBookingBlockedSpecial_Escalates(t *testing.T) {
+	repo, _ := specialCatalog()
+	res, err := searchSlotsHandler(nil, nil, repo, nil, nil)(context.Background(), specialSess(sm.StateSearchSlots, "891901"), textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || !strings.Contains(firstText(t, res), "estudios del sueño") {
+		t.Fatalf("got %s %#v", res.NextState, res.Messages)
+	}
+}
+
+func TestCreateAppointment_BlockedSpecial_NotSaved(t *testing.T) {
+	created := 0
+	apptRepo := &testutil.MockAppointmentRepo{
+		CreateFn: func(context.Context, domain.CreateAppointmentInput) (*domain.Appointment, error) {
+			created++
+			return &domain.Appointment{ID: "100"}, nil
+		},
+	}
+	repo, _ := specialCatalog()
+	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+
+	for _, flow := range []string{"agendar", "reprogramar"} {
+		t.Run(flow, func(t *testing.T) {
+			slots := sampleSlots()
+			sess := specialSess(sm.StateCreateAppointment, "891704")
+			sess.Context["available_slots_json"] = slotsJSON(slots)
+			sess.Context["selected_slot_id"] = slotKey(&slots[0])
+			sess.Context["patient_id"] = "PAT001"
+			sess.Context["espacios"] = "1"
+			if flow == "reprogramar" {
+				sess.Context["reschedule_appt_id"] = "APT-9"
+			}
+			res, err := h(context.Background(), sess, textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.NextState != sm.StateEscalateToAgent {
+				t.Fatalf("debía ir al asesor: got %s", res.NextState)
+			}
+			if created != 0 {
+				t.Fatal("un especial no permitido no se graba")
+			}
+		})
+	}
+}
+
+// Un EEG con la casilla sí se graba.
+func TestCreateAppointment_BookableEEG_Saved(t *testing.T) {
+	apptRepo := &testutil.MockAppointmentRepo{
+		CreateFn: func(context.Context, domain.CreateAppointmentInput) (*domain.Appointment, error) {
+			return &domain.Appointment{ID: "100"}, nil
+		},
+	}
+	repo, _ := specialCatalog("891402")
+	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+	slots := sampleSlots()
+	sess := specialSess(sm.StateCreateAppointment, "891402")
+	sess.Context["available_slots_json"] = slotsJSON(slots)
+	sess.Context["selected_slot_id"] = slotKey(&slots[0])
+	sess.Context["patient_id"] = "PAT001"
+	sess.Context["espacios"] = "1"
+	sess.Context["total_procedures"] = "1"
+	res, err := h(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateBookingSuccess {
+		t.Fatalf("got %s", res.NextState)
+	}
+}
+
+// El resumen al asesor (Bird y Néctar) dice que es una reprogramación de un estudio especial, con el
+// código y la cita; la nota de Bird con los comandos también.
+func TestEscalationSummary_RescheduleSpecial(t *testing.T) {
+	repo, _ := specialCatalog()
+	sess := specialSess(sm.StateSearchSlots, "891704")
+	sess.Context["reschedule_appt_id"] = "APT-9"
+	res, err := searchSlotsHandler(nil, nil, repo, nil, nil)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range res.UpdateCtx {
+		sess.Context[k] = v
+	}
+	sess.Context["pre_escalation_state"] = sm.StateSearchSlots
+
+	summary := buildAgentSummary(sess, "891704", "equipo")
+	for _, want := range []string{"Reprogramación de estudio especial", "891704", "APT-9"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("el resumen no dice %q:\n%s", want, summary)
+		}
+	}
+	commands := buildAgentCommands(sess, "891704")
+	for _, want := range []string{"Reprogramacion de estudio especial", "891704", "APT-9"} {
+		if !strings.Contains(commands, want) {
+			t.Errorf("los comandos no dicen %q:\n%s", want, commands)
+		}
+	}
+}
+
+// Si la escalación de la reprogramación de un especial no llega a un asesor, el trámite se suelta:
+// si el paciente agenda otra cosa, la cita original no se cancela.
+func TestEscalationDiverted_SpecialRescheduleDropsTramite(t *testing.T) {
+	for _, state := range []string{sm.StateSearchSlots, sm.StateCreateAppointment} {
+		r := escalationDiverted(state, sm.EscalationReasonSleepStudy, sm.NewResult(sm.StateMainMenu))
+		if !slices.Contains(r.ClearCtx, "reschedule_appt_id") {
+			t.Errorf("%s: el trámite debía soltarse; ClearCtx=%v", state, r.ClearCtx)
+		}
+	}
+	r := escalationDiverted(sm.StateSearchSlots, sm.EscalationReasonSanitasBlock, sm.NewResult(sm.StateMainMenu))
+	if slices.Contains(r.ClearCtx, "reschedule_appt_id") {
+		t.Error("otro motivo desde SEARCH_SLOTS sigue como hoy")
+	}
+}
+
+// Un EEG leído con sufijo o letras se valida y se queda con su código base (y el nombre de la fila base,
+// como cualquier código activo), aunque exista una fila -1 activa.
+func TestValidateOCR_EEGVariantNormalizedToBase(t *testing.T) {
+	catalog := append(slices.Clone(eegCatalog), domain.Procedure{ID: 13, Code: "891402-1", Name: "EEG DIGITAL 1", IsActive: true})
+	for _, code := range []string{"891402-1", "891402PED"} {
+		t.Run(code, func(t *testing.T) {
+			res, _, _ := runValidateWith(t, catalog, []services.CUPSEntry{
+				{Code: code, Name: "ELECTROENCEFALOGRAMA PEDIATRICO", Quantity: 1},
+			}, "", nil)
+			if res.NextState != sm.StateConfirmOCRResult {
+				t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
+			}
+			var cups []services.CUPSEntry
+			if err := json.Unmarshal([]byte(res.UpdateCtx["ocr_cups_json"]), &cups); err != nil {
+				t.Fatal(err)
+			}
+			if len(cups) != 1 || cups[0].Code != "891402" || cups[0].Name != "ELECTROENCEFALOGRAMA DIGITAL" {
+				t.Fatalf("cups: %+v", cups)
+			}
+		})
+	}
+}
+
+// La cita de un EEG con sufijo o letras (p. ej. una reprogramación de una cita de asesor con -1) se
+// graba con el código base y el asunto de la fila base.
+func TestCreateAppointment_EEGVariantSavedWithBase(t *testing.T) {
+	for _, code := range []string{"891402-1", "891402PED"} {
+		t.Run(code, func(t *testing.T) {
+			var got domain.CreateAppointmentInput
+			apptRepo := &testutil.MockAppointmentRepo{
+				CreateFn: func(_ context.Context, in domain.CreateAppointmentInput) (*domain.Appointment, error) {
+					got = in
+					return &domain.Appointment{ID: "100"}, nil
+				},
+			}
+			repo, _ := specialCatalog("891402")
+			repo.FindSubjectTypeForCupsFn = func(_ context.Context, c string) (int, error) {
+				switch c {
+				case "891402":
+					return 14, nil
+				case "891402-1":
+					return 99, nil
+				}
+				return 0, nil
+			}
+			h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+			slots := sampleSlots()
+			sess := specialSess(sm.StateCreateAppointment, code)
+			sess.Context["available_slots_json"] = slotsJSON(slots)
+			sess.Context["selected_slot_id"] = slotKey(&slots[0])
+			sess.Context["patient_id"] = "PAT001"
+			sess.Context["espacios"] = "1"
+			sess.Context["total_procedures"] = "1"
+			res, err := h(context.Background(), sess, textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.NextState != sm.StateBookingSuccess {
+				t.Fatalf("got %s", res.NextState)
+			}
+			if len(got.Procedures) != 1 || got.Procedures[0].CupCode != "891402" || got.SubjectType != 14 {
+				t.Fatalf("procedimientos=%+v asunto=%d", got.Procedures, got.SubjectType)
+			}
+		})
+	}
+}
+
+// Un EEG con sedación no lo agenda el bot (iría a SOPORTE SEDACIÓN, asunto 17): aunque tenga la casilla,
+// va al asesor con el texto de los especiales, ya venga la sedación de la orden o del paciente.
+func TestCheckSpecialCups_BookableEEGWithSedation_Escalates(t *testing.T) {
+	repo, _ := specialCatalog("891402")
+	sess := specialSess(sm.StateCheckSpecialCups, "891402")
+	sess.Context["ocr_is_sedated"] = "1"
+	res, err := checkSpecialCupsHandler(repo)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+		t.Fatalf("got %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	want := "Los *estudios del sueño* requieren una coordinación especial. Te comunicaremos con un agente para programar tu cita."
+	if got := firstText(t, res); got != want {
+		t.Fatalf("texto: %q", got)
+	}
+}
+
+func TestSearchSlots_BookableEEGWithSedation_Escalates(t *testing.T) {
+	repo, _ := specialCatalog("891402")
+	sess := specialSess(sm.StateSearchSlots, "891402")
+	sess.Context["is_sedated"] = "1"
+	res, err := searchSlotsHandler(nil, nil, repo, nil, nil)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+		t.Fatalf("got %s / %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	}
+	if !strings.Contains(firstText(t, res), "estudios del sueño") {
+		t.Fatalf("texto: %q", firstText(t, res))
+	}
+}
+
+// Sin sedación el mismo EEG sigue; la sedación de un CUPS que no es especial no cambia nada aquí.
+func TestCheckSpecialCups_SedationOnlyMattersForEEG(t *testing.T) {
+	repo, _ := specialCatalog("891402")
+	sess := specialSess(sm.StateCheckSpecialCups, "883101")
+	sess.Context["ocr_is_sedated"] = "1"
+	res, err := checkSpecialCupsHandler(repo)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateAskContrasted {
+		t.Fatalf("got %s", res.NextState)
+	}
+}

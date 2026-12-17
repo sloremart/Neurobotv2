@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -157,7 +158,63 @@ func TestInactivityClose_ClearsResultsFlowKeys(t *testing.T) {
 	m.checkInactiveSessions(context.Background(), InactivityDeps{
 		BirdClient: &inactivityBirdMock{}, ReminderMin: 10, CloseMin: 30,
 	})
-	if len(cleared) != len(ResultsFlowKeys) {
-		t.Fatalf("claves borradas: %v, quiero %v", cleared, ResultsFlowKeys)
+	for _, k := range ResultsFlowKeys {
+		if !slices.Contains(cleared, k) {
+			t.Fatalf("claves borradas: %v, quiero %v", cleared, ResultsFlowKeys)
+		}
+	}
+}
+
+// Al cerrar por inactividad una sesión con el asistente se borran la transcripción y las demás
+// claves de la estancia (Review Focus 5); el contador de entradas se conserva.
+func TestInactivityClose_ClearsAIAgentKeysKeepsEntries(t *testing.T) {
+	var cleared []string
+	repo := &mockRepo{}
+	repo.findInactiveFn = func(_ context.Context, _ int) ([]InactiveSession, error) {
+		s := inactiveSess("s-ai", "AI_AGENT", 200)
+		s.Reminders = 1
+		return []InactiveSession{s}, nil
+	}
+	repo.clearContextFn = func(_ context.Context, _ string, keys ...string) error {
+		cleared = append(cleared, keys...)
+		return nil
+	}
+	m := NewSessionManager(repo, 30)
+	m.checkInactiveSessions(context.Background(), InactivityDeps{
+		BirdClient: &inactivityBirdMock{}, ReminderMin: 10, CloseMin: 30,
+	})
+	for _, k := range AIAgentFlowKeys {
+		if !slices.Contains(cleared, k) {
+			t.Errorf("falta borrar %q: %v", k, cleared)
+		}
+	}
+	if slices.Contains(cleared, CtxAIAgentEntries) {
+		t.Error("el contador de entradas no se borra")
+	}
+	if !slices.Contains(AIAgentFlowKeys, CtxAIAgentTranscript) {
+		t.Errorf("la transcripción es clave de la estancia: %v", AIAgentFlowKeys)
+	}
+}
+
+// El cierre por inactividad de una sesión con el asistente cierra también su bitácora como
+// abandonada (si no, el resumen la contaría «open» para siempre). Sin estancia no hay aviso.
+func TestInactivityClose_FinishesAIAgentConversationAbandoned(t *testing.T) {
+	repo := &mockRepo{}
+	repo.findInactiveFn = func(_ context.Context, _ int) ([]InactiveSession, error) {
+		withAgent := inactiveSess("s-ai", "AI_AGENT", 200)
+		withAgent.Reminders = 1
+		withAgent.AIAgentConvID = "91"
+		plain := inactiveSess("s-plain", "MAIN_MENU", 200)
+		plain.Reminders = 1
+		return []InactiveSession{withAgent, plain}, nil
+	}
+	var abandoned []int64
+	m := NewSessionManager(repo, 30)
+	m.checkInactiveSessions(context.Background(), InactivityDeps{
+		BirdClient: &inactivityBirdMock{}, ReminderMin: 10, CloseMin: 30,
+		AIAgentAbandoned: func(_ context.Context, id int64) { abandoned = append(abandoned, id) },
+	})
+	if len(abandoned) != 1 || abandoned[0] != 91 {
+		t.Fatalf("abandonadas = %v", abandoned)
 	}
 }

@@ -32,7 +32,7 @@ func detectRig(t *testing.T, cfg Config) (*Engine, *fakeAPI, *fakeApplier, strin
 		t.Fatal("el dial no pide la detección")
 	}
 	e.process(ev("call.answered", id))
-	if got := api.all(); len(got) != 2 || got[1].kind != "speak" || got[1].payload != NoticeText {
+	if got := api.all(); len(got) != 2 || got[1].kind != "speak" || got[1].payload != noticeText(testParams) {
 		t.Fatalf("al contestar solo debe oírse el aviso de grabación: %+v", got)
 	}
 	return e, api, app, id
@@ -71,7 +71,7 @@ func TestVoicemail_HumanGetsReminder(t *testing.T) {
 				noticeEnds(e, id)
 			}
 			g, ok := api.last("gather")
-			if !ok || !strings.Contains(g.payload, "Ana") || strings.Contains(g.payload, NoticeText) {
+			if !ok || !strings.Contains(g.payload, "Ana") || strings.Contains(g.payload, noticeText(testParams)) {
 				t.Fatalf("%s: recordatorio = %+v", verdict, g)
 			}
 			e.process(ev("call.gather.ended", id, digits("1")))
@@ -141,6 +141,7 @@ func TestVoicemail_BeepWithoutVerdictAndNoBeep(t *testing.T) {
 // El veredicto tardío de buzón corta el recordatorio; el tono de una tecla no se toma por buzón.
 func TestVoicemail_LateVerdict(t *testing.T) {
 	e, api, _, id := detectRig(t, Config{DetectWait: 10 * time.Millisecond})
+	noticeEnds(e, id)
 	waitCount(t, api, "gather", 1)
 	e.process(ev(evGreetingEnded, id, result("beep_detected")))
 	if api.count("gather_stop") != 0 || api.count("speak") != 1 {
@@ -159,6 +160,7 @@ func TestVoicemail_LateVerdict(t *testing.T) {
 // Quien ya oprimió una tecla es una persona: un veredicto tardío no toca la llamada.
 func TestVoicemail_KeyBeatsLateMachine(t *testing.T) {
 	e, api, _, id := detectRig(t, Config{DetectWait: 10 * time.Millisecond})
+	noticeEnds(e, id)
 	waitCount(t, api, "gather", 1)
 	e.process(ev("call.gather.ended", id, digits("2")))
 	e.process(ev(evDetection, id, result("machine")))

@@ -1420,3 +1420,73 @@ func TestResonancia_BilateralPlusSedation(t *testing.T) {
 		t.Errorf("expected Espacios=3 (1×2 bilateral + 1 sedation), got %d", g.Espacios)
 	}
 }
+
+// Un estudio especial inactivo o desconocido no se pierde al agrupar: va en su propio grupo con el
+// nombre leído, para que CHECK_SPECIAL_CUPS lo mande al asesor.
+func TestGroupByServiceFromDB_KeepsInactiveSpecialInOwnGroup(t *testing.T) {
+	mock := newMock(struct {
+		code, name, service string
+		spaces              int
+	}{"883101", "RESONANCIA MAGNETICA DE CEREBRO", "Resonancia", 1})
+	mock.procs["891401"] = &domain.Procedure{Code: "891401", Name: "EEG CATALOGO", ServiceName: "Neurologia", IsActive: false}
+
+	cups := []CUPSEntry{cup("891401", "ELECTROENCEFALOGRAMA", 1), cup("883101", "RM CEREBRO", 1)}
+	groups, err := GroupByServiceFromDB(context.Background(), cups, mock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("esperaba dos grupos, got %d: %+v", len(groups), groups)
+	}
+	var eeg *CUPSGroup
+	for i := range groups {
+		for _, c := range groups[i].Cups {
+			if c.Code == "891401" {
+				eeg = &groups[i]
+			}
+		}
+	}
+	if eeg == nil {
+		t.Fatalf("el EEG desapareció: %+v", groups)
+	}
+	if len(eeg.Cups) != 1 || eeg.ServiceType != SpecialStudyServiceType || eeg.Espacios != 1 || eeg.Cups[0].Name != "ELECTROENCEFALOGRAMA" {
+		t.Errorf("grupo del EEG: %+v", *eeg)
+	}
+
+	// Desconocido (fuera del catálogo) también se conserva.
+	groups, _ = GroupByServiceFromDB(context.Background(), []CUPSEntry{cup("891402PED", "EEG PEDIATRICO", 1)}, newMock())
+	if len(groups) != 1 || groups[0].Cups[0].Code != "891402PED" {
+		t.Errorf("especial desconocido: %+v", groups)
+	}
+}
+
+// Un EEG agendable (asunto 14 = «General» en el catálogo) va siempre en su propio grupo: nunca comparte
+// la cita con otro CUPS «General» de la orden.
+func TestGroupByServiceFromDB_BookableEEGOwnGroup(t *testing.T) {
+	mock := newMock(
+		struct {
+			code, name, service string
+			spaces              int
+		}{"891402", "ELECTROENCEFALOGRAMA DIGITAL", "General", 1},
+		struct {
+			code, name, service string
+			spaces              int
+		}{"999001", "OTRO PROCEDIMIENTO GENERAL", "General", 1},
+	)
+	cups := []CUPSEntry{cup("999001", "OTRO", 1), cup("891402", "EEG", 1)}
+	groups, err := GroupByServiceFromDB(context.Background(), cups, mock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("esperaba dos grupos, got %d: %+v", len(groups), groups)
+	}
+	for _, g := range groups {
+		if len(g.Cups) != 1 {
+			t.Fatalf("cada grupo con un CUPS: %+v", groups)
+		}
+		if g.Cups[0].Code == "891402" && g.ServiceType != SpecialStudyServiceType {
+			t.Errorf("grupo del EEG: %+v", g)
+		}
+	}
+}

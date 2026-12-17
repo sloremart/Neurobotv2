@@ -184,3 +184,24 @@ func TestDiagnosisCandidates_LongestSegmentsFirst(t *testing.T) {
 		t.Errorf("diagnosisCandidates = %v, quiero [A B]", got)
 	}
 }
+
+// HasDiagnosisMarker es el predicado exportado de la marca de diagnóstico: la misma lectura que
+// ResolveCupsByName (normalizada, sin colas de la orden) y, además, la lectura entera.
+func TestHasDiagnosisMarker(t *testing.T) {
+	for _, read := range []string{
+		"RM CEREBRO DX: CEFALEA", "EMG MMII.DX: RADICULOPATIA", "TAC CRANEO (DX TCE)",
+		"IMPRESION DIAGNOSTICA CEFALEA RM CEREBRO", "RX TORAX D/X NEUMONIA",
+	} {
+		if !HasDiagnosisMarker(read) {
+			t.Errorf("HasDiagnosisMarker(%q) = false, quiero true", read)
+		}
+	}
+	for _, read := range []string{
+		"", "RESONANCIA MAGNETICA DE CEREBRO", "ULTRASONOGRAFIA DIAGNOSTICA DE ABDOMEN", "DXA COLUMNA",
+		"ELECTRODIAGNOSTICO", "D X CEFALEA",
+	} {
+		if HasDiagnosisMarker(read) {
+			t.Errorf("HasDiagnosisMarker(%q) = true, quiero false", read)
+		}
+	}
+}

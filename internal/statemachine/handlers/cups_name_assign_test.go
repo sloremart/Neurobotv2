@@ -333,7 +333,8 @@ func TestValidateOCR_CapReachedWithoutCandidatesDiscards(t *testing.T) {
 	if reader.choiceCalls != maxExtraModelCallsPerOrder || reader.calls != 0 {
 		t.Fatalf("elecciones=%d lecturas=%d", reader.choiceCalls, reader.calls)
 	}
-	if strings.Contains(res.UpdateCtx["escalation_note"], "999999") {
+	// Puede figurar como código omitido (información para el asesor), nunca como duda de lectura.
+	if strings.Contains(res.UpdateCtx["escalation_note"], "el OCR leyó 999999") {
 		t.Errorf("sin candidatos no es duda: %q", res.UpdateCtx["escalation_note"])
 	}
 }

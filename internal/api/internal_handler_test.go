@@ -702,6 +702,7 @@ type mockSiesaAnalyticsReader struct {
 	citasEstadoFn     func(ctx context.Context, from, to string) ([]domain.AppointmentStateRow, error)
 	noShowFn          func(ctx context.Context, from, to string) ([]domain.NoShowRow, error)
 	slotRecoveryFn    func(ctx context.Context, from, to string) (domain.SlotRecoveryData, error)
+	sleepStudiesFn    func(ctx context.Context, botCedula, from, to string) ([]domain.SleepStudyCount, error)
 	opportunityFn     func(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
 	citaValuesFn      func(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error)
 	occupancyFn       func(ctx context.Context, botCedula, from, to string) (domain.PeriodOccupancy, error)
@@ -742,6 +743,13 @@ func (m *mockSiesaAnalyticsReader) OpportunityHistogram(ctx context.Context, bot
 		return m.opportunityFn(ctx, botCedula, from, to)
 	}
 	return domain.OpportunityData{}, nil
+}
+
+func (m *mockSiesaAnalyticsReader) SleepStudyCounts(ctx context.Context, botCedula, from, to string) ([]domain.SleepStudyCount, error) {
+	if m.sleepStudiesFn != nil {
+		return m.sleepStudiesFn(ctx, botCedula, from, to)
+	}
+	return nil, nil
 }
 
 func (m *mockSiesaAnalyticsReader) SlotRecovery(ctx context.Context, from, to string) (domain.SlotRecoveryData, error) {
@@ -1323,7 +1331,9 @@ type fakeReminderRunner struct {
 	running bool
 	err     error
 	calls   atomic.Int32
-	done    chan struct{}
+	// resendCalls cuenta los reenvíos manuales (?resend_unsent=true).
+	resendCalls atomic.Int32
+	done        chan struct{}
 }
 
 func (f *fakeReminderRunner) SendWhatsAppReminders(context.Context) error {
@@ -1333,6 +1343,34 @@ func (f *fakeReminderRunner) SendWhatsAppReminders(context.Context) error {
 }
 
 func (f *fakeReminderRunner) RemindersRunning() bool { return f.running }
+
+func (f *fakeReminderRunner) ResendUnsentReminders(context.Context) error {
+	f.resendCalls.Add(1)
+	defer close(f.done)
+	return f.err
+}
+
+// ?resend_unsent=true dispara el REENVÍO manual de los recordatorios que quedaron sin enviar; sin él,
+// la corrida de siempre (incidente 2026-12-15).
+func TestHandleSendReminders_ResendUnsent(t *testing.T) {
+	for _, tc := range []struct {
+		url              string
+		wantSend, wantRe int32
+	}{
+		{"/api/internal/send-reminders", 1, 0},
+		{"/api/internal/send-reminders?resend_unsent=true", 0, 1},
+	} {
+		runner := &fakeReminderRunner{done: make(chan struct{})}
+		h := &InternalHandler{cfg: &config.Config{}}
+		h.SetReminderRunner(runner)
+		rec := httptest.NewRecorder()
+		h.HandleSendReminders(rec, httptest.NewRequest(http.MethodPost, tc.url, nil))
+		<-runner.done
+		if rec.Code != http.StatusOK || runner.calls.Load() != tc.wantSend || runner.resendCalls.Load() != tc.wantRe {
+			t.Fatalf("%s: code=%d send=%d resend=%d", tc.url, rec.Code, runner.calls.Load(), runner.resendCalls.Load())
+		}
+	}
+}
 
 // Con una corrida en curso el disparo manual responde 409, no dispara nada y no deja error (que el
 // AlertHandler subiría a Telegram).

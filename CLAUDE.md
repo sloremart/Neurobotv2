@@ -54,7 +54,7 @@ Lee órdenes médicas (imagen/PDF), identifica CUPS, busca agenda disponible y r
 |-------|----------|--------------|--------|
 | `asunto` | 1,7,8,9,10,11 | 13,14,15,16 | 2,3,4,5,6,12 |
 | `id_sede` | **2** | **2** | **3** |
-| `primera_vez_control` | 1=1ªvez / 2=ctrl | **siempre 2** | **siempre 2** |
+| `primera_vez_control` | 1=1ªvez / 2=ctrl | **siempre 2**, salvo EEG (asunto 14) = 1 | **siempre 2** |
 | `tipo_servicio` en citas | NULL | código servicio | código servicio |
 | Tabla CUPS | `citas_procedimientos_asuntos` | `citas_procedimientos` | `citas_procedimientos` |
 | Precio al agendar | **SÍ** (en cpa.Valor) | NO (se liquida al atender) | NO |
@@ -355,6 +355,26 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   sigue por Bird Voice). 409 `already_open` con `mine=false` no envía nada; ante duda (502, 504, `attempt_in_doubt`) no hay reintento
   (evento `notification_in_doubt`); en esos casos el recordatorio del día antes deja un pending `Unsent` para el IVR (abajo) y lo
   demás (mismo día incluido) no deja pending; solo el 503 o el 429 con `Retry-After` se reintentan (máx. 2, misma clave).
+- Recordatorio del día antes SIN respuesta (ni WhatsApp ni IVR) en Néctar (decisión del dueño 2026-12-14, `notifications/nectar_hold.go`):
+  no se escala al asesor (no puede llamar y la ventana de 24 h está cerrada) ni se limpia tras la gracia del IVR; queda abierto hasta las
+  19:59 del mismo día (fin de `config.PatientNoticeWindow`; `RetryCount` = `retryHoldUntilEvening`, 4, persistido) para que un botón tardío
+  cuente, y luego se cierra en silencio (`notif_recordatorio/no_response_closed`, historial `expired`). NO hasta la hora de la cita: un
+  pending vivo bloquea los demás recordatorios e IVR del paciente (`HasPendingForContact`) y atrapa su texto libre. Con o sin
+  `CONFIRMATION_FOLLOWUP_ENABLED`. El que no salió por WhatsApp (`Unsent`, solo IVR) y nadie contestó tampoco se escala ni se le escribe.
+  Bird (recordatorio que sí salió), el del mismo día y las demás escalaciones de avisos (SIESA falló o caída, texto libre >3) no cambian.
+- Datos de plantilla (incidente 2026-12-15: un dato de UN paciente detuvo la corrida y 197 se quedaron sin WhatsApp): el puente limpia
+  cada valor antes de enviarlo (`nectar.sanitizeTemplateParam`: saltos de línea → «, », tab/control → espacio, invisibles fuera, espacios
+  colapsados, tope 1024); vacío → respaldo (`templateParamFallback`: patient_name, clinic_name, procedures, procedure_name) o, sin respaldo
+  (fecha, hora), `TemplateParamError` sin llamar a Néctar. El 400 `template_parameters` es de ESE paciente SOLO con expected == received, un
+  único `placeholders` que el bot envió y la frase «el dato …» (regla acordada con Néctar); si no, configuración y se detiene como antes. El
+  del paciente se salta (pending `Unsent` razón `template_param` para el IVR), la corrida sigue y deja UN ERROR a Telegram con cita, fecha,
+  hora, médico, plantilla, dato y motivo, sin valor ni teléfono. Reenvío MANUAL de los que no salieron:
+  `POST /api/internal/send-reminders?resend_unsent=true` (`Tasks.ResendUnsentReminders`; reclama el Unsent intacto de la cita de mañana con
+  `ClaimUnsentForResend`, que cierra primero en la BD; no reenvía con el IVR llamando; si falla, vuelve el Unsent). El cron nunca reenvía.
+  Re-corrida del mismo día: quien YA recibió hoy la plantilla de esa cita (chat_events `notification_sent` type `confirmation` desde las
+  00:00, `EventRepo.RemindersSentSince`) no la recibe otra vez aunque su pending se haya cerrado al confirmar (2026-12-15: 4 duplicados);
+  si la consulta falla se envía sin ese filtro con UN error. NUNCA filtrar por el estado de SIESA: el recordatorio del día antes va a todos,
+  confirmados o no (regla del dueño); el IVR solo a los que no confirmaron.
 - Recordatorio del día antes que no salió → pending de confirmación `Unsent` bajo el teléfono (`+57…`, migración 046) para el IVR:
   solo un botón de esa plantilla (Confirmar/Reprogramar/Cancelar) cuenta como respuesta (con Néctar lo adopta por el contacto, `AdoptPhonePending`, no si la sesión está
   escalada); cualquier otro mensaje sigue el flujo normal y el pending queda para el IVR.
@@ -397,9 +417,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Cierre al resolver en Néctar (decisión del dueño 2026-11-29): Néctar manda TODOS los cierres al paciente al resolver («Tu consulta ha sido resuelta…» si el asesor respondió, «Damos por cerrada tu solicitud…» si no); el bot no escribe tras `conversacion_resuelta` (Néctar da 404 en una conversación `resolved`). El resumen del asesor muestra «Motivo» y «Paso donde estaba» legibles (`sm.EscalationReasonForAgent`, `sm.StepForAgent`, nombres en `statemachine/agent_labels.go`, iguales a los del dashboard) y omite los datos vacíos.
 - Estado de entrega (lote 11c de Néctar): `kind: "estado_de_entrega"` es un kind conocido (`nectar.KindDeliveryStatus`,
   bloque `delivery{message_id, idempotency_key, status, reason?, meta_error_code?}`; también publicado en las capacidades):
-  se acusa con 200, se registra en Debug sin PII y se cierra su fila del WAL, sin actuar todavía. Néctar lo enciende por canal
-  (`delivery_notices`) solo tras la confirmación escrita del bot. Usarlo (p. ej. PDF de resultados rechazado → enlace) queda para
-  cuando Néctar despliegue el lote 11.
+  se acusa con 200, se registra sin PII (los `failed` en Info con su código) y se cierra su fila del WAL. Encendido en el canal 7
+  desde 2026-12-14. Alimenta el contador que suspende los recordatorios a un teléfono (`recordNectarDelivery`): `delivered`/`read`
+  lo reinician y de los fallos cuenta solo Meta 131026 (los demás no dicen nada del número); un mensaje entrante de Néctar también
+  lo reinicia. El PDF de resultados rechazado → enlace sigue pendiente.
 - Sin puente no se procesa nada de Néctar, ni por HTTP ni por el WAL (el replay cierra las filas `nectar_notice` con
   `bird.ErrNectarBridgeOff`). Por HTTP, con firma válida se acusa con 200 y se descarta; sin `NECTAR_NOTICE_SECRET`, 401 como
   antes (la alerta `bot_unreachable` de Néctar no salta con el 200): un supervisor
@@ -454,9 +475,16 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   - Subir la orden: mensajes por causa (`ocrFailureMessage`: timeout y error propios); en la 2.ª lectura fallida seguida el aviso de último intento va en el texto del primer mensaje con botones, antes de «¿Qué deseas hacer?» (el mensaje termina en la pregunta; botones sin cambio; tope de 3 igual); `ocr_rejected` trae `cups_count`, `skipped_count`, `corrected_count`, `name_assigned_count` y `source` (`pdf_text`/`vision`, ctx `ocr_source`).
   - «ayuda» ya no escala: `HelpWordInterceptor` (tras el de palabras de escalación); sola, en MAIN_MENU/OUT_OF_HOURS_MENU abre la guía y en otros pasos repite `CtxLastBotMsg` + nota de «asesor» sin gastar intento (evento `help_word_repeat`); si `CtxLastBotMsg` llega al tope del worker (`LastBotMsgMaxRunes`, 600: recortado) no lo repite y el paso lo atiende como siempre.
   - Texto libre (`HandlerConfig.TextToOption`, `handlers/free_text_intent.go`): en MAIN_MENU y ASK_CLIENT_TYPE se traduce a la opción por tablas de frases (verbo fuerte gana a «cita» suelta; conflicto o negación «no» = sin traducir; tope de 12 palabras; evento `free_text_translated` solo con estado y opción). En ASK_ENTITY_NUMBER, una sola vez por visita (`entity_help_shown`), la palabra de ayuda muestra la guía + lista sin gastar intento. En estado civil, nivel educativo, tipo de usuario, tipo de afiliación (`rowsTextToOption`) y ASK_EPS_REGIMEN el rótulo escrito (sin mayúsculas, tildes ni puntuación final; «casado»/«casada» por «Casado/a») vale como la fila. SELECT_WAITING_LIST: el número de fila escrito elige esa cita (la siguiente = «cita nueva»); otro texto repite la lista y cuenta el reintento.
+  - Páginas de horarios (2026-12-15, conversación 1031): la búsqueda pide 6 y muestra 5; «Ver más» solo si hay un 6.º
+    (`slots_has_more`; lista guardada antes del cambio: con 5, sí). La página siguiente sigue desde el MISMO día del último
+    horario, sin los ya vistos (`SlotQuery.Exclude`; antes saltaba al día siguiente y perdía el resto de ese día). Solo
+    «Ver más» pide página (`slots_more_page`, de un solo uso); cualquier otra entrada a SEARCH_SLOTS (asesor «Buscar horarios
+    de nuevo», reintento, horario tomado) busca desde el principio y borra la paginación vieja (antes seguía desde la página
+    vieja y daba «no hay agenda» siempre). «Ver más» sin resultados: «No hay más horarios disponibles por ahora» + la misma
+    lista sin «Ver más» (evento `more_slots_none`), no lista de espera.
   - SHOW_SLOTS: texto → repite la lista completa (sin gastar intento); la última opción es «Ninguno me sirve» → OFFER_WAITING_LIST con `wl_offer_reason=none_fit` (se borra al salir; evento `slots_none_fit`; menú del agente `slot_ninguno`). «Sí, avisarme» guarda en la entrada los horarios que vio (migración 052, `waiting_list.excluded_slots`, JSON de claves `services.SlotKey` agenda|médico|hora: la lista actual y las páginas anteriores de «Ver más», ctx `slots_seen_keys`, tope 200); el aviso (tarea diaria y liberación de cupo, `notifyWaitingEntries`) los ignora: si solo encajan esos, no avisa y la entrada sigue en espera (`skipped` reason `only_excluded_slots`). NULL = las demás entradas, como siempre. En una reprogramación propia (`reschedule_appt_id` sin `reschedule_skip_cancel=1`) «Ninguno me sirve» da el mismo NOTIF_RESCHEDULE_FALLBACK que sin horarios (evento `slots_none_fit_reschedule_active`), sin lista de espera.
   - Bird: `pickLeastLoadedAgent` solo toma asesores `available` (menor carga); si ninguno, prueba el equipo de respaldo y luego asigna solo al equipo (sin `agentId`).
-  - Bird: el «sin atender» y los recordatorios al agente cuentan minutos ABIERTOS (`BusinessHours.OpenDuration`; `InactivityDeps.Hours` = `escalationClockHours(cfg)` sigue el horario vivo); más el tope de 20 h de reloj desde el último mensaje del paciente (`birdNoShowWallCap`) que además exige 300 min de reloj desde `escalated_at` (anti-bucle 11/12-ago); si el tope cae fuera de la ventana de avisos (`config.PatientNoticeWindow`, [07, 20)) se adelanta a las 19:59 del día anterior (o del mismo día si cae a las 20:00 o después), nunca antes de esos 300 min (`noShowWallCapAt`; el log del no-show lleva `by_wall_cap`). `TESTING_ALWAYS_OPEN` o sin horario = reloj; Néctar sin cambios.
+  - Bird: el «sin atender» y los recordatorios al agente cuentan minutos ABIERTOS (`BusinessHours.OpenDuration`; `InactivityDeps.Hours` = `escalationClockHours(cfg)` sigue el horario vivo); más el tope de 20 h de reloj desde el último mensaje del paciente (`birdNoShowWallCap`) que además exige 300 min de reloj desde `escalated_at` (anti-bucle 11/12-ago); si el tope cae fuera de la ventana de avisos (`config.PatientNoticeWindow`, [07, 20)) se adelanta a las 19:59 del día anterior (o del mismo día si cae a las 20:00 o después), nunca antes de esos 300 min (`noShowWallCapAt`; el log del no-show lleva `by_wall_cap`). `TESTING_ALWAYS_OPEN` o sin horario = reloj. Néctar: su cierre por silencio (`ESCALATION_NECTAR_CLOSE_MIN`, 480) también cuenta minutos abiertos desde 2026-12-14 (antes reloj: un caso de las 16:00 se cerraba a medianoche), con tope de 96 h de reloj (`session.NectarSilenceWallCap`; las métricas del cierre siguen en reloj); el chequeo de zombis da a Néctar esa misma gracia extra (`observability.NectarZombieExtraGrace`); sin no-show ni recordatorios.
   - Vista Fricción del dashboard (2026-11-29, spec `docs/superpowers/specs/2026-11-29-friccion-mensual-design.md`): `session_closed_inactivity` lleva `state` (paso donde quedó), `cups_code` (el en curso) y `cups_codes` (≤20, el en curso y los de `ocr_cups_json`, `inactivityCupsCodes`), leídos en la misma consulta de `FindInactiveSessions`; un JSON roto no impide el cierre.
 - Oportunidad de cita y rangos de SIESA (2026-11-29, spec `docs/superpowers/specs/2026-11-29-kpi-periodo-oportunidad-design.md`): `GET /api/internal/siesa/oportunidad?from&to` devuelve histogramas sin PII (asunto y contrato × bot × días de espera; citas no canceladas por `fecha_solicitud`; la fecha deseada cuenta solo entre la solicitud y la cita; entidad = `contratos.alias`); `slot-recovery` y `conciliacion` aceptan `from`/`to` (`to` exclusivo, máx. 92 días, más = 400; `dias` sigue).
 - Panel de dirección (2026-11-29, spec `docs/superpowers/specs/2026-11-29-panel-direccion-design.md`): `GET /api/internal/siesa/direccion?from&to` (mismo rango) devuelve solo agregados por asunto: valor a tarifa de las citas ATENDIDAS (por fecha de cita; consulta = `cpa.Valor` y si es 0 o falta la tarifa del contrato; procedimiento/imagen = Σ cantidad × tarifa, código exacto o base), del bot y de asesores, con los criterios de «sin el bot» (fuera de horario con `cfg.Hours().OutOfHours` de HOY también para fechas pasadas; sin `fecha_solicitud` o con la semana cerrada no cuenta; cupo cancelado re-ocupado Y de lista de espera; salvada por recordatorio vía `reschedule_from`), las pendientes del bot y la ocupación del período (ocupados por asunto de la cita, libres por asuntos de la agenda). La cita del bot (`cod_user_asigna_cita`) cuenta como del bot aunque un asesor haya intervenido.
@@ -471,7 +499,25 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   caída, la recordada en `appointment_slot`) va al agente a cualquier hora. Cita movida (otro `appointment_slot`) o >6 h → agente
   (`notificacion_siesa_pendiente`). Sesión ocupada: la fila espera sin sumar intento; vencido el tope, en Bird → agente y en Néctar sigue
   esperando y, si la hora de la cita pasa sin quedar libre, se cierra `unattended` sin escalar (ERROR a Telegram, evento `notification_siesa_unattended`).
+- Retoma cuando ningún asesor atiende (2026-12-14, spec `docs/superpowers/specs/2026-12-14-escalacion-retoma-design.md`): paso
+  `ESCALATION_RETAKE` («¿Qué prefieres?»). (1) Gate `no_agents` en horario y con un reintento útil (`retakeTarget`, lista CERRADA:
+  motivos de la orden → otra foto en UPLOAD_MEDICAL_ORDER/UPLOAD_EMG_ORDER; ciclos del paciente → el mismo paso si espera
+  respuesta, no oculta «devolver en el mismo paso» y repite bien su pregunta: texto declarativo o botones con `RetryPrompt`) → «Intentar de nuevo» / «Menú principal» en vez del menú a secas; sin
+  reintento útil o fuera de horario, como antes. (2) Nadie tomó el caso (cola vencida de Néctar, no-show de Bird) con el centro
+  abierto (`SetRetakeOpen`) y escalación hecha por el bot (estado ESCALATED con `retake_armed`; no las de notificación ni la toma manual) → el bot retoma (escalación `agent_no_show`) con «Intentar de nuevo» / «Seguir esperando» / «Menú
+  principal»; «Seguir esperando» re-escala con el motivo y la nota guardados al entregar (`retake_reason`, `retake_note`), una
+  sola vez por sesión (`retake_waited`, la gasta la escalación entregada), sin recuperación IA; la segunda vez, fuera de horario o con la ventana de 24 h cerrada
+  (Néctar: plantilla + cierre), como antes. «Intentar de nuevo» repite la pregunta del paso con el turno `__resume__`
+  (`Machine.RePrompt`). Evento de traza `escalacion/retake_offered`. No se ofrece escribir el CUPS (la orden puede traerlo mal
+  impreso y ASK_MANUAL_CUPS agenda un solo procedimiento). Las 8 h hábiles de la cola las fija Néctar.
 - Motivo de cada escalación: `escalations.escalation_reason` (migración 051, NULL si no se conoce) lo graba `EscalationRepo.Create` con el motivo de cable; las listas «esperado cerrar» y «el paciente pidió» viven en `escalation_reasons.go` (`ExpectsAgentCloseReasons`, `PatientRequestedReasons`) y el dashboard las copia.
+- Chats sin cita (2026-12-15, spec `docs/superpowers/specs/2026-12-15-revision-chats-sin-cita-design.md`): `GET /api/internal/sessions/sin-cita?from&to`
+  (`to` exclusivo, por defecto hoy, máx. 7 días y 500 conversaciones con `truncated`) devuelve las conversaciones que intentaron agendar (menú,
+  foto con intención, voz, lista de espera, reprogramar; `photo_first_message` no) sin cita, o con procedimientos pendientes tras su última cita
+  (`booking_success.next_procedure`), con sus hechos finales y sin PII: contacto de Bird enmascarado (`nectar:<id>` tal cual), `last_bot_msg`
+  con dígitos tapados y omitido en identificación, registro (`REG_*`) y CONFIRM_OCR_RESULT, `event_data` por lista permitida, sin `attrs` ni
+  nombre del asesor. `chat_events` no guarda las transiciones de paso: las repeticiones se ven en `retry_count`. La clasifica la skill local
+  `revisar-dia-sin-cita` (regla en la skill, no en el bot).
 - Llamadas del reporte (`/api/internal/agents/bird-calls`): además del detalle por asesor trae `totals` (`inbound, answered_by_agent, rang_no_answer, no_agent_short, no_agent_medium, no_agent_long, not_answered_by_flow, rings_offered, rings_answered, rings_unanswered, ring_answer_median_sec, partial`); el tramo del asesor se une a la llamada del paciente por la hora de fin (±3 s, solo si casa con una única llamada) y las timbradas cuentan una por cada vez que suena un asesor.
 - Topes: cantidad por CUPS >100 → agente (`cantidad_fuera_de_rango`; EMG/NC sin cambios; `/bot cups` de Bird y el
   campo de CUPS de Néctar se le rechazan al asesor con `services.AgentCupsQuantityProblem`); 3 lecturas fallidas
@@ -541,6 +587,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   hoja; con varias hojas, la instrucción multipágina y «--- HOJA N ---»; el prompt avisa que puede venir del OCR del
   escáner). Si alguna hoja no llega, o del texto no sale ningún CUPS con código, o falla: imágenes, todas las hojas
   (máx. `maxOCRPages`) en UNA llamada y, si falla o no trae código, la 1.ª sola.
+- Diagnósticos (2026-12-15, conversación 683: la lectura tomó M518 de la impresión diagnóstica y perdió la RM 883230): el prompt
+  de la orden dice que la sección de diagnósticos y los códigos CIE-10 (letra + números) nunca son procedimientos y pide todas las
+  filas de la tabla. En VALIDATE_OCR un código con forma CIE-10 (`utils.IsDiagnosisCode`) que NO está en el catálogo se quita y el
+  procedimiento va por su nombre (evento `cups_codigo_diagnostico`, sin el código: es dato de salud); `hasValidCUP` no lo cuenta
+  (el PDF sigue a las imágenes). La nota de la orden sin código añade los códigos omitidos y el diagnóstico ignorado. El aviso
+  de `cups_none` ya no dice «no se pueden agendar por este medio» sino que no se reconocieron.
 - `OPENAI_DOC_MODEL` (por defecto `gpt-4.1`): modelo de la segunda lectura del código (`OCRService.ReadCupsCode`,
   una sola tarea; confianza baja → vacío, nunca adivina).
 - VALIDATE_OCR (`handlers/cups_resolve.go`): un código inactivo del catálogo se descarta sin más (es real). Uno
@@ -670,8 +722,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   100 s); solo un 403 `D1` (límite de la cuenta) se reintenta (2 veces, otro `command_id`); un 5xx no (duplicaría una llamada
   cobrada). Dial: 30 s de timbre, `time_limit_secs` 57 (corte duro: la llamada nunca pasa de un minuto facturado, decisión del dueño
   2026-12-02), grabación mp3 desde que contesta; cada espera de tecla 8 s.
-- Conversación (la conduce el bot; el gather acepta cualquier tecla y decide el bot): aviso de grabación + saludo de siempre +
-  menú; 1 confirma; 2 pregunta «Para confirmar la cancelación, oprime 2 otra vez…» (2 cancela, 1 confirma; nunca se cancela
+- Conversación (la conduce el bot; el gather acepta cualquier tecla y decide el bot): 1,5 s de silencio al contestar (`AnswerPause`), aviso «Esta llamada es importante. Te hablamos de
+  {centro}. Esta llamada puede ser grabada.» (2026-12-16), «Hola {nombre}, te recordamos tu cita…» + menú (nunca pisa el aviso); 1 confirma; 2 pregunta «Para confirmar la cancelación, oprime 2 otra vez…» (2 cancela, 1 confirma; nunca se cancela
   sin el segundo 2); otra tecla o silencio repite una vez y luego `NoKeyText` (aplica «sin tecla»); pasados 36 s desde que contestó
   (`RepeatCutoff`) no repite: aplica «sin tecla» de una vez (no cabría antes del corte). Dice el resultado REAL
   que devuelve `HandleVoiceGatherResult` (`VoiceOutcome`: confirmed/cancelled/error/no_key/unknown_call/test; error → «No
@@ -701,7 +753,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   del disco a los `IVR_RECORDING_LOCAL_DAYS` (365).
 - Constancia (API interna): `GET /api/internal/ivr/calls?from&to[&phone|&appointment_id]` (teléfono enmascarado, máx. 92 días),
   `/ivr/calls/summary`, `/ivr/recordings/{call_id}` (mp3 local, o 302 a enlace fresco de Telnyx, o 404; cada acceso al log).
-  Traza `notif:<appointment_id>` con `ivr_answered`, `ivr_no_key`, `ivr_recording_saved`, `ivr_recording_failed` (la tarea pasa
+  Traza `notif:<appointment_id>` con `ivr_answered`, `ivr_no_key`, `ivr_hangup` (quién colgó, audio del paciente, teclas oídas), `ivr_recording_saved`, `ivr_recording_failed` (la tarea pasa
   `appointment_id` en los params de la llamada; Bird lo ignora).
 
 ## LLAMADAS ENTRANTES DE BIRD SIN FLUJO (2026-12-14; spec `docs/superpowers/specs/2026-12-14-voz-bird-sin-flujo-design.md`, guía `docs/GUIA-VOZ-BIRD-SIN-FLUJO.md`)
@@ -756,9 +808,51 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   `results_fallback_link` con el motivo; un fallo en duda no se reintenta en el turno. Al terminar (envío o fallback) se borra todo el
   contexto del flujo (`resultsFlowKeys`, que vive en `session.ResultsFlowKeys`); también se borra al escalar (`escalationExit`), al cerrar la sesión (`TERMINATED`) y en el cierre por inactividad. El PDF vive solo en memoria; nunca van a logs ni a `chat_events` el documento, la fecha, el
   nombre, `archivo` ni el contenido (`results_sent` solo lleva el tipo de estudio).
+- SIAU solo por Néctar (dueño 2026-12-16): con el puente armado, un chat del número de Bird no ve la fila SIAU (`siauOffered`) y si la
+  pide igual (menú viejo, «tengo una queja») lee que se atiende por el número nuevo (+ `NEW_LINE_ANNOUNCEMENT`) y vuelve al menú; sin puente, como siempre.
 - SIAU: la opción escala con motivo `siau` (`EscalationReasonSIAU`), que SÍ suma al tope de 3 escalaciones (pedido por el paciente, como pedir
   asesor), y la escalación a Néctar sugiere el equipo `siau` de `NECTAR_TEAM_BY_GROUP` (`SuggestedTeamForSIAU`; sin la clave, sin equipo sugerido).
 - Operación: 1) crear el equipo SIAU en Néctar y poner su id en `NECTAR_TEAM_BY_GROUP` (`siau:<id>`); 2) `RESULTS_PDF_ENABLED=true` solo
   cuando Néctar tenga desplegado el lote 11 (adjuntos del bot; una bandera sirve a las dos líneas); 3) al mover el número del chatbot de
   resultados a Néctar, en n8n desactivar el chatbot de resultados («Samuel Bot - Solo Resultados v2 prod»), «Re-engagement 24h» y «SIAU -
   Finalizar sesión»; ENVIOAUTO (`neurodx-wa-send`) y el cierre de tickets de GLPI se quedan en n8n. Recargar la BD de integración tras la 050.
+
+## ASISTENTE VIRTUAL CON IA (2026-12-15; spec `docs/superpowers/specs/2026-12-15-agente-ia-escalacion-design.md`)
+
+- Antes del asesor, ciertas escalaciones de sesiones `nectar:*` van a un asistente (Claude, `internal/aiagent`) que conversa y
+  devuelve el chat al bot por el MISMO camino que un asesor (`worker.AgentCommand` con `Source: ai_agent`) o lo pasa a una persona
+  con la escalación de siempre. Fase 1: no agenda, ni da horarios, precios, médicos, preparaciones ni indicaciones clínicas. Bird nunca lo usa.
+- Variables (`.env.example`): `AI_AGENT_ENABLED` (por defecto false = el bot como siempre), `ANTHROPIC_API_KEY`, `AI_AGENT_MODEL`,
+  `AI_AGENT_ORDER_MODEL` (segunda lectura de la orden; vacía = `AI_AGENT_MODEL`), `AI_AGENT_ORDER_CHAT_MODEL` (modelo de la
+  CONVERSACIÓN en los motivos de duda de la orden, `orderReasons`; vacía = `AI_AGENT_MODEL`; con espacios = apagado + error; fijo por
+  conversación porque sale del motivo, `aiagent.Config.ModelFor`; el banco lo usa igual y nombra el informe `…-<modelo>+orden-<modelo>.md`), `AI_AGENT_EFFORT` (`output_config.effort` de la
+  conversación Y de la segunda lectura: low|medium|high|xhigh|max; vacía = la del modelo; otro valor = apagado + error; recomendado `low`), `AI_AGENT_REASONS` (sin definir = lista por defecto de
+  `config.defaultAIAgentReasons`; definida vacía = ninguno), `AI_AGENT_MAX_ENTRIES` (6), `AI_AGENT_MAX_TURNS` (12), `AI_AGENT_MAX_MINUTES`
+  (30), `AI_AGENT_MONTHLY_LIMIT` (0 = sin tope). Encendido a medias (sin clave o sin modelo) = apagado + un error que nombra la variable,
+  sin valores; sin puente de Néctar = apagado. Conexión en `cmd/server/ai_agent_wiring.go`; `/health` publica `"ai_agent":"on"|"off"`.
+- Nota de la orden: en los motivos de orden (`orderReasons`) el asistente ve además la `escalation_note` del bot (nombre leído, candidatos), copiada al entrar en `ai_agent_note` (≤600 caracteres, una línea, se borra al salir) como primera línea del mensaje de cada turno, nunca en el prompt de sistema; jamás se registra en logs.
+- Motivos: los de `AI_AGENT_REASONS`, nunca los «siempre humano» (`aiagent.alwaysHumanReasons`: SANITAS, cobertura, póliza, SOAT, liga,
+  medicamentos, entidades, EMG, sueño, resultados, dato rechazado, bot desactivado, notificaciones y reprogramar) aunque se listen.
+- Topes: 2 entradas por paso (la 3.ª a persona), `AI_AGENT_MAX_ENTRIES` por sesión, `AI_AGENT_MAX_TURNS` turnos o `AI_AGENT_MAX_MINUTES` por
+  atención, el mensual y, por turno, 25 s y 4 acciones. Hablar con el asistente no suma al tope de 3 escalaciones; pasar a persona sí.
+- Néctar (Plan 63, AÚN NO desplegado): el asistente habla solo si `GET …/state` trae `assistant_enabled=true` (ausente = false: con el Néctar de
+  hoy queda apagado aunque `AI_AGENT_ENABLED=true`: al entrar, la escalación sigue como sin asistente; con una atención en curso
+  (`aiagent.disabledExit`), si el paciente pidió una persona —`patient_asked_for_agent` o un motivo de `PatientRequestedReasons`— va a una
+  persona con la escalación de siempre, y si no, sale al menú con un aviso sin firmar). Sus textos llevan `"author":"assistant"`; un 409
+  `assistant_disabled` (`nectar.ErrAssistantDisabled`) = no salió: el worker no lo reenvía, guarda el turno sin mensajes y le da al asistente
+  el aviso virtual (`__ai_disabled_entry__` en la entrada, `__ai_disabled__` después), que decide igual que con `/state` (bitácora `disabled`);
+  si el turno ya salía del asistente, reenvía ese texto sin firma. `/state` 404 o cualquier error = de una persona: el asistente calla.
+- Orden dudosa (`cups_posible_mala_lectura`, `leer_orden`): la foto de la orden va a Anthropic (autorizado por el dueño) SOLO mientras se
+  atiende, nunca al log; decide el código el bot (regla del dueño 2026-12-15): con un solo procedimiento, la lectura segura de Claude vale si es uno
+  de los candidatos de la duda (`ai_agent_order_candidates`, de VALIDATE_OCR), aunque difiera de OpenAI, pasa las reglas del catálogo de hoy
+  (`internal/aiagent/orderrules`) y el nombre leído es el MISMO procedimiento que el de ese código (`CompareCupsNames` igual; por prefijo,
+  singular/plural, es duda); si no, persona.
+- Costo (`internal/llm/anthropic`, HTTP sin SDK, `anthropic-version: 2026-10-21`): el sistema va como bloques con `cache_control` efímero en el último (cachea herramientas +
+  sistema, que dependen solo de motivo y paso: no meter nada variable ahí); sin marca en los mensajes (la transcripción se rehace cada turno).
+  Sin `thinking` ni `temperature`/`top_p`: el modelo piensa adaptativo y los bloques de pensamiento (con firma) vuelven sin cambios en el
+  bucle de herramientas (`llm.Message.Raw`). `refusal` o `max_tokens` = persona, sin enviar ni ejecutar nada (en la orden, «sin código»).
+  Topes 4096 (conversación) y 1024 (orden): el pensamiento cuenta dentro.
+- Bitácora (migraciones 055 y 056, `ai_agent_conversations`, sin texto del paciente; `input_tokens` es solo la entrada sin caché, la caché va en
+  `cache_write_tokens`/`cache_read_tokens`; el despliegue deja la BD en la 56): el cierre por inactividad la marca `abandoned`. Consulta:
+  `GET /api/internal/ai-agent/summary?from&to` (como `/ivr/calls`: `to` exclusivo, máx. 92 días, más = 400) por motivo y desenlace (`open` = sin cerrar) y turnos.
+- Apagarlo: `AI_AGENT_ENABLED=false` y `docker compose up -d bot` (o apagarlo para la entidad en Néctar, sin redespliegue).

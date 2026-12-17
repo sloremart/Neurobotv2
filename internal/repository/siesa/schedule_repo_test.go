@@ -30,7 +30,7 @@ func TestBuildAvailableSlotsQuery_ParamsPreserved(t *testing.T) {
 	if !strings.Contains(q, "pmd.Medico IN (@p2, @p3)") {
 		t.Errorf("filtro de médicos mal armado:\n%s", q)
 	}
-	if !strings.Contains(q, "DATEADD(DAY, 1, CAST(@p4 AS DATE))") {
+	if !strings.Contains(q, "pmd.Fecha >= CAST(@p4 AS DATE)") {
 		t.Errorf("paginación por afterDate mal armada:\n%s", q)
 	}
 }

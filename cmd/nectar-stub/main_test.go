@@ -60,3 +60,30 @@ func TestStub_ResolveIDIsStableAndPositive(t *testing.T) {
 		t.Fatal("el id debe ser estable y positivo")
 	}
 }
+
+// PUT /availability cambia lo que contesta la disponibilidad: así la prueba local simula «no hay
+// asesores» sin reiniciar el stub.
+func TestStub_AvailabilityToggle(t *testing.T) {
+	s := &stub{scheme: "http"}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	read := func() nectar.Availability {
+		resp, err := http.Get(ts.URL + "/api/bot/conversations/7/availability")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var a nectar.Availability
+		_ = json.NewDecoder(resp.Body).Decode(&a)
+		return a
+	}
+	if !read().Available {
+		t.Fatal("por defecto hay asesores")
+	}
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/availability?available=false", nil)
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("PUT: %v %v", resp, err)
+	}
+	if a := read(); a.Available || a.Reason == "" {
+		t.Fatalf("sin asesores: %+v", a)
+	}
+}

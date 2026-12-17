@@ -1016,3 +1016,19 @@ func TestResolveGuard_EmptyMotivoRemovesTheEntry(t *testing.T) {
 		t.Fatal("un motivo vacío debe borrar la entrada de lo declarado")
 	}
 }
+
+// ReturnInputCommand dice a qué comando del asesor entrega el paso lo escrito ("" = se inyecta, o
+// el paso no ofrece campo).
+func TestReturnInputCommand(t *testing.T) {
+	registerTestInput(t, "RETURN_TEST_CMD_CUPS", ReturnInput{Kind: InputKindText, Command: ReturnCommandCups})
+	registerTestInput(t, "RETURN_TEST_CMD_NONE", ReturnInput{Kind: InputKindText})
+	if got := ReturnInputCommand("RETURN_TEST_CMD_CUPS"); got != ReturnCommandCups {
+		t.Errorf("paso de CUPS: %q", got)
+	}
+	if got := ReturnInputCommand("RETURN_TEST_CMD_NONE"); got != "" {
+		t.Errorf("paso sin comando: %q", got)
+	}
+	if got := ReturnInputCommand("RETURN_TEST_CMD_UNREGISTERED"); got != "" {
+		t.Errorf("paso sin campo: %q", got)
+	}
+}

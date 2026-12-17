@@ -35,7 +35,13 @@ type TextMessage struct {
 	// puesta por WithEscalationText. Si la escalación se desvía, WithoutConnectionNotice la quita y
 	// deja el resto. Vacía = el texto no promete nada.
 	AgentPromise string
+	// Author es quien firma el texto ante Néctar: "" (el bot de menús, lo de siempre) o
+	// AuthorAssistant (el asistente virtual con IA). Los demás tipos de mensaje no lo llevan.
+	Author string
 }
+
+// AuthorAssistant marca un texto escrito por el asistente virtual (`"author":"assistant"` en Néctar).
+const AuthorAssistant = "assistant"
 
 func (m *TextMessage) Type() string { return "text" }
 

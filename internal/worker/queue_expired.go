@@ -76,6 +76,12 @@ func (p *MessageWorkerPool) handleQueueExpired(ctx context.Context, sess *sessio
 		return
 	}
 
+	// Con el centro abierto y sin haber esperado ya una vez, el bot retoma el caso con «¿Qué
+	// prefieres?» (ESCALATION_RETAKE) en vez de cerrarlo.
+	if p.canRetake(sess) && p.retakeUnattended(ctx, sess) {
+		return
+	}
+
 	p.notifyQueueExpired(sess, p.businessHoursTextValue())
 
 	// Nadie tomó el caso: la escalación queda en agent_no_show (no en completed) para los informes.

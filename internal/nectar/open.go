@@ -127,7 +127,7 @@ func (c *Client) OpenConversation(ctx context.Context, channelID int64, to OpenR
 			}
 			continue
 		}
-		return decodeOpen(resp)
+		return decodeOpen(resp, tmpl)
 	}
 }
 
@@ -168,7 +168,7 @@ func openRetryAfter(resp reply) (time.Duration, bool) {
 
 // decodeOpen traduce la respuesta final de la apertura. El cuerpo de un rechazo no se copia al
 // error: solo el código y el reason (nunca el teléfono).
-func decodeOpen(resp reply) (Opened, error) {
+func decodeOpen(resp reply, tmpl TemplateBody) (Opened, error) {
 	reason := replyReason(resp.body)
 	switch resp.status {
 	case http.StatusCreated, http.StatusOK:
@@ -201,7 +201,7 @@ func decodeOpen(resp reply) (Opened, error) {
 		}
 	case http.StatusBadRequest:
 		if reason == "template_parameters" {
-			return Opened{}, fmt.Errorf("%w (400 %s)", ErrTemplateRejected, reason)
+			return Opened{}, classifyTemplateParameters(resp.body, tmpl)
 		}
 	case http.StatusBadGateway:
 		if reason == "meta_rejected" {

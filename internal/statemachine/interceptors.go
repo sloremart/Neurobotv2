@@ -336,6 +336,11 @@ func EscalationKeywordsInterceptor() Interceptor {
 		if !IsEscalationKeyword(input) {
 			return nil, false
 		}
+		// En la elección «Asistente virtual / Esperar a un asesor» volver a pedir un asesor es elegir
+		// esperar: lo atiende la pregunta (ESCALATION_RETAKE), que escala desde el paso real.
+		if sess.CurrentState == StateEscalationRetake && sess.GetContext(CtxRetakeKind) == RetakeKindAskChoice {
+			return nil, false
+		}
 
 		sess.RetryCount = 0
 		// La marca dice que el PACIENTE pidió la persona: el handler de escalación la usa para
@@ -446,6 +451,7 @@ func outOfHoursOrderText(hours string) string {
 func RegisterInterceptors(machine *Machine) {
 	machine.AddInterceptor(EscalationCapInterceptor()) // First: la sesión cortada no responde a nada más
 	machine.AddInterceptor(UnsupportedMessageInterceptor())
+	machine.AddInterceptor(AIAgentInterceptor(machine)) // AI_AGENT: el asistente atiende todo lo demás (imágenes incluidas)
 	machine.AddInterceptor(imageOutOfContextInterceptor(machine))
 	machine.AddInterceptor(EscalationKeywordsInterceptor()) // Before menu reset
 	machine.AddInterceptor(HelpWordInterceptor())           // «ayuda» sola: guía o repite la pregunta

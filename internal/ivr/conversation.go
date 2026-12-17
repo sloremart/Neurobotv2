@@ -43,6 +43,8 @@ func (e *Engine) process(ev telnyx.Event) {
 		e.onGreetingEnded(ev)
 	case "call.hangup":
 		e.onHangup(ev)
+	case "call.dtmf.received":
+		e.onKeyHeard(ev)
 	case "call.recording.saved":
 		if e.recordings != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -65,11 +67,28 @@ func (e *Engine) onAnswered(ev telnyx.Event) {
 		return
 	}
 	c.answeredAt = time.Now()
+	if e.cfg.AnswerPause <= 0 {
+		e.afterPause(c)
+		return
+	}
+	c.stage = stagePausing
+	c.waitTimer = time.AfterFunc(e.cfg.AnswerPause, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.stage == stagePausing {
+			e.afterPause(c)
+		}
+	})
+}
+
+// afterPause empieza a hablar: el aviso mientras llega el veredicto, o todo de una sin detección. Se
+// llama con c.mu tomado.
+func (e *Engine) afterPause(c *call) {
 	if e.cfg.DetectVoicemail {
 		e.startDetecting(c)
 		return
 	}
-	e.startMenu(c, openingText(c.greet))
+	e.startMenu(c, openingText(c.notice, c.greet))
 }
 
 // digitOf devuelve la tecla del evento; "" si fue silencio o no vino una tecla válida.
@@ -207,6 +226,30 @@ func outcomeText(o notifications.VoiceOutcome, keys string) string {
 	}
 }
 
+// onKeyHeard cuenta las teclas que oyó Telnyx, valgan o no para el menú: si oye y el menú no, la falla es nuestra.
+func (e *Engine) onKeyHeard(ev telnyx.Event) {
+	if c := e.get(ev.CallControlID); c != nil {
+		c.mu.Lock()
+		c.keysHeard++
+		c.mu.Unlock()
+	}
+}
+
+// traceHangup deja en la traza de la cita por qué terminó la llamada. Lo que Telnyx no informa no se pone.
+func traceHangup(apptID, verdict string, keysHeard int, ev telnyx.Event) {
+	attrs := map[string]interface{}{"keys_heard": keysHeard}
+	for k, v := range map[string]string{
+		"hangup_source": ev.HangupSource, "hangup_cause": ev.HangupCause, "sip_code": ev.SIPCode,
+		"audio_packets": ev.AudioPackets, "audio_mos": ev.AudioMOS, "detection": verdict,
+	} {
+		if v != "" {
+			attrs[k] = v
+		}
+	}
+	slog.Info("telnyx: llamada terminada", "call_id", ev.CallControlID, "appointment_id", apptID, "detail", attrs)
+	traceAttrs(apptID, "ivr_hangup", ev.CallControlID, attrs)
+}
+
 // onHangup libera el cupo y, tras la gracia, cierra la llamada: «no contestada» si nadie aplicó una
 // respuesta, y el registro con la causa y la duración. La gracia cubre una tecla que llega después
 // del colgado (Telnyx no ordena los avisos) y un colgado que llega antes de RegisterCallID.
@@ -222,7 +265,7 @@ func (e *Engine) onHangup(ev telnyx.Event) {
 		c.slotOnce.Do(func() { <-e.slots })
 		c.mu.Lock()
 		stopTimer(c.waitTimer)
-		if c.stage == stageDetecting && !c.answeredAt.IsZero() {
+		if (c.stage == stagePausing || c.stage == stageDetecting) && !c.answeredAt.IsZero() {
 			// Colgó antes del recordatorio: contestó, aunque no se alcanzó a registrar.
 			answered := c.answeredAt
 			d.AnsweredAt = &answered
@@ -232,7 +275,9 @@ func (e *Engine) onHangup(ev telnyx.Event) {
 			secs := int(time.Since(c.answeredAt).Seconds())
 			d.DurationSec = &secs
 		}
+		apptID, verdict, keys := c.apptID, c.verdict, c.keysHeard
 		c.mu.Unlock()
+		traceHangup(apptID, verdict, keys, ev)
 	}
 	pc := &pendingCompletion{details: d}
 	e.mu.Lock()

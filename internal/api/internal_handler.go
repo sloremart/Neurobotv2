@@ -42,6 +42,9 @@ type ReminderRunner interface {
 	SendWhatsAppReminders(ctx context.Context) error
 	// RemindersRunning dice si ya hay una corrida en curso (cron o manual).
 	RemindersRunning() bool
+	// ResendUnsentReminders es la corrida de siempre que además reenvía por WhatsApp los recordatorios
+	// que quedaron sin enviar (solo manual: ?resend_unsent=true).
+	ResendUnsentReminders(ctx context.Context) error
 }
 
 // NotificationCounter provides pending notification count.
@@ -138,6 +141,9 @@ type SiesaAnalyticsReader interface {
 	// OpportunityHistogram: histogramas de oportunidad de cita (días de espera) por asunto y contrato,
 	// separando las citas del bot (botCedula vacía = ninguna cuenta como bot).
 	OpportunityHistogram(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
+	// SleepStudyCounts: citas no canceladas de los médicos de sueño y EEG (24 y 25) en [from, to) por fecha
+	// de cita, por CUPS, día de la semana y hora, sin datos de paciente (paso 0 del agendamiento de EEG).
+	SleepStudyCounts(ctx context.Context, botCedula, from, to string) ([]domain.SleepStudyCount, error)
 	// CitaValues: citas del período valoradas a tarifa (atendidas y pendientes desde today), una por
 	// cita; uso interno del panel de dirección, que solo publica agregados.
 	CitaValues(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error)
@@ -179,6 +185,7 @@ type InternalHandler struct {
 	sessionReader   SessionDebugReader    // optional: session debug queries
 	flowReader      FlowTraceReader       // optional: flow-events trace queries
 	timeline        SessionTimelineReader // optional: línea de tiempo de una sesión (eventos + escalaciones)
+	noBooking       NoBookingReader       // optional: conversaciones que intentaron agendar sin cita
 	siesaRef        SiesaRefReader        // optional: SIESA reference catalogs (médicos, asuntos)
 	siesaAnalytics  SiesaAnalyticsReader  // optional: SIESA aggregated KPIs (ocupación, citas, conciliación)
 	cupsMedico      CupsMedicoReader      // optional: cups_medico reader for the conciliación cross
@@ -1040,6 +1047,46 @@ func (h *InternalHandler) HandleSiesaOportunidad(w http.ResponseWriter, r *http.
 	})
 }
 
+// HandleSiesaEstudiosSueno devuelve cuántas citas de sueño y EEG (médicos 24 y 25) hay en el rango, por
+// CUPS, día de la semana y hora, sin datos de paciente: lectura de control del paso 0 del agendamiento de EEG.
+// GET /api/internal/siesa/estudios-sueno?from&to (por defecto los últimos 30 días; to exclusivo)
+func (h *InternalHandler) HandleSiesaEstudiosSueno(w http.ResponseWriter, r *http.Request) {
+	if h.siesaAnalytics == nil {
+		http.Error(w, "siesa analytics not available", http.StatusServiceUnavailable)
+		return
+	}
+	from, to, err := analyticsRangeFromRequest(r, 30, time.Now())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	botCedula := ""
+	if h.cfg != nil && h.cfg.SIESAAssignUserCedula != "000000" {
+		botCedula = strings.TrimSpace(h.cfg.SIESAAssignUserCedula)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), analyticsQueryTimeout)
+	defer cancel()
+	rows, err := h.siesaAnalytics.SleepStudyCounts(ctx, botCedula, from, to)
+	if err != nil {
+		if isClientAbort(err) {
+			slog.Info("siesa estudios-sueno abortada por el cliente (dashboard cerró la request)")
+			return
+		}
+		slog.Error("siesa estudios-sueno failed", "error", err)
+		http.Error(w, "failed to read estudios-sueno", http.StatusInternalServerError)
+		return
+	}
+	if rows == nil {
+		rows = []domain.SleepStudyCount{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"from": from, "to": to,
+		"bot_user_configured": botCedula != "",
+		"estudios":            rows,
+	})
+}
+
 // HandleSiesaBotShare compara las citas creadas por el bot vs las del resto de usuarios en SIESA
 // (por día y total) para medir la participación del bot en el agendamiento.
 // GET /api/internal/siesa/bot-share?from&to
@@ -1536,12 +1583,22 @@ func (h *InternalHandler) HandleSendReminders(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	resend := r.URL.Query().Get("resend_unsent") == "true"
 	slog.Info("manual send-reminders triggered", "remote", r.RemoteAddr)
+	if resend {
+		slog.Info("manual send-reminders: reenvío de los recordatorios que quedaron sin enviar")
+	}
 
 	go func() {
 		defer recoverLog("manual-send-reminders")
-		err := h.reminderRunner.SendWhatsAppReminders(context.Background())
+		run := h.reminderRunner.SendWhatsAppReminders
+		if resend {
+			run = h.reminderRunner.ResendUnsentReminders
+		}
+		err := run(context.Background())
 		switch {
+		case errors.Is(err, scheduler.ErrVoiceRunning):
+			slog.Warn("manual send-reminders: el IVR está llamando, no se reenvió nada")
 		case errors.Is(err, scheduler.ErrRemindersRunning):
 			// Otra corrida empezó entre la comprobación y el disparo: la cubre ella.
 			slog.Warn("manual send-reminders: chocó con una corrida en curso, no envió nada")

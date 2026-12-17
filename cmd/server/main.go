@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/aiagent/orderrules"
 	"github.com/neuro-bot/neuro-bot/internal/api"
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
@@ -334,6 +335,7 @@ func main() {
 	var slotSvc *services.SlotService
 	if repos != nil && appointmentSvc != nil {
 		slotSvc = services.NewSlotService(repos.Procedure, repos.Schedule)
+		slotSvc.SetHolidaySource(cfg.Hours) // festivos para los estudios especiales (EEG)
 		handlers.RegisterSlotHandlers(machine, slotSvc, appointmentSvc, repos.Procedure, repos.Price, repos.Entity, waitingListRepo, addrMapper, birdClient)
 	}
 	// Fase 11: Post-Acción y Escalación
@@ -443,9 +445,23 @@ func main() {
 	// Con la cola del próximo día, el pre-envío quita el aviso genérico de conexión (y solo él): el
 	// paciente lee lo demás del turno y el aviso del próximo día hábil, que manda el handler.
 	workerPool.SetEscalationQueuedNextDay(handlers.NextDayQueueApplies(cfg))
+	// Caso que nadie tomó (cola vencida de Néctar, no-show de Bird): con el centro abierto el bot
+	// retoma con «¿Qué prefieres?» en vez de cerrar o volver al paso a secas.
+	workerPool.SetRetakeOpen(handlers.RetakeOpen(cfg))
 	if notifyManager != nil {
 		workerPool.SetNotifyResponder(notifyManager)
 	}
+	// Asistente virtual con IA (antes del asesor; AI_AGENT_ENABLED, apagado por defecto): solo en
+	// conversaciones de Néctar y solo si Néctar lo tiene encendido para la entidad (Plan 63).
+	aiAgentRepo := localrepo.NewAIAgentRepo(localDB)
+	var aiAgentCatalog orderrules.ProcedureFinder
+	if repos != nil {
+		aiAgentCatalog = repos.Procedure
+	}
+	aiAgent := wireAIAgent(machine, workerPool, aiAgentWiring{
+		cfg: cfg, bridgeOn: nectarBridge != nil, nectar: birdClient, images: ocrSvc,
+		catalog: aiAgentCatalog, store: aiAgentRepo,
+	})
 	workerPool.Start(ctx)
 
 	// Fase 20: Inactivity checker (single reminder + silent close for active, expire for escalated).
@@ -466,6 +482,8 @@ func main() {
 			// exención del cierre por silencio y del no-show (sin esto no caducaría nunca).
 			NextOpen: func(t time.Time) time.Time { return handlers.QueuedWaitEnd(cfg, t) },
 			Hours:    escalationClockHours(cfg),
+			// Una sesión que se cierra estando con el asistente cierra su bitácora como abandonada.
+			AIAgentAbandoned: aiAgentAbandoned(aiAgentRepo),
 		})
 	})
 
@@ -559,20 +577,21 @@ func main() {
 		sched = scheduler.NewScheduler(loc)
 		sched.SetRunRepo(schedulerRunRepo)
 		schedulerTasks = &scheduler.Tasks{
-			AppointmentRepo: repos.Appointment,
-			AppointmentSvc:  appointmentSvc,
-			BirdClient:      birdClient,
-			VoiceCaller:     voiceCaller,
-			NotifyManager:   notifyManager,
-			WaitingListRepo: waitingListRepo,
-			SlotService:     slotSvc,
-			ProcedureRepo:   repos.Procedure,
-			Cfg:             cfg,
-			Tracker:         tracker,
-			InboxRepo:       inboxRepo,
-			NotifHistory:    eventRepo,
-			ReengageSource:  eventRepo, // re-enganche matutino (par.8.1 #9) // dedup del recordatorio de corta antelación (fail-closed si nil)
-			ChatEventsPII:   eventRepo, // retención de PII de chat_events (C-04)
+			AppointmentRepo:    repos.Appointment,
+			AppointmentSvc:     appointmentSvc,
+			BirdClient:         birdClient,
+			VoiceCaller:        voiceCaller,
+			NotifyManager:      notifyManager,
+			WaitingListRepo:    waitingListRepo,
+			SlotService:        slotSvc,
+			ProcedureRepo:      repos.Procedure,
+			Cfg:                cfg,
+			Tracker:            tracker,
+			InboxRepo:          inboxRepo,
+			NotifHistory:       eventRepo,
+			ReengageSource:     eventRepo,   // re-enganche matutino (par.8.1 #9) // dedup del recordatorio de corta antelación (fail-closed si nil)
+			ChatEventsPII:      eventRepo,   // retención de PII de chat_events (C-04)
+			AIAgentTranscripts: aiAgentRepo, // retención del texto del asistente con IA
 		}
 		// Reconciliación de invariantes (Fase 2 observabilidad): checks locales + SIESA (bot-filtered).
 		reconciler := observability.NewReconciler()
@@ -631,6 +650,7 @@ func main() {
 		}
 		internalHandler.SetSessionReader(sessionRepo)
 		internalHandler.SetTimelineReader(localrepo.NewSessionTimelineRepo(localDB))
+		internalHandler.SetNoBookingReader(localrepo.NewNoBookingRepo(localDB))
 		internalHandler.SetReminderReader(notifRepo)
 		internalHandler.SetFlowReader(flowRepo)
 		if repos.Patient != nil {
@@ -666,7 +686,8 @@ func main() {
 	if nectarBridge != nil {
 		nectarHealthURL = cfg.NectarBaseURL
 	}
-	mux.HandleFunc("GET /health", healthHandlerWith(localDB, externalDB, nectarHealthURL, cfg.NectarLegacyArmed, ivrProvider, birdInbound != nil))
+	mux.HandleFunc("GET /health", healthHandlerWith(localDB, externalDB, nectarHealthURL, cfg.NectarLegacyArmed, ivrProvider,
+		birdInbound != nil, aiAgentHealthState(aiAgent)))
 	mux.HandleFunc("POST /api/webhooks/whatsapp", webhookHandler.HandleWhatsApp)
 	mux.HandleFunc("POST /api/webhooks/whatsapp/outbound", webhookHandler.HandleWhatsAppOutbound)
 	mux.HandleFunc("POST /api/webhooks/conversations", webhookHandler.HandleConversation)
@@ -708,6 +729,7 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/sessions/context", internalHandler.HandleSessionContext)
 		internalMux.HandleFunc("GET /api/internal/flow-trace", internalHandler.HandleFlowTrace)
 		internalMux.HandleFunc("GET /api/internal/sessions/timeline", internalHandler.HandleSessionTimeline)
+		internalMux.HandleFunc("GET /api/internal/sessions/sin-cita", internalHandler.HandleNoBooking)
 		// Constancia del IVR (llamadas por día y grabaciones de Telnyx).
 		var recReader api.IVRRecordingReader
 		if recordings != nil {
@@ -720,6 +742,11 @@ func main() {
 		if voiceCalls != nil {
 			internalMux.HandleFunc("GET /api/internal/voice/recordings/{recording_id}", api.VoiceRecordingHandler(voiceCalls.AudioFile))
 		}
+		// Asistente virtual con IA: conversaciones por motivo y desenlace (sin datos de pacientes).
+		internalMux.Handle("GET /api/internal/ai-agent/summary", api.NewAIAgentSummaryHandler(aiAgentRepo))
+		aiAgentConversations := api.NewAIAgentConversationsHandler(aiAgentRepo)
+		internalMux.HandleFunc("GET /api/internal/ai-agent/conversations", aiAgentConversations.List)
+		internalMux.HandleFunc("GET /api/internal/ai-agent/conversations/{id}", aiAgentConversations.Detail)
 		internalMux.HandleFunc("GET /api/internal/flow-events", internalHandler.HandleFlowEvents)
 		internalMux.HandleFunc("GET /api/internal/anomalies", internalHandler.HandleAnomalies)
 		internalMux.HandleFunc("GET /api/internal/flow-stats", internalHandler.HandleFlowStats)
@@ -741,6 +768,7 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/siesa/conciliacion", internalHandler.HandleSiesaConciliacion)
 		internalMux.HandleFunc("GET /api/internal/siesa/slot-recovery", internalHandler.HandleSiesaSlotRecovery)
 		internalMux.HandleFunc("GET /api/internal/siesa/oportunidad", internalHandler.HandleSiesaOportunidad)
+		internalMux.HandleFunc("GET /api/internal/siesa/estudios-sueno", internalHandler.HandleSiesaEstudiosSueno)
 		internalMux.HandleFunc("GET /api/internal/siesa/direccion", internalHandler.HandleSiesaDireccion)
 		internalMux.HandleFunc("GET /api/internal/siesa/detalle", internalHandler.HandleSiesaDetalle)
 		internalRoutes = internalMux
@@ -931,12 +959,15 @@ func mountProtected(mux *http.ServeMux, guard func(http.Handler) http.Handler, d
 //
 //nolint:unparam // nectarBaseURL: las pruebas la pasan vacía; main usa healthHandlerWith.
 func healthHandler(localDB, externalDB *sql.DB, nectarBaseURL string, legacyArmed ...bool) http.HandlerFunc {
-	return healthHandlerWith(localDB, externalDB, nectarBaseURL, len(legacyArmed) > 0 && legacyArmed[0], "", false)
+	return healthHandlerWith(localDB, externalDB, nectarBaseURL, len(legacyArmed) > 0 && legacyArmed[0], "", false, "")
 }
 
 // healthHandlerWith es healthHandler con ivr_provider (bird, telnyx u off; vacío = no se publica) e
-// inbound_voice=bot cuando el bot atiende las llamadas entrantes de Bird.
-func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy bool, ivrProvider string, inboundVoice bool) http.HandlerFunc {
+// inbound_voice=bot cuando el bot atiende las llamadas entrantes de Bird, y ai_agent (on u off; vacío =
+// no se publica): si el asistente virtual con IA está conectado, sin modelo ni clave.
+func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy bool, ivrProvider string,
+	inboundVoice bool, aiAgent string,
+) http.HandlerFunc {
 	cache := &healthCache{}
 
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -987,6 +1018,9 @@ func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy
 			}
 			if inboundVoice {
 				health["inbound_voice"] = "bot"
+			}
+			if aiAgent != "" {
+				health["ai_agent"] = aiAgent
 			}
 
 			cache.health = health

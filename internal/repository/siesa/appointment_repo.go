@@ -564,16 +564,7 @@ func (r *AppointmentRepo) Create(ctx context.Context, input domain.CreateAppoint
 	}
 	defer tx.Rollback()
 
-	// primera_vez_control: regla DERIVADA DEL HISTÓRICO (no hay catálogo ni constraint en la
-	// BD que defina 1/2). Datos: consultas de control (asuntos 7,9,11) → 98% valor 1;
-	// primera vez (1,8,10) → ~75% valor 2. Por eso: 1 = control, 2 = primera vez/proc/imagen.
-	// ⚠️ DUDA PENDIENTE: esto está INVERTIDO respecto al comentario de CLAUDE.md (que dice
-	// 1=primera vez). Confirmar el significado real de 1 y 2 con los administrativos de SIESA;
-	// si resulta al revés, intercambiar los valores aquí.
-	primeraVezControl := 2
-	if subjectType == 7 || subjectType == 9 || subjectType == 11 {
-		primeraVezControl = 1
-	}
+	primeraVezControl := primeraVezControlFor(subjectType)
 
 	// company = company code (e.g. "EPS005"), contractCode = numeric contract (e.g. "4")
 	//
@@ -2238,4 +2229,19 @@ func (r *AppointmentRepo) lookupSubjectTypeFromHistory(ctx context.Context, proc
 		}
 	}
 	return 0 // unresolved: el caller (Create) falla y escala, en vez de asumir un asunto incorrecto
+}
+
+// primeraVezControlFor devuelve el valor de citas.primera_vez_control según el asunto.
+// Regla DERIVADA DEL HISTÓRICO (no hay catálogo ni constraint en la BD que defina 1/2):
+// consultas de control (asuntos 7, 9, 11) → ~98% valor 1; primera vez (1, 8, 10) → ~75% valor 2.
+// El EEG (asunto 14) también va en 1: copia lo que graba SIESA para EEG (>90 %, docs/sueno-eeg/).
+// ⚠️ El significado de 1 y 2 sigue SIN confirmar con los administrativos de SIESA (CLAUDE.md
+// dice 1=primera vez, lo contrario de lo que sugiere el histórico); si resulta al revés,
+// intercambiar los valores aquí.
+func primeraVezControlFor(subjectType int) int {
+	switch subjectType {
+	case 7, 9, 11, 14:
+		return 1
+	}
+	return 2
 }

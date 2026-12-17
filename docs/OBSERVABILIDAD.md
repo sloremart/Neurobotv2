@@ -219,7 +219,7 @@ clasificar también suma). Los que dispara el bot NO suman ni cortan: `ocr_sin_c
 ### 3.10 IVR por Telnyx (2026-12-02)
 
 - Traza de la cita (`trace=notif:<appointment_id>`, flujo `notif_recordatorio`): además de `ivr_placed` y
-  `confirmed`/`cancelled`, `ivr_answered` (contestó), `ivr_no_key` (no marcó tras repetir), `ivr_voicemail` (contestó el buzón), `ivr_recording_saved` (detalle)
+  `confirmed`/`cancelled`, `ivr_answered` (contestó), `ivr_no_key` (no marcó tras repetir), `ivr_voicemail` (contestó el buzón), `ivr_hangup` (quién colgó, audio y teclas oídas), `ivr_recording_saved` (detalle)
   e `ivr_recording_failed` (error: sin copia local tras 20 intentos; sigue en Telnyx). Los emite `internal/ivr` con el paso
   en variable (lo cubre `TestTraceSteps_AreCataloged`).
 - Constancia: `GET /api/internal/ivr/calls`, `/ivr/calls/summary` y `/ivr/recordings/{call_id}` (`docs/GUIA-TELNYX.md`);
@@ -648,6 +648,22 @@ Lo que **no** cubre: la tabla `sessions` conserva `phone_number` y `contact_iden
 en `event_data` (`medicamento`, `cups_name`…). La retención de `sessions` es una decisión aparte del dueño,
 pendiente. `GET /events?phone=` solo encuentra por teléfono lo de los últimos 30 días (las de Néctar siguen
 por el contacto de la sesión).
+
+## Conversaciones del asistente con IA
+
+El asistente guarda en `ai_agent_messages` el texto de cada turno (paciente y asistente, máx. 1.000
+caracteres), siempre enmascarado con `utils.MaskAIAgentText` (documento, celular y correo no quedan en
+claro), además de las acciones (`ai_agent_actions`), la causa de la escalación, los tiempos y la lectura de
+la orden. El detalle de la acción `turno` cuenta las llamadas al modelo, incluidas las fallidas.
+
+Retención: `AI_AGENT_TRANSCRIPT_DAYS` (por defecto 30; menos de 1 = 30). La tarea diaria
+`ai_agent_transcript_retention` (02:40, catch-up solo de noche) borra los mensajes de las conversaciones
+iniciadas antes del corte y limpia `handoff_summary`. Los conteos de respuestas bloqueadas y los tokens
+sobreviven a la purga (los KPIs siguen).
+
+Lectura (solo GET, `INTERNAL_API_KEY`, rango como `summary`: 7 días por defecto, máx. 92; sin teléfono):
+`GET /api/internal/ai-agent/conversations?from&to[&reason][&outcome][&cause]` y
+`GET /api/internal/ai-agent/conversations/{id}`.
 
 **Regla de rollout:** durante las fases NO se quita nada; `flow_events` se construye en paralelo. El
 *downgrade* Info→Debug de un `slog.Info` promovido se hace **solo** cuando ese flujo ya quedó

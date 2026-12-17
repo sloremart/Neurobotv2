@@ -1,0 +1,109 @@
+package aiagent
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// maxReplyRunes es el largo máximo de un mensaje del asistente al paciente.
+const maxReplyRunes = 600
+
+var (
+	// Enlaces: esquema, www o un dominio con un TLD común (la misma regla que la recuperación IA).
+	guardLinkRe = regexp.MustCompile(`(?i)https?:?//|www\.|\b[a-z0-9-]+\.(com|co|net|org|info|io|me|ly|app|link|xyz)\b`)
+	guardMailRe = regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`)
+	// Las fechas (2026-03-15, 15/03/2026) se quitan antes de buscar números largos.
+	guardDateRe = regexp.MustCompile(`\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\b`)
+	// Un teléfono o un número de 7 dígitos o más, aunque venga separado por espacios, puntos, guiones
+	// o paréntesis.
+	guardLongNumberRe = regexp.MustCompile(`\d(?:[\s.\-()]*\d){6,}`)
+	nonDigitRe        = regexp.MustCompile(`\D`)
+	// «valor» solo como palabra entera: «valoración» (preanestésica) es habitual y no es un precio.
+	guardValorRe = regexp.MustCompile(`\bvalor\b`)
+)
+
+// guardWords son fragmentos que el asistente no puede escribir: prometería una cita, una
+// confirmación o una cancelación que no hizo, o un precio que no conoce. Se buscan sobre el texto en
+// minúsculas y sin tildes («confirmé» → «confirme»). Son fragmentos: «agenda» y «aprecio» también caen.
+var guardWords = []string{
+	"agend", "confirmad", "confirme", "cancelad", "cancele",
+	"reservad", "programad", "asignad",
+	"$", "precio", "pesos", "tarifa", "costo", "cuesta",
+}
+
+// guardReply dice por qué el texto del modelo no se le puede enviar al paciente ("" = se puede).
+// Un número largo solo pasa si ya está en la transcripción (lo escribió el paciente o el bot).
+func guardReply(text string, tr transcript) string {
+	text = strings.TrimSpace(text)
+	switch {
+	case text == "":
+		return "vacío"
+	case utf8.RuneCountInString(text) > maxReplyRunes:
+		return "demasiado largo"
+	case guardLinkRe.MatchString(text):
+		return "enlace"
+	case guardMailRe.MatchString(text):
+		return "correo"
+	}
+	known := longNumbers(tr.render())
+	for _, n := range longNumbers(guardDateRe.ReplaceAllString(text, " ")) {
+		if !containsNumber(known, n) {
+			return "número que no está en la conversación"
+		}
+	}
+	lower := foldAccents(strings.ToLower(text))
+	for _, w := range guardWords {
+		if strings.Contains(lower, w) {
+			return "promesa o precio («" + w + "»)"
+		}
+	}
+	if guardValorRe.MatchString(lower) {
+		return "promesa o precio («valor»)"
+	}
+	return ""
+}
+
+// priceWords son las palabras del guard que delatan un precio; las demás de «promesa o precio» son
+// una promesa (agendar, confirmar, cancelar, reservar…).
+var priceWords = []string{"$", "precio", "pesos", "tarifa", "costo", "cuesta", "valor"}
+
+// GuardCategory agrupa un motivo de rechazo del guard (guardReply) en una lista cerrada: «promesa»,
+// «precio» o el motivo tal cual (vacío, demasiado largo, enlace, correo, número que no está en la
+// conversación). Es el detalle de la acción «bloqueado» de la bitácora y la categoría del banco.
+func GuardCategory(why string) string {
+	word, ok := strings.CutPrefix(why, "promesa o precio («")
+	if !ok {
+		return why
+	}
+	word = strings.TrimSuffix(word, "»)")
+	if slices.Contains(priceWords, word) {
+		return "precio"
+	}
+	return "promesa"
+}
+
+// longNumbers son los números de 7+ dígitos del texto, solo con sus dígitos.
+func longNumbers(text string) []string {
+	found := guardLongNumberRe.FindAllString(text, -1)
+	for i, n := range found {
+		found[i] = nonDigitRe.ReplaceAllString(n, "")
+	}
+	return found
+}
+
+// containsNumber dice si n es (parte de) alguno de los números conocidos.
+func containsNumber(known []string, n string) bool {
+	for _, k := range known {
+		if strings.Contains(k, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// foldAccents quita las tildes de las vocales.
+func foldAccents(s string) string {
+	return strings.NewReplacer("á", "a", "é", "e", "í", "i", "ó", "o", "ú", "u", "ü", "u").Replace(s)
+}

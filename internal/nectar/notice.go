@@ -41,8 +41,8 @@ const KindConversationOpenedByAgent Kind = "conversacion_abierta_por_agente"
 // meta_error_code?}`). Llega al menos una vez y sin orden garantizado: manda el estado más
 // avanzado (read > delivered > sent > failed/unknown_outcome; cualquier otro failed es terminal).
 // Néctar lo enciende por canal (`delivery_notices`) solo cuando el bot confirma que lo reconoce.
-// Hoy el bot lo acusa y lo registra sin actuar; usarlo (p. ej. el PDF de resultados rechazado por
-// Meta) es un paso posterior.
+// El bot lo usa para el contador de entregas por teléfono (api.recordNectarDelivery); el PDF de
+// resultados rechazado por Meta sigue sin actuar.
 const KindDeliveryStatus Kind = "estado_de_entrega"
 
 // KnownKinds son los CINCO Kind de hoy, en el orden del diseño (entrante, devuelta, resuelta,

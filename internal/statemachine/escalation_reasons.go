@@ -100,6 +100,12 @@ const (
 	// EscalationReasonResultsName: el documento y la fecha de nacimiento se verificaron, pero el nombre
 	// de los estudios no es el de SIESA; un agente confirma de quién son antes de entregarlos.
 	EscalationReasonResultsName = "resultados_nombre_distinto"
+	// EscalationReasonSpecialStudiesMultiple: la orden trae más de un estudio especial (EEG, sueño o
+	// video, contados por código base); un asesor coordina sus citas.
+	EscalationReasonSpecialStudiesMultiple = "estudios_especiales_varios"
+	// EscalationReasonEEGQuantity: la orden trae un EEG con cantidad mayor que 1; no se adivina si son
+	// dos estudios o un error de lectura.
+	EscalationReasonEEGQuantity = "eeg_cantidad"
 )
 
 // EscalationReasons lista TODOS los motivos de cable: las notificaciones y los del flujo.
@@ -116,6 +122,7 @@ func EscalationReasons() []string {
 		EscalationReasonEmgAskedForAgent, EscalationReasonBotDisabled, EscalationReasonAgentInputRejected,
 		EscalationReasonRescheduleNoSlots, EscalationReasonQuantityOutOfRange, EscalationReasonOCRFailedReads,
 		EscalationReasonCupsPossibleMisread, EscalationReasonSIAU, EscalationReasonResultsName,
+		EscalationReasonSpecialStudiesMultiple, EscalationReasonEEGQuantity,
 	}
 }
 
@@ -144,6 +151,8 @@ var escalationReasonFromPatient = map[string]bool{
 	EscalationReasonNoValidCups:            false,
 	EscalationReasonEmptyGrouping:          false,
 	EscalationReasonSleepStudy:             false,
+	EscalationReasonSpecialStudiesMultiple: false,
+	EscalationReasonEEGQuantity:            false,
 	EscalationReasonParticularNoOrder:      false,
 	EscalationReasonParticularLiga:         false,
 	EscalationReasonNoEntities:             false,
@@ -225,4 +234,16 @@ func EscalationExpectsAgentClose(reason string) bool {
 // EscalationPatientRequested dice si el paciente pidió esta escalación de forma explícita.
 func EscalationPatientRequested(reason string) bool {
 	return slices.Contains(PatientRequestedReasons, reason)
+}
+
+// EscalationCaseKeys son las claves que describen UNA escalación (quién la pidió, su motivo, lo
+// último que escribió el paciente, la lista de espera atada al caso y lo que dejó la lectura de la
+// orden). Las borra toda salida que cierra la escalación: la de la escalación (escalationExit) y
+// la del asistente cuando termina sin pasar a una persona. Vivas, la escalación siguiente que
+// dispare el bot se leería como pedida por el paciente y heredaría el resumen de esta.
+func EscalationCaseKeys() []string {
+	return []string{
+		CtxPatientAskedForAgent, CtxEscalationReason, CtxEscalationLastInput, CtxEscalationWaitingListID,
+		CtxOCRFailureCause, CtxOCRUnreadNames, CtxOCRFailedReads,
+	}
 }

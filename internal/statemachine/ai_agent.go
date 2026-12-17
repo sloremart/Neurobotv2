@@ -1,0 +1,196 @@
+package statemachine
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"slices"
+
+	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
+	"github.com/neuro-bot/neuro-bot/internal/session"
+)
+
+// ASISTENTE VIRTUAL CON IA (spec docs/superpowers/specs/2026-12-15-agente-ia-escalacion-design.md).
+//
+// Contrato entre la máquina y el asistente: la máquina define la interfaz y el estado AI_AGENT; el
+// asistente vive en otro paquete (internal/aiagent) y se inyecta con SetAIAgent, como la capa de
+// recuperación IA. nil = apagado: el bot se comporta como siempre.
+
+// AIAgentEntry describe la escalación que el asistente atendería en lugar de un asesor.
+type AIAgentEntry struct {
+	// Reason es el motivo interno de la escalación (CtxEscalationReason).
+	Reason string
+	// Step es el paso del bot donde se quedó el paciente (al que vuelve la devolución).
+	Step string
+	// PatientAsked dice que el paciente pidió la persona (CtxPatientAskedForAgent).
+	PatientAsked bool
+}
+
+// AIAgent es el asistente virtual con IA.
+type AIAgent interface {
+	// Admits decide sin efectos: activo, Néctar, motivo elegible, < 2 entradas en Step, < máx. por
+	// sesión, cupo mensual.
+	Admits(ctx context.Context, sess *session.Session, e AIAgentEntry) bool
+	// Offerable decide si se le OFRECE el caso (entrada, botón «Asistente virtual», elección al pedir
+	// asesor, «Hablar con agente» sin asesores): Admits y, además, el asistente encendido en Néctar para
+	// la entidad (`assistant_enabled`, una lectura de GET …/state). Sin eso, el paciente ve lo de hoy.
+	Offerable(ctx context.Context, sess *session.Session, e AIAgentEntry) bool
+	// Enter toma la conversación en lugar del asesor y hace el primer turno.
+	Enter(ctx context.Context, sess *session.Session, e AIAgentEntry, msg bird.InboundMessage) (*StateResult, error)
+	// Turn atiende un mensaje del paciente en AI_AGENT.
+	Turn(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, error)
+}
+
+// Claves de contexto del asistente (definidas en session: el cierre por inactividad las borra).
+const (
+	// CtxAIAgentEntries cuenta las entradas al asistente en la sesión, por paso y en total:
+	// JSON {"<paso>":n,...,"_total":n}. NO se borra al salir: es lo que limita las entradas.
+	CtxAIAgentEntries = session.CtxAIAgentEntries
+	// CtxAIAgentReason es el motivo de la escalación que el asistente atiende.
+	CtxAIAgentReason = session.CtxAIAgentReason
+	// CtxAIAgentStep es el paso del bot donde se quedó el paciente al entrar.
+	CtxAIAgentStep = session.CtxAIAgentStep
+	// CtxAIAgentTranscript es la transcripción de la conversación con el asistente (JSON).
+	CtxAIAgentTranscript = session.CtxAIAgentTranscript
+	// CtxAIAgentStartedAt es la hora de entrada (RFC 3339), para el tope de minutos.
+	CtxAIAgentStartedAt = session.CtxAIAgentStartedAt
+	// CtxAIAgentTurns cuenta los turnos del asistente, para su tope.
+	CtxAIAgentTurns = session.CtxAIAgentTurns
+	// CtxAIAgentConvID es el id de la fila de ai_agent_conversations de esta entrada.
+	CtxAIAgentConvID = session.CtxAIAgentConvID
+	// CtxAIAgentOrderURL es la orden que el asistente puede releer en los motivos de orden.
+	CtxAIAgentOrderURL = session.CtxAIAgentOrderURL
+	// CtxAIAgentOrderURLTurn lleva, SOLO en memoria y solo en el turno, la foto de la orden de
+	// VALIDATE_OCR cuando escala por posible mala lectura: la cadena borra ocr_order_url antes de la
+	// escalación, que la copia a CtxAIAgentOrderURL únicamente si el asistente toma el caso. Nunca
+	// va en UpdateCtx.
+	CtxAIAgentOrderURLTurn = "_ai_agent_order_url_turn"
+	// CtxAIAgentOrderCandidates son los códigos candidatos de la duda de lectura (JSON, lista de
+	// cadenas), entre los que leer_orden puede decidir. CtxAIAgentOrderCandidatesTurn los lleva SOLO en
+	// memoria y en el turno, como CtxAIAgentOrderURLTurn: la escalación los copia únicamente si el
+	// asistente toma el caso. Nunca va en UpdateCtx.
+	CtxAIAgentOrderCandidates     = session.CtxAIAgentOrderCandidates
+	CtxAIAgentOrderCandidatesTurn = "_ai_agent_order_candidates_turn"
+	// CtxAIAgentHandoff ("1") marca que el asistente pasó el caso a una persona: la escalación que
+	// sigue no vuelve a ofrecerle el caso al asistente. La escalación la borra en su salida.
+	CtxAIAgentHandoff = session.CtxAIAgentHandoff
+	// CtxAIAgentNote es la nota de la duda de la orden que el asistente ve (solo motivos de orden).
+	CtxAIAgentNote = session.CtxAIAgentNote
+	// CtxAIAgentReturnRejected es el motivo por el que el worker no aceptó la última devolución del
+	// asistente; CtxAIAgentReturnRejections, cuántas rechazó en la estancia.
+	CtxAIAgentReturnRejected   = session.CtxAIAgentReturnRejected
+	CtxAIAgentReturnRejections = session.CtxAIAgentReturnRejections
+)
+
+// AIAgentReturnRejectedText es el texto del mensaje virtual con que el worker le entrega al
+// asistente una devolución rechazada (el motivo va en CtxAIAgentReturnRejected): el asistente
+// responde en el acto, porque el paciente no escribió nada y nadie más movería la conversación.
+const AIAgentReturnRejectedText = "__ai_return_rejected__"
+
+// AIAgentReturnRejectedIDPrefix y AIAgentDisabledIDPrefix son los prefijos del id de esos mensajes
+// virtuales: el asistente solo los atiende como avisos con el id del worker (un paciente que escribe
+// el texto literal es un mensaje más).
+const (
+	AIAgentReturnRejectedIDPrefix = "ai-return-rejected-"
+	AIAgentDisabledIDPrefix       = "virtual-ai-off-"
+)
+
+// AIAgentDisabledText y AIAgentDisabledEntryText son los textos del mensaje virtual con que el worker
+// le avisa al asistente que Néctar rechazó su texto firmado (409 assistant_disabled: no salió), a
+// mitad de la estancia o en el turno de entrada. El asistente decide la salida en el acto.
+const (
+	AIAgentDisabledText      = "__ai_disabled__"
+	AIAgentDisabledEntryText = "__ai_disabled_entry__"
+)
+
+// AIAgentNotMineText es el aviso virtual (mismo prefijo AIAgentDisabledIDPrefix) con que el worker le
+// dice al asistente que Néctar respondió 404 a su texto firmado: la conversación ya no es del bot
+// (una persona la tomó) y el asistente la suelta en el acto.
+const AIAgentNotMineText = "__ai_not_mine__"
+
+// aiAgentEntriesTotal es la clave del total dentro de CtxAIAgentEntries.
+const aiAgentEntriesTotal = "_total"
+
+// AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries.
+// Se borran al salir de AI_AGENT.
+func AIAgentFlowKeys() []string {
+	return slices.Clone(session.AIAgentFlowKeys)
+}
+
+// AIAgentEntryCount devuelve las entradas al asistente en `step` y en total. Sin registro o con un
+// JSON roto, (0, 0).
+func AIAgentEntryCount(sess *session.Session, step string) (inStep, total int) {
+	raw := sess.GetContext(CtxAIAgentEntries)
+	if raw == "" {
+		return 0, 0
+	}
+	var counts map[string]int
+	if err := json.Unmarshal([]byte(raw), &counts); err != nil {
+		return 0, 0
+	}
+	return counts[step], counts[aiAgentEntriesTotal]
+}
+
+// AIAgentInterceptor entrega al asistente cada mensaje de una sesión en AI_AGENT y corta la cadena:
+// ni las palabras de escalación, ni «ayuda», ni «menú», ni la recuperación IA lo ven (el asistente
+// las atiende). Va después de EscalationCapInterceptor y de UnsupportedMessageInterceptor (un audio
+// recibe el aviso de siempre) y antes del de imágenes fuera de contexto (la foto llega al asistente).
+//
+// Si el asistente no está (apagado tras un reinicio) o su turno falla, la sesión no se queda
+// atascada: escala a una persona como se habría escalado sin el asistente.
+func AIAgentInterceptor(m *Machine) Interceptor {
+	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*StateResult, bool) {
+		if sess.CurrentState != StateAIAgent {
+			return nil, false
+		}
+		cause := "agent_off"
+		if agent := m.AIAgent(); agent != nil {
+			result, err := agent.Turn(ctx, sess, msg)
+			if err == nil && result != nil {
+				return result, true
+			}
+			cause = "turn_error"
+			slog.Error("ai agent turn failed, escalating to a person",
+				"session_id", sess.ID, "error", err)
+		}
+		return aiAgentFallbackEscalation(sess, cause), true
+	}
+}
+
+// aiAgentFallbackEscalation escala a una persona una sesión que estaba en AI_AGENT sin asistente
+// que la atienda, con el motivo guardado al entrar.
+func aiAgentFallbackEscalation(sess *session.Session, cause string) *StateResult {
+	reason := sess.GetContext(CtxAIAgentReason)
+	step := sess.GetContext(CtxAIAgentStep)
+	if step == "" || step == StateAIAgent {
+		// Sin paso de origen el retorno del asesor no tiene adónde volver: el menú principal.
+		step = StateMainMenu
+	}
+	// El encadenado guarda sess.CurrentState como paso de origen (CtxPreAutoState) y la escalación lo
+	// copia a pre_escalation_state: con el paso real, el retorno del asesor vuelve ahí y no a AI_AGENT.
+	// Solo dura en memoria: el encadenado pone enseguida ESCALATE_TO_AGENT.
+	sess.CurrentState = step
+	sess.RetryCount = 0
+
+	observability.Emit(observability.TraceSession(sess.ID), "asistente", "handed_to_person",
+		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: cause})
+
+	result := NewResult(StateEscalateToAgent).
+		WithText(EscalationNoticeText).
+		WithClearCtx(AIAgentFlowKeys()...).
+		// Puesta y borrada a la vez queda puesta (SaveState borra primero): la escalación que sigue
+		// sabe que viene del asistente y no se lo vuelve a ofrecer ni intenta la recuperación IA.
+		WithContext(CtxAIAgentHandoff, "1").
+		WithEvent("ai_agent_unavailable", map[string]interface{}{
+			"cause": cause,
+			"step":  step,
+		})
+	if reason != "" {
+		result.WithContext(CtxEscalationReason, reason)
+	}
+	if reason == EscalationReasonPatientAsked {
+		result.WithContext(CtxPatientAskedForAgent, "1")
+	}
+	return result
+}

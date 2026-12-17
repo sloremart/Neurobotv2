@@ -14,6 +14,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/recovery"
+	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
@@ -50,6 +51,20 @@ const escalationDisabledText = "En este momento no podemos comunicarte con un as
 // re-preguntan sin escalar.
 const resumeSuppressedNectarText = "Sigamos por aquí 👍 Elige una opción del menú para continuar."
 
+// openWithinWindow dice si la apertura `open` cae antes de que venza la ventana de 24 h de la
+// conversación en Néctar. Sin dato (error, sin vencimiento, ventana cerrada) es false.
+func openWithinWindow(ctx context.Context, birdClient *bird.Client, phone string, open time.Time) bool {
+	if birdClient == nil {
+		return false
+	}
+	isOpen, expires, err := birdClient.NectarWindow(ctx, phone)
+	if err != nil {
+		slog.Warn("escalación: no se pudo leer la ventana de 24 h; no se encola", "error", err)
+		return false
+	}
+	return isOpen && expires != nil && open.Before(*expires)
+}
+
 // EscalationCreator registra una fila por escalación (tabla escalations). Opcional (nil = no registra).
 type EscalationCreator interface {
 	Create(ctx context.Context, sessionID, phone, fromState, reason, teamID, agentID, agentName string) error
@@ -59,6 +74,7 @@ type EscalationCreator interface {
 func RegisterEscalationHandlers(m *sm.Machine, birdClient *bird.Client, cfg *config.Config, escRepo EscalationCreator) {
 	m.Register(sm.StateEscalateToAgent, escalateHandler(m, birdClient, cfg, escRepo))
 	m.Register(sm.StateEscalated, escalatedHandler())
+	m.Register(sm.StateEscalationRetake, escalationRetakeHandler(m, cfg))
 
 	// BOT_DISABLED no es un estado: devolver «en el mismo paso» dejaría la sesión sin handler. La
 	// única vuelta con sentido es empezar la atención desde el saludo.
@@ -76,7 +92,7 @@ func RegisterEscalationHandlers(m *sm.Machine, birdClient *bird.Client, cfg *con
 //
 // Todas las salidas pasan por escalationExit.
 func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config, escRepo EscalationCreator) sm.StateHandler {
-	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (result *sm.StateResult, _ error) {
 		// 1. Determine team based on service (CUPS code)
 		cupsCode := sess.GetContext("cups_code")
 		teamID := cfg.ResolveTeamForCups(cupsCode)
@@ -100,6 +116,9 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		detail := sess.GetContext(sm.CtxEscalationReason)
 		countsTowardCap := detail != sm.EscalationReasonBotDisabled &&
 			(askedForAgent || sm.EscalationCountsTowardCap(detail))
+		// Adónde lleva «Intentar de nuevo» si ningún asesor atiende ("" = reintentar no sirve).
+		// Se calcula aquí porque las salidas borran el motivo y la marca del paciente.
+		retake := retakeTarget(m, sess, preState, detail, askedForAgent)
 
 		// COLA DEL PRÓXIMO DÍA HÁBIL, SOLO EN NÉCTAR. En los últimos minutos antes del cierre
 		// (BUSINESS_HOURS_CLOSE_MARGIN_MIN) y con el horario cerrado, lo que se escale ya no le
@@ -142,8 +161,8 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			if nectarSession {
 				r.Messages = append(r.Messages, &sm.TextMessage{Text: resumeSuppressedNectarText})
 			}
-			r.Messages = append(r.Messages, buildMainMenuList(cfg))
-			return escalationDiverted(preState, r), nil
+			r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
+			return escalationDiverted(preState, detail, r), nil
 		}
 		//
 		// (2) Tope duro por sesión: a la (escalationSessionCap+1)-ésima escalación de un ciclo del
@@ -170,7 +189,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			// Desde el corte el bot deja de responder a la sesión hasta que la tome un agente o venza:
 			// la marca se persiste y la lee EscalationCapInterceptor en FALLBACK_MENU.
 			sm.DivertPendingPreEscalation(ctx)
-			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
+			return escalationDiverted(preState, detail, sm.NewResult(sm.StateFallbackMenu).
 				WithContext(sm.CtxEscalationCapped, "1").
 				// El corte no crea escalación: el texto no promete que alguien revisará el caso.
 				WithButtons(
@@ -181,6 +200,28 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				WithEvent("escalation_cap_reached", map[string]interface{}{"pre_state": preState, "count": n})), nil
 		}
 
+		// ASISTENTE VIRTUAL CON IA: después del tope y ANTES de la recuperación IA y del gate de
+		// asesores, la escalación se le ofrece al asistente. Si la toma, ni la recuperación ni el gate
+		// corren y la entrada no suma al tope (solo suma la escalación a una persona). Si la pasa a una
+		// persona en el acto (Néctar lo apagó, mes lleno, modelo caído), deja su marca en la sesión
+		// y la escalación sigue aquí mismo como hoy: la cadena de la máquina no vuelve a correr este
+		// handler.
+		if taken, handoff := offerAIAgent(ctx, m, birdClient, sess, msg, preState, detail, askedForAgent); taken != nil {
+			return taken, nil
+		} else if handoff != nil {
+			defer func() { result = mergeAIAgentHandoff(handoff, result) }()
+		}
+		// El caso viene del asistente: la cola para la apertura solo vale si la apertura cae dentro de
+		// la ventana de 24 h de la conversación en Néctar (si no, nadie podría contestarle). Sin dato de
+		// la ventana no se encola; el desvío le ofrece seguir con el asistente.
+		fromAIAgent := sess.GetContext(sm.CtxAIAgentHandoff) != ""
+		if queuedNextDay && fromAIAgent && !openWithinWindow(ctx, birdClient, msg.Phone, queuedWaitEnd(cfg.Hours(), nowFunc())) {
+			queue.queue = false
+			queuedNextDay = false
+			slog.Info("escalación del asistente: la apertura no cabe en la ventana de 24 h; no se encola",
+				"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber))
+		}
+
 		// Capa de recuperación IA (§2.1): antes de escalar de verdad, darle la oportunidad de
 		// desbloquear el input. Solo si el estado es opt-in y NO estamos ya en recuperación (si ya
 		// lo estamos, llegamos aquí por presupuesto agotado o keyword del paciente → escalar).
@@ -188,8 +229,12 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// devolvió un agente no se pudo usar, quien tiene que corregirlo es un agente. Se mira el
 		// rechazo de ESTA vuelta (CtxAgentInputRejection, que escalationExit borra en cada salida)
 		// y no el contador de la sesión, que no se borra y apagaría la IA para siempre.
+		// Tampoco cuando el paciente eligió «Seguir esperando»: pidió volver a la cola, no otro intento.
+		// Ni cuando el caso viene del asistente virtual (CtxAIAgentHandoff): va a una persona.
+		// Ni cuando eligió «Esperar a un asesor» en lugar del asistente (CtxAskedPersonTurn).
 		if rc := m.Recovery(); rc != nil && !rc.Active(sess) &&
-			sess.GetContext(sm.CtxAgentInputRejection) == "" {
+			sess.GetContext(sm.CtxAgentInputRejection) == "" && sess.GetContext(sm.CtxRetakeWaitTurn) == "" &&
+			sess.GetContext(sm.CtxAIAgentHandoff) == "" && sess.GetContext(sm.CtxAskedPersonTurn) == "" {
 			if res, ok := rc.TryStart(ctx, sess, msg, preState); ok {
 				// La IA toma el caso: no hay escalación, así que el aviso de agente no sale (N19).
 				sm.DropPendingPreEscalation(ctx)
@@ -240,15 +285,42 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			// El desvío también suma al tope anti-bucle (guard (2)): sin asesores, un contestador
 			// automático que re-escala sin fin recibía este aviso y el menú en cada vuelta. Al paciente
 			// que pide un asesor una o dos veces de noche le sigue llegando igual.
-			r := sm.NewResult(sm.StateMainMenu).
-				WithText(noAgentsDivertText(cfg, gate)).
-				WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
+			// Sin asesores conectados (en horario) y con un reintento que sirve, el paciente elige:
+			// intentar de nuevo o el menú (ESCALATION_RETAKE). Si no, el aviso y el menú de siempre.
+			var r *sm.StateResult
+			// Solo en horario: de noche Bird no tiene presencia y el gate dice no_agents, pero el
+			// paciente debe leer el horario, como siempre.
+			// Con el asistente virtual: la pregunta lo ofrece si lo atendería; y si el caso viene de él
+			// (pasar a una persona sin asesores), la pregunta sale a cualquier hora en vez del menú.
+			retakeNow := gate == "no_agents" && retake != "" && businessHoursOpen(cfg)
+			if retakeNow || fromAIAgent {
+				entry := sm.AIAgentEntry{Reason: detail, Step: preState, PatientAsked: askedForAgent}
+				// Si Enter acaba de pasarlo a una persona en el acto, ofrecerlo otra vez sería un bucle.
+				enterHandoff := sess.GetContext(sm.CtxAIAgentEnterHandoff) != ""
+				ai := !enterHandoff && aiAgentOffersEntry(ctx, m, sess, entry)
+				if retakeNow || ai || retake != "" {
+					// Fuera de horario la pregunta conserva el horario de atención.
+					closed := gate == gateOutOfHours
+					r = noAgentsRetakeResult(sess, retake, entry, ai, closed, cfg)
+					if enterHandoff {
+						r.WithContext(sm.CtxRetakeNoAIAgent, "1")
+					}
+					// El resumen del asistente sobrevive a la pregunta: «Intentar de nuevo» lo devuelve.
+					if note := sess.GetContext("escalation_note"); fromAIAgent && note != "" {
+						r.WithContext(sm.CtxRetakeNote, note)
+					}
+				}
+			}
+			if r == nil {
+				r = sm.NewResult(sm.StateMainMenu).WithText(noAgentsDivertText(cfg, gate))
+				r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
+			}
+			r.WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
 			if countsTowardCap {
 				r.WithContext(sm.CtxEscalationCount, bumpEscalationCount(sess))
 			}
-			r.Messages = append(r.Messages, buildMainMenuList(cfg))
 			sm.DivertPendingPreEscalation(ctx)
-			return escalationDiverted(preState, r), nil
+			return escalationDiverted(preState, detail, r), nil
 		}
 		// Hay escalación: el aviso en espera sale ahora, antes de cualquier escalate (en Néctar,
 		// después del escalate la conversación ya no es del bot). Va DESPUÉS del gate para no
@@ -444,7 +516,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: preState})
 			slog.Warn("escalation: escalado apagado para la entidad en Néctar",
 				"session_id", sess.ID, "phone", utils.MaskPhone(msg.Phone), "pre_state", preState)
-			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
+			return escalationDiverted(preState, detail, sm.NewResult(sm.StateFallbackMenu).
 				WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts).
 				WithButtons(escalationDisabledText,
 					sm.Button{Text: "Volver al inicio", Payload: "action:restart"},
@@ -490,7 +562,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			// B — No abandonar al paciente: el aviso "te voy a conectar…" viaja en los mensajes del caller, así
 			// que en vez de un menú frío de reinicio se le confirma que un asesor lo contactará (el
 			// pickup manual queda disparado por la alerta ERROR de arriba) y se le deja una salida.
-			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
+			return escalationDiverted(preState, detail, sm.NewResult(sm.StateFallbackMenu).
 				WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts).
 				WithButtons(
 					"Estamos teniendo un inconveniente para conectarte con un asesor en este momento. "+
@@ -578,6 +650,20 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// La NOTA es de ESTA escalación y ya viajó: se borra aquí y en las salidas desviadas
 		// (escalationDiverted), no en la de la recuperación IA. La marca del paciente la borra
 		// escalationExit en toda salida.
+		// Si nadie toma el caso, el bot retoma con «¿Qué prefieres?» (ESCALATION_RETAKE): guarda
+		// adónde lleva el reintento y el motivo y la nota para «Seguir esperando».
+		r.WithClearCtx(sm.RetakeKeys...).
+			WithContext(sm.CtxRetakeArmed, "1").
+			WithContext(sm.CtxRetakeReason, detail).
+			WithContext(sm.CtxRetakeNote, sess.GetContext("escalation_note")).
+			WithContext(sm.CtxRetakeTarget, retake)
+		if askedForAgent {
+			r.WithContext(sm.CtxRetakeAsked, "1")
+		}
+		// «Seguir esperando» entregado: gastó la única espera de la sesión.
+		if sess.GetContext(sm.CtxRetakeWaitTurn) != "" {
+			r.WithContext(sm.CtxRetakeWaited, "1")
+		}
 		return escalationExit(r).
 			WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts, "escalation_note").
 			WithContext("pre_escalation_state", preState).
@@ -682,6 +768,18 @@ func summaryForAgent(sess *session.Session, cupsCode, teamName string) (string, 
 func buildAgentSummary(sess *session.Session, cupsCode, teamName string) string {
 	text, _ := summaryForAgent(sess, cupsCode, teamName)
 	return text
+}
+
+// genericStepCommands es la nota de comandos de un paso sin nota propia.
+func genericStepCommands(preState, patientName, patientDoc string) (situation, actions string) {
+	situation = fmt.Sprintf("El paciente tuvo dificultades en el paso: %s", preState)
+	if patientName != "" {
+		situation += fmt.Sprintf("\nPaciente: %s | Doc: %s", patientName, patientDoc)
+	}
+	actions = fmt.Sprintf("- Preguntale que necesita y usa:\n"+
+		"  /bot resume %s — Reintentar este paso\n"+
+		"  /bot resume %s dato — Enviar dato corregido", preState, preState)
+	return situation, actions
 }
 
 // regFieldLabels maps registration states to human-readable field descriptions for agent commands.
@@ -1007,7 +1105,7 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 			"  /bot resume ASK_SEDATION sedated_no — Sin sedacion"
 
 	case sm.StateCheckSpecialCups:
-		if isSleepStudy(cupsCode) {
+		if services.IsSpecialStudy(cupsCode) {
 			situation = fmt.Sprintf("Estudio del sueno — requiere coordinacion especial.\nProcedimiento: %s (%s)\nPaciente: %s | Doc: %s | Edad: %s",
 				cupsName, cupsCode, patientName, patientDoc, sess.GetContext("patient_age"))
 			actions = "- Coordina la cita manualmente y luego:\n" +
@@ -1189,6 +1287,14 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 			"  /bot — Reiniciar desde cero\n" +
 			"  /bot cerrar"
 
+	case sm.StateSearchSlots, sm.StateCreateAppointment:
+		// Un especial que el bot no agenda, frenado al buscar o al grabar (reprogramación, lista de
+		// espera); cualquier otra escalación de estos pasos sigue con la nota genérica.
+		var ok bool
+		if situation, actions, ok = specialRescheduleCommands(sess, cupsCode, cupsName, patientName, patientDoc); !ok {
+			situation, actions = genericStepCommands(preState, patientName, patientDoc)
+		}
+
 	default:
 		// Check if it's a registration field state (REG_*)
 		if label, ok := regFieldLabels[preState]; ok {
@@ -1199,13 +1305,7 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 				"  /bot resume %s — Pedir dato de nuevo\n"+
 				"  Ej: /bot resume %s valor_del_dato", preState, preState, preState)
 		} else {
-			situation = fmt.Sprintf("El paciente tuvo dificultades en el paso: %s", preState)
-			if patientName != "" {
-				situation += fmt.Sprintf("\nPaciente: %s | Doc: %s", patientName, patientDoc)
-			}
-			actions = fmt.Sprintf("- Preguntale que necesita y usa:\n"+
-				"  /bot resume %s — Reintentar este paso\n"+
-				"  /bot resume %s dato — Enviar dato corregido", preState, preState)
+			situation, actions = genericStepCommands(preState, patientName, patientDoc)
 		}
 	}
 

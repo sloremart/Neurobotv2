@@ -114,8 +114,12 @@ var catalog = map[string]stepSpec{
 
 	// Resolución del código CUPS en VALIDATE_OCR (mejora H5 del OCR, 2026-11-03).
 	"agendar/cups_corregido":           {LvMilestone, "ok", ""},      // código corregido (Reason = vía); el paciente aún confirma
+	"agendar/cups_codigo_diagnostico":  {LvMilestone, "ok", ""},      // código de diagnóstico CIE-10 leído como procedimiento: va por su nombre
 	"agendar/cups_modificador_quitado": {LvMilestone, "ok", ""},      // código con modificador pegado validado como su base
+	"agendar/servicio_no_prestado":     {LvMilestone, "ok", ""},      // servicio que Neuro no presta (891804), quitado de la orden con aviso
 	"agendar/cups_duda":                {LvOutcome, "escalated", ""}, // posible mala lectura con candidatos → agente
+	"agendar/special_studies_multiple": {LvOutcome, "escalated", ""}, // más de un estudio especial distinto en la orden → agente
+	"agendar/eeg_quantity_over_one":    {LvOutcome, "escalated", ""}, // EEG con cantidad mayor que 1 → agente
 	// Asignación del código por nombre cuando la orden no lo trae (Reason = vía); el paciente aún confirma.
 	"agendar/cups_asignado_nombre": {LvMilestone, "ok", ""},
 	// Sesión cortada por el tope de escalaciones: cada entrada ignorada en silencio (detalle).
@@ -129,6 +133,7 @@ var catalog = map[string]stepSpec{
 	"notif_recordatorio/ivr_answered":         {LvMilestone, "ok", "call"},
 	"notif_recordatorio/ivr_no_key":           {LvMilestone, "info", "call"},
 	"notif_recordatorio/ivr_voicemail":        {LvMilestone, "info", "call"}, // contestó el buzón: mensaje corto
+	"notif_recordatorio/ivr_hangup":           {LvMilestone, "info", "call"}, // quién colgó y si llegó audio del paciente
 	"notif_recordatorio/ivr_recording_saved":  {LvFull, "ok", "call"},
 	"notif_recordatorio/ivr_recording_failed": {LvError, "error", "call"},
 	"notif_recordatorio/confirmed":            {LvOutcome, "ok", ""},
@@ -152,6 +157,8 @@ var catalog = map[string]stepSpec{
 	// siempre y aparecía como estancado en cada ciclo de auditoría.
 	"notif_recordatorio/same_day_reminder_sent": {LvMilestone, "ok", "bird_msg"},
 	"notif_recordatorio/same_day_no_response":   {LvOutcome, "info", ""},
+	"notif_recordatorio/held_until_evening":     {LvMilestone, "info", ""},
+	"notif_recordatorio/no_response_closed":     {LvOutcome, "info", ""},
 	// escalation_no_conversation: sin conversation_id NO se manda la nota ni se asigna el agente, así
 	// que el handoff FALLÓ aunque nada lance excepción. Mismo trato que escalacion/escalation_no_channel,
 	// su equivalente exacto: terminal con outcome de error, para que deje de ser un fallo invisible.
@@ -229,6 +236,10 @@ var catalog = map[string]stepSpec{
 	// se lo dijo al paciente y cerró. No es un error del bot, pero sí una promesa incumplida: el
 	// número que dice si la cola da abasto.
 	"escalacion/cola_vencida": {LvOutcome, "info", ""},
+	// retake_offered: nadie tomó el caso (cola vencida de Néctar o no-show de Bird) y, con el centro
+	// abierto, el bot retomó la conversación preguntándole al paciente qué prefiere (intentar de nuevo,
+	// seguir esperando una vez, o el menú). Hito: la sesión sigue viva con el bot.
+	"escalacion/retake_offered": {LvMilestone, "info", ""},
 	// encolada_proximo_dia: la escalación SÍ se ejecutó (va junto a `escalated`, no en su lugar),
 	// pero entró cuando ya no le cabía a nadie en el día — dentro del margen de cierre (attr
 	// motivo=margen) o con el horario cerrado (motivo=fuera_de_horario). Es un hito: el caso está
@@ -266,6 +277,22 @@ var catalog = map[string]stepSpec{
 	"recuperacion/ai_failed":            {LvOutcome, "escalated", ""}, // agotó presupuesto IA → escala
 	"recuperacion/ai_domain_block":      {LvOutcome, "blocked", ""},   // regla de dominio impidió inferir
 	"recuperacion/ai_month_cap_reached": {LvOutcome, "info", ""},      // tope mensual → directo a agente
+
+	// Asistente virtual con IA (spec 2026-12-15-agente-ia-escalacion) — trace sess:<id>. Atiende al
+	// paciente en AI_AGENT en lugar de un asesor. Desenlaces (LvOutcome): volvió al bot, pasó a una
+	// persona, una persona lo tomó en Néctar, o terminó (menú, apagado). Lo demás son hitos.
+	"asistente/entered":               {LvMilestone, "info", ""},    // entró en lugar de escalar
+	"asistente/returned_to_bot":       {LvOutcome, "ok", ""},        // devolvió al paso del bot
+	"asistente/return_rejected":       {LvMilestone, "retry", ""},   // el paso rechazó la devolución: sigue el asistente
+	"asistente/return_requested":      {LvMilestone, "info", ""},    // pidió devolver; el worker la aplica (returned_to_bot) o la rechaza
+	"asistente/return_dropped":        {LvMilestone, "info", ""},    // la devolución llegó con la sesión ya fuera del asistente
+	"asistente/return_rejected_twice": {LvMilestone, "blocked", ""}, // segundo rechazo; le sigue handed_to_person
+	"asistente/handed_to_person":      {LvOutcome, "escalated", ""}, // pasó a una persona
+	"asistente/human_took_over":       {LvOutcome, "escalated", ""}, // una persona tomó la conversación en Néctar
+	"asistente/cap_reached":           {LvMilestone, "blocked", ""}, // tope de turnos o minutos; le sigue handed_to_person
+	"asistente/model_error":           {LvError, "error", ""},       // el modelo falló; le sigue handed_to_person
+	"asistente/code_decided":          {LvMilestone, "ok", ""},      // segunda lectura decidió el código de la orden
+	"asistente/ended":                 {LvOutcome, "info", ""},      // terminó sin persona ni devolución (menú, apagado)
 
 	// Tareas del scheduler (§3A) — trace task:<name>:<date>
 	"scheduler/task_completed": {LvOutcome, "ok", ""},
@@ -440,6 +467,10 @@ var allowedAttrKeys = map[string]bool{
 	"attempt": true, "retryable": true, "retries_exhausted": true,
 	// agendar/cups_modificador_quitado: el código CUPS leído y su base de 6 dígitos (códigos, no PII). Estas claves solo pueden llevar códigos CUPS, nunca texto libre.
 	"leido": true, "base": true,
+	// notif_recordatorio/ivr_hangup: diagnóstico de la llamada por Telnyx. Enums, códigos y conteos; keys_heard es
+	// cuántas teclas oyó Telnyx, no cuáles.
+	"hangup_source": true, "hangup_cause": true, "sip_code": true, "audio_packets": true, "audio_mos": true,
+	"detection": true, "keys_heard": true,
 }
 
 func sanitizeAttrs(in map[string]interface{}) map[string]interface{} {

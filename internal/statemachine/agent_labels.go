@@ -21,6 +21,8 @@ var stateLabels = map[string]string{
 	"TERMINATED":                  "Conversación cerrada",
 	"ESCALATE_TO_AGENT":           "Pasa a un asesor",
 	"ESCALATED":                   "Con un asesor",
+	"ESCALATION_RETAKE":           "Elige qué hacer sin asesor",
+	"AI_AGENT":                    "Con el asistente virtual",
 	"ASK_CLIENT_TYPE":             "Tipo de cliente",
 	"ASK_ENTITY_NUMBER":           "Entidad",
 	"SHOW_ENTITY_LIST":            "Lista de entidades",
@@ -176,6 +178,8 @@ var escalationReasonLabels = map[string]string{
 	"cups_posible_mala_lectura":     "Un código de la orden pudo leerse mal",
 	"siau":                          "Atención al usuario (SIAU)",
 	"resultados_nombre_distinto":    "Hay resultados, pero con un nombre distinto al de SIESA",
+	"estudios_especiales_varios":    "La orden trae más de un estudio especial (EEG, sueño o video)",
+	"eeg_cantidad":                  "La orden trae un EEG con cantidad mayor que 1",
 }
 
 // StepForAgent es el paso como lo lee el asesor: «Menú principal (MAIN_MENU)». El código va entre

@@ -51,3 +51,20 @@ func TestProbe_RefusesDisguisedOrEmptyURLs(t *testing.T) {
 		}
 	}
 }
+
+// -reply manda el botón pulsado (interactive_reply_id), como Néctar entrega un botón de plantilla.
+func TestProbe_SendsInteractiveReply(t *testing.T) {
+	var got bytes.Buffer
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = got.ReadFrom(r.Body)
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	var out, errOut bytes.Buffer
+	if code := run([]string{"-url", srv.URL, "-reply", "Confirmar"}, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d err=%q", code, errOut.String())
+	}
+	if !strings.Contains(got.String(), `"interactive_reply_id":"Confirmar"`) {
+		t.Fatalf("cuerpo: %s", got.String())
+	}
+}

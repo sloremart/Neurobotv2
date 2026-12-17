@@ -696,6 +696,42 @@ func (m *NotificationManager) pendingKeyForContact(phone string) (string, bool) 
 	return key.(string), true
 }
 
+// ClaimUnsentForResend reclama el pending de un recordatorio que NO salió (Unsent) para volver a
+// mandarlo por WhatsApp (reenvío manual, incidente 2026-12-15). Solo si sigue intacto bajo el
+// teléfono: confirmación de ESA cita, sin llamada del IVR (CallID) ni intento marcado (RetryCount). Lo
+// quita de memoria y de la BD (historial «resend_whatsapp», que el detalle cuenta como no enviado y
+// pierde frente al resultado del reenvío). Si el envío falla, quien llama vuelve a dejar el Unsent.
+func (m *NotificationManager) ClaimUnsentForResend(phone, appointmentID string) bool {
+	if !m.lockPhone(phone) {
+		return false
+	}
+	defer m.unlockPhone(phone)
+	val, ok := m.pending.Load(phone)
+	if !ok {
+		return false
+	}
+	p := val.(*PendingNotification)
+	if !p.Unsent || p.Type != "confirmation" || p.AppointmentID != appointmentID || p.CallID != "" || p.RetryCount != 0 {
+		return false
+	}
+	// Primero la BD: si no se cierra ahí, un reinicio lo restauraría y el IVR llamaría a quien ya
+	// recibió el WhatsApp. Sin cerrar en la BD no se reclama.
+	if m.persister != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := m.persister.Resolve(ctx, phone, "resend_whatsapp"); err != nil {
+			slog.Error("reenvío: no se pudo cerrar el pending sin enviar en la BD; se deja para el IVR",
+				"appointment_id", appointmentID, "error", err)
+			return false
+		}
+	}
+	m.takePending(phone)
+	if p.Timer != nil {
+		p.Timer.Stop()
+	}
+	return true
+}
+
 // PendingForContact devuelve una COPIA del pending de ese teléfono (por clave o por contacto), leída
 // con su candado. Si el candado no se consigue devuelve el pending sin cita: el llamador lo trata
 // como ocupado.
@@ -1079,6 +1115,11 @@ func (m *NotificationManager) expireIVRGrace(phone string) {
 	}
 	if pp.CallID != "" {
 		m.callIDMap.Delete(pp.CallID) // evita el leak de callIDMap en llamadas sin respuesta
+		pp.CallID = ""
+	}
+	if holdsUntilEvening(pp) {
+		m.holdUntilEvening(pp) // Néctar: sigue abierto hasta las 19:59 (Upsert reemplaza la fila)
+		return
 	}
 	if m.persister != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

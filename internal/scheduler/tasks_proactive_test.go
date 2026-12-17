@@ -630,3 +630,161 @@ func TestMorningReengage_SourceError_MarkedNothingSent(t *testing.T) {
 		t.Errorf("error = %v, want wrapping ErrNothingSent", err)
 	}
 }
+
+// Incidente 2026-12-15: un dato de UN paciente rechazado por Néctar (400 template_parameters con la
+// frase «el dato …») detuvo la corrida y 197 quedaron sin WhatsApp. Ese paciente va al IVR y la
+// corrida SIGUE con los demás, sin el aviso de configuración.
+func TestReminder_PatientParamRejectedDoesNotStopRun(t *testing.T) {
+	errorsLogged := captureErrors(t)
+	rig := newNectarReminderRigN(t, &fakenectar.Bridge{
+		OpenID: 77, OpenMsg: "901",
+		OpenErrs: []error{&nectar.TemplateParamError{
+			Template: "recordatorio_cita", Placeholder: "procedures",
+			Reason: "el dato procedures lleva un salto de línea", Detail: "400 template_parameters",
+		}, nil},
+	}, false, 2)
+	stopRigTimers(t, rig.nm, 2)
+	rig.run(t, false)
+
+	if got := rig.bridge.Opens(); len(got) != 2 {
+		t.Fatalf("la corrida sigue tras el dato rechazado: %v", got)
+	}
+	// Los pacientes se recorren en cualquier orden: el rechazado es el de la PRIMERA apertura.
+	rejected, apptID := rigPhone(1), "apt-n1"
+	if rig.bridge.Opens()[0] != rigPhone(1) {
+		rejected, apptID = rigPhone(2), "apt-n2"
+	}
+	assertUnsentPending(t, rig, rejected, apptID, "template_param")
+	for _, line := range errorsLogged() {
+		if strings.Contains(line, "plantillas proactivas detenidas") {
+			t.Fatalf("no es de configuración: %s", line)
+		}
+		if strings.Contains(line, "300123") {
+			t.Fatalf("sin teléfonos en el log: %s", line)
+		}
+	}
+	logged := errorsLogged()
+	if len(logged) != 1 {
+		t.Fatalf("un error por el paciente: %v", logged)
+	}
+	for _, want := range []string{"cita=" + apptID, "dato=procedures", "salto de línea", "plantilla=recordatorio_cita", "fecha=", "hora="} {
+		if !strings.Contains(logged[0], want) {
+			t.Fatalf("falta %q en el aviso: %s", want, logged[0])
+		}
+	}
+}
+
+// Reenvío MANUAL (incidente 2026-12-15): el recordatorio de un paciente que quedó sin enviar (pending
+// Unsent bajo su teléfono, para el IVR) sale por WhatsApp y el pending pasa a la conversación; la
+// corrida automática NO lo toca (sigue para el IVR); con el IVR en curso no se reenvía nada.
+func TestReminder_ResendUnsent(t *testing.T) {
+	seed := func(t *testing.T) *nectarReminderRig {
+		rig := newNectarReminderRigN(t, &fakenectar.Bridge{OpenID: 77, OpenMsg: "901"}, false, 1)
+		stopRigTimers(t, rig.nm, 1)
+		rig.tasks.registerUnsentReminder(context.Background(), rigPhone(1), domain.Appointment{ID: "apt-n1"}, "config_stop")
+		return rig
+	}
+	t.Run("automática no reenvía", func(t *testing.T) {
+		rig := seed(t)
+		rig.run(t, false)
+		if got := rig.bridge.Opens(); len(got) != 0 {
+			t.Fatalf("la corrida automática no reenvía: %v", got)
+		}
+		if p, ok := rig.nm.LoadPendingForTest(rigPhone(1)); !ok || !p.Unsent {
+			t.Fatal("el Unsent sigue para el IVR")
+		}
+	})
+	t.Run("manual reenvía", func(t *testing.T) {
+		rig := seed(t)
+		if err := rig.tasks.ResendUnsentReminders(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := rig.bridge.Opens(); len(got) != 1 || got[0] != rigPhone(1) {
+			t.Fatalf("una apertura al paciente: %v", got)
+		}
+		if rig.nm.HasPending(rigPhone(1)) {
+			t.Fatal("el Unsent bajo el teléfono se reclamó: el IVR no lo llama")
+		}
+		if p, ok := rig.nm.LoadPendingForTest("nectar:77"); !ok || p.Unsent || p.AppointmentID != "apt-n1" {
+			t.Fatalf("el pending vive en la conversación: %+v", p)
+		}
+	})
+	t.Run("manual con fallo deja el Unsent", func(t *testing.T) {
+		rig := seed(t)
+		rig.bridge.OpenErr = nectar.ErrOpenInDoubt
+		rig.bridge.OpenID = 0
+		if err := rig.tasks.ResendUnsentReminders(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := rig.nm.LoadPendingForTest(rigPhone(1)); !ok || !p.Unsent {
+			t.Fatal("si el reenvío falla, el Unsent vuelve para el IVR")
+		}
+	})
+	t.Run("con el IVR en curso no reenvía", func(t *testing.T) {
+		rig := seed(t)
+		rig.tasks.voiceRunning.Store(true)
+		err := rig.tasks.ResendUnsentReminders(context.Background())
+		if !errors.Is(err, ErrVoiceRunning) || len(rig.bridge.Opens()) != 0 {
+			t.Fatalf("err=%v aperturas=%v", err, rig.bridge.Opens())
+		}
+	})
+}
+
+func TestSameDayReminder_PatientParamRejectedDoesNotStopRun(t *testing.T) {
+	errorsLogged := captureErrors(t)
+	rig := newNectarReminderRigN(t, &fakenectar.Bridge{
+		OpenID: 77, OpenMsg: "901",
+		OpenErrs: []error{&nectar.TemplateParamError{
+			Template: "recordatorio_cita", Placeholder: "patient_name",
+			Reason: "el dato patient_name pasa de 1024 caracteres", Detail: "400 template_parameters",
+		}, nil},
+	}, true, 2)
+	stopRigTimers(t, rig.nm, 2)
+	rig.run(t, true)
+	if got := rig.bridge.Opens(); len(got) != 2 {
+		t.Fatalf("la corrida sigue: %v", got)
+	}
+	logged := errorsLogged()
+	if len(logged) != 1 || !strings.Contains(logged[0], "dato=patient_name") || !strings.Contains(logged[0], "corrida=confirmation_same_day") {
+		t.Fatalf("un aviso con el dato: %v", logged)
+	}
+}
+
+// Re-corrida del mismo día (reenvío manual o reintento tras un corte): a quien YA recibió hoy la
+// plantilla de esa cita no se le manda otra, aunque su pending ya se haya cerrado al confirmar
+// (incidente 2026-12-15: 4 pacientes que confirmaron a las 07:0x la recibieron dos veces). La fuente es
+// lo que el bot registró, nunca el estado de SIESA: el recordatorio va a todos, confirmados o no.
+func TestReminder_SkipsAppointmentAlreadyRemindedToday(t *testing.T) {
+	rig := newNectarReminderRigN(t, &fakenectar.Bridge{OpenID: 77, OpenMsg: "901"}, false, 2)
+	stopRigTimers(t, rig.nm, 2)
+	hist := &mockNotifHistory{sent: map[string]bool{"apt-n1": true}}
+	rig.tasks.NotifHistory = hist
+	rig.run(t, false)
+
+	if got := rig.bridge.Opens(); len(got) != 1 || got[0] != rigPhone(2) {
+		t.Fatalf("solo a quien no la recibió hoy: %v", got)
+	}
+	y, m, d := time.Now().Date()
+	if want := time.Date(y, m, d, 0, 0, 0, 0, time.Now().Location()); !hist.since.Equal(want) {
+		t.Fatalf("se pregunta desde las 00:00 de hoy: %v, quiero %v", hist.since, want)
+	}
+	if rig.nm.HasPending(rigPhone(1)) {
+		t.Fatal("al saltado no se le deja pending para el IVR (ya lo recibió)")
+	}
+}
+
+// Si la consulta falla, la corrida envía como antes (sin la consulta solo hay riesgo de duplicar en una
+// re-corrida; no enviar dejaría a todos sin recordatorio) y deja UN error.
+func TestReminder_SentTodayLookupFailsSendsAnyway(t *testing.T) {
+	errorsLogged := captureErrors(t)
+	rig := newNectarReminderRigN(t, &fakenectar.Bridge{OpenID: 77, OpenMsg: "901"}, false, 1)
+	stopRigTimers(t, rig.nm, 1)
+	rig.tasks.NotifHistory = &mockNotifHistory{sentErr: errors.New("bd caída")}
+	rig.run(t, false)
+	if got := rig.bridge.Opens(); len(got) != 1 {
+		t.Fatalf("envía igual: %v", got)
+	}
+	if logged := errorsLogged(); len(logged) != 1 || !strings.Contains(logged[0], "bd caída") {
+		t.Fatalf("un error con la causa: %v", logged)
+	}
+}

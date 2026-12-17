@@ -131,3 +131,33 @@ func TestCoalesce_DoesNotMutateOriginals(t *testing.T) {
 		t.Errorf("el mensaje original fue mutado: %q", orig.Body)
 	}
 }
+
+// Los textos del asistente (Author) se fusionan solo entre ellos y conservan la firma: Néctar deduce
+// «en manos de la IA» por el `author` del último saliente, y un texto sin firma lo apaga (Plan 63).
+// Un texto firmado no entra en un mensaje interactivo (que es del bot de menús).
+func TestCoalesce_KeepsAuthor(t *testing.T) {
+	out := CoalesceMessages([]OutboundMessage{
+		&TextMessage{Text: "Soy el asistente.", Author: AuthorAssistant},
+		&TextMessage{Text: "¿En qué te ayudo?", Author: AuthorAssistant},
+	})
+	if len(out) != 1 || out[0].(*TextMessage).Author != AuthorAssistant ||
+		!strings.Contains(out[0].(*TextMessage).Text, "Soy el asistente.") {
+		t.Fatalf("dos firmados = uno firmado: %#v", out)
+	}
+
+	out = CoalesceMessages([]OutboundMessage{
+		&TextMessage{Text: "Aviso del bot."},
+		&TextMessage{Text: "Texto del asistente.", Author: AuthorAssistant},
+	})
+	if len(out) != 2 || out[0].(*TextMessage).Author != "" || out[1].(*TextMessage).Author != AuthorAssistant {
+		t.Fatalf("firmas distintas no se mezclan: %#v", out)
+	}
+
+	out = CoalesceMessages([]OutboundMessage{
+		&TextMessage{Text: "Hasta luego.", Author: AuthorAssistant},
+		&ButtonMessage{Text: "Menú", Buttons: []Button{{Text: "Agendar", Payload: "a"}}},
+	})
+	if len(out) != 2 || out[0].(*TextMessage).Author != AuthorAssistant {
+		t.Fatalf("un firmado no entra en los botones del bot: %#v", out)
+	}
+}

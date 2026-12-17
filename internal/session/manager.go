@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -89,6 +91,9 @@ type InactivityDeps struct {
 	// recordatorios al agente de Bird cuentan solo minutos abiertos (openWait). nil = reloj
 	// (TESTING_ALWAYS_OPEN y pruebas viejas).
 	Hours func() config.BusinessHours
+	// AIAgentAbandoned cierra como abandonada la bitácora del asistente con IA (ai_agent_conversations)
+	// de una sesión que se cierra por inactividad estando con él. nil = sin asistente.
+	AIAgentAbandoned func(ctx context.Context, conversationID int64)
 }
 
 // birdNoShowWallCap es el tope de reloj del «sin atender» de Bird desde el último mensaje del
@@ -563,9 +568,14 @@ func (m *SessionManager) checkInactiveSession(ctx context.Context, deps Inactivi
 			slog.Error("inactivity close failed", "session_id", s.ID, "error", err)
 			return
 		}
-		// Privacidad: el documento y los estudios del flujo de resultados no quedan en una sesión cerrada.
-		if err := m.repo.ClearContext(ctx, s.ID, ResultsFlowKeys...); err != nil {
+		// Privacidad: el documento y los estudios del flujo de resultados, y la transcripción del
+		// asistente con IA, no quedan en una sesión cerrada. El contador de entradas al asistente se
+		// conserva (no es de la estancia).
+		if err := m.repo.ClearContext(ctx, s.ID, slices.Concat(ResultsFlowKeys, AIAgentFlowKeys)...); err != nil {
 			slog.Warn("clear results context on inactivity close failed", "session_id", s.ID, "error", err)
+		}
+		if id, err := strconv.ParseInt(s.AIAgentConvID, 10, 64); err == nil && id > 0 && deps.AIAgentAbandoned != nil {
+			deps.AIAgentAbandoned(ctx, id)
 		}
 		if s.ConversationID != "" {
 			_ = deps.BirdClient.CloseFeedItems(s.PhoneNumber, s.ConversationID)
@@ -644,6 +654,11 @@ func (m *SessionManager) closeEscalatedBySilence(ctx context.Context, deps Inact
 		"patient_silent_min", int(patientSilent.Minutes()))
 }
 
+// NectarSilenceWallCap es el tope de reloj del cierre por silencio de Néctar (que cuenta horas
+// hábiles): pasado, se cierra aunque el horario casi no haya abierto. Cubre un puente festivo
+// largo (viernes 16:00 → martes 13:00 son ~93 h). El chequeo de zombis lo usa como gracia extra.
+const NectarSilenceWallCap = 96 * time.Hour
+
 // nectarSilenceAnchor devuelve desde cuándo se cuenta el silencio del paciente en una sesión de
 // Néctar. Normalmente es su último mensaje; pero en una escalación ENCOLADA para el próximo día
 // ese mensaje es de la víspera (~12 h antes de abrir) y, al caducar la exención, el primer tick
@@ -702,10 +717,20 @@ func (m *SessionManager) checkEscalatedSession(ctx context.Context, deps Inactiv
 	// Néctar: la cola es de Néctar, así que NO corren el no-show ni los recordatorios al
 	// agente. Lo único que el bot hace con la sesión es cerrarla por silencio del PACIENTE
 	// (aunque ningún agente haya respondido: no hay Resumer al que devolverla).
+	//
+	// El silencio cuenta minutos con el horario ABIERTO (openWait), no reloj (2026-12-14): un caso
+	// escalado a las 16:00 no se cierra a medianoche; el asesor de la mañana lo encuentra. Sin
+	// horario cableado, reloj como antes.
+	// Tope de reloj (NectarSilenceWallCap): con un horario que casi no abre (festivos seguidos,
+	// horario de Néctar vacío) la escalación no queda viva sin fin.
 	if IsNectarSession(s.PhoneNumber) {
-		silent := now.Sub(nectarSilenceAnchor(s, deps.NextOpen))
+		anchor := nectarSilenceAnchor(s, deps.NextOpen)
+		silent := openWait(deps, anchor, now)
+		if now.Sub(anchor) >= NectarSilenceWallCap {
+			silent = now.Sub(anchor)
+		}
 		if deps.NectarEscalationCloseMin > 0 && silent >= time.Duration(deps.NectarEscalationCloseMin)*time.Minute {
-			m.closeEscalatedBySilence(ctx, deps, s, silent)
+			m.closeEscalatedBySilence(ctx, deps, s, now.Sub(anchor)) // métrica: silencio de reloj
 		}
 		return
 	}

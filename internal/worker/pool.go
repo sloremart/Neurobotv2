@@ -141,6 +141,14 @@ type contextSender interface {
 
 var _ contextSender = (*bird.Client)(nil)
 
+// authorSender firma un texto ante Néctar (`author`, Plan 63: el asistente virtual). Opcional: un
+// remitente sin él manda el texto sin firma.
+type authorSender interface {
+	SendTextAsCtx(ctx context.Context, phone, conversationID, text, author string) (string, error)
+}
+
+var _ authorSender = (*bird.Client)(nil)
+
 // MessageProcessor abstracts state machine processing for testability.
 type MessageProcessor interface {
 	Process(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*statemachine.StateResult, error)
@@ -276,6 +284,12 @@ type MessageWorkerPool struct {
 	// escalationQueuedNextDay dice si la escalación de ESTA sesión de Néctar se va a encolar para el
 	// próximo día hábil. La consulta PreEscalationFlush; nil = nunca (el aviso del caller sale).
 	escalationQueuedNextDay func(*session.Session) bool
+	// retakeOpen dice si el centro está abierto para que el bot retome con «¿Qué prefieres?» un caso
+	// que nadie tomó (escalation_retake.go). nil = nunca: se cierra o vuelve al paso como siempre.
+	retakeOpen func() bool
+	// aiAgentReturnHook cierra la bitácora del asistente cuando su devolución se aplica de verdad.
+	// nil = sin asistente.
+	aiAgentReturnHook AIAgentReturnHook
 }
 
 func NewMessageWorkerPool(workers, queueSize int) *MessageWorkerPool {
@@ -1067,6 +1081,10 @@ func (p *MessageWorkerPool) processAgentCommand(parentCtx context.Context, cmd A
 		observability.Emit("infra:phone_lock_timeout", "infra", "phone_lock_timeout",
 			observability.EmitOpts{Phone: cmd.Phone, Reason: "agent_cmd"})
 		keepPending = true
+		if cmd.Source == SourceAIAgent {
+			p.requeueAIAgentReturnLockMiss(cmd, attemptStart)
+			return
+		}
 		p.requeueAgentCmdLockMiss(cmd, attemptStart)
 		return
 	}
@@ -1083,6 +1101,11 @@ func (p *MessageWorkerPool) processAgentCommand(parentCtx context.Context, cmd A
 	if err != nil {
 		slog.Error("session error (agent cmd)", "phone", utils.MaskPhone(cmd.Phone), "error", err)
 		keepPending = true
+		return
+	}
+	// La devolución del asistente virtual: su sesión está ACTIVA en AI_AGENT, no escalada.
+	if cmd.Source == SourceAIAgent {
+		p.processAIAgentReturn(parentCtx, sess, cmd)
 		return
 	}
 	if sess == nil || sess.Status != session.StatusEscalated {
@@ -1170,6 +1193,12 @@ func (p *MessageWorkerPool) handleAgentNoShow(ctx context.Context, sess *session
 	if session.IsNectarSession(sess.PhoneNumber) {
 		slog.Info("no_show ignorado: la sesión es de Néctar",
 			"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber))
+		return
+	}
+
+	// Nadie atendió: con el centro abierto y sin haber esperado ya una vez, el paciente elige
+	// (ESCALATION_RETAKE) en vez de volver al paso a secas.
+	if p.canRetake(sess) && p.retakeUnattended(ctx, sess) {
 		return
 	}
 
@@ -1573,30 +1602,14 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 	}
 
 	// 1. Call OCR service with text description
-	result, err := p.ocrService.AnalyzeText(ctx, cmd.Data)
-	if err != nil || !result.Success {
-		errMsg := "No se pudieron extraer procedimientos de la descripcion."
-		if err != nil {
-			errMsg += " Error: " + err.Error()
-		} else if result != nil && result.Error != "" {
-			errMsg += " Detalle: " + result.Error
-		}
-		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, errMsg)
-		return "No se pudieron extraer procedimientos de la descripción; revísela o escriba los códigos CUPS."
-	}
-
-	// Un procedimiento sin código CUPS no se retoma con el paciente: la asignación por nombre de
-	// VALIDATE_OCR podría dejarlo en duda y la sesión volvería a escalar justo después de que el agente
-	// la devolvió. El agente ve la orden: se le rechaza el dato pidiéndole el código.
-	if missing := cupsWithoutCode(result.Cups); len(missing) > 0 {
-		problem := "La descripción trae procedimientos sin código CUPS (" + strings.Join(missing, "; ") +
-			"). Escriba el código CUPS de cada uno."
-		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, problem)
+	orderCups, note, problem := p.agentOrderCups(ctx, cmd.Data)
+	if problem != "" {
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, note)
 		return problem
 	}
 
 	// 2. Serialize CUPS to JSON and store in session
-	cupsJSON, _ := json.Marshal(result.Cups)
+	cupsJSON, _ := json.Marshal(orderCups)
 	sess.SetContext("ocr_cups_json", string(cupsJSON))
 
 	// 3. Resume at VALIDATE_OCR (same flow as image OCR success)
@@ -1618,7 +1631,7 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 	// 4. Send confirmation to agent (internal only)
 	var summary strings.Builder
 	summary.WriteString("Procedimientos extraidos:\n")
-	for _, c := range result.Cups {
+	for _, c := range orderCups {
 		fmt.Fprintf(&summary, "- %s: %s (x%d)\n", c.Code, c.Name, c.Quantity)
 	}
 	summary.WriteString("\nProcesando con el paciente...")
@@ -1646,11 +1659,36 @@ func (p *MessageWorkerPool) handleAgentOrder(ctx context.Context, sess *session.
 
 	if p.tracker != nil {
 		p.tracker.LogEvent(ctx, sess.ID, cmd.Phone, "agent_orden_processed", map[string]interface{}{
-			"cups_count":  len(result.Cups),
+			"cups_count":  len(orderCups),
 			"description": cmd.Data,
 		})
 	}
 	return ""
+}
+
+// agentOrderCups lee los procedimientos de la orden ESCRITA (comando orden del asesor, o el campo
+// de la orden del menú de retornos) con el servicio de OCR. Sin procedimientos, o con alguno sin
+// código CUPS, devuelve la nota interna para el asesor y el motivo del rechazo. Un procedimiento
+// sin código CUPS no se retoma con el paciente: la asignación por nombre de VALIDATE_OCR podría
+// dejarlo en duda y la sesión volvería a escalar justo después de devolverla. Quien escribió ve la
+// orden: se le rechaza el dato pidiéndole el código.
+func (p *MessageWorkerPool) agentOrderCups(ctx context.Context, data string) (cups []services.CUPSEntry, note, problem string) {
+	result, err := p.ocrService.AnalyzeText(ctx, data)
+	if err != nil || !result.Success {
+		note = "No se pudieron extraer procedimientos de la descripcion."
+		if err != nil {
+			note += " Error: " + err.Error()
+		} else if result != nil && result.Error != "" {
+			note += " Detalle: " + result.Error
+		}
+		return nil, note, "No se pudieron extraer procedimientos de la descripción; revísela o escriba los códigos CUPS."
+	}
+	if missing := cupsWithoutCode(result.Cups); len(missing) > 0 {
+		problem = "La descripción trae procedimientos sin código CUPS (" + strings.Join(missing, "; ") +
+			"). Escriba el código CUPS de cada uno."
+		return nil, problem, problem
+	}
+	return result.Cups, "", ""
 }
 
 // cupsWithoutCode son los nombres de los procedimientos leídos sin código CUPS.
@@ -1680,40 +1718,16 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 		return "No se escribió ningún código CUPS."
 	}
 
-	// Cada token: "883141" o "883141:2". La gramática vive en services.ParseAgentCups, que
-	// también valida el campo de CUPS del menú de retornos. El nombre queda vacío: VALIDATE_OCR
-	// lo completa desde el catálogo de procedimientos.
-	cups := services.ParseAgentCups(cmd.Data)
-
-	if len(cups) == 0 {
-		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, "No se encontraron codigos CUPS validos en el comando.")
-		return services.AgentCupsNoCodesProblem
-	}
-	// Mismo tope que el campo de CUPS de Néctar: se le rechaza al asesor y la sesión sigue con él.
-	if problem := services.AgentCupsQuantityProblem(cups); problem != "" {
-		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, problem)
+	// En Néctar, desde UPLOAD_EMG_ORDER lo escrito se suma a los dependientes de la EMG.
+	cups, cupsJSON, mergeEmg, note, problem := agentCupsInput(sess, cmd.Data,
+		sess.GetContext("pre_escalation_state"))
+	if problem != "" {
+		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, note)
 		return problem
 	}
-
-	// En Néctar, en UPLOAD_EMG_ORDER lo escrito es la orden de EMG: se SUMA a los dependientes de
-	// la 1ª orden, como hace el handler con la foto (C5). En Bird, y fuera de ese paso, lo escrito
-	// reemplaza, como siempre.
-	depCupsJSON := sess.GetContext("emg_dep_cups_json")
-	mergeEmg := session.IsNectarSession(sess.PhoneNumber) &&
-		sess.GetContext("pre_escalation_state") == statemachine.StateUploadEmgOrder && depCupsJSON != ""
+	sess.SetContext("ocr_cups_json", cupsJSON)
 	if mergeEmg {
-		mergedJSON, _, _ := services.MergeEmgAndDependentCups(cups, depCupsJSON)
-		sess.SetContext("ocr_cups_json", mergedJSON)
 		delete(sess.Context, "emg_dep_cups_json")
-		// El resumen al agente lista lo que de verdad se va a validar: lo escrito más los
-		// dependientes.
-		var merged []services.CUPSEntry
-		if err := json.Unmarshal([]byte(mergedJSON), &merged); err == nil {
-			cups = merged
-		}
-	} else {
-		cupsJSON, _ := json.Marshal(cups)
-		sess.SetContext("ocr_cups_json", string(cupsJSON))
 	}
 
 	if err := p.sessionManager.ResumeFromEscalation(ctx, sess, statemachine.StateValidateOCR); err != nil {
@@ -1780,6 +1794,43 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 	return ""
 }
 
+// agentCupsInput lee los CUPS ESCRITOS (comando cups del asesor, o el campo de CUPS del menú de
+// retornos) para validarlos en VALIDATE_OCR: los CUPS (para el resumen), su JSON para
+// ocr_cups_json y si se sumaron a los dependientes de la EMG. Sin códigos, o con una cantidad fuera
+// de rango, devuelve la nota interna para el asesor y el motivo del rechazo. No toca la sesión.
+//
+// En Néctar, desde UPLOAD_EMG_ORDER (step) lo escrito es la orden de EMG: se SUMA a los
+// dependientes de la 1ª orden, como hace el handler con la foto (C5). En Bird, y fuera de ese paso,
+// lo escrito reemplaza, como siempre.
+func agentCupsInput(sess *session.Session, data, step string) (cups []services.CUPSEntry, cupsJSON string,
+	mergeEmg bool, note, problem string,
+) {
+	// Cada token: "883141" o "883141:2". La gramática vive en services.ParseAgentCups, que
+	// también valida el campo de CUPS del menú de retornos. El nombre queda vacío: VALIDATE_OCR
+	// lo completa desde el catálogo de procedimientos.
+	cups = services.ParseAgentCups(data)
+	if len(cups) == 0 {
+		return nil, "", false, "No se encontraron codigos CUPS validos en el comando.", services.AgentCupsNoCodesProblem
+	}
+	// Mismo tope que el campo de CUPS de Néctar: se le rechaza a quien lo escribió.
+	if problem = services.AgentCupsQuantityProblem(cups); problem != "" {
+		return nil, "", false, problem, problem
+	}
+	depCupsJSON := sess.GetContext("emg_dep_cups_json")
+	mergeEmg = session.IsNectarSession(sess.PhoneNumber) && step == statemachine.StateUploadEmgOrder && depCupsJSON != ""
+	if !mergeEmg {
+		raw, _ := json.Marshal(cups)
+		return cups, string(raw), false, "", ""
+	}
+	mergedJSON, _, _ := services.MergeEmgAndDependentCups(cups, depCupsJSON)
+	// El resumen lista lo que de verdad se va a validar: lo escrito más los dependientes.
+	var merged []services.CUPSEntry
+	if err := json.Unmarshal([]byte(mergedJSON), &merged); err == nil {
+		cups = merged
+	}
+	return cups, mergedJSON, true, "", ""
+}
+
 // PreEscalationFlush es el gancho de statemachine.Machine para Néctar: manda los mensajes
 // acumulados (el aviso al paciente) ANTES del escalate, porque después la conversación ya
 // es del agente. Para Bird devuelve false y el flujo sigue como siempre (envío tras el turno).
@@ -1820,6 +1871,9 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	// siguiente estado) se fusionan en el mínimo de envíos — Bird cobra cada uno por separado.
 	result.Messages = statemachine.CoalesceMessages(result.Messages)
 	turn := p.currentTurn(phone)
+	// assistantOffMarker: Néctar apagó el asistente (409) o la conversación ya no es del bot (404) en
+	// este turno; tras guardar, el asistente recibe este aviso virtual (ai_agent_send.go). Vacío = no.
+	assistantOffMarker := ""
 
 	// Send messages — route via Conversations API when conversationID is available.
 	// Add a short delay between consecutive messages so WhatsApp preserves order
@@ -1840,6 +1894,24 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 		sendCtx, sendCancel := context.WithDeadline(nectar.MarkTurnSend(context.WithoutCancel(ctx)), p.sendDeadline(ctx))
 		birdMsgID, err := p.sendMessageCtx(sendCtx, phone, convID, outMsg)
 		sendCancel()
+		if signedText, ok := outMsg.(*statemachine.TextMessage); ok && errors.Is(err, nectar.ErrAssistantDisabled) {
+			// Néctar apagó el asistente (409): este texto no salió. Ver assistantDisabled.
+			if marker, leave := p.assistantDisabled(sess, result); leave {
+				assistantOffMarker = marker
+				break
+			}
+			unsigned := *signedText
+			unsigned.Author = ""
+			outMsg = &unsigned
+			result.Messages[i] = outMsg
+			sendCtx, sendCancel = context.WithDeadline(nectar.MarkTurnSend(context.WithoutCancel(ctx)), p.sendDeadline(ctx))
+			birdMsgID, err = p.sendMessageCtx(sendCtx, phone, convID, outMsg)
+			sendCancel()
+		}
+		if marker, leave := p.assistantNotMine(sess, result, outMsg, err); leave {
+			assistantOffMarker = marker
+			break
+		}
 		if err != nil {
 			slog.Error("send message error", "phone", utils.MaskPhone(phone), "session_id", sess.ID, "conversation_id", convID, "type", outMsg.Type(), "error", err)
 			// Clear convID for remaining messages so they route via Channels API
@@ -2023,6 +2095,9 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 	}
 	logResultEvents(sess.ID, phone, result.Events)
 	traceChatEvents(sess.ID, phone, result.Events)
+	if assistantOffMarker != "" && sess.Status == session.StatusActive {
+		return p.sendAssistantDisabledTurn(ctx, sess, phone, assistantOffMarker)
+	}
 	return windowClosed
 }
 
@@ -2080,6 +2155,9 @@ func (p *MessageWorkerPool) sendMessageCtx(ctx context.Context, phone, conversat
 	withCtx, hasCtx := p.birdClient.(contextSender)
 	switch m := msg.(type) {
 	case *statemachine.TextMessage:
+		if as, ok := p.birdClient.(authorSender); ok && m.Author != "" {
+			return as.SendTextAsCtx(ctx, phone, conversationID, m.Text, m.Author)
+		}
 		if hasCtx {
 			return withCtx.SendTextCtx(ctx, phone, conversationID, m.Text)
 		}

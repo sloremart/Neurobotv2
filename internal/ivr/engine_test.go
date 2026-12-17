@@ -159,6 +159,9 @@ func newTestEngine(t *testing.T, api *fakeAPI, app *fakeApplier, cfg Config) *En
 	if cfg.MaxConcurrent == 0 {
 		cfg.MaxConcurrent = 2
 	}
+	if cfg.AnswerPause == 0 {
+		cfg.AnswerPause = -1 // sin pausa: las pruebas de la pausa la fijan
+	}
 	if cfg.SlotWait == 0 {
 		cfg.SlotWait = time.Second
 	}
@@ -302,7 +305,7 @@ func TestConversation_Confirm(t *testing.T) {
 	e.HandleEvent(ev("call.answered", id))
 	waitFor(t, "gather inicial", func() bool { return api.count("gather") == 1 })
 	g, _ := api.last("gather")
-	if !strings.HasPrefix(g.payload, NoticeText) || !strings.Contains(g.payload, "Hola Ana") || !strings.HasSuffix(g.payload, MenuText) {
+	if !strings.HasPrefix(g.payload, noticeText(testParams)) || !strings.Contains(g.payload, "Hola Ana") || !strings.HasSuffix(g.payload, MenuText) {
 		t.Fatalf("texto inicial: %q", g.payload)
 	}
 
@@ -565,6 +568,45 @@ func TestConversation_TraceSteps(t *testing.T) {
 	}
 	if sink.FindStep("notif_recordatorio", "ivr_no_key") == nil {
 		t.Fatal("falta ivr_no_key")
+	}
+}
+
+// Al colgar queda quién colgó, si llegó audio del paciente y cuántas teclas oyó Telnyx: sin eso una llamada en
+// silencio no se distingue de una falla. Lo que Telnyx no informa no se inventa como cero.
+func TestConversation_HangupDiagnostics(t *testing.T) {
+	sink := &observability.CaptureSink{}
+	stop := observability.StartCapture(sink)
+	api := &fakeAPI{}
+	e := newTestEngine(t, api, &fakeApplier{}, Config{})
+	params := map[string]string{"appointment_id": "apt-9"}
+	for k, v := range testParams {
+		params[k] = v
+	}
+	id, err := e.PlaceCall("+573000000000", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.HandleEvent(ev("call.answered", id))
+	waitFor(t, "gather", func() bool { return api.count("gather") == 1 })
+	e.HandleEvent(ev(evDetection, id, func(v *telnyx.Event) { v.Result = "silence" }))
+	e.HandleEvent(ev("call.dtmf.received", id))
+	time.Sleep(50 * time.Millisecond)
+	e.HandleEvent(ev("call.hangup", id, func(v *telnyx.Event) {
+		v.HangupSource, v.HangupCause, v.SIPCode, v.AudioPackets = "callee", "normal_clearing", "200", "591"
+	}))
+	time.Sleep(100 * time.Millisecond)
+	stop()
+
+	got := sink.FindStep("notif_recordatorio", "ivr_hangup")
+	if got == nil || got.TraceID != observability.TraceNotif("apt-9") {
+		t.Fatalf("ivr_hangup: %+v", got)
+	}
+	want := map[string]interface{}{
+		"hangup_source": "callee", "hangup_cause": "normal_clearing", "sip_code": "200",
+		"audio_packets": "591", "detection": "silence", "keys_heard": 1,
+	}
+	if fmt.Sprint(got.Attrs) != fmt.Sprint(want) {
+		t.Fatalf("attrs = %v; se esperaba %v", got.Attrs, want)
 	}
 }
 

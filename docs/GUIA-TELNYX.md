@@ -8,7 +8,8 @@ Cómo poner en marcha la llamada IVR del recordatorio (13:00) por Telnyx en vez 
 - El bot conduce la llamada: la marca, habla, recoge la tecla, la aplica en SIESA y dice el resultado real. Telnyx solo
   transporta la llamada; se paga por minuto (sin flujos).
 - Mismos destinatarios y mismo horario que hoy (tarea de las 13:00, una llamada por paciente).
-- La llamada: «Esta llamada puede ser grabada.» + recordatorio + «Para confirmar tu cita, oprime 1. Para cancelarla,
+- La llamada: 1,5 s de silencio, «Esta llamada es importante. Te hablamos de {centro}. Esta llamada puede ser
+  grabada.» (desde 2026-12-16) + recordatorio + «Para confirmar tu cita, oprime 1. Para cancelarla,
   oprime 2.» Con 2 pide confirmar la cancelación (2 otra vez cancela, 1 confirma). Otra tecla o silencio repite una
   vez (si quedan más de ~20 s antes del corte); después «No recibimos tu respuesta…» y la cita queda como estaba.
 - La llamada dura como máximo 57 s desde que contesta (Telnyx la corta): se factura un solo minuto.
@@ -66,7 +67,18 @@ Aplicar con `docker compose up -d bot` (el volumen `ivr-recordings` se crea solo
 - `GET /api/internal/ivr/recordings/{call_id}`: el audio (copia del servidor o, si aún no está, enlace temporal de
   Telnyx). Cada acceso queda en el log.
 - Traza de la cita (`/api/internal/flow-trace?trace_id=notif:<appointment_id>`): `ivr_placed`, `ivr_answered`,
-  `ivr_no_key`, `ivr_voicemail` (contestó el buzón), `ivr_recording_saved` / `ivr_recording_failed`, y `confirmed` / `cancelled`.
+  `ivr_no_key`, `ivr_voicemail` (contestó el buzón), `ivr_hangup` (diagnóstico, abajo), `ivr_recording_saved` / `ivr_recording_failed`, y `confirmed` / `cancelled`.
+
+### Una llamada contestada en la que nadie marcó
+
+`ivr_hangup` trae lo que informó Telnyx (también en el log, «telnyx: llamada terminada»); un dato ausente es que no lo informó:
+
+- `hangup_source`: `callee` colgó el paciente (o su operador), `caller` colgamos nosotros.
+- `audio_packets`: paquetes de audio que llegaron del paciente. Cero o muy pocos (lo normal son unos 50 por segundo) = la ruta no
+  trajo su voz. Muchos NO prueban que alguien hablara: el silencio también viaja.
+- `detection`: `silence` = contestó algo que no dijo nada; con los 55 s completos suele ser un buzón sin saludo.
+- `keys_heard`: teclas que oyó Telnyx. Mayor que cero sin respuesta aplicada = la falla está en el bot, no en la ruta.
+- `sip_code`, `hangup_cause`, `audio_mos`: código del operador, causa y calidad (1 a 5).
 
 ## Llamar a una sola cita (flujo real)
 

@@ -252,6 +252,14 @@ REGLA CERO — ANTI-ALUCINACIÓN (tiene prioridad sobre todo lo demás):
 - Si un código o nombre no es legible con certeza, OMITE ese procedimiento del resultado.
 - NUNCA inventes ni deduzcas un código: devuelve el código y el nombre tal como aparecen en la imagen.
 
+DIAGNÓSTICOS NO SON PROCEDIMIENTOS:
+- La sección de diagnósticos ("IMPRESIÓN DIAGNÓSTICA", "DIAGNÓSTICO", "DX", "IMPRESIÓN DX") NO es la tabla de procedimientos:
+  NUNCA devuelvas sus filas como procedimientos ni uses sus códigos.
+- Los códigos de diagnóstico CIE-10 llevan una LETRA seguida de números (M518, M51.8, G40.9, R51): NUNCA son cups_code.
+  Un CUPS son solo números (ej: 883230). Si una fila de procedimientos no trae un código numérico, usa la regla 2.
+- Revisa que hayas incluido TODAS las filas de la tabla de procedimientos (servicios, ayudas diagnósticas, imágenes),
+  aunque debajo venga una tabla de diagnósticos con el mismo formato.
+
 1) PRIORIDAD ABSOLUTA: CÓDIGO EN LA ORDEN
    - Si en la fila del procedimiento existe un número de 4 a 6 dígitos, ese ES el cups_code.
    - Si el código tiene cualquier sufijo tras un guion (ej: "891509-16", "891509-1", "891509-4"), usa SOLO los dígitos del código base: "891509". El número del sufijo indica cantidad; captúrala usando (#N) o la regla 2, nunca en cups_code.
@@ -958,7 +966,8 @@ func hasValidCUP(res *OCRResult) bool {
 		return false
 	}
 	for _, c := range res.Cups {
-		if strings.TrimSpace(c.Code) != "" {
+		// Un código de diagnóstico (M518) no es de procedimiento: no evita releer con las imágenes.
+		if strings.TrimSpace(c.Code) != "" && !utils.IsDiagnosisCode(c.Code) {
 			return true
 		}
 	}

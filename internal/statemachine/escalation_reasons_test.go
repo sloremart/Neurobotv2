@@ -190,3 +190,25 @@ func TestReasonListsMatchDashboardCopy(t *testing.T) {
 		t.Fatalf("las listas del bot y la copia del dashboard difieren\ndashboard:\n%s\nbot:\n%s", got, exp)
 	}
 }
+
+// Los motivos de los estudios especiales los dispara el bot por la orden: están listados, no suman
+// al tope de escalaciones y el asesor los lee con nombre.
+func TestEscalationReasons_SpecialStudies(t *testing.T) {
+	for reason, wire := range map[string]string{
+		EscalationReasonSpecialStudiesMultiple: "estudios_especiales_varios",
+		EscalationReasonEEGQuantity:            "eeg_cantidad",
+	} {
+		if reason != wire {
+			t.Errorf("motivo de cable %q, quería %q", reason, wire)
+		}
+		if !slices.Contains(EscalationReasons(), reason) {
+			t.Errorf("%q no está en EscalationReasons()", reason)
+		}
+		if EscalationCountsTowardCap(reason) {
+			t.Errorf("%q no debe sumar al tope", reason)
+		}
+		if _, ok := escalationReasonLabels[reason]; !ok {
+			t.Errorf("%q sin etiqueta para el asesor", reason)
+		}
+	}
+}

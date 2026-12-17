@@ -47,6 +47,9 @@ type InboxCleaner interface {
 // fue notificado ayer no recibe un segundo mensaje.
 type NotificationHistory interface {
 	WasAppointmentNotified(ctx context.Context, appointmentID string) (bool, error)
+	// RemindersSentSince devuelve las citas a las que ya salió la plantilla del recordatorio de día
+	// antes (notification_sent, type confirmation) desde since. Idempotencia de las re-corridas.
+	RemindersSentSince(ctx context.Context, since time.Time) (map[string]bool, error)
 }
 
 // ReengageSource entrega los telefonos candidatos al re-enganche matutino (par.8.1 #9).
@@ -65,6 +68,12 @@ type FlowMaintainer interface {
 type ChatEventsPIIMasker interface {
 	PIIMaskStart(ctx context.Context) (int64, error)
 	MaskPIIBatch(ctx context.Context, afterID int64, cutoff time.Time, limit int) (lastID, masked int64, err error)
+}
+
+// AIAgentTranscriptPurger borra el texto de las conversaciones del asistente que pasó la
+// retención (local.AIAgentRepo).
+type AIAgentTranscriptPurger interface {
+	PurgeTranscripts(ctx context.Context, cutoff time.Time) (int64, error)
 }
 
 // UrgentReporter es el aviso urgente de volver a Bird (monitor.UrgentAlerter): las corridas de
@@ -93,6 +102,8 @@ type Tasks struct {
 	NotifHistory    NotificationHistory       // dedup del recordatorio de corta antelación (optional; sin él la tarea NO envía — fail-closed)
 	Urgent          UrgentReporter            // aviso urgente de volver a Bird (optional; nil = sin aviso)
 	ChatEventsPII   ChatEventsPIIMasker       // retención de PII de chat_events (C-04, optional)
+	// AIAgentTranscripts purga el texto del asistente con IA tras AI_AGENT_TRANSCRIPT_DAYS (optional; nil = tarea muda).
+	AIAgentTranscripts AIAgentTranscriptPurger
 
 	// piiPassTimeout acota la pasada de la retención de PII (0 = chatEventsPIIPassTimeout) y
 	// piiBatchPause es la pausa entre sus lotes (0 = chatEventsPIIBatchPause); para las pruebas.
@@ -101,6 +112,9 @@ type Tasks struct {
 
 	// remindersRunning: hay una corrida de recordatorios en curso, del cron o manual (single-flight).
 	remindersRunning atomic.Bool
+	// voiceRunning: la tarea del IVR está llamando. El reenvío manual no reclama pendientes mientras
+	// tanto (el IVR podría estar marcando a ese paciente).
+	voiceRunning atomic.Bool
 }
 
 // RegisterAll registers the scheduled tasks: the 4 originales (cleanup, recordatorios 07:00, lista de
@@ -120,6 +134,15 @@ func (t *Tasks) RegisterAll(s *Scheduler) {
 		Name: "chat_events_pii_retention",
 		Hour: 2, Minute: 30,
 		Fn:      t.maskOldChatEventsPII,
+		Catchup: CatchupNighttime,
+	})
+
+	// 02:40 — Retención del texto del asistente con IA (AI_AGENT_TRANSCRIPT_DAYS, 30 por defecto).
+	// CatchupNighttime: igual que la de PII, un arranque de día espera a la noche.
+	s.AddTask(ScheduledTask{
+		Name: "ai_agent_transcript_retention",
+		Hour: 2, Minute: 40,
+		Fn:      t.purgeAIAgentTranscripts,
 		Catchup: CatchupNighttime,
 	})
 
@@ -205,6 +228,24 @@ func (t *Tasks) SendWhatsAppReminders(ctx context.Context) error {
 }
 
 func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
+	return t.runWhatsAppReminders(ctx, false)
+}
+
+// ErrVoiceRunning es el reenvío manual pedido con el IVR llamando: no se reenvía nada.
+var ErrVoiceRunning = errors.New("reenvío de recordatorios: el IVR está llamando")
+
+// ResendUnsentReminders es el reenvío MANUAL (lo dispara una persona, nunca el cron): la corrida de
+// siempre para mañana, que además vuelve a mandar por WhatsApp los recordatorios que quedaron sin
+// enviar (pending Unsent intacto, ClaimUnsentForResend). Incidente 2026-12-15: 197 se quedaron sin
+// WhatsApp por un dato de un solo paciente.
+func (t *Tasks) ResendUnsentReminders(ctx context.Context) error {
+	if t.voiceRunning.Load() {
+		return nothingSent(ErrVoiceRunning)
+	}
+	return t.runWhatsAppReminders(ctx, true)
+}
+
+func (t *Tasks) runWhatsAppReminders(ctx context.Context, resendUnsent bool) error {
 	if t.Cfg != nil && !t.Cfg.WhatsAppNotificationsEnabled {
 		slog.Info("whatsapp reminders skipped — notifications disabled (WHATSAPP_NOTIFICATIONS_ENABLED=false)")
 		return nil
@@ -229,6 +270,8 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 	// Group by patient
 	patientGroups := groupAppointmentsByPatient(appointments)
 
+	sentToday := t.remindersSentToday(ctx)
+
 	slog.Info("whatsapp reminders", "date", tomorrow, "slots", len(appointments), "patients", len(patientGroups))
 	if len(appointments) == 0 {
 		return nil
@@ -236,6 +279,7 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 
 	sent := 0
 	skipped := 0
+	resent := 0 // reenvío manual: pendientes sin enviar reclamados para volver a mandarlos
 	visited := 0
 	// configStopped: un error de configuración de Néctar detuvo los ENVÍOS; el recorrido sigue
 	// solo para dejar pending (y llamada IVR) a los pacientes que faltaban, sin ninguna apertura.
@@ -271,6 +315,16 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 			continue
 		}
 
+		// Re-corrida del mismo día (reenvío manual, reintento tras un corte): quien YA recibió hoy la
+		// plantilla de esta cita no la recibe otra vez, aunque su pending se haya cerrado al confirmar
+		// (2026-12-15: 4 duplicados). Sale de lo que el bot registró, nunca del estado de SIESA: el
+		// recordatorio del día antes va a todos, confirmados o no (regla del dueño).
+		if sentToday[firstAppt.ID] {
+			skipped++
+			slog.Debug("skip reminder - ya recibió hoy la plantilla de esta cita", "appointment_id", firstAppt.ID)
+			continue
+		}
+
 		// Idempotencia (N-37): si ya existe un pending para este teléfono (recordatorio ya enviado
 		// hoy; restaurado desde BD tras un reinicio), no reenviar. Hace seguro el re-run del
 		// catch-up cuando una corrida previa quedó cortada a media lista: notifica solo a los que
@@ -278,9 +332,16 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 		// de mañana, así que no altera el flujo establecido. Por CONTACTO: con Néctar el pending vive
 		// bajo "nectar:<id>" y el teléfono del paciente va en ContactPhone.
 		if t.NotifyManager != nil && t.NotifyManager.HasPendingForContact(phone) {
-			skipped++
-			slog.Debug("skip reminder - already pending (idempotent re-run)", "phone", utils.MaskPhone(phone))
-			continue
+			// Reenvío manual: el recordatorio que no salió (Unsent intacto de ESTA cita) se reclama y
+			// se vuelve a mandar; si falla, las ramas de abajo dejan de nuevo el Unsent para el IVR.
+			//nolint:contextcheck // ClaimUnsentForResend no toma ctx por diseño (plazo propio, como RegisterPending)
+			if !resendUnsent || t.voiceRunning.Load() || !t.NotifyManager.ClaimUnsentForResend(phone, firstAppt.ID) {
+				skipped++
+				slog.Debug("skip reminder - already pending (idempotent re-run)", "phone", utils.MaskPhone(phone))
+				continue
+			}
+			resent++
+			slog.Info("reenvío manual: recordatorio sin enviar, se intenta por WhatsApp", "appointment_id", firstAppt.ID)
 		}
 
 		if configStopped {
@@ -358,6 +419,14 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 			// H148: contacto no alcanzable = resultado esperado del gate (no fallo del servidor).
 			// En WARN para no disparar una alerta Telegram por cada paciente username en la
 			// corrida diaria; el conteo queda en el evento suppressed_no_whatsapp/funnel.
+			if errors.Is(err, nectar.ErrTemplateParamInvalid) {
+				// Un dato de ESE paciente (vacío o rechazado por Néctar): no es de configuración, la
+				// corrida sigue (incidente 2026-12-15). Va al IVR; el error nombra el dato, sin su valor.
+				skipped++
+				t.logTemplateParamRejected("confirmation", firstAppt, err)
+				t.registerUnsentReminder(ctx, phone, firstAppt, "template_param")
+				continue
+			}
 			if errors.Is(err, bird.ErrNonContactable) {
 				slog.Warn("recordatorio suprimido: contacto no alcanzable (sin costo)",
 					"phone", utils.MaskPhone(phone), "appointment_id", firstAppt.ID)
@@ -423,7 +492,7 @@ func (t *Tasks) sendWhatsAppReminders(ctx context.Context) error {
 		}
 	}
 
-	slog.Info("whatsapp reminders complete", "sent", sent, "skipped", skipped)
+	slog.Info("whatsapp reminders complete", "sent", sent, "skipped", skipped, "resend_attempted", resent)
 	return nil
 }
 
@@ -590,6 +659,12 @@ func (t *Tasks) sendSameDayReminders(ctx context.Context) error {
 				configStopped = true
 				break
 			}
+			if errors.Is(err, nectar.ErrTemplateParamInvalid) {
+				// Un dato de ESE paciente: no detiene la corrida (sin pending: el mismo día no tiene IVR).
+				skipped++
+				t.logTemplateParamRejected("confirmation_same_day", firstAppt, err)
+				continue
+			}
 			slog.Error("same-day reminder send failed", "phone", utils.MaskPhone(phone), "error", err)
 			if lineSendFailure(err) {
 				failed++
@@ -744,10 +819,45 @@ func (t *Tasks) reportUnsent(ctx context.Context, run string, unsent, rateLimite
 	t.Urgent.Fire(ctx, monitor.TriggerRemindersUnsent, detail)
 }
 
+// logTemplateParamRejected deja UN error (llega a Telegram) por el recordatorio que no salió por un
+// dato de ESE paciente: qué cita (y su fecha y hora), qué dato y por qué, en campos cortos (la alerta
+// recorta cada valor) y sin el valor ni el teléfono. La cita se busca en SIESA por su número.
+func (t *Tasks) logTemplateParamRejected(run string, appt domain.Appointment, err error) {
+	var pe *nectar.TemplateParamError
+	if !errors.As(err, &pe) {
+		pe = &nectar.TemplateParamError{Reason: err.Error()}
+	}
+	slog.Error("recordatorio no enviado por WhatsApp: Néctar rechazó un dato de la plantilla (queda para el IVR)",
+		"corrida", run,
+		"cita", appt.ID,
+		"fecha", appt.Date.Format("2006-01-02"),
+		"hora", services.FormatTimeSlot(appt.TimeSlot),
+		"medico", appt.DoctorID,
+		"plantilla", pe.Template,
+		"dato", pe.Placeholder,
+		"motivo", pe.Reason)
+}
+
+// remindersSentToday son las citas a las que ya salió hoy (desde las 00:00 locales) la plantilla del
+// recordatorio de día antes. Si la consulta falla se envía como siempre (solo arriesga un duplicado en una
+// re-corrida; no enviar dejaría a todos sin recordatorio) con UN error a Telegram.
+func (t *Tasks) remindersSentToday(ctx context.Context) map[string]bool {
+	if t.NotifHistory == nil {
+		return nil
+	}
+	y, m, d := time.Now().Date()
+	sent, err := t.NotifHistory.RemindersSentSince(ctx, time.Date(y, m, d, 0, 0, 0, 0, time.Now().Location()))
+	if err != nil {
+		slog.Error("recordatorios: no se pudo leer a quién ya se le envió hoy; se envía sin ese filtro", "error", err)
+		return nil
+	}
+	return sent
+}
+
 // registerUnsentReminder deja el pending de confirmación de un recordatorio de día-antes que NO salió
 // (o quedó en duda), bajo el teléfono del paciente y sin mensaje ni conversación: así el IVR de las
 // 13:00 lo llama (el cruce con SIESA en sendVoiceReminders descarta a quien ya confirmó o canceló).
-// reason: in_doubt, agent_owned, no_whatsapp, non_contactable, config_stop o send_error.
+// reason: in_doubt, agent_owned, no_whatsapp, non_contactable, config_stop, template_param o send_error.
 func (t *Tasks) registerUnsentReminder(ctx context.Context, phone string, appt domain.Appointment, reason string) {
 	if t.NotifyManager == nil {
 		return
@@ -916,6 +1026,8 @@ func (t *Tasks) voiceCaller() notifications.VoiceCaller {
 const voiceRemindersTimeout = 2 * time.Hour
 
 func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
+	t.voiceRunning.Store(true)
+	defer t.voiceRunning.Store(false)
 	if t.Cfg != nil && !t.Cfg.IVRNotificationsEnabled {
 		slog.Info("voice reminders skipped — IVR notifications disabled (IVR_NOTIFICATIONS_ENABLED=false)")
 		return nil
@@ -1051,6 +1163,25 @@ const (
 	chatEventsPIIBatchTimeout  = 2 * time.Minute
 	chatEventsPIIBatchPause    = 200 * time.Millisecond
 )
+
+// purgeAIAgentTranscripts borra el texto de las conversaciones del asistente iniciadas antes de
+// ahora − AI_AGENT_TRANSCRIPT_DAYS. Los conteos de bloqueados y los tokens sobreviven a la purga.
+func (t *Tasks) purgeAIAgentTranscripts(ctx context.Context) error {
+	if t.AIAgentTranscripts == nil {
+		return nil
+	}
+	days := 30
+	if t.Cfg != nil && t.Cfg.AIAgentTranscriptDays >= 1 {
+		days = t.Cfg.AIAgentTranscriptDays
+	}
+	cutoff := time.Now().AddDate(0, 0, -days)
+	deleted, err := t.AIAgentTranscripts.PurgeTranscripts(ctx, cutoff)
+	if err != nil {
+		return fmt.Errorf("purge ai agent transcripts: %w", err)
+	}
+	slog.Info("ai agent transcript retention", "messages_deleted", deleted, "days", days)
+	return nil
+}
 
 // maskOldChatEventsPII corre UNA pasada de la retención: lote tras lote hasta que no queda nada
 // vencido o vence el plazo de la pasada, que solo impide arrancar el lote siguiente. Cada lote tiene
