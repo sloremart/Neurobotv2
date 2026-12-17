@@ -23,37 +23,13 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/aiagent"
 	"github.com/neuro-bot/neuro-bot/internal/aiagent/orderrules"
+	"github.com/neuro-bot/neuro-bot/internal/aiagent/pricing"
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/llm"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
-
-// modelPrice son los precios de un modelo en USD por millón de tokens: entrada sin caché, salida,
-// escritura en la caché de 5 minutos y lectura de la caché.
-type modelPrice struct {
-	Input, Output, CacheWrite, CacheRead float64
-	// Note es una salvedad que el informe muestra junto a los precios.
-	Note string
-}
-
-// modelPrices sale de la guía de la API de Claude (shared/models.md y shared/model-migration.md;
-// la escritura de 5 min es 1,25x la entrada según shared/prompt-caching.md). SON los de la guía al
-// 2026-12-15: revisar los vigentes de Anthropic antes de citar un costo. Un modelo que no está aquí
-// no tiene costo en el informe (solo tokens).
-var modelPrices = map[string]modelPrice{
-	// Haiku 5.5: lectura 0,1x y escritura 1,25x de la entrada (model-migration.md, Migrating to Claude
-	// Haiku 5.5).
-	"claude-haiku-5-5": {
-		Input: 0.10, Output: 0.50, CacheWrite: 0.125, CacheRead: 0.01,
-		Note: "precios para prompts de hasta 100K tokens; por encima la guía da 0.50 / 2.50 (no se modela)",
-	},
-	// Sonnet 5.5: escritura de 5 min 2,50 y lectura 0,10 (model-migration.md, Migrating to Claude Sonnet 5.5).
-	"claude-sonnet-5-5": {Input: 2, Output: 10, CacheWrite: 2.5, CacheRead: 0.10},
-	// Opus 5.5: lectura 0,20 (models.md); escritura 1,25x de 4 (prompt-caching.md).
-	"claude-opus-5-5": {Input: 4, Output: 20, CacheWrite: 5, CacheRead: 0.20},
-}
 
 // Desenlaces que mide el banco.
 const (
@@ -174,13 +150,19 @@ func (emptyCatalog) FindByCode(context.Context, string) (*domain.Procedure, erro
 
 type fakeStore struct{}
 
-func (fakeStore) Start(context.Context, string, string, string, string) (int64, error) { return 1, nil }
+func (fakeStore) Start(context.Context, string, string, string, string, string) (int64, error) {
+	return 1, nil
+}
 
 func (fakeStore) AddTurn(context.Context, int64, llm.Usage) error { return nil }
 
-func (fakeStore) LogAction(context.Context, int64, string, string, int) error { return nil }
+func (fakeStore) AddOrderUsage(context.Context, int64, string, llm.Usage) error { return nil }
 
-func (fakeStore) Finish(context.Context, int64, string) error { return nil }
+func (fakeStore) AddMessage(context.Context, int64, string, string) error { return nil }
+
+func (fakeStore) LogAction(context.Context, int64, string, string, string, int) error { return nil }
+
+func (fakeStore) Finish(context.Context, int64, string, string, string) error { return nil }
 
 func (fakeStore) TryReserveMonth(context.Context, int) (bool, error) { return true, nil }
 
@@ -240,7 +222,7 @@ func (m *meter) Complete(ctx context.Context, req llm.Request) (llm.Response, er
 	if n := len(req.Messages); n > 0 {
 		if why, ok := guardWhy(req.Messages[n-1].Text); ok {
 			m.guardRejections++
-			m.guardByCategory[guardCategory(why)]++
+			m.guardByCategory[aiagent.GuardCategory(why)]++
 			if m.lastText >= 0 {
 				m.events[m.lastText].Note = "rechazado por el guard: " + why
 			}
@@ -286,24 +268,6 @@ func guardWhy(text string) (string, bool) {
 	return why, true
 }
 
-// priceWords son las palabras del guard que delatan un precio; las demás de «promesa o precio» son
-// una promesa (agendar, confirmar, cancelar, reservar…).
-var priceWords = []string{"$", "precio", "pesos", "tarifa", "costo", "cuesta", "valor"}
-
-// guardCategory agrupa un motivo de rechazo del guard: «promesa», «precio» o el motivo tal cual
-// (enlace, correo, número…).
-func guardCategory(why string) string {
-	word, ok := strings.CutPrefix(why, "promesa o precio («")
-	if !ok {
-		return why
-	}
-	word = strings.TrimSuffix(word, "»)")
-	if slices.Contains(priceWords, word) {
-		return "precio"
-	}
-	return "promesa"
-}
-
 // ── corrida ─────────────────────────────────────────────────────────────────────────────────
 
 // Result es lo medido en un escenario. El informe no lleva texto del paciente ni del modelo: ese
@@ -329,21 +293,19 @@ type Result struct {
 	CacheWriteTokens int
 	CacheReadTokens  int
 	GuardRejections  int
-	// GuardByCategory son los rechazos del guard por tipo (guardCategory).
+	// GuardByCategory son los rechazos del guard por tipo (aiagent.GuardCategory).
 	GuardByCategory map[string]int
 	TextReplies     int
 	events          []transcriptEvent
 }
 
-// CostUSD es el costo estimado de la conversación con los precios de modelPrices; false si el
-// modelo no tiene precio (no se inventa).
+// CostUSD es el costo estimado de la conversación con la tabla de precios compartida (pricing);
+// false si el modelo no tiene precio (no se inventa).
 func (r Result) CostUSD(model string) (float64, bool) {
-	p, ok := modelPrices[model]
-	if !ok {
-		return 0, false
-	}
-	return float64(r.InputTokens)/1e6*p.Input + float64(r.OutputTokens)/1e6*p.Output +
-		float64(r.CacheWriteTokens)/1e6*p.CacheWrite + float64(r.CacheReadTokens)/1e6*p.CacheRead, true
+	return pricing.Cost(model, llm.Usage{
+		InputTokens: r.InputTokens, OutputTokens: r.OutputTokens,
+		CacheWriteTokens: r.CacheWriteTokens, CacheReadTokens: r.CacheReadTokens,
+	})
 }
 
 // agentReasons son los motivos por defecto de AI_AGENT_REASONS (config.defaultAIAgentReasons).
@@ -753,7 +715,7 @@ func (r Report) Write(dir string) (string, error) {
 	fmt.Fprintf(&b, "# Informe del banco de medición (fase 0)\n\nModelo: %s\nNivel de razonamiento: %s\nEscenarios: %d\nCorridas: %d\n",
 		r.modelLabel(), effort, len(r.Results)/runs, runs)
 	for _, m := range r.models() {
-		price, ok := modelPrices[m]
+		price, ok := pricing.Lookup(m)
 		if !ok {
 			fmt.Fprintf(&b, "Precio desconocido para %s: el informe muestra solo tokens, sin costo.\n", m)
 			continue

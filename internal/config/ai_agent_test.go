@@ -128,3 +128,16 @@ func TestAIAgentOrderChatModel(t *testing.T) {
 		t.Errorf("Load vacío: %q", got)
 	}
 }
+
+func TestConfig_AIAgentTranscriptDays(t *testing.T) {
+	setRequiredEnv(t)
+	for _, c := range []struct {
+		env  string
+		want int
+	}{{"", 30}, {"45", 45}, {"0", 30}, {"-3", 30}} {
+		t.Setenv("AI_AGENT_TRANSCRIPT_DAYS", c.env)
+		if got := Load().AIAgentTranscriptDays; got != c.want {
+			t.Errorf("%q: %d, esperado %d", c.env, got, c.want)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -251,5 +252,70 @@ func TestMaskLongDigitRuns(t *testing.T) {
 		if got := MaskLongDigitRuns(c.in); got != c.want {
 			t.Errorf("MaskLongDigitRuns(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestMaskEmailsInText(t *testing.T) {
+	cases := map[string]string{
+		"escríbeme a ana.perez@gmail.com ya": "escríbeme a " + MaskEmail("ana.perez@gmail.com") + " ya",
+		"sin correo 890274":                  "sin correo 890274",
+		"dos: a@b.co y c_d@e.com.co":         "dos: " + MaskEmail("a@b.co") + " y " + MaskEmail("c_d@e.com.co"),
+	}
+	for in, want := range cases {
+		if got := MaskEmailsInText(in); got != want {
+			t.Errorf("MaskEmailsInText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestMaskAIAgentText_KeepsCupsMasksDocAndEmail(t *testing.T) {
+	got := MaskAIAgentText("mi correo es ana.p@x.co y mi cédula 1.000.234.567, orden 890274")
+	if strings.Contains(got, "ana.p@x.co") || strings.Contains(got, "1.000.234.567") || !strings.Contains(got, "890274") {
+		t.Fatalf("MaskAIAgentText = %q", got)
+	}
+}
+
+func TestMaskAIAgentText_EmailWithDigitDomain(t *testing.T) {
+	cases := []struct {
+		name, in string
+		banned   []string
+	}{
+		{"dominio con dígitos", "escribe a ana@1234567.com", []string{"ana@", "1234567"}},
+		{"mayúsculas", "mi correo Ana.P@Gmail.COM", []string{"Ana.P@"}},
+		{"punto final", "es ana.perez@x.co.", []string{"ana.perez@"}},
+		{"teléfono con espacios", "llámame al +57 300 123 4567", []string{"300 123 4567"}},
+	}
+	for _, c := range cases {
+		got := MaskAIAgentText(c.in)
+		for _, b := range c.banned {
+			if strings.Contains(got, b) {
+				t.Errorf("%s: MaskAIAgentText(%q) = %q contiene %q", c.name, c.in, got, b)
+			}
+		}
+	}
+}
+
+func TestMaskAIAgentText_EmailsWithoutStrictShape(t *testing.T) {
+	for _, in := range []string{"josé@gmail.com", "peña@x.com", "anaperez@gmailcom", "ana.perez@hotmail", "a@b.co", "ana@x.co.", "ana@x.co,"} {
+		got := MaskAIAgentText("mi correo " + in + " gracias")
+		local, _, _ := strings.Cut(in, "@")
+		if strings.Contains(got, in) || (len([]rune(local)) > 2 && strings.Contains(got, local)) {
+			t.Errorf("MaskAIAgentText(%q) = %q conserva el correo", in, got)
+		}
+	}
+	if got := MaskAIAgentText("sin arroba 890274"); got != "sin arroba 890274" {
+		t.Errorf("texto sin @ cambió: %q", got)
+	}
+}
+
+func TestMaskAIAgentText_ThousandsCommaDocument(t *testing.T) {
+	for _, in := range []string{"mi cédula 1,000,234,567", "cc 52,123,456"} {
+		got := MaskAIAgentText(in)
+		if strings.Contains(got, "000,234") || strings.Contains(got, "123,456") || strings.Contains(got, "52,") {
+			t.Errorf("MaskAIAgentText(%q) = %q conserva dígitos", in, got)
+		}
+	}
+	if got := MaskAIAgentText("890274,890275"); got != "890274,890275" {
+		t.Errorf("lista de CUPS cambió: %q", got)
 	}
 }

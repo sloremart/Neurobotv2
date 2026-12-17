@@ -119,6 +119,10 @@ type stay struct {
 	startedAt    time.Time
 	tr           transcript
 	note         string // nota de la duda de la orden (vacía fuera de los motivos de orden)
+	// firstTurn es el turno de Enter: su respuesta sale tras la presentación, que también se registra.
+	firstTurn bool
+	// errCause es la causa del fallo del modelo (modelError): manda sobre la de handOff en Finish.
+	errCause string
 }
 
 // Admits decide sin efectos si el asistente toma esta escalación: encendido, sesión de Néctar,
@@ -159,17 +163,20 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 		}
 		return a.handOff(ctx, st, "month_full", "", ""), nil
 	}
-	convID, err := a.store.Start(ctx, sess.ID, conversationIDOf(sess), st.reason, st.step)
+	convID, err := a.store.Start(ctx, sess.ID, conversationIDOf(sess), st.reason, st.step, a.cfg.ModelFor(st.reason))
 	if err != nil {
 		slog.Warn("ai agent: store start failed", "session_id", sess.ID, "error", err)
 	}
 	st.convID = convID
 	st.startedAt = a.now()
+	st.firstTurn = true
 	if last := sess.GetContext(sm.CtxLastBotMsg); last != "" {
 		st.tr = st.tr.add(roleBot, last)
+		a.logMessage(ctx, st, roleBot, last)
 	}
 	if !isVirtual(msg) {
 		st.tr = st.tr.add(rolePatient, patientText(msg))
+		a.logMessage(ctx, st, rolePatient, patientText(msg))
 	}
 	if slices.Contains(orderReasons, st.reason) {
 		st.note = cleanNote(sess.GetContext("escalation_note"))
@@ -232,6 +239,8 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 		return sm.NewResult(sm.StateAIAgent), nil
 	}
 	st := a.load(sess)
+	// El mensaje del paciente queda en la bitácora antes de cualquier salida (menú, persona, topes).
+	a.logMessage(ctx, st, rolePatient, patientText(msg))
 	if a.humanOwns(ctx, sess) {
 		return a.takeover(ctx, st), nil
 	}
@@ -263,8 +272,12 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 	return a.converse(ctx, st), nil
 }
 
-// converse corre el modelo con el plazo del turno y hasta MaxActionsPerTurn vueltas de acciones.
+// converse corre el modelo con el plazo del turno y hasta MaxActionsPerTurn vueltas de acciones. Al
+// salir deja la acción «turno» con las llamadas al modelo y el tiempo del turno.
 func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
+	start := time.Now()
+	calls := 0
+	defer func() { a.logAction(ctx, st, actionTurn, "ok", strconv.Itoa(calls), sinceMs(start)) }()
 	modelCtx := ctx
 	if a.cfg.TurnBudget > 0 {
 		var cancel context.CancelFunc
@@ -286,6 +299,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 	invalid := 0
 	guardRetried := false
 	for round := 0; round <= rounds; round++ {
+		calls++
 		resp, err := a.model.Complete(modelCtx, req)
 		if err != nil {
 			slog.Warn("ai agent: model call failed", "session_id", st.sess.ID, "error", err)
@@ -306,6 +320,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 			if why == "" {
 				return a.reply(ctx, st, resp.Text)
 			}
+			a.logBlocked(ctx, st, why, resp.Text)
 			if guardRetried {
 				return a.modelError(ctx, st, "guard")
 			}
@@ -320,11 +335,11 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 		var results []llm.ToolResult
 		fail := func(call llm.ToolCall, err error) {
 			invalid++
-			a.logAction(ctx, st, call.Name, "invalid", 0)
+			a.logAction(ctx, st, call.Name, "invalid", "", 0)
 			results = append(results, llm.ToolResult{CallID: call.ID, Content: err.Error(), IsError: true})
 		}
 		for _, call := range resp.ToolCalls {
-			start := time.Now()
+			callStart := time.Now()
 			switch call.Name {
 			case actionReturnToBot:
 				args, err := parseReturn(call.Args, st.sess, st.step)
@@ -333,14 +348,14 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					continue
 				}
 				if err := a.ports.ReturnToBot(ctx, st.sess, args.Option, args.Values); err != nil {
-					a.logAction(ctx, st, call.Name, "error", sinceMs(start))
+					a.logAction(ctx, st, call.Name, "error", args.Option, sinceMs(callStart))
 					if errors.Is(err, ErrNotMine) {
 						return a.takeover(ctx, st)
 					}
 					slog.Warn("ai agent: return to bot failed", "session_id", st.sess.ID, "error", err)
 					return a.handOff(ctx, st, "return_failed", outcomeError, "")
 				}
-				a.logAction(ctx, st, call.Name, "ok", sinceMs(start))
+				a.logAction(ctx, st, call.Name, "ok", args.Option, sinceMs(callStart))
 				return a.returned(ctx, st, args.Option)
 			case actionHandOff:
 				summary, message, err := parseHandOff(call.Args)
@@ -348,13 +363,14 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					fail(call, err)
 					continue
 				}
-				a.logAction(ctx, st, call.Name, "ok", 0)
-				r := a.handOff(ctx, st, "assistant", outcomePerson, summary)
+				a.logAction(ctx, st, call.Name, "ok", "", 0)
 				// Solo «mensaje» (p. ej. «pregúntalo a tu médico; si es urgente, ve a urgencias») llega al
 				// paciente, firmado y antes del aviso, si pasa el guard. El texto libre junto a una acción
 				// nunca sale: en el banco era narración del modelo para sí mismo (en inglés o en tercera
 				// persona).
-				if guardReply(message, st.tr) == "" {
+				send := a.actionMessage(ctx, st, message)
+				r := a.handOff(ctx, st, "assistant", outcomePerson, summary)
+				if send {
 					r.Messages = append([]sm.OutboundMessage{signed(message)}, r.Messages...)
 				}
 				return r
@@ -364,10 +380,10 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					fail(call, err)
 					continue
 				}
-				a.logAction(ctx, st, call.Name, "ok", 0)
+				a.logAction(ctx, st, call.Name, "ok", "", 0)
 				// Igual que al pasar a persona: solo «mensaje» sale como despedida.
 				var farewell sm.OutboundMessage
-				if guardReply(message, st.tr) == "" {
+				if a.actionMessage(ctx, st, message) {
 					farewell = signed(message)
 				}
 				return a.leaveToMenu(ctx, st, outcomeEnded, "assistant", farewell)
@@ -386,7 +402,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					fail(call, err)
 					continue
 				}
-				a.logAction(ctx, st, call.Name, "ok", 0)
+				a.logAction(ctx, st, call.Name, "ok", "", 0)
 				results = append(results, llm.ToolResult{CallID: call.ID, Content: returnMenuJSON(st.sess, st.step)})
 			default:
 				fail(call, errors.New("acción desconocida: usa solo las acciones declaradas"))
@@ -410,6 +426,11 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 		return a.takeover(ctx, st)
 	}
 	text = strings.TrimSpace(text)
+	if st.firstTurn {
+		// Enter antepone la presentación a esta respuesta: sale primero y se registra primero.
+		a.logMessage(ctx, st, roleBot, PresentationText)
+	}
+	a.logMessage(ctx, st, roleAssistant, text)
 	st.tr = st.tr.add(roleAssistant, text)
 	st.turns++
 	r := sm.NewResult(sm.StateAIAgent).
@@ -441,7 +462,7 @@ func (a *Agent) ReturnApplied(ctx context.Context, sess *session.Session, convID
 	}
 	observability.Emit(observability.TraceSession(sess.ID), "asistente", "returned_to_bot",
 		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: step})
-	a.finish(ctx, &stay{sess: sess, step: step, convID: id}, outcomeReturned)
+	a.finish(ctx, &stay{sess: sess, step: step, convID: id}, outcomeReturned, "return_applied", "")
 }
 
 // returnRejected atiende una devolución que el paso rechazó: el motivo entra a la transcripción
@@ -461,8 +482,10 @@ func (a *Agent) returnRejected(ctx context.Context, st *stay) *sm.StateResult {
 			observability.EmitOpts{Phone: st.sess.PhoneNumber})
 		return a.handOff(ctx, st, "return_rejected", outcomePerson, "")
 	}
-	st.tr = st.tr.add(roleSystem, "El bot no aceptó la devolución: "+problem+
-		" Corrige la opción o el dato, pregúntale al paciente lo que falte o pasa a una persona.")
+	note := "El bot no aceptó la devolución: " + problem +
+		" Corrige la opción o el dato, pregúntale al paciente lo que falte o pasa a una persona."
+	a.logMessage(ctx, st, roleSystem, note)
+	st.tr = st.tr.add(roleSystem, note)
 	return a.converse(ctx, st).WithClearCtx(sm.CtxAIAgentReturnRejected)
 }
 
@@ -477,8 +500,18 @@ func (a *Agent) handOff(ctx context.Context, st *stay, cause, outcome, summary s
 	}
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "handed_to_person",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: cause})
+	if summary = strings.TrimSpace(summary); summary != "" {
+		if rs := []rune(summary); len(rs) > maxSummaryRunes {
+			summary = string(rs[:maxSummaryRunes])
+		}
+	}
 	if outcome != "" {
-		a.finish(ctx, st, outcome)
+		// La causa del fallo del modelo (modelError) es más precisa que la del pase («model_error»).
+		storedCause := cause
+		if st.errCause != "" {
+			storedCause = st.errCause
+		}
+		a.finish(ctx, st, outcome, storedCause, summary)
 	}
 	r := sm.NewResult(sm.StateEscalateToAgent).
 		WithEscalationText("", sm.EscalationNoticeText).
@@ -492,10 +525,7 @@ func (a *Agent) handOff(ctx context.Context, st *stay, cause, outcome, summary s
 	if st.reason == sm.EscalationReasonPatientAsked || st.patientAsked {
 		r.WithContext(sm.CtxPatientAskedForAgent, "1")
 	}
-	if summary = strings.TrimSpace(summary); summary != "" {
-		if rs := []rune(summary); len(rs) > maxSummaryRunes {
-			summary = string(rs[:maxSummaryRunes])
-		}
+	if summary != "" {
 		// La nota del paso (p. ej. los candidatos de una orden dudosa) se conserva delante.
 		if prev := strings.TrimSpace(st.sess.GetContext("escalation_note")); prev != "" {
 			summary = prev + "\nResumen del asistente: " + summary
@@ -510,6 +540,7 @@ func (a *Agent) handOff(ctx context.Context, st *stay, cause, outcome, summary s
 func (a *Agent) modelError(ctx context.Context, st *stay, cause string) *sm.StateResult {
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "model_error",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: cause})
+	st.errCause = cause
 	return a.handOff(ctx, st, "model_error", outcomeError, "").
 		WithEvent("ai_agent_model_error", map[string]interface{}{"cause": cause})
 }
@@ -519,7 +550,7 @@ func (a *Agent) modelError(ctx context.Context, st *stay, cause string) *sm.Stat
 func (a *Agent) takeover(ctx context.Context, st *stay) *sm.StateResult {
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "human_took_over",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber})
-	a.finish(ctx, st, outcomeHumanTookOver)
+	a.finish(ctx, st, outcomeHumanTookOver, "human_took_over", "")
 	// La sesión queda escalada de verdad, como cuando un asesor toma una conversación del bot
 	// (worker.HandleAgentTakeover, session.Manager.Escalate): sin el estado, la devolución o la
 	// resolución de Néctar se descartaría («no escalated session») y el cierre por inactividad la
@@ -543,7 +574,7 @@ func (a *Agent) takeover(ctx context.Context, st *stay) *sm.StateResult {
 func (a *Agent) leaveToMenu(ctx context.Context, st *stay, outcome, cause string, notice sm.OutboundMessage) *sm.StateResult {
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "ended",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: cause})
-	a.finish(ctx, st, outcome)
+	a.finish(ctx, st, outcome, cause, "")
 	r := sm.NewResult(sm.StateCheckBusinessHours).
 		WithClearCtx(sm.AIAgentFlowKeys()...).
 		// La escalación que trajo al asistente termina sin persona: lo que la describía se borra.
@@ -627,22 +658,68 @@ func (a *Agent) addTurn(ctx context.Context, st *stay, u llm.Usage) {
 	}
 }
 
-func (a *Agent) logAction(ctx context.Context, st *stay, name, result string, ms int) {
+// addOrderUsage suma el uso de la segunda lectura de la orden con su modelo.
+func (a *Agent) addOrderUsage(ctx context.Context, st *stay, reading OrderReading) {
 	if st.convID == 0 {
 		return
 	}
-	if err := a.store.LogAction(ctx, st.convID, name, result, ms); err != nil {
+	if err := a.store.AddOrderUsage(ctx, st.convID, reading.Model, reading.Usage); err != nil {
+		slog.Warn("ai agent: store order usage failed", "session_id", st.sess.ID, "error", err)
+	}
+}
+
+// logAction registra una acción; detail solo lleva valores de listas cerradas (opción del menú de
+// retorno, CUPS decidido, número de llamadas, categoría del guard), nunca texto libre.
+func (a *Agent) logAction(ctx context.Context, st *stay, name, result, detail string, ms int) {
+	if st.convID == 0 {
+		return
+	}
+	if err := a.store.LogAction(ctx, st.convID, name, result, detail, ms); err != nil {
 		slog.Warn("ai agent: store action failed", "session_id", st.sess.ID, "error", err)
 	}
 }
 
-func (a *Agent) finish(ctx context.Context, st *stay, outcome string) {
+func (a *Agent) finish(ctx context.Context, st *stay, outcome, cause, summary string) {
 	if st.convID == 0 {
 		return
 	}
-	if err := a.store.Finish(ctx, st.convID, outcome); err != nil {
+	if err := a.store.Finish(ctx, st.convID, outcome, cause, summary); err != nil {
 		slog.Warn("ai agent: store finish failed", "session_id", st.sess.ID, "error", err)
 	}
+}
+
+// logMessage guarda un mensaje de la conversación tal cual (el repositorio lo enmascara y recorta),
+// en el momento: el candado por teléfono serializa los turnos, así que el orden es el de las llamadas.
+// Solo se registra lo que sale al paciente, lo que escribió, lo bloqueado y las notas del sistema.
+func (a *Agent) logMessage(ctx context.Context, st *stay, role, text string) {
+	if st.convID == 0 || strings.TrimSpace(text) == "" {
+		return
+	}
+	if err := a.store.AddMessage(ctx, st.convID, role, text); err != nil {
+		slog.Warn("ai agent: store message failed", "session_id", st.sess.ID, "error", err)
+	}
+}
+
+// logBlocked registra un texto que el guard no dejó salir: el mensaje (con su porqué) y la acción
+// «bloqueado» con la categoría. La acción sobrevive a la retención de los mensajes: el conteo de
+// bloqueadas sale de ella.
+func (a *Agent) logBlocked(ctx context.Context, st *stay, why, text string) {
+	a.logMessage(ctx, st, roleBlocked, "("+why+") "+strings.TrimSpace(text))
+	a.logAction(ctx, st, actionBlocked, "guard", GuardCategory(why), 0)
+}
+
+// actionMessage decide si el «mensaje» de pasar_a_persona o terminar sale al paciente (pasa el guard)
+// y lo registra: como del asistente si sale; como bloqueado si no sale y no venía vacío.
+func (a *Agent) actionMessage(ctx context.Context, st *stay, message string) bool {
+	why := guardReply(message, st.tr)
+	switch {
+	case why == "":
+		a.logMessage(ctx, st, roleAssistant, strings.TrimSpace(message))
+		return true
+	case strings.TrimSpace(message) != "":
+		a.logBlocked(ctx, st, why, message)
+	}
+	return false
 }
 
 // ── ayudas ───────────────────────────────────────────────────────────────────────────────────

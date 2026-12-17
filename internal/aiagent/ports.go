@@ -41,6 +41,10 @@ type Ports interface {
 type OrderReading struct {
 	Code      string
 	Confident bool
+	// Model y Usage son el modelo y el uso de la llamada (vacío = no se llamó al modelo). Se llenan en
+	// todo camino que llamó al modelo, también rechazo, corte, JSON ilegible o error: se cobra igual.
+	Model string
+	Usage llm.Usage
 }
 
 // OrderRules son las reglas del catálogo de hoy que decide leer_orden. El núcleo del asistente no
@@ -62,13 +66,17 @@ type OrderRules interface {
 	HasDiagnosisMarker(read string) bool
 }
 
-// Store es la bitácora del asistente (local.AIAgentRepo, migraciones 055 y 056).
+// Store es la bitácora del asistente (local.AIAgentRepo, migraciones 055, 056 y 058).
 type Store interface {
-	Start(ctx context.Context, sessionID, convID, reason, step string) (int64, error)
+	Start(ctx context.Context, sessionID, convID, reason, step, model string) (int64, error)
 	// AddTurn suma una llamada al modelo con su uso (entrada sin caché, salida y tokens de la caché).
 	AddTurn(ctx context.Context, id int64, u llm.Usage) error
-	LogAction(ctx context.Context, id int64, name, result string, ms int) error
-	Finish(ctx context.Context, id int64, outcome string) error
+	// AddOrderUsage suma una lectura de la orden (segunda lectura) con su modelo.
+	AddOrderUsage(ctx context.Context, id int64, model string, u llm.Usage) error
+	// AddMessage guarda un mensaje de la conversación (el repositorio lo enmascara y recorta).
+	AddMessage(ctx context.Context, id int64, role, text string) error
+	LogAction(ctx context.Context, id int64, name, result, detail string, ms int) error
+	Finish(ctx context.Context, id int64, outcome, cause, summary string) error
 	TryReserveMonth(ctx context.Context, limit int) (bool, error)
 }
 

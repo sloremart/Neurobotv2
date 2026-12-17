@@ -203,6 +203,19 @@ func TestAIAgentPorts_ReadOrderCodeFailures(t *testing.T) {
 	}
 }
 
+// Una lectura rechazada se cobra igual: devuelve el modelo y el uso para la bitácora (sin código).
+func TestReadOrderCode_ReturnsUsageOnRefusal(t *testing.T) {
+	model := &llmtest.Fake{Responses: []llm.Response{{StopReason: llm.StopRefusal, Usage: llm.Usage{InputTokens: 5}}}}
+	p := &aiAgentPorts{images: &fakeOrderImages{uris: []string{pngURI()}}, model: model, orderModel: "modelo-orden"}
+	r, err := p.ReadOrderCode(context.Background(), "u", "RM CEREBRO")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Model != "modelo-orden" || r.Usage.InputTokens != 5 || r.Code != "" || r.Confident {
+		t.Fatalf("lectura = %+v", r)
+	}
+}
+
 func aiAgentTestConfig() *config.Config {
 	return &config.Config{
 		AIAgentEnabled: true, AnthropicAPIKey: "clave-anthropic-secreta", AIAgentModel: "modelo-conversacion",
@@ -219,12 +232,16 @@ func aiAgentTestWiring(cfg *config.Config, bridgeOn bool) aiAgentWiring {
 
 type nopAIAgentStore struct{}
 
-func (nopAIAgentStore) Start(context.Context, string, string, string, string) (int64, error) {
+func (nopAIAgentStore) Start(context.Context, string, string, string, string, string) (int64, error) {
 	return 1, nil
 }
-func (nopAIAgentStore) AddTurn(context.Context, int64, llm.Usage) error             { return nil }
-func (nopAIAgentStore) LogAction(context.Context, int64, string, string, int) error { return nil }
-func (nopAIAgentStore) Finish(context.Context, int64, string) error                 { return nil }
+func (nopAIAgentStore) AddTurn(context.Context, int64, llm.Usage) error               { return nil }
+func (nopAIAgentStore) AddOrderUsage(context.Context, int64, string, llm.Usage) error { return nil }
+func (nopAIAgentStore) AddMessage(context.Context, int64, string, string) error       { return nil }
+func (nopAIAgentStore) LogAction(context.Context, int64, string, string, string, int) error {
+	return nil
+}
+func (nopAIAgentStore) Finish(context.Context, int64, string, string, string) error { return nil }
 func (nopAIAgentStore) TryReserveMonth(context.Context, int) (bool, error)          { return true, nil }
 
 // Encendido sin clave (o sin modelo): apagado y UN error que nombra la variable, nunca un valor.
@@ -339,7 +356,7 @@ type finishCall struct {
 
 type recordingFinisher struct{ calls []finishCall }
 
-func (r *recordingFinisher) Finish(_ context.Context, id int64, outcome string) error {
+func (r *recordingFinisher) Finish(_ context.Context, id int64, outcome, _, _ string) error {
 	r.calls = append(r.calls, finishCall{id, outcome})
 	return nil
 }

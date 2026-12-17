@@ -70,6 +70,12 @@ type ChatEventsPIIMasker interface {
 	MaskPIIBatch(ctx context.Context, afterID int64, cutoff time.Time, limit int) (lastID, masked int64, err error)
 }
 
+// AIAgentTranscriptPurger borra el texto de las conversaciones del asistente que pasó la
+// retención (local.AIAgentRepo).
+type AIAgentTranscriptPurger interface {
+	PurgeTranscripts(ctx context.Context, cutoff time.Time) (int64, error)
+}
+
 // UrgentReporter es el aviso urgente de volver a Bird (monitor.UrgentAlerter): las corridas de
 // recordatorios lo disparan cuando se detienen por configuración o dejan demasiados sin enviar.
 type UrgentReporter interface {
@@ -96,6 +102,8 @@ type Tasks struct {
 	NotifHistory    NotificationHistory       // dedup del recordatorio de corta antelación (optional; sin él la tarea NO envía — fail-closed)
 	Urgent          UrgentReporter            // aviso urgente de volver a Bird (optional; nil = sin aviso)
 	ChatEventsPII   ChatEventsPIIMasker       // retención de PII de chat_events (C-04, optional)
+	// AIAgentTranscripts purga el texto del asistente con IA tras AI_AGENT_TRANSCRIPT_DAYS (optional; nil = tarea muda).
+	AIAgentTranscripts AIAgentTranscriptPurger
 
 	// piiPassTimeout acota la pasada de la retención de PII (0 = chatEventsPIIPassTimeout) y
 	// piiBatchPause es la pausa entre sus lotes (0 = chatEventsPIIBatchPause); para las pruebas.
@@ -126,6 +134,15 @@ func (t *Tasks) RegisterAll(s *Scheduler) {
 		Name: "chat_events_pii_retention",
 		Hour: 2, Minute: 30,
 		Fn:      t.maskOldChatEventsPII,
+		Catchup: CatchupNighttime,
+	})
+
+	// 02:40 — Retención del texto del asistente con IA (AI_AGENT_TRANSCRIPT_DAYS, 30 por defecto).
+	// CatchupNighttime: igual que la de PII, un arranque de día espera a la noche.
+	s.AddTask(ScheduledTask{
+		Name: "ai_agent_transcript_retention",
+		Hour: 2, Minute: 40,
+		Fn:      t.purgeAIAgentTranscripts,
 		Catchup: CatchupNighttime,
 	})
 
@@ -1146,6 +1163,25 @@ const (
 	chatEventsPIIBatchTimeout  = 2 * time.Minute
 	chatEventsPIIBatchPause    = 200 * time.Millisecond
 )
+
+// purgeAIAgentTranscripts borra el texto de las conversaciones del asistente iniciadas antes de
+// ahora − AI_AGENT_TRANSCRIPT_DAYS. Los conteos de bloqueados y los tokens sobreviven a la purga.
+func (t *Tasks) purgeAIAgentTranscripts(ctx context.Context) error {
+	if t.AIAgentTranscripts == nil {
+		return nil
+	}
+	days := 30
+	if t.Cfg != nil && t.Cfg.AIAgentTranscriptDays >= 1 {
+		days = t.Cfg.AIAgentTranscriptDays
+	}
+	cutoff := time.Now().AddDate(0, 0, -days)
+	deleted, err := t.AIAgentTranscripts.PurgeTranscripts(ctx, cutoff)
+	if err != nil {
+		return fmt.Errorf("purge ai agent transcripts: %w", err)
+	}
+	slog.Info("ai agent transcript retention", "messages_deleted", deleted, "days", days)
+	return nil
+}
 
 // maskOldChatEventsPII corre UNA pasada de la retención: lote tras lote hasta que no queda nada
 // vencido o vence el plazo de la pasada, que solo impide arrancar el lote siguiente. Cada lote tiene
