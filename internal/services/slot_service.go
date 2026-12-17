@@ -6,14 +6,44 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
 )
 
 type SlotService struct {
 	procedureRepo repository.ProcedureRepository
 	scheduleRepo  repository.ScheduleRepository
+
+	// holidaySource da el horario vigente (cfg.Hours) para descartar festivos en los estudios
+	// especiales. Se lee en CADA búsqueda: Néctar puede cambiar los festivos sin reiniciar.
+	holidaySource func() config.BusinessHours
+
+	// Marca del último Warn special_study_no_holidays (como máximo uno por hora).
+	noHolidaysWarnMu sync.Mutex
+	noHolidaysWarnAt time.Time
+}
+
+// noHolidaysWarnEvery es el mínimo entre dos Warn special_study_no_holidays.
+const noHolidaysWarnEvery = time.Hour
+
+// SetHolidaySource fija la fuente de festivos (en main: cfg.Hours). Sin fuente, o sin festivos
+// cargados, no se ofrece ningún cupo de un estudio especial: mejor asesor que una cita en festivo.
+func (s *SlotService) SetHolidaySource(src func() config.BusinessHours) {
+	s.holidaySource = src
+}
+
+// shouldWarnNoHolidays dice si toca registrar el Warn de «sin festivos» y, si toca, marca la hora.
+func (s *SlotService) shouldWarnNoHolidays(now time.Time) bool {
+	s.noHolidaysWarnMu.Lock()
+	defer s.noHolidaysWarnMu.Unlock()
+	if !s.noHolidaysWarnAt.IsZero() && now.Sub(s.noHolidaysWarnAt) < noHolidaysWarnEvery {
+		return false
+	}
+	s.noHolidaysWarnAt = now
+	return true
 }
 
 func NewSlotService(procedureRepo repository.ProcedureRepository, scheduleRepo repository.ScheduleRepository) *SlotService {
@@ -84,6 +114,44 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 	groupCups := query.GroupCups
 	if len(groupCups) == 0 {
 		groupCups = []string{query.CupsCode}
+	}
+	// Un EEG busca con su fila base (asunto y médicos), aunque llegue con «-1» o «PED» (p. ej. la
+	// reprogramación de una cita de asesor): la fila con sufijo se ignora.
+	query.CupsCode = eegBaseCode(query.CupsCode)
+	groupCups = eegBaseCodes(groupCups)
+
+	// Estudios especiales (EEG, sueño, video): el bot solo agenda el EEG con la casilla agenda_bot
+	// encendida; los demás y el EEG apagado dan cero cupos (la lista de espera sigue esperando).
+	// Con un especial agendable hace falta la lista de festivos para no ofrecer un cupo en festivo.
+	var holidays *config.BusinessHours
+	hasSpecial := false
+	for _, c := range groupCups {
+		if IsSpecialStudy(c) {
+			hasSpecial = true
+			break
+		}
+	}
+	if hasSpecial {
+		if code, blocked := SpecialStudyBlocked(ctx, s.procedureRepo, groupCups); blocked {
+			slog.Info("special_study_not_bookable_no_slots", "cups_code", code)
+			return nil, nil
+		}
+		// Un especial nunca pasa a la agenda de SOPORTE SEDACIÓN (asunto 17): con sedación, cero cupos.
+		if query.IsSedated {
+			slog.Info("special_study_sedated_no_slots", "cups_code", query.CupsCode)
+			return nil, nil
+		}
+		var hours config.BusinessHours
+		if s.holidaySource != nil {
+			hours = s.holidaySource()
+		}
+		if s.holidaySource == nil || !hours.HasHolidays() {
+			if s.shouldWarnNoHolidays(time.Now()) {
+				slog.Warn("special_study_no_holidays", "cups_code", query.CupsCode)
+			}
+			return nil, nil
+		}
+		holidays = &hours
 	}
 
 	// 1. Resolve the SIESA subject for this CUPS. Sedation (patient-declared) overrides.
@@ -226,6 +294,11 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 		}
 
 		dt, _ := time.Parse("2006-01-02", date)
+
+		// Estudios especiales: nunca en festivo (fecha civil del cupo, la misma que se muestra).
+		if holidays != nil && holidays.IsHoliday(dt) {
+			continue
+		}
 
 		// Ventana gestacional: solo mostrar slots dentro de la ventana clínica [MinDate, MaxDate].
 		if !query.MinDate.IsZero() && dt.Before(query.MinDate) {
@@ -388,9 +461,10 @@ func contrastWindowAllows(subjectType int, abdomen bool, startMin, blockDuration
 // that require preparation time, limiting when appointments can be scheduled.
 // Returns ok=false if no restriction applies.
 func cupTimeRestriction(cupsCode string) (minHour, maxHour int, ok bool) {
-	base := strings.SplitN(cupsCode, "-", 2)[0]
-	switch base {
-	case "879420": // TAC con prep 3h → solo 10:00 AM – 3:00 PM
+	switch {
+	case IsEEG(cupsCode): // EEG → solo cupos que empiezan de 8:00 a 16:59
+		return 8, 17, true
+	case SpecialBase(cupsCode) == "879420": // TAC con prep 3h → solo 10:00 AM – 3:00 PM
 		return 10, 15, true
 	}
 	return 0, 0, false

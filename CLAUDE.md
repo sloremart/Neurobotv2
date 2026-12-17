@@ -54,7 +54,7 @@ Lee órdenes médicas (imagen/PDF), identifica CUPS, busca agenda disponible y r
 |-------|----------|--------------|--------|
 | `asunto` | 1,7,8,9,10,11 | 13,14,15,16 | 2,3,4,5,6,12 |
 | `id_sede` | **2** | **2** | **3** |
-| `primera_vez_control` | 1=1ªvez / 2=ctrl | **siempre 2** | **siempre 2** |
+| `primera_vez_control` | 1=1ªvez / 2=ctrl | **siempre 2**, salvo EEG (asunto 14) = 1 | **siempre 2** |
 | `tipo_servicio` en citas | NULL | código servicio | código servicio |
 | Tabla CUPS | `citas_procedimientos_asuntos` | `citas_procedimientos` | `citas_procedimientos` |
 | Precio al agendar | **SÍ** (en cpa.Valor) | NO (se liquida al atender) | NO |

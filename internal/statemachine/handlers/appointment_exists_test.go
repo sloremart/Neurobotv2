@@ -65,7 +65,7 @@ func TestAppointmentExists_ChainsThroughSeveralExistingGroups(t *testing.T) {
 	})
 	m := sm.NewMachine()
 	m.Register(sm.StateAppointmentExists, appointmentExistsHandler())
-	m.Register(sm.StateCheckSpecialCups, checkSpecialCupsHandler())
+	m.Register(sm.StateCheckSpecialCups, checkSpecialCupsHandler(nil))
 	m.Register(sm.StateAskContrasted, func(context.Context, *session.Session, bird.InboundMessage) (*sm.StateResult, error) {
 		return sm.NewResult(sm.StateCheckExisting), nil
 	})

@@ -141,6 +141,9 @@ type SiesaAnalyticsReader interface {
 	// OpportunityHistogram: histogramas de oportunidad de cita (días de espera) por asunto y contrato,
 	// separando las citas del bot (botCedula vacía = ninguna cuenta como bot).
 	OpportunityHistogram(ctx context.Context, botCedula, from, to string) (domain.OpportunityData, error)
+	// SleepStudyCounts: citas no canceladas de los médicos de sueño y EEG (24 y 25) en [from, to) por fecha
+	// de cita, por CUPS, día de la semana y hora, sin datos de paciente (paso 0 del agendamiento de EEG).
+	SleepStudyCounts(ctx context.Context, botCedula, from, to string) ([]domain.SleepStudyCount, error)
 	// CitaValues: citas del período valoradas a tarifa (atendidas y pendientes desde today), una por
 	// cita; uso interno del panel de dirección, que solo publica agregados.
 	CitaValues(ctx context.Context, botCedula, from, to, today string) ([]domain.CitaValue, error)
@@ -1041,6 +1044,46 @@ func (h *InternalHandler) HandleSiesaOportunidad(w http.ResponseWriter, r *http.
 		"bot_user_configured": botCedula != "",
 		"by_asunto":           byAsunto,
 		"by_contrato":         byContract,
+	})
+}
+
+// HandleSiesaEstudiosSueno devuelve cuántas citas de sueño y EEG (médicos 24 y 25) hay en el rango, por
+// CUPS, día de la semana y hora, sin datos de paciente: lectura de control del paso 0 del agendamiento de EEG.
+// GET /api/internal/siesa/estudios-sueno?from&to (por defecto los últimos 30 días; to exclusivo)
+func (h *InternalHandler) HandleSiesaEstudiosSueno(w http.ResponseWriter, r *http.Request) {
+	if h.siesaAnalytics == nil {
+		http.Error(w, "siesa analytics not available", http.StatusServiceUnavailable)
+		return
+	}
+	from, to, err := analyticsRangeFromRequest(r, 30, time.Now())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	botCedula := ""
+	if h.cfg != nil && h.cfg.SIESAAssignUserCedula != "000000" {
+		botCedula = strings.TrimSpace(h.cfg.SIESAAssignUserCedula)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), analyticsQueryTimeout)
+	defer cancel()
+	rows, err := h.siesaAnalytics.SleepStudyCounts(ctx, botCedula, from, to)
+	if err != nil {
+		if isClientAbort(err) {
+			slog.Info("siesa estudios-sueno abortada por el cliente (dashboard cerró la request)")
+			return
+		}
+		slog.Error("siesa estudios-sueno failed", "error", err)
+		http.Error(w, "failed to read estudios-sueno", http.StatusInternalServerError)
+		return
+	}
+	if rows == nil {
+		rows = []domain.SleepStudyCount{}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"from": from, "to": to,
+		"bot_user_configured": botCedula != "",
+		"estudios":            rows,
 	})
 }
 

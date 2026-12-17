@@ -37,16 +37,16 @@ const procedureColumns = `id, codigo_cups, nombre, COALESCE(descripcion, ''),
 	COALESCE((SELECT cl.address FROM center_locations cl WHERE cl.id = cups_procedimientos.center_location_id) COLLATE utf8mb4_unicode_ci, ''),
 	COALESCE((SELECT cl.google_maps_url FROM center_locations cl WHERE cl.id = cups_procedimientos.center_location_id) COLLATE utf8mb4_unicode_ci, ''),
 	COALESCE(video_url, ''), COALESCE(audio_url, ''),
-	asunto_id, COALESCE(activo, 1)`
+	asunto_id, COALESCE(activo, 1), COALESCE(agenda_bot, 0)`
 
 func (r *ProcedureRepo) scanOne(row *sql.Row) (*domain.Procedure, error) {
 	var p domain.Procedure
-	var subjectTypeID, active int
+	var subjectTypeID, active, botSchedules int
 	err := row.Scan(
 		&p.ID, &p.Code, &p.Name, &p.Description,
 		&p.Preparation, &p.Address, &p.MapsURL,
 		&p.VideoURL, &p.AudioURL,
-		&subjectTypeID, &active,
+		&subjectTypeID, &active, &botSchedules,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -56,6 +56,7 @@ func (r *ProcedureRepo) scanOne(row *sql.Row) (*domain.Procedure, error) {
 	}
 	p.ServiceName = serviceNameForSubjectType(subjectTypeID)
 	p.IsActive = (active == 1)
+	p.BotSchedules = (botSchedules == 1)
 	return &p, nil
 }
 

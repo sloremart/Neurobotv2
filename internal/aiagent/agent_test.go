@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1263,5 +1264,14 @@ func TestTurn_StoresCacheUsage(t *testing.T) {
 	}
 	if len(store.usages) != 1 || store.usages[0] != u {
 		t.Fatalf("uso guardado = %+v", store.usages)
+	}
+}
+
+// Los motivos de los estudios especiales van siempre a una persona.
+func TestAlwaysHumanReasons_SpecialStudies(t *testing.T) {
+	for _, r := range []string{sm.EscalationReasonSpecialStudiesMultiple, sm.EscalationReasonEEGQuantity} {
+		if !slices.Contains(alwaysHumanReasons, r) {
+			t.Errorf("%q debe estar en alwaysHumanReasons", r)
+		}
 	}
 }

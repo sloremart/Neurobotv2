@@ -190,7 +190,7 @@ func TestEscalate_QueuedAfterBookingKeepsConfirmation(t *testing.T) {
 	m, nb := nectarMachine(t, cfg, nil)
 	wireQueuedPreFlush(m, cfg, nb)
 	m.Register(sm.StateBookingSuccess, bookingSuccessHandler(nil))
-	m.Register(sm.StateCheckSpecialCups, checkSpecialCupsHandler())
+	m.Register(sm.StateCheckSpecialCups, checkSpecialCupsHandler(nil))
 
 	slots := sampleSlots()
 	groups := []services.CUPSGroup{

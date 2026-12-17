@@ -838,6 +838,10 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 const (
 	orderUnprocessableEscalationText = "No pudimos procesar los procedimientos de tu orden médica."
 	orderUnprocessablePromise        = "Te voy a comunicar con un agente para que pueda ayudarte."
+	// specialStudiesEscalationText: la orden trae más de un estudio especial o un EEG con cantidad
+	// mayor que 1 (las dos reglas junto al tope B-10).
+	specialStudiesEscalationText = "Tu orden necesita que un asesor coordine la cita de estos estudios."
+	specialStudiesPromise        = "Te comunicaremos con un agente para programar tu cita."
 )
 
 // orderNoValidCupsEscalationText es el aviso cuando la orden se quedó sin ningún procedimiento que
@@ -910,6 +914,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// agente). La duda del modificador no los da: exige dos procedimientos y leer_orden decide solo uno.
 		var doubtCandidates []string
 		validated := false
+		// notProvidedNotice: el paciente lee que un servicio de su orden no se realiza (notProvidedService);
+		// va antes de lo que sigue, sea cual sea la salida.
+		var notProvidedNotice string
 		defer func() {
 			// La foto y los candidatos de la duda para el asistente virtual (leer_orden): solo en memoria
 			// y solo si la orden va a una persona por posible mala lectura. La escalación los copia si el
@@ -929,6 +936,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				}
 			}
 			res.WithClearCtx(ctxOCROrderURL)
+			if notProvidedNotice != "" {
+				res.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: notProvidedNotice}}, res.Messages...)
+			}
 			if !validated {
 				return
 			}
@@ -1014,8 +1024,29 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 
 		valid := cups[:0]
 		for _, cup := range cups {
+			// Un servicio que Neuro no presta se quita de la orden antes de cualquier lectura o resolución.
+			if msg, ok := notProvidedService(cup); ok {
+				notProvidedNotice = msg
+				observability.Emit(trace, "agendar", "servicio_no_prestado", observability.EmitOpts{
+					Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": services.SpecialBase(cup.Code)},
+				})
+				continue
+			}
 			if cup.Code != "" {
+				// Todo EEG se valida y se graba con su código base: la fila base manda (casilla, asunto y
+				// médicos), aunque exista una fila «-1» activa o se lea «891402PED». El nombre no se toca aquí.
+				if services.IsEEG(cup.Code) {
+					cup.Code = services.SpecialBase(cup.Code)
+				}
 				proc, code, exists := findActiveProcedure(ctx, procedureRepo, cup.Code)
+
+				// Un estudio especial (EEG, sueño, video) inactivo o fuera del catálogo no se omite ni
+				// pasa por la segunda lectura: se conserva tal cual leído y CHECK_SPECIAL_CUPS lo manda
+				// al asesor. Uno activo sigue el camino de siempre.
+				if proc == nil && services.IsSpecialStudy(cup.Code) {
+					valid = append(valid, cup)
+					continue
+				}
 
 				// Modificador pegado al código (el OCR lee «8903640100» por «890364»): si el código no
 				// existe en el catálogo y su base de 6 dígitos es un CUPS ACTIVO, se valida como la base.
@@ -1111,6 +1142,15 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		assignments = keptCorrections(sess, ctxCupsNameAssignments, freshAssigned, cups)
 		validated = true
 
+		// Solo quedaba el servicio no prestado y nada más omitido, en duda o sin leer: se cierra sin asesor
+		// (el aviso va en el propio cierre). Si hay otros, siguen su camino de siempre con el aviso delante.
+		if notProvidedNotice != "" && len(cups) == 0 && len(skipped) == 0 && len(doubts) == 0 &&
+			len(unreadNames) == 0 && len(dxCodes) == 0 {
+			res = buildAutoCloseResult(notProvidedNotice)
+			notProvidedNotice = ""
+			return res, nil
+		}
+
 		// Tope de cantidad (B-10): VALIDATE_OCR es el embudo de toda orden leída (foto, orden guardada,
 		// páginas añadidas, orden de EMG, comandos del agente), así que se mira aquí, antes del
 		// resumen y de agendar. No se recorta: el agente ve qué CUPS y qué cantidad trajo la orden.
@@ -1130,6 +1170,55 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					"La orden trae una cantidad mayor que %d, que el bot no agenda: %s. Verifica la orden y devuelve los CUPS con la cantidad correcta.",
 					services.MaxCupsQuantity, strings.Join(overQuantity, ", "))).
 				WithEvent("cups_quantity_out_of_range", map[string]interface{}{"cups": overQuantity}), nil
+		}
+
+		// Estudios especiales (junto al tope B-10, para que también los vean la búsqueda manual y la
+		// preselección): más de uno distinto por código base, o un EEG con cantidad mayor que 1, los
+		// coordina un asesor. No se adivina si dos EEG son dos estudios o un error de lectura.
+		// El mismo EEG en dos líneas (891402 y 891402-1 quedan los dos en 891402) suma como su cantidad.
+		var specialCodes, eegOverQuantity, eegOrder []string
+		specialBases := map[string]bool{}
+		eegQuantity := map[string]int{}
+		for _, cup := range cups {
+			if !services.IsSpecialStudy(cup.Code) {
+				continue
+			}
+			specialCodes = append(specialCodes, cup.Code)
+			base := services.SpecialBase(cup.Code)
+			specialBases[base] = true
+			if services.IsEEG(cup.Code) {
+				if _, seen := eegQuantity[base]; !seen {
+					eegOrder = append(eegOrder, base)
+				}
+				eegQuantity[base] += max(cup.Quantity, 1)
+			}
+		}
+		for _, base := range eegOrder {
+			if eegQuantity[base] > 1 {
+				eegOverQuantity = append(eegOverQuantity, fmt.Sprintf("%s (cantidad %d)", base, eegQuantity[base]))
+			}
+		}
+		if len(specialBases) > 1 {
+			observability.Emit(trace, "agendar", "special_studies_multiple",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": specialCodes}})
+			return sm.NewResult(sm.StateEscalateToAgent).
+				WithEscalationText(specialStudiesEscalationText, specialStudiesPromise).
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonSpecialStudiesMultiple).
+				WithContext("escalation_note", fmt.Sprintf(
+					"La orden trae más de un estudio especial, que el bot no agenda juntos: %s. Coordina las citas con el paciente.",
+					strings.Join(specialCodes, ", "))).
+				WithEvent("special_studies_multiple", map[string]interface{}{"cups": specialCodes}), nil
+		}
+		if len(eegOverQuantity) > 0 {
+			observability.Emit(trace, "agendar", "eeg_quantity_over_one",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": eegOverQuantity}})
+			return sm.NewResult(sm.StateEscalateToAgent).
+				WithEscalationText(specialStudiesEscalationText, specialStudiesPromise).
+				WithContext(sm.CtxEscalationReason, sm.EscalationReasonEEGQuantity).
+				WithContext("escalation_note", fmt.Sprintf(
+					"La orden trae un EEG con cantidad mayor que 1: %s. Verifica en la orden si son dos estudios o un error de lectura.",
+					strings.Join(eegOverQuantity, ", "))).
+				WithEvent("eeg_quantity_over_one", map[string]interface{}{"cups": eegOverQuantity}), nil
 		}
 
 		// Procedimientos sin código con candidatos que no se pudieron asignar: un agente los lee de la

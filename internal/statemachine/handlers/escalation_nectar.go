@@ -187,8 +187,10 @@ func escalationExit(r *sm.StateResult) *sm.StateResult {
 // se agota, tiene que seguir llevándola. Nadie reintenta una escalación desviada con la nota guardada:
 // quien la escribe (VALIDATE_OCR, el retorno rechazado del agente, el kill switch) lo hace en el mismo
 // paso que escala. Si se escalaba «Reprogramar» sin horarios (NOTIF_RESCHEDULE_FALLBACK), el
-// trámite de reprogramación se suelta: si después agenda otra cosa, la cita original no se toca.
-func escalationDiverted(preState string, r *sm.StateResult) *sm.StateResult {
+// trámite de reprogramación se suelta: si después agenda otra cosa, la cita original no se toca
+// (también el de un especial frenado al buscar o al grabar, dropsRescheduleOnDivert). reason es el
+// motivo de la escalación (CtxEscalationReason).
+func escalationDiverted(preState, reason string, r *sm.StateResult) *sm.StateResult {
 	r = escalationExit(r)
 	if r != nil {
 		// También la recuperación IA (N21): al volver al menú, el siguiente mensaje del paciente no es
@@ -198,10 +200,21 @@ func escalationDiverted(preState string, r *sm.StateResult) *sm.StateResult {
 		// regresa al paso, empieza de cero; con la marca viva su primera entrada contaba como intento.
 		r.WithClearCtx(promptedFlags...)
 	}
-	if r != nil && preState == sm.StateNotifRescheduleFallback {
+	if r != nil && dropsRescheduleOnDivert(preState, reason) {
 		r.WithClearCtx(rescheduleTramiteKeys...)
 	}
 	return r
+}
+
+// dropsRescheduleOnDivert dice si una escalación desviada suelta el trámite de reprogramación: la de
+// «Reprogramar» sin horarios y la de un estudio especial frenado al buscar o al grabar (la guarda de
+// especiales, que corre también en reprogramaciones y lista de espera).
+func dropsRescheduleOnDivert(preState, reason string) bool {
+	if preState == sm.StateNotifRescheduleFallback {
+		return true
+	}
+	return reason == sm.EscalationReasonSleepStudy &&
+		(preState == sm.StateSearchSlots || preState == sm.StateCreateAppointment)
 }
 
 // promptedFlags son las marcas «ya se le hizo la pregunta» de los pasos de botones con primera visita
