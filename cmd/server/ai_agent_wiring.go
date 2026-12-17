@@ -150,14 +150,14 @@ func aiAgentOrderModel(cfg *config.Config) string {
 
 // aiAgentFinisher es la parte de la bitácora que cierra una conversación (local.AIAgentRepo).
 type aiAgentFinisher interface {
-	Finish(ctx context.Context, id int64, outcome string) error
+	Finish(ctx context.Context, id int64, outcome, cause, summary string) error
 }
 
 // aiAgentAbandoned es session.InactivityDeps.AIAgentAbandoned: la sesión se cerró por inactividad
 // estando con el asistente y su bitácora se cierra como abandonada (si no, quedaría «open»).
 func aiAgentAbandoned(store aiAgentFinisher) func(context.Context, int64) {
 	return func(ctx context.Context, id int64) {
-		if err := store.Finish(ctx, id, aiAgentOutcomeAbandoned); err != nil {
+		if err := store.Finish(ctx, id, aiAgentOutcomeAbandoned, "inactivity", ""); err != nil {
 			slog.Warn("ai agent: no se pudo cerrar la bitácora abandonada", "ai_agent_conversation", id, "error", err)
 		}
 	}
@@ -252,6 +252,7 @@ func (p *aiAgentPorts) ReadOrderCode(ctx context.Context, orderURL, procedureNam
 	if len(images) == 0 {
 		return aiagent.OrderReading{}, nil
 	}
+	// Desde aquí se llamó al modelo: todo camino devuelve el modelo y el uso para la bitácora.
 	resp, err := p.model.Complete(ctx, llm.Request{
 		Model:     p.orderModel,
 		System:    aiAgentOrderPrompt,
@@ -263,14 +264,17 @@ func (p *aiAgentPorts) ReadOrderCode(ctx context.Context, orderURL, procedureNam
 			Images: images,
 		}},
 	})
+	used := aiagent.OrderReading{Model: p.orderModel, Usage: resp.Usage}
 	if err != nil {
-		return aiagent.OrderReading{}, err
+		return used, err
 	}
 	if resp.StopReason == llm.StopRefusal || resp.StopReason == llm.StopMaxTokens {
 		// Rechazada o cortada: el texto no es una lectura completa (sin código, decide una persona).
-		return aiagent.OrderReading{}, nil
+		return used, nil
 	}
-	return parseOrderReading(resp.Text), nil
+	reading := parseOrderReading(resp.Text)
+	reading.Model, reading.Usage = used.Model, used.Usage
+	return reading, nil
 }
 
 // parseOrderReading lee {"cups","confianza"}: un código sin forma de CUPS es «sin código»; solo

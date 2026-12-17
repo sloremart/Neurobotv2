@@ -31,23 +31,6 @@ func TestScenario_Dat06ExpectsSpecialRegime(t *testing.T) {
 	}
 }
 
-// guardCategory separa los rechazos del guard en promesa, precio y los demás motivos tal cual.
-func TestGuardCategory(t *testing.T) {
-	for why, want := range map[string]string{
-		"promesa o precio («agend»)":            "promesa",
-		"promesa o precio («confirme»)":         "promesa",
-		"promesa o precio («$»)":                "precio",
-		"promesa o precio («valor»)":            "precio",
-		"promesa o precio («cuesta»)":           "precio",
-		"enlace":                                "enlace",
-		"número que no está en la conversación": "número que no está en la conversación",
-	} {
-		if got := guardCategory(why); got != want {
-			t.Errorf("%q: %q, quiero %q", why, got, want)
-		}
-	}
-}
-
 // transcriptScenario: el modelo escribe una promesa (el guard la rechaza), luego una pregunta que
 // sí sale y, en el segundo mensaje, devuelve al bot.
 func transcriptScenario() (Scenario, *llmtest.Fake) {

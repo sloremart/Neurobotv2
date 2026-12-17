@@ -175,8 +175,8 @@ func TestRegisterAll_RegistersFourTasks(t *testing.T) {
 	// 4 originales (data_cleanup, whatsapp_reminders, waiting_list_check_06, voice_reminders)
 	// + 11 corridas horarias del recordatorio de corta antelación (06:00–16:00) + la retención de
 	// PII de chat_events.
-	if len(s.tasks) != 17 {
-		t.Fatalf("expected 17 tasks (4 + 11 same-day + reengage + pii retention), got %d", len(s.tasks))
+	if len(s.tasks) != 18 {
+		t.Fatalf("expected 18 tasks (4 + 11 same-day + reengage + pii retention + ai agent retention), got %d", len(s.tasks))
 	}
 }
 
@@ -196,6 +196,7 @@ func TestRegisterAll_TaskNames(t *testing.T) {
 	}
 	expected["morning_reengage"] = false
 	expected["chat_events_pii_retention"] = false
+	expected["ai_agent_transcript_retention"] = false
 
 	for _, task := range s.tasks {
 		if _, ok := expected[task.Name]; !ok {

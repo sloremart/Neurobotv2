@@ -56,7 +56,7 @@ func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 	start := time.Now()
 	entry, cause := a.decideOrderCode(ctx, st)
 	if cause != "" {
-		a.logAction(ctx, st, actionReadOrder, cause, sinceMs(start))
+		a.logAction(ctx, st, actionReadOrder, cause, "", sinceMs(start))
 		return a.handOff(ctx, st, cause, outcomePerson, "")
 	}
 	code := entry.Code
@@ -69,14 +69,14 @@ func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 		return a.handOff(ctx, st, "order_return_failed", outcomeError, "")
 	}
 	if err := a.ports.ReturnToBot(ctx, st.sess, sm.ReturnResume, values); err != nil {
-		a.logAction(ctx, st, actionReadOrder, "error", sinceMs(start))
+		a.logAction(ctx, st, actionReadOrder, "error", "", sinceMs(start))
 		if errors.Is(err, ErrNotMine) {
 			return a.takeover(ctx, st)
 		}
 		slog.Warn("ai agent: return with the decided code failed", "session_id", st.sess.ID, "error", err)
 		return a.handOff(ctx, st, "return_failed", outcomeError, "")
 	}
-	a.logAction(ctx, st, actionReadOrder, "decided", sinceMs(start))
+	a.logAction(ctx, st, actionReadOrder, "decided", code, sinceMs(start))
 	// Sin diagnóstico escrito (condición 5), el código no lleva dato de salud del paciente. «cups» es
 	// la clave permitida de la traza para códigos CUPS.
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "code_decided",
@@ -116,6 +116,11 @@ func (a *Agent) decideOrderCode(ctx context.Context, st *stay) (orderEntry, stri
 		return orderEntry{}, "order_no_candidates"
 	}
 	reading, err := a.ports.ReadOrderCode(ctx, orderURL, name)
+	// La lectura se cobra aunque falle o no sea segura: su uso va a la bitácora siempre que se llamó
+	// al modelo.
+	if reading.Model != "" {
+		a.addOrderUsage(ctx, st, reading)
+	}
 	code := strings.TrimSpace(reading.Code)
 	switch {
 	case err != nil:

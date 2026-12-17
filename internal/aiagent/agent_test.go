@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -100,21 +101,42 @@ func (p *fakePorts) OtherSpecialty(read, catalog string) bool {
 
 func (p *fakePorts) HasDiagnosisMarker(read string) bool { return services.HasDiagnosisMarker(read) }
 
+// orderUsage es una lectura de la orden guardada (AddOrderUsage).
+type orderUsage struct {
+	model string
+	input int
+}
+
 type fakeStore struct {
 	mu       sync.Mutex
 	full     bool
 	reserved int
 	started  int
+	// noID hace que Start devuelva 0 (la bitácora no abrió).
+	noID     bool
+	models   []string
 	turns    int
 	usages   []llm.Usage
-	actions  []string
+	actions  []string // "nombre:resultado:detalle"
+	details  []string
 	finished []string
+	causes   []string
+	// summaries son los resúmenes de Finish no vacíos.
+	summaries   []string
+	messages    []string // "rol:texto"
+	orderUsages []orderUsage
+	// writes cuenta AddMessage, LogAction y Finish.
+	writes int
 }
 
-func (s *fakeStore) Start(context.Context, string, string, string, string) (int64, error) {
+func (s *fakeStore) Start(_ context.Context, _, _, _, _, model string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.started++
+	s.models = append(s.models, model)
+	if s.noID {
+		return 0, nil
+	}
 	return 77, nil
 }
 
@@ -126,17 +148,39 @@ func (s *fakeStore) AddTurn(_ context.Context, _ int64, u llm.Usage) error {
 	return nil
 }
 
-func (s *fakeStore) LogAction(_ context.Context, _ int64, name, result string, _ int) error {
+func (s *fakeStore) LogAction(_ context.Context, _ int64, name, result, detail string, _ int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.actions = append(s.actions, name+":"+result)
+	s.writes++
+	s.actions = append(s.actions, name+":"+result+":"+detail)
+	s.details = append(s.details, detail)
 	return nil
 }
 
-func (s *fakeStore) Finish(_ context.Context, _ int64, outcome string) error {
+func (s *fakeStore) Finish(_ context.Context, _ int64, outcome, cause, summary string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.writes++
 	s.finished = append(s.finished, outcome)
+	s.causes = append(s.causes, cause)
+	if summary != "" {
+		s.summaries = append(s.summaries, summary)
+	}
+	return nil
+}
+
+func (s *fakeStore) AddOrderUsage(_ context.Context, _ int64, model string, u llm.Usage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.orderUsages = append(s.orderUsages, orderUsage{model, u.InputTokens})
+	return nil
+}
+
+func (s *fakeStore) AddMessage(_ context.Context, _ int64, role, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writes++
+	s.messages = append(s.messages, role+":"+text)
 	return nil
 }
 
@@ -1263,5 +1307,214 @@ func TestTurn_StoresCacheUsage(t *testing.T) {
 	}
 	if len(store.usages) != 1 || store.usages[0] != u {
 		t.Fatalf("uso guardado = %+v", store.usages)
+	}
+}
+
+// ── bitácora: mensajes, bloqueados, causa y tiempos ─────────────────────────────────────────
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// enterSession es una sesión escalada que entra al asistente con el último mensaje del bot.
+func enterSession() *session.Session {
+	sess := &session.Session{ID: "sess-1", PhoneNumber: "nectar:42", CurrentState: sm.StateEscalateToAgent}
+	sess.SetContext(sm.CtxLastBotMsg, "Escribe tu número de documento")
+	return sess
+}
+
+// La entrada siembra el último mensaje del bot y el del paciente; la respuesta registra la
+// presentación (la antepone Enter) y luego el texto del asistente, en ese orden.
+func TestRecords_EnterReplyOrder(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{{Text: "¿Tienes tu documento a mano?"}}}
+	a, _, store := newTestAgent(fake)
+	if _, err := a.Enter(context.Background(), enterSession(), sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}, textMsg("no se cual es")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"bot:Escribe tu número de documento",
+		"paciente:no se cual es",
+		"bot:" + PresentationText,
+		"asistente:¿Tienes tu documento a mano?",
+	}
+	if !equalStrings(store.messages, want) {
+		t.Fatalf("mensajes = %#v\nquiero %#v", store.messages, want)
+	}
+	if !equalStrings(store.models, []string{"modelo-prueba"}) {
+		t.Fatalf("modelo de Start = %v", store.models)
+	}
+}
+
+// Una respuesta con un precio inventado no sale: queda como «bloqueado» con su porqué y una acción
+// «bloqueado» con la categoría; la segunda respuesta sí sale.
+func TestRecords_GuardBlockedThenReply(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{
+		{Text: "La consulta tiene un precio de 50 mil"}, {Text: "Sigamos con tu documento."},
+	}}
+	a, _, store := newTestAgent(fake)
+	if _, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"paciente:hola",
+		"bloqueado:(promesa o precio («precio»)) La consulta tiene un precio de 50 mil",
+		"asistente:Sigamos con tu documento.",
+	}
+	if !equalStrings(store.messages, want) {
+		t.Fatalf("mensajes = %#v\nquiero %#v", store.messages, want)
+	}
+	if !containsString(store.actions, "bloqueado:guard:precio") || !containsString(store.actions, "turno:ok:2") {
+		t.Fatalf("acciones = %v", store.actions)
+	}
+}
+
+// Si una persona tomó la conversación al responder, no sale nada y no se registra nada de la respuesta.
+func TestRecords_NothingLoggedOnTakeoverAtReply(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{{Text: "¿Tienes tu documento a mano?"}}}
+	a, ports, store := newTestAgent(fake)
+	ports.owns = []bool{true}
+	r, err := a.Enter(context.Background(), enterSession(), sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}, textMsg("no se cual es"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Messages) != 0 {
+		t.Fatalf("nada sale al paciente: %#v", r.Messages)
+	}
+	for _, m := range store.messages {
+		if m == "bot:"+PresentationText || strings.HasPrefix(m, "asistente:") {
+			t.Fatalf("se registró un mensaje que no salió: %#v", store.messages)
+		}
+	}
+	if !equalStrings(store.causes, []string{"human_took_over"}) {
+		t.Fatalf("causas = %v", store.causes)
+	}
+}
+
+// Dos respuestas filtradas: persona con la causa «guard».
+func TestRecords_DoubleGuardCauseIsGuard(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Llama al 3001112233"}, {Text: "Escribe a a@b.co"}}}
+	a, _, store := newTestAgent(fake)
+	if _, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola")); err != nil {
+		t.Fatal(err)
+	}
+	if !equalStrings(store.causes, []string{"guard"}) || !equalStrings(store.finished, []string{outcomeError}) {
+		t.Fatalf("causas %v, cierres %v", store.causes, store.finished)
+	}
+	if !containsString(store.actions, "bloqueado:guard:número que no está en la conversación") ||
+		!containsString(store.actions, "bloqueado:guard:enlace") {
+		t.Fatalf("acciones = %v", store.actions)
+	}
+}
+
+// El «mensaje» de pasar_a_persona que no pasa el guard queda como «bloqueado»; el resumen se guarda.
+func TestRecords_HandOffMessageBlocked(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{
+		toolCall(actionHandOff, `{"resumen":"Necesita ayuda con el documento","mensaje":"Llama al 3001112233"}`),
+	}}
+	a, _, store := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(assistantTexts(t, r)) != 0 {
+		t.Fatal("el mensaje filtrado no sale")
+	}
+	if !containsString(store.messages, "bloqueado:(número que no está en la conversación) Llama al 3001112233") {
+		t.Fatalf("mensajes = %#v", store.messages)
+	}
+	if !containsString(store.actions, "bloqueado:guard:número que no está en la conversación") {
+		t.Fatalf("acciones = %v", store.actions)
+	}
+	if !equalStrings(store.summaries, []string{"Necesita ayuda con el documento"}) || !equalStrings(store.causes, []string{"assistant"}) {
+		t.Fatalf("resúmenes %v, causas %v", store.summaries, store.causes)
+	}
+}
+
+// Cada converse deja una fila «turno» con el número de llamadas al modelo.
+func TestRecords_TurnRowPerConverse(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Sigamos."}}}
+	a, _, store := newTestAgent(fake)
+	if _, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("hola")); err != nil {
+		t.Fatal(err)
+	}
+	if !containsString(store.actions, "turno:ok:1") {
+		t.Fatalf("acciones = %v", store.actions)
+	}
+}
+
+// devolver_al_bot guarda la opción como detalle.
+func TestRecords_ReturnOptionDetail(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReturnToBot, `{"opcion":"bot_reanudar"}`)}}
+	a, _, store := newTestAgent(fake)
+	if _, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("ya lo encontré")); err != nil {
+		t.Fatal(err)
+	}
+	if !containsString(store.actions, actionReturnToBot+":ok:"+sm.ReturnResume) {
+		t.Fatalf("acciones = %v", store.actions)
+	}
+}
+
+// «menú» queda registrado como mensaje del paciente antes de salir; la causa es «menu».
+func TestRecords_PatientMessageBeforeMenuExit(t *testing.T) {
+	a, _, store := newTestAgent(&llmtest.Fake{})
+	if _, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("menú")); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(store.messages); n == 0 || store.messages[n-1] != "paciente:menú" {
+		t.Fatalf("mensajes = %#v", store.messages)
+	}
+	if !equalStrings(store.causes, []string{"menu"}) {
+		t.Fatalf("causas = %v", store.causes)
+	}
+}
+
+// Sin id de la bitácora no se escribe nada, y el paciente recibe lo mismo que con id.
+func TestRecords_NoStoreWritesWithoutConvID(t *testing.T) {
+	run := func(noID bool) (*sm.StateResult, *fakeStore) {
+		fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Precio de 5 pesos"}, {Text: "¿Tienes tu documento a mano?"}}}
+		a, _, store := newTestAgent(fake)
+		store.noID = noID
+		r, err := a.Enter(context.Background(), enterSession(), sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}, textMsg("no se cual es"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, store
+	}
+	withID, storeWith := run(false)
+	withoutID, storeWithout := run(true)
+	if storeWithout.writes != 0 || storeWithout.turns != 0 {
+		t.Fatalf("sin id: %d escrituras, %d turnos", storeWithout.writes, storeWithout.turns)
+	}
+	if storeWith.writes == 0 {
+		t.Fatal("con id sí se escribe")
+	}
+	if !equalStrings(assistantTexts(t, withID), assistantTexts(t, withoutID)) || len(withID.Messages) != len(withoutID.Messages) {
+		t.Fatalf("mensajes distintos: %#v vs %#v", withID.Messages, withoutID.Messages)
+	}
+}
+
+// Los motivos de los estudios especiales van siempre a una persona.
+func TestAlwaysHumanReasons_SpecialStudies(t *testing.T) {
+	for _, r := range []string{sm.EscalationReasonSpecialStudiesMultiple, sm.EscalationReasonEEGQuantity} {
+		if !slices.Contains(alwaysHumanReasons, r) {
+			t.Errorf("%q debe estar en alwaysHumanReasons", r)
+		}
 	}
 }

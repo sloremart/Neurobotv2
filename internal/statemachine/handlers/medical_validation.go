@@ -20,7 +20,7 @@ import (
 
 // RegisterMedicalValidationHandlers registra los handlers de validaciones médicas (Fase 9).
 func RegisterMedicalValidationHandlers(m *sm.Machine, gfrSvc *services.GFRService, apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, cfg *config.Config) {
-	m.Register(sm.StateCheckSpecialCups, checkSpecialCupsHandler())
+	m.Register(sm.StateCheckSpecialCups, checkSpecialCupsHandler(procRepo))
 	// CHECK_SPECIAL_CUPS es automático y escala de forma determinista con el mismo CUPS: la salida
 	// que reanuda lleva los CUPS que el agente escribió (C6), y si el agente ya gestionó este
 	// procedimiento, el bot sigue con el siguiente grupo (P1-5).
@@ -820,27 +820,14 @@ var pregnancyUltrasoundCups = map[string]gestationalRange{
 	"881437": {label: "22 y 24 semanas", min: 220, max: 240}, // Detalle anatómico
 }
 
-// Sleep study CUPS codes (polisomnografía / estudios del sueño)
-var sleepStudyCups = map[string]bool{
-	"891901": true,
-	"891402": true,
-	"891704": true,
-	"891703": true,
-}
-
 // isPregnancyUltrasound checks if CUPS is a pregnancy ultrasound.
 func isPregnancyUltrasound(cupsCode string) bool {
 	_, ok := pregnancyUltrasoundCups[cupsCode]
 	return ok
 }
 
-// isSleepStudy checks if CUPS requires routing to an agent.
-func isSleepStudy(cupsCode string) bool {
-	return sleepStudyCups[cupsCode]
-}
-
 // CHECK_SPECIAL_CUPS (automático) — verifica CUPS especiales antes de validaciones médicas.
-func checkSpecialCupsHandler() sm.StateHandler {
+func checkSpecialCupsHandler(procRepo repository.ProcedureRepository) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		cupsCode := sess.GetContext("cups_code")
 
@@ -850,14 +837,10 @@ func checkSpecialCupsHandler() sm.StateHandler {
 				WithEvent("special_cups_pregnancy_ultrasound", map[string]interface{}{"cups_code": cupsCode}), nil
 		}
 
-		// Sleep study → escalate to agent (requires special scheduling)
-		if isSleepStudy(cupsCode) {
-			observability.Emit(observability.TraceSession(sess.ID), "agendar", "special_escalated",
-				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "sleep_study", Attrs: map[string]interface{}{"cups": cupsCode}})
-			return sm.NewResult(sm.StateEscalateToAgent).
-				WithEscalationText("Los *estudios del sueño* requieren una coordinación especial.", "Te comunicaremos con un agente para programar tu cita.").
-				WithContext(sm.CtxEscalationReason, sm.EscalationReasonSleepStudy).
-				WithEvent("special_cups_sleep_study", map[string]interface{}{"cups_code": cupsCode}), nil
+		// Estudio especial (EEG, sueño, video) que el bot no agenda → asesor. Un EEG con su casilla
+		// sigue como cualquier CUPS.
+		if r := blockedSpecialResult(ctx, sess, procRepo, "check_special_cups", false); r != nil {
+			return r, nil
 		}
 
 		// Normal CUPS → proceed to contrast check

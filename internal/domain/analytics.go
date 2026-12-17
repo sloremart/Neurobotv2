@@ -109,6 +109,21 @@ type OpportunityData struct {
 	ByContract []OpportunityContractRow `json:"by_contrato"`
 }
 
+// SleepStudyCount es una celda de la lectura de control de las citas de sueño y EEG (médicos 24 y 25),
+// sin datos de paciente: cuántas citas no canceladas hubo por CUPS, día de la semana (0 = domingo) y hora
+// de la cita, con el tipo de servicio, primera vez/control y cantidad que SIESA les puso, separando las
+// del bot.
+type SleepStudyCount struct {
+	Cups              string `json:"cups"`
+	Weekday           int    `json:"dia_semana"`
+	Hour              int    `json:"hora"`
+	TipoServicio      int    `json:"tipo_servicio"`
+	PrimeraVezControl int    `json:"primera_vez_control"`
+	Cantidad          int    `json:"cantidad"`
+	ByBot             bool   `json:"bot"`
+	Citas             int    `json:"citas"`
+}
+
 // CitaValue es una cita del período del panel de dirección (uso interno del bot: el endpoint solo
 // publica agregados). Attended = estado 'A'; las no atendidas son pendientes (fecha ≥ hoy, no canceladas).
 // Value es el valor a tarifa (0 y Priced=false si no se encontró tarifa > 0).

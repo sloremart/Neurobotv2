@@ -74,8 +74,12 @@ type Config struct {
 	RepeatCutoff time.Duration
 	// DetectVoicemail detecta el buzón de voz (voicemail.go).
 	DetectVoicemail bool
-	// DetectWait: cuánto espera el veredicto antes de atender como a una persona (5 s).
+	// DetectWait: cuánto espera el veredicto antes de atender como a una persona (5 s). El recordatorio
+	// nunca pisa el aviso: empieza al terminar este, aunque la espera ya se haya agotado.
 	DetectWait time.Duration
+	// AnswerPause: silencio al contestar antes del aviso, para que la persona alcance a decir «¿aló?»
+	// (1,5 s). Negativo = sin pausa (pruebas).
+	AnswerPause time.Duration
 	// BeepWait: cuánto espera el tono del buzón antes de dejar el mensaje igual (25 s: el mensaje aún
 	// cabe en el corte de 57 s).
 	BeepWait time.Duration
@@ -97,6 +101,7 @@ type stage int
 
 const (
 	stageRinging stage = iota
+	stagePausing       // contestó: silencio antes del aviso
 	stageDetecting
 	stageMenu
 	stageConfirmCancel
@@ -111,6 +116,7 @@ type call struct {
 	mu         sync.Mutex
 	id         string
 	apptID     string
+	notice     string // aviso inicial (presenta a Neuro y la grabación)
 	greet      string
 	voicemail  string // mensaje corto para el buzón
 	stage      stage
@@ -121,6 +127,7 @@ type call struct {
 
 	// Detección de buzón (voicemail.go).
 	human, machine, noticeDone bool
+	detectTimedOut             bool        // se agotó DetectWait sin veredicto
 	waitTimer                  *time.Timer // espera del veredicto o del tono
 
 	// Diagnóstico para ivr_hangup.
@@ -177,6 +184,9 @@ func NewEngine(api CallAPI, guard Guard, cfg Config) *Engine {
 	}
 	if cfg.DetectWait <= 0 {
 		cfg.DetectWait = 5 * time.Second
+	}
+	if cfg.AnswerPause == 0 {
+		cfg.AnswerPause = 1500 * time.Millisecond
 	}
 	if cfg.BeepWait <= 0 {
 		cfg.BeepWait = 25 * time.Second
@@ -239,7 +249,7 @@ func (e *Engine) PlaceCall(to string, params map[string]string) (string, error) 
 	}
 
 	c := &call{
-		id: id, apptID: params["appointment_id"], greet: greeting(params), voicemail: voicemailText(params),
+		id: id, apptID: params["appointment_id"], notice: noticeText(params), greet: greeting(params), voicemail: voicemailText(params),
 		stage: stageRinging, slotOnce: release,
 	}
 	c.holdTimer = time.AfterFunc(e.cfg.SlotHold, func() { c.slotOnce.Do(func() { <-e.slots }) })

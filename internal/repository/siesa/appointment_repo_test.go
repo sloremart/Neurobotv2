@@ -145,3 +145,18 @@ func TestChooseCupStorage(t *testing.T) {
 		})
 	}
 }
+
+// TestPrimeraVezControlFor fija el valor de primera_vez_control por asunto: 1 en los
+// asuntos de control (7, 9, 11) y en el EEG (14); 2 en el resto.
+func TestPrimeraVezControlFor(t *testing.T) {
+	for _, subject := range []int{7, 9, 11, 14} {
+		if got := primeraVezControlFor(subject); got != 1 {
+			t.Errorf("asunto %d: got %d, want 1", subject, got)
+		}
+	}
+	for _, subject := range []int{1, 8, 13, 15, 2} {
+		if got := primeraVezControlFor(subject); got != 2 {
+			t.Errorf("asunto %d: got %d, want 2", subject, got)
+		}
+	}
+}

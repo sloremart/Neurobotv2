@@ -23,6 +23,9 @@ const (
 	roleAssistant = "asistente"
 	// roleSystem son las notas del bot para el asistente (p. ej. una devolución rechazada).
 	roleSystem = "sistema"
+	// roleBlocked es un texto del modelo que el guard no dejó salir: solo va a la bitácora
+	// (ai_agent_messages), nunca a la transcripción ni al paciente.
+	roleBlocked = "bloqueado"
 )
 
 // entry es un mensaje de la transcripción.

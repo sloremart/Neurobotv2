@@ -136,6 +136,12 @@ func sanitasBloqueoInCurrentGroup(sess *session.Session) string {
 	return ""
 }
 
+// changesExistingBooking dice si la búsqueda o la grabación cambian algo que ya existe: una cita que
+// se reprograma o una entrada de la lista de espera.
+func changesExistingBooking(sess *session.Session) bool {
+	return sess.GetContext("reschedule_appt_id") != "" || sess.GetContext("from_waiting_list") == "1"
+}
+
 // sanitasBloqueoEscalation arma el resultado estándar de la regla: derivar a un asesor (mismo
 // texto que VALIDATE_OCR — hablar de un asesor está bien; de límites/reglas internas, no).
 func sanitasBloqueoEscalation(sess *session.Session, cup, source string) *sm.StateResult {
@@ -750,6 +756,11 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 		// es del NEGOCIO, no de la ruta: se valida en la puerta de toda búsqueda.
 		if cup := sanitasBloqueoInCurrentGroup(sess); cup != "" {
 			return sanitasBloqueoEscalation(sess, cup, "search_slots"), nil
+		}
+		// GUARDA DE ESTUDIOS ESPECIALES: reprogramaciones y lista de espera entran aquí sin pasar por
+		// CHECK_SPECIAL_CUPS. Un especial que el bot no agenda va al asesor en vez de «no hay horarios».
+		if r := blockedSpecialResult(ctx, sess, procRepo, "search_slots", changesExistingBooking(sess)); r != nil {
+			return r, nil
 		}
 
 		cupsCode := sess.GetContext("cups_code")
@@ -1808,6 +1819,13 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 			return sanitasBloqueoEscalation(sess, cup, "create_appointment"), nil
 		}
 
+		// RED FINAL DE ESTUDIOS ESPECIALES: el único punto que graba. Un especial no permitido (casilla
+		// apagada entre la búsqueda y la confirmación, o un camino sin la guarda de búsqueda) no se graba,
+		// ni se toca la cita que se reprogramaba.
+		if r := blockedSpecialResult(ctx, sess, procRepo, "create_appointment", changesExistingBooking(sess)); r != nil {
+			return r, nil
+		}
+
 		// CANDADO FINAL MRC (H145): re-validar el tope contra el MES del slot elegido antes de
 		// crear. Cubre los caminos que no pasaron por el filtro de búsqueda (lista de espera,
 		// entradas directas) y el TOCTOU entre mostrar y confirmar. FAIL-CLOSED.
@@ -2007,8 +2025,14 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 				quantity = 1
 			}
 
+			// Un EEG se graba con su código base (la cita de un asesor con «-1» o «PED» que se reprograma,
+			// también); el asunto sale de la fila base.
+			cupCode := cupEntry.Code
+			if services.IsEEG(cupCode) {
+				cupCode = services.SpecialBase(cupCode)
+			}
 			procedures = append(procedures, domain.CreateProcedureInput{
-				CupCode:   cupEntry.Code,
+				CupCode:   cupCode,
 				Quantity:  quantity,
 				UnitValue: unitValue,
 				ServiceID: serviceID,

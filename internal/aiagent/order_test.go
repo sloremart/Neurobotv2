@@ -267,3 +267,17 @@ func TestTools_ReadOrderOnlyForOrderReasons(t *testing.T) {
 		t.Fatal("fuera de los motivos de la orden no se declara")
 	}
 }
+
+// La segunda lectura se cobra aunque no sea segura: su uso queda en la bitácora con su modelo.
+func TestReadOrder_UsageStoredEvenWhenNotConfident(t *testing.T) {
+	so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
+	fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReadOrder, `{}`)}}
+	a, ports, store := newTestAgent(fake)
+	ports.orderReading = OrderReading{Code: "883210", Model: "m-orden", Usage: llm.Usage{InputTokens: 9}}
+	if _, err := a.Turn(context.Background(), so, textMsg("es la que tengo")); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.orderUsages) != 1 || store.orderUsages[0] != (orderUsage{"m-orden", 9}) {
+		t.Fatalf("lecturas de la orden = %+v", store.orderUsages)
+	}
+}

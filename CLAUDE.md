@@ -54,7 +54,7 @@ Lee órdenes médicas (imagen/PDF), identifica CUPS, busca agenda disponible y r
 |-------|----------|--------------|--------|
 | `asunto` | 1,7,8,9,10,11 | 13,14,15,16 | 2,3,4,5,6,12 |
 | `id_sede` | **2** | **2** | **3** |
-| `primera_vez_control` | 1=1ªvez / 2=ctrl | **siempre 2** | **siempre 2** |
+| `primera_vez_control` | 1=1ªvez / 2=ctrl | **siempre 2**, salvo EEG (asunto 14) = 1 | **siempre 2** |
 | `tipo_servicio` en citas | NULL | código servicio | código servicio |
 | Tabla CUPS | `citas_procedimientos_asuntos` | `citas_procedimientos` | `citas_procedimientos` |
 | Precio al agendar | **SÍ** (en cpa.Valor) | NO (se liquida al atender) | NO |
@@ -722,8 +722,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   100 s); solo un 403 `D1` (límite de la cuenta) se reintenta (2 veces, otro `command_id`); un 5xx no (duplicaría una llamada
   cobrada). Dial: 30 s de timbre, `time_limit_secs` 57 (corte duro: la llamada nunca pasa de un minuto facturado, decisión del dueño
   2026-12-02), grabación mp3 desde que contesta; cada espera de tecla 8 s.
-- Conversación (la conduce el bot; el gather acepta cualquier tecla y decide el bot): aviso de grabación + saludo de siempre +
-  menú; 1 confirma; 2 pregunta «Para confirmar la cancelación, oprime 2 otra vez…» (2 cancela, 1 confirma; nunca se cancela
+- Conversación (la conduce el bot; el gather acepta cualquier tecla y decide el bot): 1,5 s de silencio al contestar (`AnswerPause`), aviso «Esta llamada es importante. Te hablamos de
+  {centro}. Esta llamada puede ser grabada.» (2026-12-16), «Hola {nombre}, te recordamos tu cita…» + menú (nunca pisa el aviso); 1 confirma; 2 pregunta «Para confirmar la cancelación, oprime 2 otra vez…» (2 cancela, 1 confirma; nunca se cancela
   sin el segundo 2); otra tecla o silencio repite una vez y luego `NoKeyText` (aplica «sin tecla»); pasados 36 s desde que contestó
   (`RepeatCutoff`) no repite: aplica «sin tecla» de una vez (no cabría antes del corte). Dice el resultado REAL
   que devuelve `HandleVoiceGatherResult` (`VoiceOutcome`: confirmed/cancelled/error/no_key/unknown_call/test; error → «No

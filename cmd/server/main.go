@@ -335,6 +335,7 @@ func main() {
 	var slotSvc *services.SlotService
 	if repos != nil && appointmentSvc != nil {
 		slotSvc = services.NewSlotService(repos.Procedure, repos.Schedule)
+		slotSvc.SetHolidaySource(cfg.Hours) // festivos para los estudios especiales (EEG)
 		handlers.RegisterSlotHandlers(machine, slotSvc, appointmentSvc, repos.Procedure, repos.Price, repos.Entity, waitingListRepo, addrMapper, birdClient)
 	}
 	// Fase 11: Post-Acción y Escalación
@@ -573,20 +574,21 @@ func main() {
 		sched = scheduler.NewScheduler(loc)
 		sched.SetRunRepo(schedulerRunRepo)
 		schedulerTasks = &scheduler.Tasks{
-			AppointmentRepo: repos.Appointment,
-			AppointmentSvc:  appointmentSvc,
-			BirdClient:      birdClient,
-			VoiceCaller:     voiceCaller,
-			NotifyManager:   notifyManager,
-			WaitingListRepo: waitingListRepo,
-			SlotService:     slotSvc,
-			ProcedureRepo:   repos.Procedure,
-			Cfg:             cfg,
-			Tracker:         tracker,
-			InboxRepo:       inboxRepo,
-			NotifHistory:    eventRepo,
-			ReengageSource:  eventRepo, // re-enganche matutino (par.8.1 #9) // dedup del recordatorio de corta antelación (fail-closed si nil)
-			ChatEventsPII:   eventRepo, // retención de PII de chat_events (C-04)
+			AppointmentRepo:    repos.Appointment,
+			AppointmentSvc:     appointmentSvc,
+			BirdClient:         birdClient,
+			VoiceCaller:        voiceCaller,
+			NotifyManager:      notifyManager,
+			WaitingListRepo:    waitingListRepo,
+			SlotService:        slotSvc,
+			ProcedureRepo:      repos.Procedure,
+			Cfg:                cfg,
+			Tracker:            tracker,
+			InboxRepo:          inboxRepo,
+			NotifHistory:       eventRepo,
+			ReengageSource:     eventRepo,   // re-enganche matutino (par.8.1 #9) // dedup del recordatorio de corta antelación (fail-closed si nil)
+			ChatEventsPII:      eventRepo,   // retención de PII de chat_events (C-04)
+			AIAgentTranscripts: aiAgentRepo, // retención del texto del asistente con IA
 		}
 		// Reconciliación de invariantes (Fase 2 observabilidad): checks locales + SIESA (bot-filtered).
 		reconciler := observability.NewReconciler()
@@ -736,6 +738,9 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/ivr/recordings/{call_id}", ivrHandler.HandleRecording)
 		// Asistente virtual con IA: conversaciones por motivo y desenlace (sin datos de pacientes).
 		internalMux.Handle("GET /api/internal/ai-agent/summary", api.NewAIAgentSummaryHandler(aiAgentRepo))
+		aiAgentConversations := api.NewAIAgentConversationsHandler(aiAgentRepo)
+		internalMux.HandleFunc("GET /api/internal/ai-agent/conversations", aiAgentConversations.List)
+		internalMux.HandleFunc("GET /api/internal/ai-agent/conversations/{id}", aiAgentConversations.Detail)
 		internalMux.HandleFunc("GET /api/internal/flow-events", internalHandler.HandleFlowEvents)
 		internalMux.HandleFunc("GET /api/internal/anomalies", internalHandler.HandleAnomalies)
 		internalMux.HandleFunc("GET /api/internal/flow-stats", internalHandler.HandleFlowStats)
@@ -757,6 +762,7 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/siesa/conciliacion", internalHandler.HandleSiesaConciliacion)
 		internalMux.HandleFunc("GET /api/internal/siesa/slot-recovery", internalHandler.HandleSiesaSlotRecovery)
 		internalMux.HandleFunc("GET /api/internal/siesa/oportunidad", internalHandler.HandleSiesaOportunidad)
+		internalMux.HandleFunc("GET /api/internal/siesa/estudios-sueno", internalHandler.HandleSiesaEstudiosSueno)
 		internalMux.HandleFunc("GET /api/internal/siesa/direccion", internalHandler.HandleSiesaDireccion)
 		internalMux.HandleFunc("GET /api/internal/siesa/detalle", internalHandler.HandleSiesaDetalle)
 		internalRoutes = internalMux

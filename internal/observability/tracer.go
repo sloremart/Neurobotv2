@@ -116,7 +116,10 @@ var catalog = map[string]stepSpec{
 	"agendar/cups_corregido":           {LvMilestone, "ok", ""},      // código corregido (Reason = vía); el paciente aún confirma
 	"agendar/cups_codigo_diagnostico":  {LvMilestone, "ok", ""},      // código de diagnóstico CIE-10 leído como procedimiento: va por su nombre
 	"agendar/cups_modificador_quitado": {LvMilestone, "ok", ""},      // código con modificador pegado validado como su base
+	"agendar/servicio_no_prestado":     {LvMilestone, "ok", ""},      // servicio que Neuro no presta (891804), quitado de la orden con aviso
 	"agendar/cups_duda":                {LvOutcome, "escalated", ""}, // posible mala lectura con candidatos → agente
+	"agendar/special_studies_multiple": {LvOutcome, "escalated", ""}, // más de un estudio especial distinto en la orden → agente
+	"agendar/eeg_quantity_over_one":    {LvOutcome, "escalated", ""}, // EEG con cantidad mayor que 1 → agente
 	// Asignación del código por nombre cuando la orden no lo trae (Reason = vía); el paciente aún confirma.
 	"agendar/cups_asignado_nombre": {LvMilestone, "ok", ""},
 	// Sesión cortada por el tope de escalaciones: cada entrada ignorada en silencio (detalle).

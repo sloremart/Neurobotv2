@@ -14,6 +14,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/recovery"
+	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
@@ -161,7 +162,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				r.Messages = append(r.Messages, &sm.TextMessage{Text: resumeSuppressedNectarText})
 			}
 			r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
-			return escalationDiverted(preState, r), nil
+			return escalationDiverted(preState, detail, r), nil
 		}
 		//
 		// (2) Tope duro por sesión: a la (escalationSessionCap+1)-ésima escalación de un ciclo del
@@ -188,7 +189,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			// Desde el corte el bot deja de responder a la sesión hasta que la tome un agente o venza:
 			// la marca se persiste y la lee EscalationCapInterceptor en FALLBACK_MENU.
 			sm.DivertPendingPreEscalation(ctx)
-			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
+			return escalationDiverted(preState, detail, sm.NewResult(sm.StateFallbackMenu).
 				WithContext(sm.CtxEscalationCapped, "1").
 				// El corte no crea escalación: el texto no promete que alguien revisará el caso.
 				WithButtons(
@@ -319,7 +320,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				r.WithContext(sm.CtxEscalationCount, bumpEscalationCount(sess))
 			}
 			sm.DivertPendingPreEscalation(ctx)
-			return escalationDiverted(preState, r), nil
+			return escalationDiverted(preState, detail, r), nil
 		}
 		// Hay escalación: el aviso en espera sale ahora, antes de cualquier escalate (en Néctar,
 		// después del escalate la conversación ya no es del bot). Va DESPUÉS del gate para no
@@ -515,7 +516,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: preState})
 			slog.Warn("escalation: escalado apagado para la entidad en Néctar",
 				"session_id", sess.ID, "phone", utils.MaskPhone(msg.Phone), "pre_state", preState)
-			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
+			return escalationDiverted(preState, detail, sm.NewResult(sm.StateFallbackMenu).
 				WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts).
 				WithButtons(escalationDisabledText,
 					sm.Button{Text: "Volver al inicio", Payload: "action:restart"},
@@ -561,7 +562,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			// B — No abandonar al paciente: el aviso "te voy a conectar…" viaja en los mensajes del caller, así
 			// que en vez de un menú frío de reinicio se le confirma que un asesor lo contactará (el
 			// pickup manual queda disparado por la alerta ERROR de arriba) y se le deja una salida.
-			return escalationDiverted(preState, sm.NewResult(sm.StateFallbackMenu).
+			return escalationDiverted(preState, detail, sm.NewResult(sm.StateFallbackMenu).
 				WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts).
 				WithButtons(
 					"Estamos teniendo un inconveniente para conectarte con un asesor en este momento. "+
@@ -767,6 +768,18 @@ func summaryForAgent(sess *session.Session, cupsCode, teamName string) (string, 
 func buildAgentSummary(sess *session.Session, cupsCode, teamName string) string {
 	text, _ := summaryForAgent(sess, cupsCode, teamName)
 	return text
+}
+
+// genericStepCommands es la nota de comandos de un paso sin nota propia.
+func genericStepCommands(preState, patientName, patientDoc string) (situation, actions string) {
+	situation = fmt.Sprintf("El paciente tuvo dificultades en el paso: %s", preState)
+	if patientName != "" {
+		situation += fmt.Sprintf("\nPaciente: %s | Doc: %s", patientName, patientDoc)
+	}
+	actions = fmt.Sprintf("- Preguntale que necesita y usa:\n"+
+		"  /bot resume %s — Reintentar este paso\n"+
+		"  /bot resume %s dato — Enviar dato corregido", preState, preState)
+	return situation, actions
 }
 
 // regFieldLabels maps registration states to human-readable field descriptions for agent commands.
@@ -1092,7 +1105,7 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 			"  /bot resume ASK_SEDATION sedated_no — Sin sedacion"
 
 	case sm.StateCheckSpecialCups:
-		if isSleepStudy(cupsCode) {
+		if services.IsSpecialStudy(cupsCode) {
 			situation = fmt.Sprintf("Estudio del sueno — requiere coordinacion especial.\nProcedimiento: %s (%s)\nPaciente: %s | Doc: %s | Edad: %s",
 				cupsName, cupsCode, patientName, patientDoc, sess.GetContext("patient_age"))
 			actions = "- Coordina la cita manualmente y luego:\n" +
@@ -1274,6 +1287,14 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 			"  /bot — Reiniciar desde cero\n" +
 			"  /bot cerrar"
 
+	case sm.StateSearchSlots, sm.StateCreateAppointment:
+		// Un especial que el bot no agenda, frenado al buscar o al grabar (reprogramación, lista de
+		// espera); cualquier otra escalación de estos pasos sigue con la nota genérica.
+		var ok bool
+		if situation, actions, ok = specialRescheduleCommands(sess, cupsCode, cupsName, patientName, patientDoc); !ok {
+			situation, actions = genericStepCommands(preState, patientName, patientDoc)
+		}
+
 	default:
 		// Check if it's a registration field state (REG_*)
 		if label, ok := regFieldLabels[preState]; ok {
@@ -1284,13 +1305,7 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 				"  /bot resume %s — Pedir dato de nuevo\n"+
 				"  Ej: /bot resume %s valor_del_dato", preState, preState, preState)
 		} else {
-			situation = fmt.Sprintf("El paciente tuvo dificultades en el paso: %s", preState)
-			if patientName != "" {
-				situation += fmt.Sprintf("\nPaciente: %s | Doc: %s", patientName, patientDoc)
-			}
-			actions = fmt.Sprintf("- Preguntale que necesita y usa:\n"+
-				"  /bot resume %s — Reintentar este paso\n"+
-				"  /bot resume %s dato — Enviar dato corregido", preState, preState)
+			situation, actions = genericStepCommands(preState, patientName, patientDoc)
 		}
 	}
 

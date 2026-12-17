@@ -139,7 +139,7 @@ func TestResultsKeys_ClearedOnEscalationExitAndSessionEnd(t *testing.T) {
 			t.Errorf("escalationExit no borra %s", k)
 		}
 	}
-	d := escalationDiverted(sm.StateMainMenu, sm.NewResult(sm.StateMainMenu))
+	d := escalationDiverted(sm.StateMainMenu, "", sm.NewResult(sm.StateMainMenu))
 	for _, k := range resultsFlowKeys {
 		if !slices.Contains(d.ClearCtx, k) {
 			t.Errorf("escalationDiverted no borra %s", k)

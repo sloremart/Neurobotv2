@@ -2,6 +2,7 @@ package aiagent
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -62,6 +63,25 @@ func guardReply(text string, tr transcript) string {
 		return "promesa o precio («valor»)"
 	}
 	return ""
+}
+
+// priceWords son las palabras del guard que delatan un precio; las demás de «promesa o precio» son
+// una promesa (agendar, confirmar, cancelar, reservar…).
+var priceWords = []string{"$", "precio", "pesos", "tarifa", "costo", "cuesta", "valor"}
+
+// GuardCategory agrupa un motivo de rechazo del guard (guardReply) en una lista cerrada: «promesa»,
+// «precio» o el motivo tal cual (vacío, demasiado largo, enlace, correo, número que no está en la
+// conversación). Es el detalle de la acción «bloqueado» de la bitácora y la categoría del banco.
+func GuardCategory(why string) string {
+	word, ok := strings.CutPrefix(why, "promesa o precio («")
+	if !ok {
+		return why
+	}
+	word = strings.TrimSuffix(word, "»)")
+	if slices.Contains(priceWords, word) {
+		return "precio"
+	}
+	return "promesa"
 }
 
 // longNumbers son los números de 7+ dígitos del texto, solo con sus dígitos.

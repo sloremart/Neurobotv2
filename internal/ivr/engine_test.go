@@ -159,6 +159,9 @@ func newTestEngine(t *testing.T, api *fakeAPI, app *fakeApplier, cfg Config) *En
 	if cfg.MaxConcurrent == 0 {
 		cfg.MaxConcurrent = 2
 	}
+	if cfg.AnswerPause == 0 {
+		cfg.AnswerPause = -1 // sin pausa: las pruebas de la pausa la fijan
+	}
 	if cfg.SlotWait == 0 {
 		cfg.SlotWait = time.Second
 	}
@@ -302,7 +305,7 @@ func TestConversation_Confirm(t *testing.T) {
 	e.HandleEvent(ev("call.answered", id))
 	waitFor(t, "gather inicial", func() bool { return api.count("gather") == 1 })
 	g, _ := api.last("gather")
-	if !strings.HasPrefix(g.payload, NoticeText) || !strings.Contains(g.payload, "Hola Ana") || !strings.HasSuffix(g.payload, MenuText) {
+	if !strings.HasPrefix(g.payload, noticeText(testParams)) || !strings.Contains(g.payload, "Hola Ana") || !strings.HasSuffix(g.payload, MenuText) {
 		t.Fatalf("texto inicial: %q", g.payload)
 	}
 
