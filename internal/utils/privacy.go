@@ -126,6 +126,20 @@ func MaskLongDigitRuns(text string) string {
 	return maskDigitRuns(cupsOrLongRunRe, cupsWithSuffixRe, text, minMaskedLongDigits)
 }
 
+// emailRe reconoce un correo escrito dentro de un texto libre.
+var emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+
+// MaskEmailsInText enmascara cada correo de un texto libre con MaskEmail; el resto queda igual.
+func MaskEmailsInText(text string) string {
+	return emailRe.ReplaceAllStringFunc(text, MaskEmail)
+}
+
+// MaskAIAgentText prepara para guardar el texto que el paciente o el asistente escribieron: tapa
+// documentos y teléfonos (7+ dígitos, un CUPS de 6 queda a la vista) y correos. No recorta.
+func MaskAIAgentText(text string) string {
+	return MaskEmailsInText(MaskLongDigitRuns(text))
+}
+
 // maskDigitRuns tapa las secuencias que reconoce re con minDigits o más dígitos; las que cumplen
 // exempt (si no es nil) quedan a la vista.
 func maskDigitRuns(re, exempt *regexp.Regexp, text string, minDigits int) string {

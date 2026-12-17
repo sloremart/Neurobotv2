@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -251,5 +252,25 @@ func TestMaskLongDigitRuns(t *testing.T) {
 		if got := MaskLongDigitRuns(c.in); got != c.want {
 			t.Errorf("MaskLongDigitRuns(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestMaskEmailsInText(t *testing.T) {
+	cases := map[string]string{
+		"escríbeme a ana.perez@gmail.com ya": "escríbeme a " + MaskEmail("ana.perez@gmail.com") + " ya",
+		"sin correo 890274":                  "sin correo 890274",
+		"dos: a@b.co y c_d@e.com.co":         "dos: " + MaskEmail("a@b.co") + " y " + MaskEmail("c_d@e.com.co"),
+	}
+	for in, want := range cases {
+		if got := MaskEmailsInText(in); got != want {
+			t.Errorf("MaskEmailsInText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestMaskAIAgentText_KeepsCupsMasksDocAndEmail(t *testing.T) {
+	got := MaskAIAgentText("mi correo es ana.p@x.co y mi cédula 1.000.234.567, orden 890274")
+	if strings.Contains(got, "ana.p@x.co") || strings.Contains(got, "1.000.234.567") || !strings.Contains(got, "890274") {
+		t.Fatalf("MaskAIAgentText = %q", got)
 	}
 }
