@@ -736,6 +736,9 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/ivr/recordings/{call_id}", ivrHandler.HandleRecording)
 		// Asistente virtual con IA: conversaciones por motivo y desenlace (sin datos de pacientes).
 		internalMux.Handle("GET /api/internal/ai-agent/summary", api.NewAIAgentSummaryHandler(aiAgentRepo))
+		aiAgentConversations := api.NewAIAgentConversationsHandler(aiAgentRepo)
+		internalMux.HandleFunc("GET /api/internal/ai-agent/conversations", aiAgentConversations.List)
+		internalMux.HandleFunc("GET /api/internal/ai-agent/conversations/{id}", aiAgentConversations.Detail)
 		internalMux.HandleFunc("GET /api/internal/flow-events", internalHandler.HandleFlowEvents)
 		internalMux.HandleFunc("GET /api/internal/anomalies", internalHandler.HandleAnomalies)
 		internalMux.HandleFunc("GET /api/internal/flow-stats", internalHandler.HandleFlowStats)
