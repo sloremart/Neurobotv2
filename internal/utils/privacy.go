@@ -135,9 +135,10 @@ func MaskEmailsInText(text string) string {
 }
 
 // MaskAIAgentText prepara para guardar el texto que el paciente o el asistente escribieron: tapa
-// documentos y teléfonos (7+ dígitos, un CUPS de 6 queda a la vista) y correos. No recorta.
+// documentos y teléfonos (7+ dígitos, un CUPS de 6 queda a la vista) y correos. Los correos van primero: un dominio con dígitos («ana@1234567.com») no
+// debe romperse antes de reconocerlo. No recorta.
 func MaskAIAgentText(text string) string {
-	return MaskEmailsInText(MaskLongDigitRuns(text))
+	return MaskLongDigitRuns(MaskEmailsInText(text))
 }
 
 // maskDigitRuns tapa las secuencias que reconoce re con minDigits o más dígitos; las que cumplen

@@ -274,3 +274,23 @@ func TestMaskAIAgentText_KeepsCupsMasksDocAndEmail(t *testing.T) {
 		t.Fatalf("MaskAIAgentText = %q", got)
 	}
 }
+
+func TestMaskAIAgentText_EmailWithDigitDomain(t *testing.T) {
+	cases := []struct {
+		name, in string
+		banned   []string
+	}{
+		{"dominio con dígitos", "escribe a ana@1234567.com", []string{"ana@", "1234567"}},
+		{"mayúsculas", "mi correo Ana.P@Gmail.COM", []string{"Ana.P@"}},
+		{"punto final", "es ana.perez@x.co.", []string{"ana.perez@"}},
+		{"teléfono con espacios", "llámame al +57 300 123 4567", []string{"300 123 4567"}},
+	}
+	for _, c := range cases {
+		got := MaskAIAgentText(c.in)
+		for _, b := range c.banned {
+			if strings.Contains(got, b) {
+				t.Errorf("%s: MaskAIAgentText(%q) = %q contiene %q", c.name, c.in, got, b)
+			}
+		}
+	}
+}
