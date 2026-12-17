@@ -34,19 +34,29 @@ atendiera».
 - Que la consulta de presencia moleste a la atención: debe ir aparte, con su propio plazo, y no puede tocar el estado
   de nadie.
 
-## Datos de entrada (comprobado el 2026-12-17)
+## Datos de entrada (comprobado contra el código y una lectura real el 2026-12-17)
 
-- **Néctar, `GET /api/bot/agents`** (clave de CUENTA): por asesor `id`, `name`, `active`, `presence` (`available`,
-  `away`, `offline`…), `teams` y `open_conversations`. El bot ya lo lee cada `NECTAR_REPORTS_SYNC_MIN` (5 min) y
-  **sobrescribe** `nectar_agents` (migración 047): no queda historial. Néctar aprobó y construyó el campo `email`
-  (obligatorio y único), todavía sin desplegar. Hasta entonces el campo no viene y el bot debe tolerarlo.
-- **Bird, `GET /workspaces/{ws}/agents`** (`BIRD_ACCESS_KEY_ID`): 5 asesores. Cada uno trae `userEmails` (una lista
-  con un correo), `availability.status` (`active`, `away`…), `availability.activity` (`available`, `busy`,
-  `not-available`, `in-call`…) y las horas `lastStatusSet`, `lastActivitySet` y `updatedAt`. `weeklySchedule` viene
-  vacío y `holidays` en null en todos: no sirven como plan.
-- **`internal/birdvoice/agents.go`** ya lee los asesores de Bird para timbrar (caché de 3 s, solo mientras hay
-  llamadas) y corrige dos trampas: el que figura «en llamada» sin tenerla y el «disponible» cuyo navegador no está
-  conectado a la voz («fantasma»).
+- **Néctar, `GET /api/bot/agents`** (clave de CUENTA, `nectar/reports.go:119`): por asesor `id`, `name`, `active`,
+  `presence`, `teams` y `open_conversations`. El bot guarda `presence` crudo; el dashboard ya conoce `available`,
+  `online`, `busy`, `away` y `offline` (`frontend/src/lib/byLine.ts:67-73`). El sincronizador lee el roster cada
+  `NECTAR_REPORTS_SYNC_MIN` (5 min), solo si antes leyó bien los tramos, y **sobrescribe** `nectar_agents`
+  (migración 047): no queda historial. Con la clave global (403) el sincronizador se detiene para siempre. Néctar
+  aprobó y construyó el campo `email` (obligatorio y único), todavía sin desplegar: el bot debe tolerar que falte.
+- **Bird, `GET /workspaces/{ws}/agents`**, con la clave de VOZ (`BIRD_API_KEY_VOICE`, la que usa `birdvoice`; la de
+  WhatsApp, `BIRD_ACCESS_KEY_ID`, puede desaparecer con el canal de WhatsApp de Bird). Lectura real (5 asesores):
+  `userEmails` (lista con un correo), `availability.status`, `availability.activity` y las horas `lastStatusSet`,
+  `lastActivitySet` y `updatedAt`; `weeklySchedule` vacío y `holidays` null. **El código se contradice sobre los
+  valores**: `bird/types.go:164-167` dice status `active|inactive` y activity `available|busy|away`; `birdvoice`
+  dice activity `available|in-call|not-available` y `lastStatusSet` `active|away|out-of-office`, y decide solo por
+  `activity` (`birdvoice/agents.go:224-232`). La lectura real dio `status=away` y `activity=not-available`. El
+  mapeo exacto se fija en la primera tarea con lecturas reales en distintos estados (ver «Estados»).
+- **Llamadas por llamada:** las tablas `voice_calls` (con `agent_id`, resultado y hora), `voice_rings` (cada timbre
+  a un asesor) y `voice_recordings` las crea la rama del bot `feat/metricas-voz` (migración 059), que **es requisito
+  previo** de este diseño. Los totales de `/api/internal/agents/bird-calls` (`rang_no_answer`, `no_agent_*`) se
+  calculan en vivo contra Bird y no se pueden repartir por hora: no se usan.
+- **`internal/birdvoice/agents.go`** lee los asesores cada minuto mientras el canal está abierto y, al leer, puede
+  **cambiar** el estado de un asesor trabado (`repair()`, PATCH). Su detección de «fantasmas» es privada y solo
+  ocurre tras un timbre. La captura nueva NO reutiliza `agentBoard.state()`.
 
 ## Enfoques considerados
 
@@ -62,76 +72,75 @@ El dueño eligió la presencia medida sin plan de turnos (opción A) y el enfoqu
 
 ### Captura (bot)
 
-- Un proceso de fondo propio consulta cada 60 s las dos fuentes: Néctar si el puente está armado y Bird si hay
-  credenciales de Bird. Cada consulta tiene su plazo corto y un fallo de una fuente no detiene la otra.
-- Por cada asesor compara el estado leído con el último guardado y **solo escribe al cambiar**. Guarda la plataforma,
-  el id en la plataforma, el estado normalizado, el estado crudo, la hora en que el bot lo vio y, en Bird, la hora
-  que Bird da del cambio.
-- Estados normalizados: `available`, `busy` (en llamada u ocupado), `away` y `offline`. Néctar `available` →
-  `available`. Bird `status=active` + `activity=available` → `available`; `activity=in-call`/`busy` → `busy`;
-  `status=away` o `activity=not-available` → `away`. El resto, según su significado; un valor desconocido se guarda
-  crudo como `unknown`.
-- **Cortes:** una pasada que falla o no llega en 3 minutos abre un tramo «sin dato» para esa plataforma, que se
-  cierra con la siguiente lectura buena. El reporte nunca convierte un hueco en ausencia.
-- **Directorio de asesores:** una tabla con plataforma, id, nombre, correo normalizado (minúsculas y sin espacios) y
-  si está activo. La unión Bird↔Néctar es por correo. Un vínculo manual (dashboard) manda sobre el correo, para quien
-  lo tenga distinto o mientras Néctar no lo envíe.
-- **Retención:** la presencia es dato laboral, no de pacientes. Se conserva 400 días (≥ 1 año para comparar) con una
-  tarea nocturna. Valor por variable.
-- Una migración nueva (el número que siga en main al construir): presencia, directorio y vínculos.
+- Un proceso de fondo propio consulta cada 60 s: Néctar (si el puente está armado y hay clave de cuenta) y Bird (si
+  hay `BIRD_API_KEY_VOICE`). Cada pasada usa `utils.RunPass` (plazo por pasada) y un ctx por fila
+  (`utils.MarkContext`), como pide CLAUDE.md para los bucles con MySQL. Un fallo de una fuente no detiene la otra.
+- **Néctar sin falsas alarmas:** las lecturas de presencia NO cuentan para el aviso URGENTE `nectar_down`
+  (`nectar/urgent.go:119-127`): una lectura lenta cada minuto lo dispararía. Se marcan como excluidas del conteo o
+  van por un cliente sin ese reporte.
+- Por cada asesor compara el estado leído con el último guardado y **solo escribe al cambiar**: plataforma, id en la
+  plataforma, estado normalizado, estado crudo, hora en que el bot lo vio y, en Bird, la hora que Bird da del cambio.
+- **Estados normalizados:** `available`, `busy`, `away`, `offline`, `unknown`. Néctar: `available`/`online` →
+  available; `busy` → busy; `away` → away; `offline` → offline; otro → unknown. Bird: el mapeo de `status` +
+  `activity` se fija con lecturas reales (al menos: disponible, en llamada, ausente, fuera de oficina, desconectado);
+  `in-call` es busy; `out-of-office` es away; si `status` resulta ser el estado de la cuenta y no la presencia,
+  manda `activity`.
+- **Latido y cortes:** cada pasada buena actualiza un latido por plataforma (una fila que se sobrescribe). Una
+  plataforma sin pasada buena en 3 minutos, o un arranque cuyo último latido es más viejo, deja ese tramo como «sin
+  dato». El reporte nunca convierte un hueco en ausencia.
+- **Directorio:** Néctar ya tiene `nectar_agents`; se le agregan `email` e `inactive_since` (nunca se borra a quien
+  se fue). Bird no tiene roster guardado: tabla nueva con id, nombre, correo y activo. La unión es por correo
+  normalizado (minúsculas, sin espacios); un vínculo manual manda sobre el correo. Un solo escritor por tabla: el
+  sincronizador de informes deja de escribir `presence` en `nectar_agents` o la captura deja de hacerlo (decisión
+  del constructor, pero solo uno), para que «Reportes» no muestre dos presencias distintas.
+- **Turno por día:** el bot guarda cada día sus ventanas abiertas por canal, una fila por canal y día: chats según
+  `cfg.Hours()` (incluye los festivos de Néctar con el puente armado); llamadas según el horario de Bird que usa
+  `birdvoice` («Horario neurodx», con sus festivos; `cmd/server/bird_inbound_wiring.go:23-28`). Se escribe al empezar
+  el día y se corrige si el horario cambia. Con `TESTING_ALWAYS_OPEN` no se escribe (falsearía la cobertura).
+- **Retención:** la presencia es dato laboral, no de pacientes; ninguna regla de `docs/OBSERVABILIDAD.md` la cubre.
+  Se conserva 400 días con una tarea nocturna. Valor por variable.
+- Una migración nueva (la que siga en main al construir, después de la 059 de llamadas).
 
 ### Reporte (dashboard)
 
-- **Por equipo, por hora del turno** (horario de atención): asesores disponibles (minutos disponibles / 60, de
-  chats en Néctar y de llamadas en Bird por separado) junto a lo que llegó y lo que quedó sin atender en esa hora.
-  Las horas con un tramo «sin dato» se marcan como tales.
-- **Por asesor, en una sola fila:** horas disponibles en chats, horas disponibles en llamadas, y su desempeño de
-  siempre (chats atendidos, llamadas contestadas, timbres sin contestar…). Lo que se mide por hora disponible
-  (atendidos por hora disponible) sustituye a la comparación sin contexto.
-- **Semana o mes:** un indicador de cobertura (horas-asesor disponibles frente a las horas del turno) al lado de los
-  KPIs de atención. Una semana floja con poca cobertura se lee como falta de gente.
-- Antes del despliegue no hay presencia: esos días se muestran como «sin dato de presencia», nunca como cero.
-- Pantalla de vínculos: lista de asesores de Bird y de Néctar, con el vínculo por correo ya hecho y la opción de
-  unir o separar a mano.
+- **Por plataforma, por hora del turno:** asesores disponibles (minutos presentes / 60) junto a lo que llegó y lo que
+  quedó sin atender en esa hora. Las horas con tramos «sin dato» se marcan.
+- **Por asesor, en una sola fila:** horas presentes en chats, horas presentes en llamadas y su desempeño de siempre.
+  Lo que se mide por hora presente (atendidos por hora) acompaña a la comparación sin contexto.
+- **Semana o mes:** cobertura (horas-asesor presentes frente a las horas del turno del canal) junto a los KPIs de
+  atención. Una semana floja con poca cobertura se lee como falta de gente.
+- Antes del despliegue no hay presencia: esos días dicen «sin dato de presencia», nunca cero.
+- Pantalla de vínculos: asesores de Bird y de Néctar, unidos por correo, con la opción de unir o separar a mano.
 
-### Definiciones (decisiones tras la revisión del constructor)
+### Definiciones
 
-- **Qué es «llegó» y «sin atender»** (se usan las cifras que el dashboard ya calcula, no una nueva):
-  - Chats (Néctar): llegó = escalación a un asesor, por la hora de `escalated_at`; sin atender = escalación que venció
-    sin respuesta de un asesor (`agent_no_show`, incluida la cola vencida que marca el worker).
-  - Llamadas (Bird): llegó = llamada entrante que pasó al timbre de asesores, por la hora de inicio; sin atender =
-    timbró y nadie contestó (`rang_no_answer`) más las que no tuvieron asesor (`no_agent_*`). `not_answered_by_flow`
-    (el paciente colgó en el menú o eligió WhatsApp) no cuenta como sin atender.
-- **Equipo = plataforma:** chats = asesores de Néctar (todos sus equipos juntos, cada asesor una vez); llamadas =
-  asesores de Bird. Un filtro opcional por equipo de Néctar (Callcenter, SIAU) si cuesta poco.
-- **Turno:** las horas de atención del bot (`cfg.Hours()`, con los festivos de Néctar cuando el puente está armado),
-  las mismas para chats y llamadas. Para que el dashboard tenga el denominador exacto por día, el bot guarda cada día
-  sus ventanas abiertas (una fila por día, escrita al empezar el día y corregida si cambia el horario). La presencia
-  se guarda las 24 h y se recorta al turno al calcular.
-- **Ocupado cuenta como presente:** `busy` (en llamada) suma a los minutos disponibles: es tiempo trabajando. Solo
-  `away`, `offline` y `unknown` restan. Néctar: `available` → disponible; cualquier otro valor conocido (`away`,
-  `offline`, el que publique Néctar) según su nombre; desconocido → `unknown`.
-- **Latido y cortes:** cada pasada buena escribe un latido por plataforma (una fila que se actualiza, no una por
-  minuto). Al arrancar, si el último latido tiene más de 3 minutos, el tramo desde ese latido hasta ahora queda
-  «sin dato». Las horas con tramos «sin dato» se marcan y salen del denominador de cobertura, nunca cuentan como
-  ausencia.
-- **Identidad:** la unión es al leer (directorio + vínculos), así un vínculo manual posterior también corrige el
-  pasado. El directorio nunca borra a un asesor que se fue: queda inactivo con su historial.
-- **Vínculo manual:** lo puede editar cualquier usuario del dashboard (no hay otros permisos); cada cambio queda
-  registrado con quién y cuándo.
-- **Fantasmas de Bird:** cuando `birdvoice` descarta a un asesor por fantasma, se registra en la presencia como
-  `unknown` mientras dura el descarte. La consulta de cada minuto es un camino propio, aparte de la caché de 3 s.
-- **Zona horaria:** las franjas por hora son de America/Bogota, la del bot.
+- **Chats (Néctar):** llegó = escalación, por la hora de `escalated_at`. Sin atender = escalación sin primera
+  respuesta de un asesor (`first_agent_msg_at IS NULL` y `outcome IN ('agent_no_show','expired')`), la definición de
+  la vista por hora (`kpi/detail_local.go:62-66`, `kpi/ips.go:158`). Así cuenta también la que nadie tomó de la cola.
+  Por asesor solo cuentan las que tenía asignadas (`agent_id`), como hoy (`kpi/repository.go:637-642`).
+- **Llamadas (Bird):** de `voice_calls`. Llegó = llamada entrante, por su hora de inicio convertida a hora de Bogotá
+  (las horas de esas tablas son de Bird, sin zona). Sin atender = los resultados que el dashboard ya marca como
+  dentro de la atención y no contestados (`calls/voice.go`: `not_taken`, `no_agents`, `max_wait`, `abandoned`,
+  `queue_full`); lo que la vista de llamadas deja fuera de la atención (WhatsApp, cerrada, corta, desconocida) no
+  cuenta. Por asesor: sus timbres (`voice_rings`) contestados y sin contestar.
+- **Presente:** `available` y `busy`. Restan `away`, `offline` y `unknown`. La presencia se guarda las 24 h y se
+  recorta al turno del canal al calcular.
+- **Identidad:** la unión es al leer (directorio + vínculos), así un vínculo posterior corrige también el pasado.
+  Claves de hoy: chats `escalations.agent_id = nectar:<id>` (sin prefijo en `nectar_agents.id`); llamadas el uuid de
+  Bird.
+- **Vínculo manual:** lo edita cualquier usuario del dashboard (no hay otros permisos); cada cambio queda registrado.
+- **Zona horaria:** las franjas por hora son de America/Bogota.
 
 ## Riesgos y límites
 
 - **«Disponible» en Bird no garantiza que pueda contestar:** un asesor con el navegador desconectado de la voz figura
-  disponible (el «fantasma» que ya detecta `birdvoice`). La presencia registra lo que dice Bird. Si se quiere, los
-  fantasmas que `birdvoice` detecta pueden marcarse en el registro (decisión del constructor si es barato).
-- Bird da hasta ~65 s de diferencia con el reloj del servidor: se guardan las dos horas y el reporte usa la del bot.
-- Hasta que Néctar despliegue `email`, los asesores de Néctar no se unen solos con los de Bird: hace falta el vínculo
-  manual o esperar.
-- El horario del turno sale del horario de atención que el bot ya usa (`cfg.Hours()`), no de un plan por asesor.
+  disponible. Los «fantasmas» que detecta `birdvoice` quedan fuera de la primera versión: solo se conocen tras un
+  timbre y su estado es privado.
+- **Asesor trabado «en llamada»:** figura busy (presente) hasta que `repair()` lo libera; infla la cobertura justo
+  cuando nadie recibe llamadas. Se acepta; el reporte puede marcar tramos busy sin ninguna llamada en `voice_calls`.
+- Reloj de Bird desfasado respecto al del servidor: se guardan las dos horas y el reporte usa la del bot.
+- Hasta que Néctar despliegue `email`, los asesores de Néctar se unen con los de Bird solo a mano.
+- Requisito previo: `feat/metricas-voz` (migración 059) fusionada y desplegada; sin ella no hay llamadas por hora.
 
 ## Lo que queda al constructor
 
