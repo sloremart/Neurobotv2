@@ -312,3 +312,142 @@ func TestAIAgentRepo_PurgeTranscripts(t *testing.T) {
 		t.Fatalf("acciones viejas = %d", n)
 	}
 }
+
+// findAIAgentRow busca una conversación por id en el resultado de un listado.
+func findAIAgentRow(rows []AIAgentConversationRow, id int64) (AIAgentConversationRow, bool) {
+	for _, r := range rows {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return AIAgentConversationRow{}, false
+}
+
+func TestAIAgentRepo_ListFilters(t *testing.T) {
+	db := openLocalTestDB(t)
+	ctx := context.Background()
+	repo := NewAIAgentRepo(db)
+
+	open := startForTest(t, db, repo, "claude-sonnet-5-5")
+	person := startForTest(t, db, repo, "claude-sonnet-5-5")
+	failed := startForTest(t, db, repo, "claude-sonnet-5-5")
+
+	if err := repo.AddTurn(ctx, person, llm.Usage{InputTokens: 10, OutputTokens: 4, CacheWriteTokens: 2, CacheReadTokens: 1}); err != nil {
+		t.Fatalf("turn: %v", err)
+	}
+	if err := repo.AddOrderUsage(ctx, person, "claude-opus-5-5", llm.Usage{InputTokens: 7, OutputTokens: 3}); err != nil {
+		t.Fatalf("order usage: %v", err)
+	}
+	if err := repo.LogAction(ctx, person, "turno", "ok", "", 120); err != nil {
+		t.Fatalf("action: %v", err)
+	}
+	if err := repo.LogAction(ctx, person, "turno", "ok", "", 450); err != nil {
+		t.Fatalf("action: %v", err)
+	}
+	if err := repo.Finish(ctx, person, "person", "assistant", ""); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if err := repo.LogAction(ctx, failed, "bloqueado", "guard", "", 0); err != nil {
+		t.Fatalf("action: %v", err)
+	}
+	if err := repo.LogAction(ctx, failed, "bloqueado", "guard", "", 0); err != nil {
+		t.Fatalf("action: %v", err)
+	}
+	if err := repo.Finish(ctx, failed, "error", "guard", ""); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+
+	from, to := time.Now().Add(-time.Minute), time.Now().Add(time.Minute)
+
+	all, truncated, err := repo.ListConversations(ctx, from, to, AIAgentFilter{})
+	if err != nil || truncated {
+		t.Fatalf("list all: %v truncated=%v", err, truncated)
+	}
+	p, ok := findAIAgentRow(all, person)
+	if !ok {
+		t.Fatalf("person conversation missing from list")
+	}
+	if p.Outcome != "person" || p.Cause != "assistant" || p.Turns != 1 || p.MaxTurnMs != 450 || p.Blocked != 0 ||
+		p.Usage != (llm.Usage{InputTokens: 10, OutputTokens: 4, CacheWriteTokens: 2, CacheReadTokens: 1}) ||
+		p.Model != "claude-sonnet-5-5" || p.OrderModel != "claude-opus-5-5" || p.OrderInputTokens != 7 || p.OrderOutputTokens != 3 ||
+		p.EndedAt == nil || p.Reason != "ocr_sin_codigo" || p.Step != "VALIDATE_OCR" || p.SessionID == "" {
+		t.Fatalf("person row = %+v", p)
+	}
+	f, ok := findAIAgentRow(all, failed)
+	if !ok || f.Blocked != 2 || f.MaxTurnMs != 0 || f.Cause != "guard" {
+		t.Fatalf("failed row = %+v ok=%v", f, ok)
+	}
+
+	openRows, _, err := repo.ListConversations(ctx, from, to, AIAgentFilter{Outcome: "open"})
+	if err != nil {
+		t.Fatalf("list open: %v", err)
+	}
+	if o, ok := findAIAgentRow(openRows, open); !ok || o.Outcome != "" || o.EndedAt != nil || o.Cause != "" {
+		t.Fatalf("open row = %+v ok=%v", o, ok)
+	}
+	if _, ok := findAIAgentRow(openRows, person); ok {
+		t.Fatalf("open filter returned a finished conversation")
+	}
+
+	guardRows, _, err := repo.ListConversations(ctx, from, to, AIAgentFilter{Cause: "guard"})
+	if err != nil {
+		t.Fatalf("list cause: %v", err)
+	}
+	if _, ok := findAIAgentRow(guardRows, failed); !ok {
+		t.Fatalf("cause filter missed the guard conversation")
+	}
+	if _, ok := findAIAgentRow(guardRows, person); ok {
+		t.Fatalf("cause filter returned another cause")
+	}
+
+	outRows, _, err := repo.ListConversations(ctx, from, to, AIAgentFilter{Outcome: "error", Reason: "ocr_sin_codigo"})
+	if err != nil {
+		t.Fatalf("list outcome: %v", err)
+	}
+	if _, ok := findAIAgentRow(outRows, failed); !ok {
+		t.Fatalf("outcome+reason filter missed the failed conversation")
+	}
+	if _, ok := findAIAgentRow(outRows, person); ok {
+		t.Fatalf("outcome filter returned another outcome")
+	}
+}
+
+func TestAIAgentRepo_GetConversation(t *testing.T) {
+	db := openLocalTestDB(t)
+	ctx := context.Background()
+	repo := NewAIAgentRepo(db)
+	id := startForTest(t, db, repo, "claude-sonnet-5-5")
+
+	for _, m := range []struct{ role, text string }{{"user", "hola"}, {"assistant", "buenas"}, {"user", "gracias"}} {
+		if err := repo.AddMessage(ctx, id, m.role, m.text); err != nil {
+			t.Fatalf("message: %v", err)
+		}
+	}
+	if err := repo.LogAction(ctx, id, "devolver_al_bot", "ok", "doc_confirmar", 12); err != nil {
+		t.Fatalf("action: %v", err)
+	}
+	if err := repo.LogAction(ctx, id, "turno", "ok", "", 300); err != nil {
+		t.Fatalf("action: %v", err)
+	}
+	if err := repo.Finish(ctx, id, "person", "assistant", "resumen del traspaso"); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+
+	d, ok, err := repo.GetConversation(ctx, id)
+	if err != nil || !ok {
+		t.Fatalf("get: ok=%v err=%v", ok, err)
+	}
+	if d.ID != id || d.HandoffSummary != "resumen del traspaso" || d.Outcome != "person" || d.MaxTurnMs != 300 {
+		t.Fatalf("detail = %+v", d)
+	}
+	if len(d.Messages) != 3 || d.Messages[0].Seq != 1 || d.Messages[0].Text != "hola" || d.Messages[2].Seq != 3 || d.Messages[2].Role != "user" {
+		t.Fatalf("messages = %+v", d.Messages)
+	}
+	if len(d.Actions) != 2 || d.Actions[0].Name != "devolver_al_bot" || d.Actions[0].Detail != "doc_confirmar" || d.Actions[0].Ms != 12 || d.Actions[1].Name != "turno" {
+		t.Fatalf("actions = %+v", d.Actions)
+	}
+
+	if _, ok, err := repo.GetConversation(ctx, id+1_000_000); err != nil || ok {
+		t.Fatalf("missing conversation: ok=%v err=%v", ok, err)
+	}
+}

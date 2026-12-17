@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -192,4 +193,171 @@ func (r *AIAgentRepo) Summary(ctx context.Context, from, to time.Time) (AIAgentS
 		sum.TotalTurns += turns
 	}
 	return sum, rows.Err()
+}
+
+// aiAgentListLimit es el tope de conversaciones por listado; se pide una más para saber si hubo recorte.
+const aiAgentListLimit = 1000
+
+// AIAgentFilter acota el listado; vacío = sin filtro. Outcome "open" = conversaciones aún abiertas (outcome NULL).
+type AIAgentFilter struct{ Reason, Outcome, Cause string }
+
+// AIAgentConversationRow es una conversación del asistente con sus totales; los textos NULL salen "".
+type AIAgentConversationRow struct {
+	ID                                  int64
+	SessionID, Reason, Step             string
+	StartedAt                           time.Time
+	EndedAt                             *time.Time
+	Outcome, Cause, Model, OrderModel   string // Outcome "" = abierta
+	Turns                               int
+	Usage                               llm.Usage // tokens de la conversación
+	OrderInputTokens, OrderOutputTokens int
+	// MaxTurnMs es el MAX(ms) de las acciones "turno"; Blocked cuenta las acciones "bloqueado" (sobreviven a la retención).
+	MaxTurnMs, Blocked int
+}
+
+// AIAgentMessageRow es un mensaje guardado (ya enmascarado) de la conversación.
+type AIAgentMessageRow struct {
+	Seq       int
+	Role      string
+	Text      string
+	CreatedAt time.Time
+}
+
+// AIAgentActionRow es una acción registrada del asistente.
+type AIAgentActionRow struct {
+	Name, Result, Detail string
+	Ms                   int
+	CreatedAt            time.Time
+}
+
+// AIAgentConversationDetail es una conversación con su traspaso, mensajes y acciones.
+type AIAgentConversationDetail struct {
+	AIAgentConversationRow
+	HandoffSummary string
+	Messages       []AIAgentMessageRow // por seq
+	Actions        []AIAgentActionRow  // por id
+}
+
+// aiAgentSelect trae las columnas de AIAgentConversationRow; MaxTurnMs y Blocked salen de subconsultas
+// correlacionadas sobre las acciones.
+const aiAgentSelect = "SELECT c.id, c.session_id, c.reason, c.step, c.started_at, c.ended_at, c.outcome, c.cause, c.model, c.order_model, " +
+	"c.turns, c.input_tokens, c.output_tokens, c.cache_write_tokens, c.cache_read_tokens, c.order_input_tokens, c.order_output_tokens, " +
+	"COALESCE((SELECT MAX(a.ms) FROM ai_agent_actions a WHERE a.conversation_id = c.id AND a.name = 'turno'), 0), " +
+	"(SELECT COUNT(*) FROM ai_agent_actions a WHERE a.conversation_id = c.id AND a.name = 'bloqueado') " +
+	"FROM ai_agent_conversations c"
+
+// scanAIAgentConversation lee una fila de aiAgentSelect.
+func scanAIAgentConversation(sc interface{ Scan(...any) error }) (AIAgentConversationRow, error) {
+	var r AIAgentConversationRow
+	var ended sql.NullTime
+	var outcome, cause, model, orderModel sql.NullString
+	if err := sc.Scan(&r.ID, &r.SessionID, &r.Reason, &r.Step, &r.StartedAt, &ended, &outcome, &cause, &model, &orderModel,
+		&r.Turns, &r.Usage.InputTokens, &r.Usage.OutputTokens, &r.Usage.CacheWriteTokens, &r.Usage.CacheReadTokens,
+		&r.OrderInputTokens, &r.OrderOutputTokens, &r.MaxTurnMs, &r.Blocked); err != nil {
+		return r, err
+	}
+	if ended.Valid {
+		t := ended.Time
+		r.EndedAt = &t
+	}
+	r.Outcome, r.Cause, r.Model, r.OrderModel = outcome.String, cause.String, model.String, orderModel.String
+	return r, nil
+}
+
+// ListConversations lista las conversaciones iniciadas en [from, to), de la más reciente a la más antigua, con un
+// tope de 1000; truncated=true si había más.
+func (r *AIAgentRepo) ListConversations(ctx context.Context, from, to time.Time, f AIAgentFilter) ([]AIAgentConversationRow, bool, error) {
+	query := aiAgentSelect + " WHERE c.started_at >= ? AND c.started_at < ?"
+	args := []any{from, to}
+	if f.Reason != "" {
+		query += " AND c.reason = ?"
+		args = append(args, f.Reason)
+	}
+	switch f.Outcome {
+	case "":
+	case "open":
+		query += " AND c.outcome IS NULL"
+	default:
+		query += " AND c.outcome = ?"
+		args = append(args, f.Outcome)
+	}
+	if f.Cause != "" {
+		query += " AND c.cause = ?"
+		args = append(args, f.Cause)
+	}
+	query += " ORDER BY c.started_at DESC, c.id DESC LIMIT ?"
+	args = append(args, aiAgentListLimit+1)
+
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []AIAgentConversationRow
+	for rows.Next() {
+		row, err := scanAIAgentConversation(rows)
+		if err != nil {
+			return nil, false, err
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	truncated := len(out) > aiAgentListLimit
+	if truncated {
+		out = out[:aiAgentListLimit]
+	}
+	return out, truncated, nil
+}
+
+// GetConversation devuelve una conversación con su traspaso, mensajes y acciones; false si no existe.
+func (r *AIAgentRepo) GetConversation(ctx context.Context, id int64) (AIAgentConversationDetail, bool, error) {
+	var d AIAgentConversationDetail
+	row, err := scanAIAgentConversation(r.db.QueryRowContext(ctx, aiAgentSelect+" WHERE c.id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, false, nil
+	}
+	if err != nil {
+		return d, false, err
+	}
+	d.AIAgentConversationRow = row
+
+	var summary sql.NullString
+	if err := r.db.QueryRowContext(ctx, "SELECT handoff_summary FROM ai_agent_conversations WHERE id = ?", id).Scan(&summary); err != nil {
+		return d, false, err
+	}
+	d.HandoffSummary = summary.String
+
+	msgs, err := r.db.QueryContext(ctx, "SELECT seq, role, `text`, created_at FROM ai_agent_messages WHERE conversation_id = ? ORDER BY seq", id)
+	if err != nil {
+		return d, false, err
+	}
+	defer func() { _ = msgs.Close() }()
+	for msgs.Next() {
+		var m AIAgentMessageRow
+		if err := msgs.Scan(&m.Seq, &m.Role, &m.Text, &m.CreatedAt); err != nil {
+			return d, false, err
+		}
+		d.Messages = append(d.Messages, m)
+	}
+	if err := msgs.Err(); err != nil {
+		return d, false, err
+	}
+
+	acts, err := r.db.QueryContext(ctx, "SELECT name, result, detail, ms, created_at FROM ai_agent_actions WHERE conversation_id = ? ORDER BY id", id)
+	if err != nil {
+		return d, false, err
+	}
+	defer func() { _ = acts.Close() }()
+	for acts.Next() {
+		var a AIAgentActionRow
+		var detail sql.NullString
+		if err := acts.Scan(&a.Name, &a.Result, &detail, &a.Ms, &a.CreatedAt); err != nil {
+			return d, false, err
+		}
+		a.Detail = detail.String
+		d.Actions = append(d.Actions, a)
+	}
+	return d, true, acts.Err()
 }
