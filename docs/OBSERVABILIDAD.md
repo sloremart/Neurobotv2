@@ -649,6 +649,22 @@ en `event_data` (`medicamento`, `cups_name`…). La retención de `sessions` es 
 pendiente. `GET /events?phone=` solo encuentra por teléfono lo de los últimos 30 días (las de Néctar siguen
 por el contacto de la sesión).
 
+## Conversaciones del asistente con IA
+
+El asistente guarda en `ai_agent_messages` el texto de cada turno (paciente y asistente, máx. 1.000
+caracteres), siempre enmascarado con `utils.MaskAIAgentText` (documento, celular y correo no quedan en
+claro), además de las acciones (`ai_agent_actions`), la causa de la escalación, los tiempos y la lectura de
+la orden. El detalle de la acción `turno` cuenta las llamadas al modelo, incluidas las fallidas.
+
+Retención: `AI_AGENT_TRANSCRIPT_DAYS` (por defecto 30; menos de 1 = 30). La tarea diaria
+`ai_agent_transcript_retention` (02:40, catch-up solo de noche) borra los mensajes de las conversaciones
+iniciadas antes del corte y limpia `handoff_summary`. Los conteos de respuestas bloqueadas y los tokens
+sobreviven a la purga (los KPIs siguen).
+
+Lectura (solo GET, `INTERNAL_API_KEY`, rango como `summary`: 7 días por defecto, máx. 92; sin teléfono):
+`GET /api/internal/ai-agent/conversations?from&to[&reason][&outcome][&cause]` y
+`GET /api/internal/ai-agent/conversations/{id}`.
+
 **Regla de rollout:** durante las fases NO se quita nada; `flow_events` se construye en paralelo. El
 *downgrade* Info→Debug de un `slog.Info` promovido se hace **solo** cuando ese flujo ya quedó
 instrumentado y probado — nunca antes, y nunca a los `Error`.

@@ -190,6 +190,9 @@ type Config struct {
 	AIAgentMaxTurns     int
 	AIAgentMaxMinutes   int
 	AIAgentMonthlyLimit int
+	// AIAgentTranscriptDays es la retención del texto de las conversaciones del asistente
+	// (AI_AGENT_TRANSCRIPT_DAYS; por defecto 30, <1 = 30).
+	AIAgentTranscriptDays int
 
 	// Bot kill switch: false = escala inmediatamente sin tocar SIESA/Antares
 	BotEnabled bool
@@ -499,6 +502,7 @@ func Load() *Config {
 		AIAgentMaxTurns:       getEnvInt("AI_AGENT_MAX_TURNS", 12),
 		AIAgentMaxMinutes:     getEnvInt("AI_AGENT_MAX_MINUTES", 30),
 		AIAgentMonthlyLimit:   getEnvInt("AI_AGENT_MONTHLY_LIMIT", 0),
+		AIAgentTranscriptDays: aiAgentTranscriptDays(),
 
 		// Tope anti-emisor-desbocado (send_rate_limit.go). 30/h por teléfono: una conversación real
 		// nunca lo toca (cada inbound del paciente resetea la cuota); un bucle sin paciente sí.
@@ -784,6 +788,14 @@ func trustedProxyHosts() []string {
 		return []string{"ngrok"}
 	}
 	return parseCSVList(raw)
+}
+
+// aiAgentTranscriptDays lee AI_AGENT_TRANSCRIPT_DAYS: menos de 1 vale 30.
+func aiAgentTranscriptDays() int {
+	if d := getEnvInt("AI_AGENT_TRANSCRIPT_DAYS", 30); d >= 1 {
+		return d
+	}
+	return 30
 }
 
 // defaultAIAgentReasons son los motivos de escalación elegibles del asistente con IA.

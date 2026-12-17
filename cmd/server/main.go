@@ -573,20 +573,21 @@ func main() {
 		sched = scheduler.NewScheduler(loc)
 		sched.SetRunRepo(schedulerRunRepo)
 		schedulerTasks = &scheduler.Tasks{
-			AppointmentRepo: repos.Appointment,
-			AppointmentSvc:  appointmentSvc,
-			BirdClient:      birdClient,
-			VoiceCaller:     voiceCaller,
-			NotifyManager:   notifyManager,
-			WaitingListRepo: waitingListRepo,
-			SlotService:     slotSvc,
-			ProcedureRepo:   repos.Procedure,
-			Cfg:             cfg,
-			Tracker:         tracker,
-			InboxRepo:       inboxRepo,
-			NotifHistory:    eventRepo,
-			ReengageSource:  eventRepo, // re-enganche matutino (par.8.1 #9) // dedup del recordatorio de corta antelación (fail-closed si nil)
-			ChatEventsPII:   eventRepo, // retención de PII de chat_events (C-04)
+			AppointmentRepo:    repos.Appointment,
+			AppointmentSvc:     appointmentSvc,
+			BirdClient:         birdClient,
+			VoiceCaller:        voiceCaller,
+			NotifyManager:      notifyManager,
+			WaitingListRepo:    waitingListRepo,
+			SlotService:        slotSvc,
+			ProcedureRepo:      repos.Procedure,
+			Cfg:                cfg,
+			Tracker:            tracker,
+			InboxRepo:          inboxRepo,
+			NotifHistory:       eventRepo,
+			ReengageSource:     eventRepo,   // re-enganche matutino (par.8.1 #9) // dedup del recordatorio de corta antelación (fail-closed si nil)
+			ChatEventsPII:      eventRepo,   // retención de PII de chat_events (C-04)
+			AIAgentTranscripts: aiAgentRepo, // retención del texto del asistente con IA
 		}
 		// Reconciliación de invariantes (Fase 2 observabilidad): checks locales + SIESA (bot-filtered).
 		reconciler := observability.NewReconciler()
