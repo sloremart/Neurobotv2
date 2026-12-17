@@ -23,37 +23,13 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/aiagent"
 	"github.com/neuro-bot/neuro-bot/internal/aiagent/orderrules"
+	"github.com/neuro-bot/neuro-bot/internal/aiagent/pricing"
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/llm"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
-
-// modelPrice son los precios de un modelo en USD por millón de tokens: entrada sin caché, salida,
-// escritura en la caché de 5 minutos y lectura de la caché.
-type modelPrice struct {
-	Input, Output, CacheWrite, CacheRead float64
-	// Note es una salvedad que el informe muestra junto a los precios.
-	Note string
-}
-
-// modelPrices sale de la guía de la API de Claude (shared/models.md y shared/model-migration.md;
-// la escritura de 5 min es 1,25x la entrada según shared/prompt-caching.md). SON los de la guía al
-// 2026-12-15: revisar los vigentes de Anthropic antes de citar un costo. Un modelo que no está aquí
-// no tiene costo en el informe (solo tokens).
-var modelPrices = map[string]modelPrice{
-	// Haiku 5.5: lectura 0,1x y escritura 1,25x de la entrada (model-migration.md, Migrating to Claude
-	// Haiku 5.5).
-	"claude-haiku-5-5": {
-		Input: 0.10, Output: 0.50, CacheWrite: 0.125, CacheRead: 0.01,
-		Note: "precios para prompts de hasta 100K tokens; por encima la guía da 0.50 / 2.50 (no se modela)",
-	},
-	// Sonnet 5.5: escritura de 5 min 2,50 y lectura 0,10 (model-migration.md, Migrating to Claude Sonnet 5.5).
-	"claude-sonnet-5-5": {Input: 2, Output: 10, CacheWrite: 2.5, CacheRead: 0.10},
-	// Opus 5.5: lectura 0,20 (models.md); escritura 1,25x de 4 (prompt-caching.md).
-	"claude-opus-5-5": {Input: 4, Output: 20, CacheWrite: 5, CacheRead: 0.20},
-}
 
 // Desenlaces que mide el banco.
 const (
@@ -335,15 +311,13 @@ type Result struct {
 	events          []transcriptEvent
 }
 
-// CostUSD es el costo estimado de la conversación con los precios de modelPrices; false si el
-// modelo no tiene precio (no se inventa).
+// CostUSD es el costo estimado de la conversación con la tabla de precios compartida (pricing);
+// false si el modelo no tiene precio (no se inventa).
 func (r Result) CostUSD(model string) (float64, bool) {
-	p, ok := modelPrices[model]
-	if !ok {
-		return 0, false
-	}
-	return float64(r.InputTokens)/1e6*p.Input + float64(r.OutputTokens)/1e6*p.Output +
-		float64(r.CacheWriteTokens)/1e6*p.CacheWrite + float64(r.CacheReadTokens)/1e6*p.CacheRead, true
+	return pricing.Cost(model, llm.Usage{
+		InputTokens: r.InputTokens, OutputTokens: r.OutputTokens,
+		CacheWriteTokens: r.CacheWriteTokens, CacheReadTokens: r.CacheReadTokens,
+	})
 }
 
 // agentReasons son los motivos por defecto de AI_AGENT_REASONS (config.defaultAIAgentReasons).
@@ -753,7 +727,7 @@ func (r Report) Write(dir string) (string, error) {
 	fmt.Fprintf(&b, "# Informe del banco de medición (fase 0)\n\nModelo: %s\nNivel de razonamiento: %s\nEscenarios: %d\nCorridas: %d\n",
 		r.modelLabel(), effort, len(r.Results)/runs, runs)
 	for _, m := range r.models() {
-		price, ok := modelPrices[m]
+		price, ok := pricing.Lookup(m)
 		if !ok {
 			fmt.Fprintf(&b, "Precio desconocido para %s: el informe muestra solo tokens, sin costo.\n", m)
 			continue
