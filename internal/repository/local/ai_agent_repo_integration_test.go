@@ -268,7 +268,7 @@ func TestAIAgentRepo_PurgeTranscripts(t *testing.T) {
 				t.Fatalf("add message: %v", err)
 			}
 		}
-		if err := repo.LogAction(ctx, id, "devolver_al_bot", "bloqueado", "", 1); err != nil {
+		if err := repo.LogAction(ctx, id, "devolver_al_bot", "bloqueado", "tipo_sangre", 1); err != nil {
 			t.Fatalf("action: %v", err)
 		}
 		if err := repo.AddTurn(ctx, id, llm.Usage{InputTokens: 7, OutputTokens: 2}); err != nil {
@@ -310,6 +310,12 @@ func TestAIAgentRepo_PurgeTranscripts(t *testing.T) {
 	}
 	if n := count("SELECT COUNT(*) FROM ai_agent_actions WHERE conversation_id = ? AND result = 'bloqueado'", oldID); n != 1 {
 		t.Fatalf("acciones viejas = %d", n)
+	}
+	if n := count("SELECT COUNT(*) FROM ai_agent_actions WHERE conversation_id = ? AND detail IS NULL", oldID); n != 1 {
+		t.Fatalf("el detalle de devolver_al_bot viejo debe quedar en NULL (filas con NULL = %d)", n)
+	}
+	if n := count("SELECT COUNT(*) FROM ai_agent_actions WHERE conversation_id = ? AND detail = 'tipo_sangre'", newID); n != 1 {
+		t.Fatalf("el detalle de la conversación nueva debe quedar intacto (filas = %d)", n)
 	}
 }
 

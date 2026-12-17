@@ -105,6 +105,11 @@ func TestAIAgentConversations_CostNullWhenModelUnpriced(t *testing.T) {
 	if c["cost_usd"] != nil {
 		t.Fatalf("orden sin precio: %v", c["cost_usd"])
 	}
+	// Un modelo vacío sale como null, igual que order_model.
+	c = firstConv(t, oneRow("", "", llm.Usage{}, 0, 0))
+	if v, ok := c["model"]; !ok || v != nil {
+		t.Fatalf("model vacío = %v (presente %v)", v, ok)
+	}
 	// Sin tokens en ninguna parte, el costo es 0.
 	c = firstConv(t, oneRow("modelo-x", "", llm.Usage{}, 0, 0))
 	if c["cost_usd"] != float64(0) {

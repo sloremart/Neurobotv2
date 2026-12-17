@@ -73,7 +73,7 @@ func conversationJSON(r localrepo.AIAgentConversationRow) map[string]any {
 	return map[string]any{
 		"id": r.ID, "session_id": r.SessionID, "reason": r.Reason, "step": r.Step,
 		"started_at": r.StartedAt.Format(time.RFC3339), "ended_at": ended,
-		"outcome": outcome, "cause": nullStr(r.Cause), "model": r.Model, "order_model": nullStr(r.OrderModel),
+		"outcome": outcome, "cause": nullStr(r.Cause), "model": nullStr(r.Model), "order_model": nullStr(r.OrderModel),
 		"turns": r.Turns, "input_tokens": r.Usage.InputTokens, "output_tokens": r.Usage.OutputTokens,
 		"cache_write_tokens": r.Usage.CacheWriteTokens, "cache_read_tokens": r.Usage.CacheReadTokens,
 		"order_input_tokens": r.OrderInputTokens, "order_output_tokens": r.OrderOutputTokens,

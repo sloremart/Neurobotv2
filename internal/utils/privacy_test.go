@@ -294,3 +294,28 @@ func TestMaskAIAgentText_EmailWithDigitDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskAIAgentText_EmailsWithoutStrictShape(t *testing.T) {
+	for _, in := range []string{"josé@gmail.com", "peña@x.com", "anaperez@gmailcom", "ana.perez@hotmail", "a@b.co", "ana@x.co.", "ana@x.co,"} {
+		got := MaskAIAgentText("mi correo " + in + " gracias")
+		local, _, _ := strings.Cut(in, "@")
+		if strings.Contains(got, in) || (len([]rune(local)) > 2 && strings.Contains(got, local)) {
+			t.Errorf("MaskAIAgentText(%q) = %q conserva el correo", in, got)
+		}
+	}
+	if got := MaskAIAgentText("sin arroba 890274"); got != "sin arroba 890274" {
+		t.Errorf("texto sin @ cambió: %q", got)
+	}
+}
+
+func TestMaskAIAgentText_ThousandsCommaDocument(t *testing.T) {
+	for _, in := range []string{"mi cédula 1,000,234,567", "cc 52,123,456"} {
+		got := MaskAIAgentText(in)
+		if strings.Contains(got, "000,234") || strings.Contains(got, "123,456") || strings.Contains(got, "52,") {
+			t.Errorf("MaskAIAgentText(%q) = %q conserva dígitos", in, got)
+		}
+	}
+	if got := MaskAIAgentText("890274,890275"); got != "890274,890275" {
+		t.Errorf("lista de CUPS cambió: %q", got)
+	}
+}

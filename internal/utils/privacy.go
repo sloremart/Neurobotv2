@@ -126,8 +126,14 @@ func MaskLongDigitRuns(text string) string {
 	return maskDigitRuns(cupsOrLongRunRe, cupsWithSuffixRe, text, minMaskedLongDigits)
 }
 
-// emailRe reconoce un correo escrito dentro de un texto libre.
-var emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+// emailRe reconoce un correo escrito dentro de un texto libre: cualquier token con «@» y al menos un
+// carácter a cada lado (tildes, sin punto en el dominio, etc.), tan amplio como el del guard. Si lo
+// sigue puntuación pegada («ana@x.co.»), esta queda dentro del token y se conserva con el dominio.
+var emailRe = regexp.MustCompile(`[^\s@]+@[^\s@]+`)
+
+// thousandsCommaRe reconoce un número con comas de miles de al menos dos grupos («1,000,234,567»,
+// «52,123,456»); una lista de CUPS («890274,890275») no encaja.
+var thousandsCommaRe = regexp.MustCompile(`\b\d{1,3}(?:,\d{3}){2,}\b`)
 
 // MaskEmailsInText enmascara cada correo de un texto libre con MaskEmail; el resto queda igual.
 func MaskEmailsInText(text string) string {
@@ -138,7 +144,7 @@ func MaskEmailsInText(text string) string {
 // documentos y teléfonos (7+ dígitos, un CUPS de 6 queda a la vista) y correos. Los correos van primero: un dominio con dígitos («ana@1234567.com») no
 // debe romperse antes de reconocerlo. No recorta.
 func MaskAIAgentText(text string) string {
-	return MaskLongDigitRuns(MaskEmailsInText(text))
+	return MaskLongDigitRuns(maskDigitRuns(thousandsCommaRe, nil, MaskEmailsInText(text), minMaskedLongDigits))
 }
 
 // maskDigitRuns tapa las secuencias que reconoce re con minDigits o más dígitos; las que cumplen

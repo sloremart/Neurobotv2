@@ -29,6 +29,17 @@ func maskAndTrim(text string, maxRunes int) string {
 	return masked
 }
 
+// aiAgentActionDetailMaxRunes es el largo de la columna ai_agent_actions.detail (VARCHAR(40)).
+const aiAgentActionDetailMaxRunes = 40
+
+// trimRunes recorta s a limit runas.
+func trimRunes(s string, limit int) string {
+	if r := []rune(s); len(r) > limit {
+		return string(r[:limit])
+	}
+	return s
+}
+
 // AIAgentRepo guarda la bitácora del asistente con IA de la escalación (migración 055): una fila por
 // conversación, sus acciones (sin argumentos: pueden traer datos del paciente) y el contador mensual.
 type AIAgentRepo struct {
@@ -100,7 +111,7 @@ func (r *AIAgentRepo) AddMessage(ctx context.Context, id int64, role, text strin
 func (r *AIAgentRepo) LogAction(ctx context.Context, id int64, name, result, detail string, ms int) error {
 	_, err := r.db.ExecContext(ctx,
 		"INSERT INTO ai_agent_actions (conversation_id, name, result, detail, ms, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-		id, name, result, nullIfEmpty(detail), ms, time.Now())
+		id, name, result, nullIfEmpty(trimRunes(detail, aiAgentActionDetailMaxRunes)), ms, time.Now())
 	return err
 }
 
@@ -114,7 +125,7 @@ func (r *AIAgentRepo) Finish(ctx context.Context, id int64, outcome, cause, summ
 }
 
 // PurgeTranscripts es la retención: borra los mensajes de las conversaciones iniciadas antes de cutoff (por
-// lotes) y quita su resumen del traspaso. La fila de la conversación, sus tokens y sus acciones se conservan.
+// lotes) y quita su resumen del traspaso y el detalle de sus devoluciones al bot. La fila de la conversación, sus tokens y sus acciones se conservan.
 // Devuelve los mensajes borrados.
 func (r *AIAgentRepo) PurgeTranscripts(ctx context.Context, cutoff time.Time) (int64, error) {
 	var total int64
@@ -137,6 +148,12 @@ func (r *AIAgentRepo) PurgeTranscripts(ctx context.Context, cutoff time.Time) (i
 	}
 	if _, err := r.db.ExecContext(ctx,
 		"UPDATE ai_agent_conversations SET handoff_summary = NULL WHERE started_at < ? AND handoff_summary IS NOT NULL", cutoff); err != nil {
+		return total, err
+	}
+	// La opción elegida al devolver al bot puede ser un dato del paciente (tipo de sangre, estado civil).
+	if _, err := r.db.ExecContext(ctx,
+		"UPDATE ai_agent_actions SET detail = NULL WHERE name = 'devolver_al_bot' AND detail IS NOT NULL AND conversation_id IN "+
+			"(SELECT id FROM ai_agent_conversations WHERE started_at < ?)", cutoff); err != nil {
 		return total, err
 	}
 	return total, nil
