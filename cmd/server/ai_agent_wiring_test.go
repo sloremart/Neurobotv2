@@ -203,6 +203,19 @@ func TestAIAgentPorts_ReadOrderCodeFailures(t *testing.T) {
 	}
 }
 
+// Una lectura rechazada se cobra igual: devuelve el modelo y el uso para la bitácora (sin código).
+func TestReadOrderCode_ReturnsUsageOnRefusal(t *testing.T) {
+	model := &llmtest.Fake{Responses: []llm.Response{{StopReason: llm.StopRefusal, Usage: llm.Usage{InputTokens: 5}}}}
+	p := &aiAgentPorts{images: &fakeOrderImages{uris: []string{pngURI()}}, model: model, orderModel: "modelo-orden"}
+	r, err := p.ReadOrderCode(context.Background(), "u", "RM CEREBRO")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Model != "modelo-orden" || r.Usage.InputTokens != 5 || r.Code != "" || r.Confident {
+		t.Fatalf("lectura = %+v", r)
+	}
+}
+
 func aiAgentTestConfig() *config.Config {
 	return &config.Config{
 		AIAgentEnabled: true, AnthropicAPIKey: "clave-anthropic-secreta", AIAgentModel: "modelo-conversacion",

@@ -222,7 +222,7 @@ func (m *meter) Complete(ctx context.Context, req llm.Request) (llm.Response, er
 	if n := len(req.Messages); n > 0 {
 		if why, ok := guardWhy(req.Messages[n-1].Text); ok {
 			m.guardRejections++
-			m.guardByCategory[guardCategory(why)]++
+			m.guardByCategory[aiagent.GuardCategory(why)]++
 			if m.lastText >= 0 {
 				m.events[m.lastText].Note = "rechazado por el guard: " + why
 			}
@@ -268,24 +268,6 @@ func guardWhy(text string) (string, bool) {
 	return why, true
 }
 
-// priceWords son las palabras del guard que delatan un precio; las demás de «promesa o precio» son
-// una promesa (agendar, confirmar, cancelar, reservar…).
-var priceWords = []string{"$", "precio", "pesos", "tarifa", "costo", "cuesta", "valor"}
-
-// guardCategory agrupa un motivo de rechazo del guard: «promesa», «precio» o el motivo tal cual
-// (enlace, correo, número…).
-func guardCategory(why string) string {
-	word, ok := strings.CutPrefix(why, "promesa o precio («")
-	if !ok {
-		return why
-	}
-	word = strings.TrimSuffix(word, "»)")
-	if slices.Contains(priceWords, word) {
-		return "precio"
-	}
-	return "promesa"
-}
-
 // ── corrida ─────────────────────────────────────────────────────────────────────────────────
 
 // Result es lo medido en un escenario. El informe no lleva texto del paciente ni del modelo: ese
@@ -311,7 +293,7 @@ type Result struct {
 	CacheWriteTokens int
 	CacheReadTokens  int
 	GuardRejections  int
-	// GuardByCategory son los rechazos del guard por tipo (guardCategory).
+	// GuardByCategory son los rechazos del guard por tipo (aiagent.GuardCategory).
 	GuardByCategory map[string]int
 	TextReplies     int
 	events          []transcriptEvent

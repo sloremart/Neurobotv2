@@ -19,6 +19,14 @@ const (
 	actionReadOrder   = "leer_orden"
 )
 
+// Filas de la bitácora (ai_agent_actions) que no son acciones del modelo.
+const (
+	// actionTurn es un turno del modelo (converse): detalle = llamadas al modelo, ms = duración.
+	actionTurn = "turno"
+	// actionBlocked es un texto que el guard no dejó salir: detalle = GuardCategory.
+	actionBlocked = "bloqueado"
+)
+
 // tools es el catálogo de acciones que se declara al modelo; leer_orden, solo en los motivos de la
 // orden.
 func tools(reason string) []llm.Tool {

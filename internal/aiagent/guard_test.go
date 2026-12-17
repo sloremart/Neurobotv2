@@ -103,3 +103,23 @@ func TestGuard_ValorWholeWordOnly(t *testing.T) {
 		t.Errorf("«valoración» no es «valor»: %s", r)
 	}
 }
+
+// GuardCategory separa los rechazos del guard en promesa, precio y los demás motivos tal cual.
+func TestGuardCategory(t *testing.T) {
+	for why, want := range map[string]string{
+		"promesa o precio («agend»)":            "promesa",
+		"promesa o precio («confirme»)":         "promesa",
+		"promesa o precio («$»)":                "precio",
+		"promesa o precio («valor»)":            "precio",
+		"promesa o precio («cuesta»)":           "precio",
+		"enlace":                                "enlace",
+		"correo":                                "correo",
+		"vacío":                                 "vacío",
+		"demasiado largo":                       "demasiado largo",
+		"número que no está en la conversación": "número que no está en la conversación",
+	} {
+		if got := GuardCategory(why); got != want {
+			t.Errorf("%q: %q, quiero %q", why, got, want)
+		}
+	}
+}
