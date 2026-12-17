@@ -111,7 +111,7 @@ type fakeStore struct {
 	finished []string
 }
 
-func (s *fakeStore) Start(context.Context, string, string, string, string) (int64, error) {
+func (s *fakeStore) Start(context.Context, string, string, string, string, string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.started++
@@ -126,19 +126,23 @@ func (s *fakeStore) AddTurn(_ context.Context, _ int64, u llm.Usage) error {
 	return nil
 }
 
-func (s *fakeStore) LogAction(_ context.Context, _ int64, name, result string, _ int) error {
+func (s *fakeStore) LogAction(_ context.Context, _ int64, name, result, _ string, _ int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.actions = append(s.actions, name+":"+result)
 	return nil
 }
 
-func (s *fakeStore) Finish(_ context.Context, _ int64, outcome string) error {
+func (s *fakeStore) Finish(_ context.Context, _ int64, outcome, _, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.finished = append(s.finished, outcome)
 	return nil
 }
+
+func (s *fakeStore) AddOrderUsage(context.Context, int64, string, llm.Usage) error { return nil }
+
+func (s *fakeStore) AddMessage(context.Context, int64, string, string) error { return nil }
 
 func (s *fakeStore) TryReserveMonth(context.Context, int) (bool, error) {
 	s.mu.Lock()

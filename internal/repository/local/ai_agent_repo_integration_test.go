@@ -6,7 +6,9 @@ package local
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,12 +22,13 @@ func TestAIAgentRepo_Lifecycle(t *testing.T) {
 	repo := NewAIAgentRepo(db)
 	sess := fmt.Sprintf("itest-%d", time.Now().UnixNano())
 
-	id, err := repo.Start(ctx, sess, "conv-itest", "ocr_sin_codigo", "VALIDATE_OCR")
+	id, err := repo.Start(ctx, sess, "conv-itest", "ocr_sin_codigo", "VALIDATE_OCR", "claude-sonnet-5-5")
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(func() {
 		_, _ = db.ExecContext(ctx, "DELETE FROM ai_agent_actions WHERE conversation_id = ?", id)
+		_, _ = db.ExecContext(ctx, "DELETE FROM ai_agent_messages WHERE conversation_id = ?", id)
 		_, _ = db.ExecContext(ctx, "DELETE FROM ai_agent_conversations WHERE id = ?", id)
 	})
 	from := time.Now().Add(-time.Minute)
@@ -36,10 +39,10 @@ func TestAIAgentRepo_Lifecycle(t *testing.T) {
 	if err := repo.AddTurn(ctx, id, llm.Usage{InputTokens: 50, OutputTokens: 10, CacheReadTokens: 1800}); err != nil {
 		t.Fatalf("turn 2: %v", err)
 	}
-	if err := repo.LogAction(ctx, id, "search_slots", "ok", 120); err != nil {
+	if err := repo.LogAction(ctx, id, "search_slots", "ok", "", 120); err != nil {
 		t.Fatalf("action: %v", err)
 	}
-	if err := repo.Finish(ctx, id, "returned_to_bot"); err != nil {
+	if err := repo.Finish(ctx, id, "returned_to_bot", "", ""); err != nil {
 		t.Fatalf("finish: %v", err)
 	}
 
@@ -142,5 +145,170 @@ func TestFindInactiveSessions_ReadsAIAgentConvID(t *testing.T) {
 	}
 	if v, ok := got[withoutID]; !ok || v != "" {
 		t.Fatalf("sin la clave: %q (%v)", v, ok)
+	}
+}
+
+// startForTest abre una conversación y deja su limpieza registrada.
+func startForTest(t *testing.T, db *sql.DB, repo *AIAgentRepo, model string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	id, err := repo.Start(ctx, fmt.Sprintf("itest-%d", time.Now().UnixNano()), "conv-itest", "ocr_sin_codigo", "VALIDATE_OCR", model)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM ai_agent_actions WHERE conversation_id = ?", id)
+		_, _ = db.ExecContext(ctx, "DELETE FROM ai_agent_messages WHERE conversation_id = ?", id)
+		_, _ = db.ExecContext(ctx, "DELETE FROM ai_agent_conversations WHERE id = ?", id)
+	})
+	return id
+}
+
+func TestAIAgentRepo_MessagesMaskedAndOrdered(t *testing.T) {
+	db := openLocalTestDB(t)
+	ctx := context.Background()
+	repo := NewAIAgentRepo(db)
+	id := startForTest(t, db, repo, "claude-sonnet-5-5")
+
+	for _, m := range [][2]string{
+		{"bot", "hola"},
+		{"patient", "cédula 1023456789 correo a@b.co, orden 890274"},
+		{"patient", "   "},
+	} {
+		if err := repo.AddMessage(ctx, id, m[0], m[1]); err != nil {
+			t.Fatalf("add message: %v", err)
+		}
+	}
+	// Un mensaje largo se recorta a 1.000 runas.
+	if err := repo.AddMessage(ctx, id, "bot", strings.Repeat("ñ", 1500)); err != nil {
+		t.Fatalf("add long: %v", err)
+	}
+
+	rows, err := db.QueryContext(ctx, "SELECT seq, `text` FROM ai_agent_messages WHERE conversation_id = ? ORDER BY seq", id)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var seqs []int
+	var texts []string
+	for rows.Next() {
+		var seq int
+		var text string
+		if err := rows.Scan(&seq, &text); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		seqs = append(seqs, seq)
+		texts = append(texts, text)
+	}
+	if len(seqs) != 3 || seqs[0] != 1 || seqs[1] != 2 || seqs[2] != 3 {
+		t.Fatalf("seqs = %v", seqs)
+	}
+	if strings.Contains(texts[1], "1023456789") || strings.Contains(texts[1], "a@b.co") || !strings.Contains(texts[1], "890274") {
+		t.Fatalf("texto mal enmascarado: %q", texts[1])
+	}
+	if n := len([]rune(texts[2])); n != 1000 {
+		t.Fatalf("largo del recorte = %d", n)
+	}
+	var model string
+	if err := db.QueryRowContext(ctx, "SELECT model FROM ai_agent_conversations WHERE id = ?", id).Scan(&model); err != nil || model != "claude-sonnet-5-5" {
+		t.Fatalf("model = %q, %v", model, err)
+	}
+}
+
+func TestAIAgentRepo_FinishCauseSummaryAndOrderUsage(t *testing.T) {
+	db := openLocalTestDB(t)
+	ctx := context.Background()
+	repo := NewAIAgentRepo(db)
+	id := startForTest(t, db, repo, "claude-sonnet-5-5")
+
+	for i := 0; i < 2; i++ {
+		if err := repo.AddOrderUsage(ctx, id, "claude-opus-5-5", llm.Usage{InputTokens: 10, CacheReadTokens: 5, OutputTokens: 3}); err != nil {
+			t.Fatalf("order usage: %v", err)
+		}
+	}
+	if err := repo.LogAction(ctx, id, "devolver_al_bot", "ok", "doc_confirmar", 12); err != nil {
+		t.Fatalf("action: %v", err)
+	}
+	if err := repo.Finish(ctx, id, "person", "assistant", "llamar al 3001234567"); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if err := repo.Finish(ctx, id, "error", "guard", "x"); err != nil {
+		t.Fatalf("finish 2: %v", err)
+	}
+
+	var in, out int
+	var model, outcome, cause, summary string
+	if err := db.QueryRowContext(ctx,
+		"SELECT order_input_tokens, order_output_tokens, order_model, outcome, cause, handoff_summary FROM ai_agent_conversations WHERE id = ?", id,
+	).Scan(&in, &out, &model, &outcome, &cause, &summary); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if in != 30 || out != 6 || model != "claude-opus-5-5" || outcome != "person" || cause != "assistant" {
+		t.Fatalf("row = in %d out %d model %q outcome %q cause %q", in, out, model, outcome, cause)
+	}
+	if strings.Contains(summary, "3001234567") || !strings.Contains(summary, "llamar al") {
+		t.Fatalf("summary = %q", summary)
+	}
+	var detail string
+	if err := db.QueryRowContext(ctx, "SELECT detail FROM ai_agent_actions WHERE conversation_id = ?", id).Scan(&detail); err != nil || detail != "doc_confirmar" {
+		t.Fatalf("detail = %q, %v", detail, err)
+	}
+}
+
+func TestAIAgentRepo_PurgeTranscripts(t *testing.T) {
+	db := openLocalTestDB(t)
+	ctx := context.Background()
+	repo := NewAIAgentRepo(db)
+	oldID := startForTest(t, db, repo, "m")
+	newID := startForTest(t, db, repo, "m")
+
+	for _, id := range []int64{oldID, newID} {
+		for _, text := range []string{"uno", "dos"} {
+			if err := repo.AddMessage(ctx, id, "bot", text); err != nil {
+				t.Fatalf("add message: %v", err)
+			}
+		}
+		if err := repo.LogAction(ctx, id, "devolver_al_bot", "bloqueado", "", 1); err != nil {
+			t.Fatalf("action: %v", err)
+		}
+		if err := repo.AddTurn(ctx, id, llm.Usage{InputTokens: 7, OutputTokens: 2}); err != nil {
+			t.Fatalf("turn: %v", err)
+		}
+		if err := repo.Finish(ctx, id, "person", "assistant", "resumen"); err != nil {
+			t.Fatalf("finish: %v", err)
+		}
+	}
+	// La conversación vieja tiene 31 días; uno de sus mensajes conserva un created_at reciente: manda la conversación.
+	if _, err := db.ExecContext(ctx, "UPDATE ai_agent_conversations SET started_at = DATE_SUB(NOW(), INTERVAL 31 DAY) WHERE id = ?", oldID); err != nil {
+		t.Fatalf("age conv: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE ai_agent_messages SET created_at = DATE_SUB(NOW(), INTERVAL 31 DAY) WHERE conversation_id = ? AND seq = 1", oldID); err != nil {
+		t.Fatalf("age message: %v", err)
+	}
+
+	if _, err := repo.PurgeTranscripts(ctx, time.Now().AddDate(0, 0, -30)); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	count := func(q string, id int64) int {
+		var n int
+		if err := db.QueryRowContext(ctx, q, id).Scan(&n); err != nil {
+			t.Fatalf("count: %v", err)
+		}
+		return n
+	}
+	if n := count("SELECT COUNT(*) FROM ai_agent_messages WHERE conversation_id = ?", oldID); n != 0 {
+		t.Fatalf("mensajes viejos = %d", n)
+	}
+	if n := count("SELECT COUNT(*) FROM ai_agent_messages WHERE conversation_id = ?", newID); n != 2 {
+		t.Fatalf("mensajes nuevos = %d", n)
+	}
+	if n := count("SELECT COUNT(*) FROM ai_agent_conversations WHERE id = ? AND handoff_summary IS NULL AND input_tokens = 7", oldID); n != 1 {
+		t.Fatal("la conversación vieja debe seguir, con su resumen en NULL y sus tokens")
+	}
+	if n := count("SELECT COUNT(*) FROM ai_agent_conversations WHERE id = ? AND handoff_summary = 'resumen'", newID); n != 1 {
+		t.Fatal("la conversación nueva debe quedar intacta")
+	}
+	if n := count("SELECT COUNT(*) FROM ai_agent_actions WHERE conversation_id = ? AND result = 'bloqueado'", oldID); n != 1 {
+		t.Fatalf("acciones viejas = %d", n)
 	}
 }

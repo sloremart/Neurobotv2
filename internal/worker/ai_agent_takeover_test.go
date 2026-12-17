@@ -37,13 +37,15 @@ func (takeoverPorts) HasDiagnosisMarker(string) bool     { return false }
 
 type takeoverStore struct{}
 
-func (takeoverStore) Start(context.Context, string, string, string, string) (int64, error) {
+func (takeoverStore) Start(context.Context, string, string, string, string, string) (int64, error) {
 	return 1, nil
 }
-func (takeoverStore) AddTurn(context.Context, int64, llm.Usage) error             { return nil }
-func (takeoverStore) LogAction(context.Context, int64, string, string, int) error { return nil }
-func (takeoverStore) Finish(context.Context, int64, string) error                 { return nil }
-func (takeoverStore) TryReserveMonth(context.Context, int) (bool, error)          { return true, nil }
+func (takeoverStore) AddTurn(context.Context, int64, llm.Usage) error                     { return nil }
+func (takeoverStore) AddOrderUsage(context.Context, int64, string, llm.Usage) error       { return nil }
+func (takeoverStore) AddMessage(context.Context, int64, string, string) error             { return nil }
+func (takeoverStore) LogAction(context.Context, int64, string, string, string, int) error { return nil }
+func (takeoverStore) Finish(context.Context, int64, string, string, string) error         { return nil }
+func (takeoverStore) TryReserveMonth(context.Context, int) (bool, error)                  { return true, nil }
 
 // Una persona toma la conversación del asistente: la sesión queda REALMENTE escalada (estado,
 // escalated_at, paso de origen), así que la devolución de Néctar (conversacion_devuelta) la retoma

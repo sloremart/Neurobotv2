@@ -150,14 +150,14 @@ func aiAgentOrderModel(cfg *config.Config) string {
 
 // aiAgentFinisher es la parte de la bitácora que cierra una conversación (local.AIAgentRepo).
 type aiAgentFinisher interface {
-	Finish(ctx context.Context, id int64, outcome string) error
+	Finish(ctx context.Context, id int64, outcome, cause, summary string) error
 }
 
 // aiAgentAbandoned es session.InactivityDeps.AIAgentAbandoned: la sesión se cerró por inactividad
 // estando con el asistente y su bitácora se cierra como abandonada (si no, quedaría «open»).
 func aiAgentAbandoned(store aiAgentFinisher) func(context.Context, int64) {
 	return func(ctx context.Context, id int64) {
-		if err := store.Finish(ctx, id, aiAgentOutcomeAbandoned); err != nil {
+		if err := store.Finish(ctx, id, aiAgentOutcomeAbandoned, "inactivity", ""); err != nil {
 			slog.Warn("ai agent: no se pudo cerrar la bitácora abandonada", "ai_agent_conversation", id, "error", err)
 		}
 	}

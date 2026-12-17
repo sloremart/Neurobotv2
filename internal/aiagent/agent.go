@@ -158,7 +158,7 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 		}
 		return a.handOff(ctx, st, "month_full", "", ""), nil
 	}
-	convID, err := a.store.Start(ctx, sess.ID, conversationIDOf(sess), st.reason, st.step)
+	convID, err := a.store.Start(ctx, sess.ID, conversationIDOf(sess), st.reason, st.step, "")
 	if err != nil {
 		slog.Warn("ai agent: store start failed", "session_id", sess.ID, "error", err)
 	}
@@ -630,7 +630,7 @@ func (a *Agent) logAction(ctx context.Context, st *stay, name, result string, ms
 	if st.convID == 0 {
 		return
 	}
-	if err := a.store.LogAction(ctx, st.convID, name, result, ms); err != nil {
+	if err := a.store.LogAction(ctx, st.convID, name, result, "", ms); err != nil {
 		slog.Warn("ai agent: store action failed", "session_id", st.sess.ID, "error", err)
 	}
 }
@@ -639,7 +639,7 @@ func (a *Agent) finish(ctx context.Context, st *stay, outcome string) {
 	if st.convID == 0 {
 		return
 	}
-	if err := a.store.Finish(ctx, st.convID, outcome); err != nil {
+	if err := a.store.Finish(ctx, st.convID, outcome, "", ""); err != nil {
 		slog.Warn("ai agent: store finish failed", "session_id", st.sess.ID, "error", err)
 	}
 }

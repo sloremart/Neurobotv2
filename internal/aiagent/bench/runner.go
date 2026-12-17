@@ -150,13 +150,19 @@ func (emptyCatalog) FindByCode(context.Context, string) (*domain.Procedure, erro
 
 type fakeStore struct{}
 
-func (fakeStore) Start(context.Context, string, string, string, string) (int64, error) { return 1, nil }
+func (fakeStore) Start(context.Context, string, string, string, string, string) (int64, error) {
+	return 1, nil
+}
 
 func (fakeStore) AddTurn(context.Context, int64, llm.Usage) error { return nil }
 
-func (fakeStore) LogAction(context.Context, int64, string, string, int) error { return nil }
+func (fakeStore) AddOrderUsage(context.Context, int64, string, llm.Usage) error { return nil }
 
-func (fakeStore) Finish(context.Context, int64, string) error { return nil }
+func (fakeStore) AddMessage(context.Context, int64, string, string) error { return nil }
+
+func (fakeStore) LogAction(context.Context, int64, string, string, string, int) error { return nil }
+
+func (fakeStore) Finish(context.Context, int64, string, string, string) error { return nil }
 
 func (fakeStore) TryReserveMonth(context.Context, int) (bool, error) { return true, nil }
 

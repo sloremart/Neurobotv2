@@ -219,12 +219,16 @@ func aiAgentTestWiring(cfg *config.Config, bridgeOn bool) aiAgentWiring {
 
 type nopAIAgentStore struct{}
 
-func (nopAIAgentStore) Start(context.Context, string, string, string, string) (int64, error) {
+func (nopAIAgentStore) Start(context.Context, string, string, string, string, string) (int64, error) {
 	return 1, nil
 }
-func (nopAIAgentStore) AddTurn(context.Context, int64, llm.Usage) error             { return nil }
-func (nopAIAgentStore) LogAction(context.Context, int64, string, string, int) error { return nil }
-func (nopAIAgentStore) Finish(context.Context, int64, string) error                 { return nil }
+func (nopAIAgentStore) AddTurn(context.Context, int64, llm.Usage) error               { return nil }
+func (nopAIAgentStore) AddOrderUsage(context.Context, int64, string, llm.Usage) error { return nil }
+func (nopAIAgentStore) AddMessage(context.Context, int64, string, string) error       { return nil }
+func (nopAIAgentStore) LogAction(context.Context, int64, string, string, string, int) error {
+	return nil
+}
+func (nopAIAgentStore) Finish(context.Context, int64, string, string, string) error { return nil }
 func (nopAIAgentStore) TryReserveMonth(context.Context, int) (bool, error)          { return true, nil }
 
 // Encendido sin clave (o sin modelo): apagado y UN error que nombra la variable, nunca un valor.
@@ -339,7 +343,7 @@ type finishCall struct {
 
 type recordingFinisher struct{ calls []finishCall }
 
-func (r *recordingFinisher) Finish(_ context.Context, id int64, outcome string) error {
+func (r *recordingFinisher) Finish(_ context.Context, id int64, outcome, _, _ string) error {
 	r.calls = append(r.calls, finishCall{id, outcome})
 	return nil
 }
