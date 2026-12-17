@@ -117,8 +117,8 @@ func TestCost(t *testing.T) {
   - `AddMessage(ctx, id int64, role, text string) error` — enmascara, recorta a 1.000 runas, `seq` = siguiente de la conversación (`COALESCE(MAX(seq),0)+1` en el mismo INSERT…SELECT); texto vacío tras `TrimSpace` no inserta.
   - `LogAction(ctx, id int64, name, result, detail string, ms int) error`.
   - `Finish(ctx, id int64, outcome, cause, summary string) error` — como hoy solo la primera vez (`outcome IS NULL`); `cause` NULL si vacío; `handoff_summary` = `MaskAIAgentText(summary)` recortado a 500 runas, NULL si vacío.
-  - `PurgeTranscripts(ctx, cutoff time.Time) (int64, error)` — borra `ai_agent_messages` con `created_at < cutoff` en lotes `LIMIT 1000` hasta que no quede, y pone `handoff_summary = NULL` en las conversaciones con `started_at < cutoff`; devuelve los mensajes borrados.
-- Esquema 058: tabla `ai_agent_messages` (`id` BIGINT PK auto, `conversation_id` BIGINT NOT NULL FK → `ai_agent_conversations(id)` ON DELETE CASCADE, `seq` INT NOT NULL, `role` VARCHAR(20) NOT NULL, `text` TEXT NOT NULL, `created_at` DATETIME NOT NULL; `UNIQUE(conversation_id, seq)`, `INDEX(created_at)`), utf8mb4 como la 055. `ai_agent_conversations` + `cause VARCHAR(40) NULL`, `model VARCHAR(80) NULL`, `handoff_summary TEXT NULL`, `order_model VARCHAR(80) NULL`, `order_input_tokens INT NOT NULL DEFAULT 0`, `order_output_tokens INT NOT NULL DEFAULT 0`. `ai_agent_actions` + `detail VARCHAR(40) NULL`. El down quita todo eso.
+  - `PurgeTranscripts(ctx, cutoff time.Time) (int64, error)` — borra los `ai_agent_messages` de las conversaciones con `started_at < cutoff` (como dice el spec: `DELETE … WHERE conversation_id IN (SELECT id FROM ai_agent_conversations WHERE started_at < ?) LIMIT 1000`, en lotes hasta que no quede), y pone `handoff_summary = NULL` en las conversaciones con `started_at < cutoff`; devuelve los mensajes borrados.
+- Esquema 058: tabla `ai_agent_messages` (`id` BIGINT PK auto, `conversation_id` BIGINT NOT NULL FK → `ai_agent_conversations(id)` ON DELETE CASCADE, `seq` INT NOT NULL, `role` VARCHAR(20) NOT NULL, `text` TEXT NOT NULL, `created_at` DATETIME NOT NULL; `UNIQUE(conversation_id, seq)`, que también sirve a la limpieza por conversación), utf8mb4 como la 055. `ai_agent_conversations` + `cause VARCHAR(40) NULL`, `model VARCHAR(80) NULL`, `handoff_summary TEXT NULL`, `order_model VARCHAR(80) NULL`, `order_input_tokens INT NOT NULL DEFAULT 0`, `order_output_tokens INT NOT NULL DEFAULT 0`. `ai_agent_actions` + `detail VARCHAR(40) NULL`. El down quita todo eso.
 
 - [ ] **Step 1: pruebas de integración que fallan** (ampliar `TestAIAgentRepo_Lifecycle` y añadir):
 
@@ -139,8 +139,8 @@ func TestAIAgentRepo_FinishCauseSummaryAndOrderUsage(t *testing.T) {
 
 func TestAIAgentRepo_PurgeTranscripts(t *testing.T) {
 	// Dos conversaciones; UPDATE de prueba deja started_at y created_at de sus mensajes de una en hace 31 días.
-	// PurgeTranscripts(now-30d) → borra solo los mensajes viejos, su handoff_summary = NULL, la otra intacta;
-	// la fila de conversación vieja y sus tokens siguen.
+	// PurgeTranscripts(now-30d) → borra solo los mensajes de la conversación vieja (aunque uno de ellos tenga created_at reciente), su handoff_summary = NULL, la otra intacta;
+	// la fila de conversación vieja, sus tokens y sus acciones (también las "bloqueado") siguen.
 }
 ```
 
@@ -155,21 +155,21 @@ func TestAIAgentRepo_PurgeTranscripts(t *testing.T) {
 
 **Files:**
 - Modify: `internal/aiagent/ports.go`, `internal/aiagent/agent.go`, `internal/aiagent/order.go`, `cmd/server/ai_agent_wiring.go` (`ReadOrderCode`), `internal/aiagent/bench/runner.go` (sus falsos)
-- Test: `internal/aiagent/agent_test.go`, `internal/aiagent/order_test.go`, `cmd/server/ai_agent_wiring_test.go` (si existe la de `parseOrderReading`; si no, crearla)
+- Test: `internal/aiagent/agent_test.go`, `internal/aiagent/order_test.go`, `cmd/server/ai_agent_wiring_test.go` (junto a `TestAIAgentPorts_ReadOrderCode`)
 
 **Interfaces:**
 - Consumes: los métodos de Task 3 (mismas firmas).
 - Produces:
   - `Store` = `Start(ctx, sessionID, convID, reason, step, model string) (int64, error)`, `AddTurn`, `AddOrderUsage(ctx, id int64, model string, u llm.Usage) error`, `AddMessage(ctx, id int64, role, text string) error`, `LogAction(ctx, id int64, name, result, detail string, ms int) error`, `Finish(ctx, id int64, outcome, cause, summary string) error`, `TryReserveMonth`.
   - `OrderReading` gana `Model string` y `Usage llm.Usage` (los llena `aiAgentPorts.ReadOrderCode` en todo camino que llamó al modelo, también rechazo, corte y JSON ilegible).
-  - Roles nuevos: `roleBlocked = "bloqueado"`. Acción de turno: `actionTurn = "turno"` (resultado `"ok"`, `detail` = número de llamadas al modelo del turno, `ms` = desde la entrada a `converse` hasta su salida).
+  - Roles nuevos: `roleBlocked = "bloqueado"`. `guardCategory` y `priceWords` pasan de `bench/runner.go` a `internal/aiagent/guard.go` como `GuardCategory(why string) string` (el banco la usa desde ahí); valores: `vacío`, `demasiado largo`, `enlace`, `correo`, `número que no está en la conversación`, `promesa`, `precio`. Acción de turno: `actionTurn = "turno"` (resultado `"ok"`, `detail` = número de llamadas al modelo del turno, `ms` = desde la entrada a `converse` hasta su salida).
   - Ayudas privadas: `(a *Agent) logMessage(ctx, st *stay, role, text string)`; `addTurn`/`logAction`/`finish` con la firma nueva; `stay` gana `firstTurn bool` (lo pone `Enter`) y `errCause string` (lo pone `modelError`).
 
 Qué se registra y dónde (cada uno con `logMessage`, en el momento):
 - `Enter`: `bot` con `CtxLastBotMsg`; `paciente` con `patientText(msg)` si no es virtual. `Start` con `a.cfg.ModelFor(st.reason)`.
 - `Turn`: `paciente` justo después de `st := a.load(sess)` (mensaje no virtual), antes de cualquier salida.
-- `reply`: si `st.firstTurn`, primero `bot` con `PresentationText` (es lo que `Enter` antepone), luego `asistente`.
-- `converse`, guard: la respuesta que no pasa → `bloqueado` con texto `"(" + why + ") " + resp.Text`.
+- `reply`: DESPUÉS de la comprobación `humanOwns` (si una persona tomó, no sale nada y no se registra nada), si `st.firstTurn`, primero `bot` con `PresentationText` (es lo que `Enter` antepone), luego `asistente`.
+- `converse`, guard: la respuesta que no pasa → mensaje `bloqueado` con texto `"(" + why + ") " + resp.Text` Y una acción `bloqueado` (resultado `"guard"`, `detail` = `GuardCategory(why)`, `ms` 0). La acción sobrevive a la retención: el conteo de bloqueadas sale de ahí, no de los mensajes. Lo mismo para el «mensaje» de `pasar_a_persona`/`terminar` que no pasa.
 - `pasar_a_persona`/`terminar`: «mensaje» que pasa el guard → `asistente`; no vacío que no pasa → `bloqueado` con su porqué.
 - `returnRejected`: la nota → `sistema`.
 - `handOff(…, summary)` → `Finish(…, outcome, cause, summary)`; la causa guardada es `st.errCause` si `modelError` la puso (`guard`, `refusal`, `unavailable`, `max_tokens`, `invalid_action`, `too_many_actions`), si no la de `handOff`. `leaveToMenu` guarda su `cause`; `takeover` → `"human_took_over"`; `ReturnApplied` → `"return_applied"`.
@@ -180,7 +180,8 @@ Qué se registra y dónde (cada uno con `logMessage`, en el momento):
 
 ```go
 func TestRecords_EnterReplyOrder(t *testing.T)            // siembra bot, paciente, luego bot=PresentationText y asistente, en ese orden
-func TestRecords_GuardBlockedThenReply(t *testing.T)      // 1.ª respuesta con precio inventado → "bloqueado:(…) …" y luego "asistente:…"
+func TestRecords_GuardBlockedThenReply(t *testing.T)      // 1.ª respuesta con precio inventado → mensaje "bloqueado:(…) …", acción "bloqueado:guard:precio", luego "asistente:…"
+func TestRecords_NothingLoggedOnTakeoverAtReply(t *testing.T) // HumanOwns=true al responder → sin "bot:"+PresentationText ni "asistente:"
 func TestRecords_DoubleGuardCauseIsGuard(t *testing.T)    // causes == ["guard"], finished == ["error"]
 func TestRecords_HandOffMessageBlocked(t *testing.T)      // «mensaje» que no pasa el guard → "bloqueado:…", summary guardado
 func TestRecords_TurnRowPerConverse(t *testing.T)         // un turno con una respuesta → actions contiene "turno:ok:1"
@@ -217,7 +218,7 @@ type AIAgentConversationRow struct {
 	Turns                                    int
 	Usage                                    llm.Usage // tokens de la conversación
 	OrderInputTokens, OrderOutputTokens      int
-	MaxTurnMs, Blocked                       int // MAX(ms) de acciones "turno"; COUNT de mensajes "bloqueado"
+	MaxTurnMs, Blocked                       int // MAX(ms) de acciones "turno"; COUNT de acciones "bloqueado" (sigue después de la retención)
 }
 type AIAgentMessageRow struct{ Seq int; Role, Text string; CreatedAt time.Time }
 type AIAgentActionRow struct{ Name, Result, Detail string; Ms int; CreatedAt time.Time }
@@ -227,7 +228,7 @@ type AIAgentConversationDetail struct {
 	Messages       []AIAgentMessageRow // por seq
 	Actions        []AIAgentActionRow  // por id
 }
-func (r *AIAgentRepo) ListConversations(ctx context.Context, from, to time.Time, f AIAgentFilter) ([]AIAgentConversationRow, error) // started_at en [from,to), por started_at, tope 1000
+func (r *AIAgentRepo) ListConversations(ctx context.Context, from, to time.Time, f AIAgentFilter) (rows []AIAgentConversationRow, truncated bool, err error) // started_at en [from,to), por started_at, tope 1000; devuelve también truncated=true si había más (pide 1001)
 func (r *AIAgentRepo) GetConversation(ctx context.Context, id int64) (AIAgentConversationDetail, bool, error) // false si no existe
 ```
 
@@ -246,7 +247,7 @@ func (r *AIAgentRepo) GetConversation(ctx context.Context, id int64) (AIAgentCon
 **Interfaces:**
 - Consumes: Task 5 (`ListConversations`, `GetConversation`), Task 2 (`pricing.Cost`).
 - Produces: `type AIAgentConversationsReader interface { ListConversations(...); GetConversation(...) }`; `NewAIAgentConversationsHandler(reader) *AIAgentConversationsHandler` con `List(w, r)` y `Detail(w, r)`. Rutas `GET /api/internal/ai-agent/conversations` y `GET /api/internal/ai-agent/conversations/{id}`.
-- JSON de cada fila (lista y cabecera del detalle): `id, session_id, reason, step, started_at, ended_at (null), outcome ("open" si abierta), cause (null), model, order_model (null), turns, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, order_input_tokens, order_output_tokens, cost_usd (null), max_turn_ms, blocked`. Lista: `{"from","to","conversations":[…]}`. Detalle: la fila + `handoff_summary` (null), `messages:[{seq, role, text, at}]`, `actions:[{name, result, detail (null), ms, at}]`.
+- JSON de cada fila (lista y cabecera del detalle): `id, session_id, reason, step, started_at, ended_at (null), outcome ("open" si abierta), cause (null), model, order_model (null), turns, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, order_input_tokens, order_output_tokens, cost_usd (null), max_turn_ms, blocked`. Lista: `{"from","to","truncated","conversations":[…]}`. Detalle: la fila + `handoff_summary` (null), `messages:[{seq, role, text, at}]`, `actions:[{name, result, detail (null), ms, at}]`.
 - `cost_usd` = `pricing.Cost(model, Usage)` + (si hay tokens de la orden) `pricing.Cost(order_model, Usage{InputTokens: order_input, OutputTokens: order_output})`; cualquier parte con tokens y sin precio → `null`. Los tokens de la orden van a precio de entrada sin caché (la columna no distingue; se acepta).
 - `Detail` registra `slog.Info("ai agent conversation read", "id", id)` sin contenido. `id` no numérico → 400; inexistente → 404.
 
@@ -282,5 +283,7 @@ func (r *AIAgentRepo) GetConversation(ctx context.Context, id int64) (AIAgentCon
 - [ ] **Step 3:** verificación: la descripción de la skill dispara con «revisa el asistente de hoy»; no hay ningún `curl` que no sea GET ni ningún `echo` de la clave.
 
 ---
+
+**Límite aceptado:** los avisos fijos sin firma que el bot manda al salir del asistente («Te voy a conectar con un agente…», el aviso de asistente no disponible) no se guardan como mensaje: el spec no los pide y la causa de la salida ya dice cuál salió.
 
 **Pendiente antes de desplegar (no es tarea del plan):** correr la integración 055-058 contra la BD local (`make docker-test-integration` con `LOCAL_TEST_DSN`), renumerar la 058 si EEG se fusiona antes, y desplegar con o antes del encendido del asistente, fuera de 7:00-18:00 y con OK del dueño.
