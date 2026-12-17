@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1506,5 +1507,14 @@ func TestRecords_NoStoreWritesWithoutConvID(t *testing.T) {
 	}
 	if !equalStrings(assistantTexts(t, withID), assistantTexts(t, withoutID)) || len(withID.Messages) != len(withoutID.Messages) {
 		t.Fatalf("mensajes distintos: %#v vs %#v", withID.Messages, withoutID.Messages)
+	}
+}
+
+// Los motivos de los estudios especiales van siempre a una persona.
+func TestAlwaysHumanReasons_SpecialStudies(t *testing.T) {
+	for _, r := range []string{sm.EscalationReasonSpecialStudiesMultiple, sm.EscalationReasonEEGQuantity} {
+		if !slices.Contains(alwaysHumanReasons, r) {
+			t.Errorf("%q debe estar en alwaysHumanReasons", r)
+		}
 	}
 }

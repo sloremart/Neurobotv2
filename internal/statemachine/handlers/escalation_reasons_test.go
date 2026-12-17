@@ -104,7 +104,7 @@ func TestEscalationSites_WriteTheirReason(t *testing.T) {
 		{"estudio_sueno", sm.EscalationReasonSleepStudy, false, func(t *testing.T) *sm.StateResult {
 			sess := testSess(sm.StateCheckSpecialCups)
 			sess.SetContext("cups_code", "891901")
-			return must(checkSpecialCupsHandler()(ctx, sess, textM("")))(t)
+			return must(checkSpecialCupsHandler(nil)(ctx, sess, textM("")))(t)
 		}},
 		{"sin_entidades", sm.EscalationReasonNoEntities, false, func(t *testing.T) *sm.StateResult {
 			repo := &testutil.MockEntityRepo{

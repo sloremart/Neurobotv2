@@ -304,7 +304,7 @@ func TestDivertedEscalation_ClearsRecoveryState(t *testing.T) {
 // entrada contaba como un intento gastado. En la salida ENTREGADA y en la de la IA se conservan: el
 // dato que devuelve el asesor o la IA se inyecta en ese paso y la marca le dice que ya preguntó.
 func TestDivertedEscalation_ClearsPromptedFlags(t *testing.T) {
-	r := escalationDiverted(sm.StateAskGestationalWeeks, sm.NewResult(sm.StateMainMenu))
+	r := escalationDiverted(sm.StateAskGestationalWeeks, "", sm.NewResult(sm.StateMainMenu))
 	for _, k := range promptedFlags {
 		if !hasClear(r, k) {
 			t.Errorf("el desvío debe soltar %q", k)

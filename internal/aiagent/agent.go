@@ -100,6 +100,7 @@ var alwaysHumanReasons = []string{
 	sm.EscalationReasonMedicationIntravenous, sm.EscalationReasonNoEntities, sm.EscalationReasonEntityUnresolved,
 	sm.EscalationReasonEmgConsolidationFailed, sm.EscalationReasonSleepStudy, sm.EscalationReasonResultsName,
 	sm.EscalationReasonAgentInputRejected, sm.EscalationReasonBotDisabled,
+	sm.EscalationReasonSpecialStudiesMultiple, sm.EscalationReasonEEGQuantity,
 	// Las de notificaciones y las de reprogramar.
 	sm.EscalationReasonNotifNoResponse, sm.EscalationReasonNotifSystemFailure, sm.EscalationReasonNotifFreeText,
 	sm.EscalationReasonNotifSiesaPending, sm.EscalationReasonRescheduleNoProcedure, sm.EscalationReasonRescheduleNoSlots,

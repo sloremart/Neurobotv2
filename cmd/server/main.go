@@ -335,6 +335,7 @@ func main() {
 	var slotSvc *services.SlotService
 	if repos != nil && appointmentSvc != nil {
 		slotSvc = services.NewSlotService(repos.Procedure, repos.Schedule)
+		slotSvc.SetHolidaySource(cfg.Hours) // festivos para los estudios especiales (EEG)
 		handlers.RegisterSlotHandlers(machine, slotSvc, appointmentSvc, repos.Procedure, repos.Price, repos.Entity, waitingListRepo, addrMapper, birdClient)
 	}
 	// Fase 11: Post-Acción y Escalación
@@ -761,6 +762,7 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/siesa/conciliacion", internalHandler.HandleSiesaConciliacion)
 		internalMux.HandleFunc("GET /api/internal/siesa/slot-recovery", internalHandler.HandleSiesaSlotRecovery)
 		internalMux.HandleFunc("GET /api/internal/siesa/oportunidad", internalHandler.HandleSiesaOportunidad)
+		internalMux.HandleFunc("GET /api/internal/siesa/estudios-sueno", internalHandler.HandleSiesaEstudiosSueno)
 		internalMux.HandleFunc("GET /api/internal/siesa/direccion", internalHandler.HandleSiesaDireccion)
 		internalMux.HandleFunc("GET /api/internal/siesa/detalle", internalHandler.HandleSiesaDetalle)
 		internalRoutes = internalMux
