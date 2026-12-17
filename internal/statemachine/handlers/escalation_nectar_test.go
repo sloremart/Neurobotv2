@@ -852,7 +852,7 @@ func TestEscalate_BirdResumeSuppressionUnchanged(t *testing.T) {
 		t.Fatalf("Bird: solo el menú, fueron %d mensajes: %+v", len(res.Messages), res.Messages)
 	}
 	list, ok := res.Messages[0].(*sm.ListMessage)
-	if !ok || list.Body != buildMainMenuList(nil).Body {
+	if !ok || list.Body != buildMainMenuList(nil, nil).Body {
 		t.Errorf("Bird: el mensaje es el menú principal de hoy, fue %+v", res.Messages[0])
 	}
 }

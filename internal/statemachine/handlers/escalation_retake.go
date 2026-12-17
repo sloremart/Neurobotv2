@@ -214,7 +214,7 @@ func escalationRetakeHandler(m *sm.Machine, cfg *config.Config) sm.StateHandler 
 				r := sm.NewResult(sm.StateMainMenu).
 					WithClearCtx(sm.RetakeKeys...).
 					WithEvent("retake_menu", map[string]interface{}{"kind": kind})
-				r.Messages = append(r.Messages, buildMainMenuList(cfg))
+				r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
 				return r, nil
 			}
 		}

@@ -161,7 +161,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			if nectarSession {
 				r.Messages = append(r.Messages, &sm.TextMessage{Text: resumeSuppressedNectarText})
 			}
-			r.Messages = append(r.Messages, buildMainMenuList(cfg))
+			r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
 			return escalationDiverted(preState, detail, r), nil
 		}
 		//
@@ -313,7 +313,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			}
 			if r == nil {
 				r = sm.NewResult(sm.StateMainMenu).WithText(noAgentsDivertText(cfg, gate))
-				r.Messages = append(r.Messages, buildMainMenuList(cfg))
+				r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
 			}
 			r.WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
 			if countsTowardCap {

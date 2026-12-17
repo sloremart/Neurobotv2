@@ -786,7 +786,7 @@ func checkAgeRestrictionHandler(cfg *config.Config) sm.StateHandler {
 			r := sm.NewResult(sm.StateMainMenu).
 				WithText(fmt.Sprintf("El servicio de *Neurología* es exclusivo para pacientes mayores de 18 años. Según nuestros registros, tienes %d años.\n\nPuedes seleccionar el servicio de *Neurología Pediátrica* desde el menú.", age)).
 				WithEvent("age_restriction_blocked", map[string]interface{}{"cups": cupsCode, "age": age, "reason": "minor_in_adult_neuro"})
-			r.Messages = append(r.Messages, buildMainMenuList(cfg))
+			r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
 			return r, nil
 		}
 
@@ -796,7 +796,7 @@ func checkAgeRestrictionHandler(cfg *config.Config) sm.StateHandler {
 			r := sm.NewResult(sm.StateMainMenu).
 				WithText(fmt.Sprintf("El servicio de *Neurología Pediátrica* es exclusivo para pacientes menores de 18 años. Según nuestros registros, tienes %d años.\n\nPuedes seleccionar el servicio de *Neurología* desde el menú.", age)).
 				WithEvent("age_restriction_blocked", map[string]interface{}{"cups": cupsCode, "age": age, "reason": "adult_in_pediatric_neuro"})
-			r.Messages = append(r.Messages, buildMainMenuList(cfg))
+			r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
 			return r, nil
 		}
 

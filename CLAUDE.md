@@ -808,6 +808,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   `results_fallback_link` con el motivo; un fallo en duda no se reintenta en el turno. Al terminar (envío o fallback) se borra todo el
   contexto del flujo (`resultsFlowKeys`, que vive en `session.ResultsFlowKeys`); también se borra al escalar (`escalationExit`), al cerrar la sesión (`TERMINATED`) y en el cierre por inactividad. El PDF vive solo en memoria; nunca van a logs ni a `chat_events` el documento, la fecha, el
   nombre, `archivo` ni el contenido (`results_sent` solo lleva el tipo de estudio).
+- SIAU solo por Néctar (dueño 2026-12-16): con el puente armado, un chat del número de Bird no ve la fila SIAU (`siauOffered`) y si la
+  pide igual (menú viejo, «tengo una queja») lee que se atiende por el número nuevo (+ `NEW_LINE_ANNOUNCEMENT`) y vuelve al menú; sin puente, como siempre.
 - SIAU: la opción escala con motivo `siau` (`EscalationReasonSIAU`), que SÍ suma al tope de 3 escalaciones (pedido por el paciente, como pedir
   asesor), y la escalación a Néctar sugiere el equipo `siau` de `NECTAR_TEAM_BY_GROUP` (`SuggestedTeamForSIAU`; sin la clave, sin equipo sugerido).
 - Operación: 1) crear el equipo SIAU en Néctar y poner su id en `NECTAR_TEAM_BY_GROUP` (`siau:<id>`); 2) `RESULTS_PDF_ENABLED=true` solo

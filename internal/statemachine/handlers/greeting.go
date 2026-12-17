@@ -57,7 +57,7 @@ func RegisterGreetingHandlers(m *sm.Machine, cfg *config.Config, locationRepo Lo
 		// Texto simple («quiero agendar», «mis citas») = la fila correspondiente, solo de las ofrecidas.
 		TextToOption: mainMenuTextToOption(append(append([]string{}, validIDs...), "siau", "ubicacion")),
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
-			list := buildMainMenuList(cfg)
+			list := buildMainMenuList(cfg, sess)
 			list.Body = "Por favor selecciona una opción del menú.\n\n" + list.Body
 			result.Messages = append(result.Messages, list)
 		},
@@ -408,7 +408,7 @@ func greetingHandler(cfg *config.Config) sm.StateHandler {
 		r := sm.NewResult(sm.StateMainMenu).
 			WithClearCtx("post_confirmed").
 			WithEvent("greeting_sent", nil)
-		list := buildMainMenuList(cfg)
+		list := buildMainMenuList(cfg, sess)
 
 		if sess.GetContext("post_confirmed") != "1" {
 			list.Body = welcomeText(cfg) + "\n\n" + list.Body
@@ -460,6 +460,13 @@ func mainMenuHandler(cfg *config.Config) sm.StateHandler {
 			return sm.NewResult(sm.StateShowImaging).
 				WithEvent("menu_selected", map[string]interface{}{"option": "imagenes"}), nil
 		case "siau":
+			if !siauOffered(cfg, sess) {
+				// Pedida en un chat de Bird (menú viejo o «tengo una queja»): no se escala en Bird.
+				r := sm.NewResult(sm.StateMainMenu).WithText(siauNewLineText(cfg)).
+					WithEvent("menu_selected", map[string]interface{}{"option": "siau", "redirected": "new_line"})
+				r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
+				return r, nil
+			}
 			// Escalación pedida por el paciente: el motivo `siau` cuenta para el tope y elige el equipo.
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonSIAU).
@@ -497,7 +504,7 @@ func startAgendarFlow(r *sm.StateResult) *sm.StateResult {
 func medicationCheckSanitasHandler(cfg *config.Config) sm.StateHandler {
 	return func(_ context.Context, sess *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
 		if !services.IsMedicationAllowedContract(sess.GetContext("patient_contract")) {
-			list := buildMainMenuList(cfg)
+			list := buildMainMenuList(cfg, sess)
 			list.Body = "Por ahora el servicio de *Aplicación de medicamentos* está disponible para afiliados a *SANITAS*, *CAPITAL SALUD* y *FOMAG*.\n\n" + list.Body
 			r := sm.NewResult(sm.StateMainMenu).
 				WithClearCtx("medication_flow").
@@ -525,8 +532,25 @@ const (
 	siauNoticePromise = "Te comunico con nuestra área de atención al usuario. Escribe tu consulta, sugerencia o queja."
 )
 
-// buildMainMenuList arma el menú principal: 8 opciones, 7 sin IMAGING_RESULTS_URL (cfg nil = sin imágenes).
-func buildMainMenuList(cfg *config.Config) *sm.ListMessage {
+// siauOffered dice si el menú de esta sesión ofrece SIAU. Mientras conviven las dos líneas
+// (decisión del dueño, 2026-12-16), SIAU se atiende solo por Néctar: con el puente armado, un chat
+// del número de Bird no la ve. Sin puente (vuelta atrás a Bird) todo se atiende en Bird y sí la ve.
+func siauOffered(cfg *config.Config, sess *session.Session) bool {
+	return cfg == nil || !cfg.NectarBridgeArmed || sess == nil || session.IsNectarSession(sess.PhoneNumber)
+}
+
+// siauNewLineText es lo que lee quien pide SIAU en un chat de Bird con el puente armado.
+func siauNewLineText(cfg *config.Config) string {
+	text := siauNoticeText + "La atención al usuario ya no se atiende por este número: escríbenos por nuestro nuevo número de WhatsApp."
+	if cfg != nil && cfg.NewLineAnnouncement != "" {
+		text += "\n\n" + cfg.NewLineAnnouncement
+	}
+	return text
+}
+
+// buildMainMenuList arma el menú principal: 8 opciones, 7 sin IMAGING_RESULTS_URL (cfg nil = sin
+// imágenes), una menos en un chat de Bird con el puente armado (sin SIAU, siauOffered).
+func buildMainMenuList(cfg *config.Config, sess *session.Session) *sm.ListMessage {
 	rows := []sm.ListRow{
 		{ID: "medicamentos", Title: "💉 Aplicar medicamentos", Description: "Atención personalizada con un agente (SANITAS)"},
 		{ID: "agendar", Title: "Agendar cita", Description: "Si buscas una cita como particular o cuentas con una orden de tu IPS"},
@@ -536,8 +560,10 @@ func buildMainMenuList(cfg *config.Config) *sm.ListMessage {
 	if imagingEnabled(cfg) {
 		rows = append(rows, sm.ListRow{ID: "imagenes", Title: "🩻 Resultados imágenes", Description: "TAC, resonancia, rayos X y más"})
 	}
+	if siauOffered(cfg, sess) {
+		rows = append(rows, sm.ListRow{ID: "siau", Title: "🙋 Atención al usuario", Description: "SIAU: consultas, sugerencias y quejas"})
+	}
 	rows = append(rows,
-		sm.ListRow{ID: "siau", Title: "🙋 Atención al usuario", Description: "SIAU: consultas, sugerencias y quejas"},
 		sm.ListRow{ID: "ubicacion", Title: "Ubicación", Description: "Conoce nuestras sedes"},
 		sm.ListRow{ID: "ayuda", Title: "Cómo usar el bot", Description: "Guía rápida de cómo interactuar conmigo"},
 	)

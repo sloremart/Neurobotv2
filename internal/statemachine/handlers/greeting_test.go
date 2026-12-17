@@ -1022,7 +1022,7 @@ func mainMenuRowIDs(l *sm.ListMessage) []string {
 
 func TestMainMenu_HasImagingAndSIAU(t *testing.T) {
 	cfg := &config.Config{ImagingResultsURL: "https://imagenes.example.com"}
-	list := buildMainMenuList(cfg)
+	list := buildMainMenuList(cfg, nil)
 	got := mainMenuRowIDs(list)
 	want := []string{"medicamentos", "agendar", "consultar", "resultados", "imagenes", "siau", "ubicacion", "ayuda"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
@@ -1045,7 +1045,7 @@ func TestMainMenu_HasImagingAndSIAU(t *testing.T) {
 
 func TestMainMenu_NoImagingWithoutURL(t *testing.T) {
 	for _, cfg := range []*config.Config{{}, nil} {
-		got := mainMenuRowIDs(buildMainMenuList(cfg))
+		got := mainMenuRowIDs(buildMainMenuList(cfg, nil))
 		if len(got) != 7 {
 			t.Fatalf("filas = %v, quiero 7", got)
 		}
@@ -1155,7 +1155,7 @@ func TestMenus_RowsFitWhatsAppLimits(t *testing.T) {
 		}
 	}
 	for _, cfg := range []*config.Config{{}, {ImagingResultsURL: "https://i.example.com"}} {
-		check("main", buildMainMenuList(cfg).Sections[0].Rows)
+		check("main", buildMainMenuList(cfg, nil).Sections[0].Rows)
 		check("ooh", buildOutOfHoursRows(cfg))
 	}
 }
