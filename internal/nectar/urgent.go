@@ -94,10 +94,16 @@ func parseRetryAfter(h string) time.Duration {
 // downCountOffKey marca el contexto de un intento que no cuenta para TriggerNectarDown.
 type downCountOffKey struct{}
 
-// withoutDownCount es el contexto del último reintento de un envío: un mensaje fallido cuenta su envío
-// y su primer reintento, y así el umbral sigue saltando con el mismo número de mensajes.
-func withoutDownCount(ctx context.Context) context.Context {
+// WithoutDownCount es el contexto del último reintento de un envío: un mensaje fallido cuenta su envío
+// y su primer reintento, y así el umbral sigue saltando con el mismo número de mensajes. También sirve
+// a lecturas de fondo (la captura de presencia) que no deben acercar el aviso de Néctar caído.
+func WithoutDownCount(ctx context.Context) context.Context {
 	return context.WithValue(ctx, downCountOffKey{}, true)
+}
+
+// CountsTowardDown dice si un fallo con este contexto cuenta para TriggerNectarDown.
+func CountsTowardDown(ctx context.Context) bool {
+	return ctx.Value(downCountOffKey{}) == nil
 }
 
 // turnSendKey marca el contexto de un envío del turno (ver MarkTurnSend).
@@ -119,7 +125,7 @@ func abandonedByTurn(ctx context.Context) bool {
 // «HTTP 503»): ni cuerpos ni URLs viajan al aviso. El apagado del bot (contexto cancelado) no es
 // Néctar caído; el timeout del cliente sí cuenta: Néctar no contestó a tiempo.
 func (c *Client) reportDown(ctx context.Context, class string) {
-	if c.urgent == nil || errors.Is(ctx.Err(), context.Canceled) || ctx.Value(downCountOffKey{}) != nil {
+	if c.urgent == nil || errors.Is(ctx.Err(), context.Canceled) || !CountsTowardDown(ctx) {
 		return
 	}
 	c.urgent.Count(ctx, monitor.TriggerNectarDown, c.urgentLimits.DownCount, c.urgentLimits.DownWindow,

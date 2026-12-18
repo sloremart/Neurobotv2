@@ -513,3 +513,60 @@ func TestOldestOpenCycle_PerLine(t *testing.T) {
 		t.Errorf("legacy = %v err=%v, want %v", got, err, oldLegacy)
 	}
 }
+
+func TestNectarReportsRepo_ReplaceAgentsWritesEmailAndInactiveSince(t *testing.T) {
+	db := openLocalTestDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	repo := NewNectarReportsRepo(db)
+	base := time.Now().UnixNano()%1000000000*10 + 5000000000
+	idA, idB := base, base+1
+	t.Cleanup(func() { _, _ = db.Exec("DELETE FROM nectar_agents WHERE id IN (?, ?)", idA, idB) })
+
+	agents := []nectar.ReportAgent{
+		{ID: idA, Name: "Ana", Active: false, Presence: "offline", Email: " Ana@X.COM "},
+		{ID: idB, Name: "Beto", Active: true, Presence: "available"},
+	}
+	if err := repo.ReplaceAgents(ctx, agents); err != nil {
+		t.Fatalf("replace 1: %v", err)
+	}
+	read := func(id int64) (email sql.NullString, since sql.NullTime) {
+		t.Helper()
+		if err := db.QueryRow("SELECT email, inactive_since FROM nectar_agents WHERE id = ?", id).Scan(&email, &since); err != nil {
+			t.Fatalf("read %d: %v", id, err)
+		}
+		return
+	}
+	emailA, sinceA := read(idA)
+	if !emailA.Valid || emailA.String != "ana@x.com" {
+		t.Fatalf("email A = %+v", emailA)
+	}
+	if !sinceA.Valid || time.Since(sinceA.Time) > 2*time.Minute || time.Since(sinceA.Time) < -2*time.Minute {
+		t.Fatalf("inactive_since A = %+v, want about now", sinceA)
+	}
+	emailB, sinceB := read(idB)
+	if emailB.Valid || sinceB.Valid {
+		t.Fatalf("B email/since should be NULL: %+v %+v", emailB, sinceB)
+	}
+
+	// Se fija una sola vez: una segunda pasada conserva el valor.
+	if _, err := db.Exec("UPDATE nectar_agents SET inactive_since = '2026-01-02 03:04:05' WHERE id = ?", idA); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReplaceAgents(ctx, agents); err != nil {
+		t.Fatalf("replace 2: %v", err)
+	}
+	_, sinceA = read(idA)
+	if !sinceA.Valid || sinceA.Time.Format("2006-01-02 15:04:05") != "2026-01-02 03:04:05" {
+		t.Fatalf("inactive_since A should be kept, got %+v", sinceA)
+	}
+
+	// Si vuelve a estar activo, inactive_since pasa a NULL.
+	agents[0].Active = true
+	if err := repo.ReplaceAgents(ctx, agents); err != nil {
+		t.Fatalf("replace 3: %v", err)
+	}
+	if _, sinceA = read(idA); sinceA.Valid {
+		t.Fatalf("inactive_since A should be NULL, got %+v", sinceA)
+	}
+}

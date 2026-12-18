@@ -141,6 +141,11 @@ type Config struct {
 	// tramos de espera y el roster de Néctar para los informes de asesores (D5). Solo corre con el
 	// puente encendido; 0 o negativo cae a DefaultNectarReportsSyncMin.
 	NectarReportsSyncMin int
+	// AgentPresenceEnabled (AGENT_PRESENCE_ENABLED, por defecto true) enciende la captura de la presencia
+	// de los asesores de Néctar y de Bird. AgentPresenceRetentionDays (AGENT_PRESENCE_RETENTION_DAYS, 400)
+	// es cuántos días se conserva el historial; menor que 1 cae a DefaultAgentPresenceRetentionDays.
+	AgentPresenceEnabled       bool
+	AgentPresenceRetentionDays int
 	// SiesaPendingRetryMin (SIESA_PENDING_RETRY_MIN) es cada cuántos minutos se reintentan en SIESA
 	// las respuestas al recordatorio («Confirmar»/«Cancelar») que quedaron pendientes porque SIESA no
 	// respondió (D-04); 0 o negativo cae a DefaultSiesaPendingRetryMin.
@@ -684,6 +689,12 @@ func Load() *Config {
 	if cfg.NectarReportsSyncMin <= 0 {
 		// 0 no es «no sincronizar»: sería un bucle sin pausa contra Néctar.
 		cfg.NectarReportsSyncMin = DefaultNectarReportsSyncMin
+	}
+	cfg.AgentPresenceEnabled = getEnvBool("AGENT_PRESENCE_ENABLED", true)
+	cfg.AgentPresenceRetentionDays = getEnvInt("AGENT_PRESENCE_RETENTION_DAYS", DefaultAgentPresenceRetentionDays)
+	if cfg.AgentPresenceRetentionDays < 1 {
+		log.Printf("WARN AGENT_PRESENCE_RETENTION_DAYS menor que 1: se usa el valor por defecto (%d)", DefaultAgentPresenceRetentionDays)
+		cfg.AgentPresenceRetentionDays = DefaultAgentPresenceRetentionDays
 	}
 	cfg.SiesaPendingRetryMin = getEnvInt("SIESA_PENDING_RETRY_MIN", DefaultSiesaPendingRetryMin)
 	if cfg.SiesaPendingRetryMin <= 0 {
@@ -1244,6 +1255,9 @@ func parseQueueMaxWaitMin(raw string) (int, error) {
 // DefaultNectarReportsSyncMin es cada cuántos minutos se sincronizan los informes de Néctar sin
 // NECTAR_REPORTS_SYNC_MIN en el entorno.
 const DefaultNectarReportsSyncMin = 5
+
+// DefaultAgentPresenceRetentionDays es cuántos días se conserva el historial de presencia de los asesores.
+const DefaultAgentPresenceRetentionDays = 400
 
 // DefaultSiesaPendingRetryMin es cada cuántos minutos se reintentan las respuestas pendientes de
 // SIESA sin SIESA_PENDING_RETRY_MIN en el entorno.

@@ -212,6 +212,8 @@ func (r *NectarReportsRepo) SetCycleEscalation(ctx context.Context, cycleIDs []i
 // ReplaceAgents guarda el roster (upsert por id). No borra a nadie: Néctar ya devuelve también a
 // los inactivos, y un tramo viejo puede nombrarlos. synced_at se fija a mano (como en UpsertCycles):
 // el dashboard lo usa para saber si el roster está al día, y una fila sin cambios no lo movería.
+// El correo se guarda normalizado (NULL si falta). inactive_since se fija la primera vez que el
+// asesor llega inactivo, se conserva mientras siga así y vuelve a NULL si se reactiva.
 func (r *NectarReportsRepo) ReplaceAgents(ctx context.Context, agents []nectar.ReportAgent) error {
 	for _, a := range agents {
 		teams := a.Teams
@@ -223,12 +225,15 @@ func (r *NectarReportsRepo) ReplaceAgents(ctx context.Context, agents []nectar.R
 			return fmt.Errorf("marshal nectar agent teams: %w", err)
 		}
 		if _, err := r.db.ExecContext(ctx,
-			`INSERT INTO nectar_agents (id, name, active, presence, teams, open_conversations)
-			 VALUES (?, ?, ?, ?, ?, ?)
+			`INSERT INTO nectar_agents (id, name, active, presence, teams, open_conversations, email, inactive_since)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, IF(?, NULL, NOW()))
 			 ON DUPLICATE KEY UPDATE name = VALUES(name), active = VALUES(active),
 			  presence = VALUES(presence), teams = VALUES(teams),
-			  open_conversations = VALUES(open_conversations), synced_at = CURRENT_TIMESTAMP`,
-			a.ID, a.Name, a.Active, a.Presence, string(teamsJSON), a.OpenConversations); err != nil {
+			  open_conversations = VALUES(open_conversations), email = VALUES(email),
+			  inactive_since = IF(VALUES(active), NULL, COALESCE(inactive_since, NOW())),
+			  synced_at = CURRENT_TIMESTAMP`,
+			a.ID, a.Name, a.Active, a.Presence, string(teamsJSON), a.OpenConversations,
+			emailOrNil(a.Email), a.Active); err != nil {
 			return fmt.Errorf("upsert nectar agent: %w", err)
 		}
 	}

@@ -453,7 +453,7 @@ func (c *Client) send(ctx context.Context, conversationID int64, req sendRequest
 	key, retries := c.takeInDoubtKey(fingerprint)
 	req.IdempotencyKey = key
 	if retries >= MaxSendRetries {
-		ctx = withoutDownCount(ctx)
+		ctx = WithoutDownCount(ctx)
 	}
 	var out struct {
 		ID int64 `json:"id"`

@@ -862,3 +862,19 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   `cache_write_tokens`/`cache_read_tokens`; el despliegue deja la BD en la 56): el cierre por inactividad la marca `abandoned`. Consulta:
   `GET /api/internal/ai-agent/summary?from&to` (como `/ivr/calls`: `to` exclusivo, máx. 92 días, más = 400) por motivo y desenlace (`open` = sin cerrar) y turnos.
 - Apagarlo: `AI_AGENT_ENABLED=false` y `docker compose up -d bot` (o apagarlo para la entidad en Néctar, sin redespliegue).
+
+## PRESENCIA DE ASESORES (2026-12-18, `internal/presence`)
+
+- Captura cada minuto el estado de los asesores de Néctar (con el puente encendido, cliente principal, nunca el de la línea vieja) y de Bird (con
+  `BIRD_API_KEY_VOICE` y `BIRD_WORKSPACE_ID`, aunque `BIRD_INBOUND_ENABLED` esté apagada) y guarda SOLO los cambios. Solo lee: no cambia el estado de nadie.
+- Tablas de la migración 060: `agent_presence_changes` (un cambio por fila), `agent_presence_heartbeat` (última lectura buena por plataforma),
+  `agent_presence_gaps` (tramos sin lectura), `bird_agents` (directorio de Bird con correo), `agent_links` y `agent_links_log` (vínculos entre
+  cuentas, los escribe el dashboard) y `agent_shift_windows` (ventanas del turno por día y canal: chats = horario del bot; llamadas = horario de la voz entrante armada).
+- Variables: `AGENT_PRESENCE_ENABLED` (por defecto true; sin fuentes no arranca) y `AGENT_PRESENCE_RETENTION_DAYS` (400; menor que 1 vuelve a 400 con un Warn).
+  `TESTING_ALWAYS_OPEN` no escribe ventanas de turno.
+- La lectura de Néctar no cuenta para `nectar_down` (aviso URGENTE): un fallo de la captura no dispara el aviso de volver a Bird.
+- Huecos: si pasa más de 3 min desde el último latido (reinicio, caída, lectura fallida) se registra un tramo en `agent_presence_gaps`; ahí no hay dato, no «sin cambios».
+- Retención: la purga diaria (desde las 03:00) borra cambios y huecos de más de 400 días. Es un dato laboral (`docs/OBSERVABILIDAD.md`).
+- Néctar `can_receive`: el código ya lo lee; si viene false baja `available` a `away` (raw `/sin_senal`); si falta se trata como desconocido y manda `presence`.
+- Bird: la `activity` manda (`available` = disponible, `in-call` = ocupado, cualquier otra = no recibe llamadas: `away`, u `offline` si el estado es offline/inactive); solo con la `activity` vacía decide el `status` (`active` = disponible).
+- Contrato del lector: mientras la captura está caída o apagada la última fila de cada asesor sigue «abierta». El lector debe tratar como «sin dato» todo lo posterior a `agent_presence_heartbeat.last_ok_at` + 3 min (por plataforma), además de los tramos de `agent_presence_gaps`, y no alargar el último estado más allá de eso.

@@ -71,6 +71,8 @@ type ReportAgent struct {
 	Name              string       `json:"name"`
 	Active            bool         `json:"active"`
 	Presence          string       `json:"presence"`
+	Email             string       `json:"email"`       // puede faltar
+	CanReceive        *bool        `json:"can_receive"` // regla única de Néctar; nil si aún no la manda
 	Teams             []ReportTeam `json:"teams"`
 	OpenConversations int          `json:"open_conversations"`
 }

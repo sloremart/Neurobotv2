@@ -88,14 +88,16 @@ func (c Conference) ByFlow() bool {
 
 // Agent es un asesor de Bird y su estado.
 type Agent struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string   `json:"id"`
+	Name   string   `json:"name"`
+	Emails []string `json:"userEmails"`
 
 	Availability Availability `json:"availability"`
 }
 
 // Availability es el estado de un asesor: el de ahora y el último que él eligió.
 type Availability struct {
+	Status          string    `json:"status"`   // active | away | out-of-office (el de ahora)
 	Activity        string    `json:"activity"` // available | in-call | not-available
 	LastActivitySet string    `json:"lastActivitySet"`
 	LastStatusSet   string    `json:"lastStatusSet"` // active | away | out-of-office

@@ -406,6 +406,13 @@ func main() {
 		safeGo("voice-calls", func() { voiceCalls.Run(ctx) })
 		safeGo("voice-notes", func() { voiceCalls.RunNotes(ctx) })
 	}
+	// Presencia de asesores: captura Néctar y Bird cada minuto. Va aquí y no junto a startNectarReports
+	// porque el horario de la voz entrante (birdInboundHours) se arma justo arriba.
+	var presenceCallsOpen func(time.Time) bool
+	if birdInboundHours != nil {
+		presenceCallsOpen = birdInboundHours.Open
+	}
+	startPresenceCapture(ctx, cfg, scheduleClient, localrepo.NewPresenceRepo(localDB), presenceCallsOpen)
 	var recordings *ivr.RecordingService
 	if telnyxEngine != nil {
 		recordings = ivr.NewRecordingService(telnyxClient, localrepo.NewIVRRecordingRepo(localDB),

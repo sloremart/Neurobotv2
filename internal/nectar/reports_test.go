@@ -221,3 +221,19 @@ func TestGetWaitingCyclesToleratesEscalatedBy(t *testing.T) {
 		t.Fatalf("tramos = %+v", page.Cycles)
 	}
 }
+
+func TestGetAgents_ReadsEmail(t *testing.T) {
+	f := newFakeReports(t, http.StatusOK, `{"agents":[
+	  {"id":1,"name":"B","active":true,"presence":"available","email":"b@x.com","can_receive":true,"teams":[],"open_conversations":0},
+	  {"id":2,"name":"C","active":true,"presence":"offline","teams":[],"open_conversations":0}]}`)
+	agents, err := f.client().GetAgents(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agents[0].Email != "b@x.com" || agents[1].Email != "" {
+		t.Errorf("correos: %q y %q", agents[0].Email, agents[1].Email)
+	}
+	if agents[0].CanReceive == nil || !*agents[0].CanReceive || agents[1].CanReceive != nil {
+		t.Errorf("can_receive: %v y %v", agents[0].CanReceive, agents[1].CanReceive)
+	}
+}
