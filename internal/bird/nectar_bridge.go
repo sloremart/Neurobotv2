@@ -35,7 +35,9 @@ type NectarBridge interface {
 	SendList(ctx context.Context, conversationID int64, body, buttonLabel string, sections []ListSection) (string, error)
 	SendTemplate(ctx context.Context, conversationID int64, tmpl TemplateConfig) (string, error)
 	// Available contesta si se puede escalar esta conversación. «No» es respuesta normal.
-	Available(ctx context.Context, conversationID int64) (bool, string, error)
+	// teamID es el equipo sugerido (nil = por canal, como siempre): con él Néctar mira solo ese
+	// equipo y, si no le vale, contesta por canal (Plan 64).
+	Available(ctx context.Context, conversationID int64, teamID *int64) (bool, string, error)
 	// Escalate pasa la conversación a un agente con el resumen DENTRO: después de esto la
 	// conversación ya no es del bot y cualquier otra ruta contesta 404. Todo lo que viaja en
 	// el sobre va en Escalation, que es la única firma que el protocolo v1 cambia.
@@ -236,6 +238,12 @@ func (c *Client) nectarKeyWithoutBridge(phone string) bool {
 // vencida, así que no hay no-show en bucle; tratarlo como «no hay asesores» dejaba al paciente sin
 // asesor y sin rastro en Néctar por un error técnico.
 func (c *Client) HasAvailableAgentsFor(phone, conversationID string) bool {
+	return c.HasAvailableAgentsForTeam(phone, conversationID, nil)
+}
+
+// HasAvailableAgentsForTeam es HasAvailableAgentsFor preguntando por el equipo que se le sugerirá
+// a Néctar al escalar (nil = por canal). En Bird el equipo no cuenta: presencia global de siempre.
+func (c *Client) HasAvailableAgentsForTeam(phone, conversationID string, teamID *int64) bool {
 	if c.nectarKeyWithoutBridge(phone) {
 		return false
 	}
@@ -243,7 +251,7 @@ func (c *Client) HasAvailableAgentsFor(phone, conversationID string) bool {
 	if !ok {
 		return c.HasAvailableAgents()
 	}
-	available, reason, err := c.nectar.Available(context.Background(), id)
+	available, reason, err := c.nectar.Available(context.Background(), id, teamID)
 	if err != nil {
 		if c.nectar.IsNotMine(err) {
 			slog.Info("nectar: availability 404, la conversación ya no es del bot", "conversation_id", id)

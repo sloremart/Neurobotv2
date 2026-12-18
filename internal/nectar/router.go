@@ -130,13 +130,13 @@ func (r *LineRouter) SendTemplate(ctx context.Context, conversationID int64, tmp
 	return b.SendTemplate(ctx, conversationID, tmpl)
 }
 
-// Available pregunta la disponibilidad a la línea de la conversación.
-func (r *LineRouter) Available(ctx context.Context, conversationID int64) (bool, string, error) {
+// Available pregunta la disponibilidad a la línea de la conversación (con el equipo, si lo hay).
+func (r *LineRouter) Available(ctx context.Context, conversationID int64, teamID *int64) (bool, string, error) {
 	b, err := r.bridgeFor(ctx, conversationID)
 	if err != nil {
 		return false, "", err
 	}
-	return b.Available(ctx, conversationID)
+	return b.Available(ctx, conversationID, teamID)
 }
 
 // Escalate escala por la línea de la conversación.

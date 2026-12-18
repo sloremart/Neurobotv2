@@ -141,7 +141,7 @@ func (f *Bridge) SendList(context.Context, int64, string, string, []bird.ListSec
 }
 
 // Available dice siempre que no se puede escalar.
-func (f *Bridge) Available(context.Context, int64) (bool, string, error) {
+func (f *Bridge) Available(context.Context, int64, *int64) (bool, string, error) {
 	return false, "", nil
 }
 

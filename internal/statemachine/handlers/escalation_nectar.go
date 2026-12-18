@@ -49,6 +49,17 @@ func teamCupsCode(sess *session.Session) string {
 	return ""
 }
 
+// suggestedTeam es el equipo de Néctar que se sugiere al escalar esta sesión (nil = ninguno): el del
+// grupo de su CUPS o, si el motivo es SIAU (que no es un grupo de CUPS), la clave `siau` de
+// NECTAR_TEAM_BY_GROUP. Lo usan el sobre y el gate de asesores, para que «no hay asesores» mire el
+// mismo equipo al que irá el caso.
+func suggestedTeam(cfg *config.Config, sess *session.Session) *int64 {
+	if sess.GetContext(sm.CtxEscalationReason) == sm.EscalationReasonSIAU {
+		return cfg.SuggestedTeamForSIAU()
+	}
+	return cfg.SuggestedTeamForCups(teamCupsCode(sess))
+}
+
 // emitSuggestedTeam deja `escalacion/equipo_sugerido` DESPUÉS de que Néctar aceptó el escalado:
 // emitirlo al armar el sobre contaría equipos sugeridos de casos que Néctar nunca recibió. Solo
 // cuando hay algo que sugerir: un evento por cada escalación sin mapeo no diría nada.
@@ -89,11 +100,7 @@ func escalationEnvelope(cfg *config.Config, m *sm.Machine, sess *session.Session
 		Reason:          reason,
 		Summary:         summary,
 		ResolveLock:     resolveLock,
-		SuggestedTeamID: cfg.SuggestedTeamForCups(teamCupsCode(sess)),
-	}
-	// SIAU no es un grupo de CUPS: su equipo sale de la clave `siau` de NECTAR_TEAM_BY_GROUP.
-	if reason := sess.GetContext(sm.CtxEscalationReason); reason == sm.EscalationReasonSIAU {
-		esc.SuggestedTeamID = cfg.SuggestedTeamForSIAU()
+		SuggestedTeamID: suggestedTeam(cfg, sess),
 	}
 	if cfg == nil || !cfg.EmitsProtocolV1() {
 		// Menú de retornos: las salidas válidas DESDE ESTE PASO. Si no se puede serializar se

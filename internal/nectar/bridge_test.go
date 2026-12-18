@@ -130,7 +130,7 @@ func TestBridge_SendButtonsYSendListMapeanAlCable(t *testing.T) {
 func TestBridge_AvailableYIsNotMine(t *testing.T) {
 	f := newFakeNectar(t)
 	b := NewBridge(newTestClient(f), nil)
-	ok, reason, err := b.Available(context.Background(), 1234)
+	ok, reason, err := b.Available(context.Background(), 1234, nil)
 	if err != nil || ok || reason != "fuera_de_horario" {
 		t.Fatalf("ok=%v reason=%q err=%v", ok, reason, err)
 	}

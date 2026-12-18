@@ -175,8 +175,9 @@ func (b *Bridge) WindowOpen(ctx context.Context, conversationID int64) (bool, er
 }
 
 // Available dice si la conversación se puede escalar; «no» es una respuesta normal, no un error.
-func (b *Bridge) Available(ctx context.Context, conversationID int64) (bool, string, error) {
-	a, err := b.c.GetAvailability(ctx, conversationID)
+// teamID nil = por canal.
+func (b *Bridge) Available(ctx context.Context, conversationID int64, teamID *int64) (bool, string, error) {
+	a, err := b.c.GetAvailability(ctx, conversationID, teamID)
 	return a.Available, a.Reason, err
 }
 
@@ -191,7 +192,7 @@ func (b *Bridge) Window(ctx context.Context, conversationID int64) (bool, *time.
 
 // Availability es GET …/availability entero, con `has_free_capacity` si Néctar lo publica.
 func (b *Bridge) Availability(ctx context.Context, conversationID int64) (bird.NectarAvailability, error) {
-	a, err := b.c.GetAvailability(ctx, conversationID)
+	a, err := b.c.GetAvailability(ctx, conversationID, nil)
 	if err != nil {
 		return bird.NectarAvailability{}, err
 	}

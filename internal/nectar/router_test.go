@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"reflect"
 	"testing"
 
@@ -166,7 +167,7 @@ func TestLineRouter_OnlyMainBehavesAsBridge(t *testing.T) {
 		id, err := b.SendTemplate(ctx, 1234, bird.TemplateConfig{ProjectID: "p"})
 		return out{id, err}
 	})
-	both(func(b bird.NectarBridge) any { ok, why, err := b.Available(ctx, 1234); return []any{ok, why, err} })
+	both(func(b bird.NectarBridge) any { ok, why, err := b.Available(ctx, 1234, nil); return []any{ok, why, err} })
 	both(func(b bird.NectarBridge) any { return b.Close(ctx, 1234) })
 	both(func(b bird.NectarBridge) any { s, err := b.ConversationState(ctx, 1234); return out{s, err} })
 	both(func(b bird.NectarBridge) any { ok, err := b.WindowOpen(ctx, 1234); return []any{ok, err} })
@@ -210,9 +211,29 @@ func TestLineRouter_LegacyOffNeverReadsStore(t *testing.T) {
 	ctx := context.Background()
 	_, _ = router.SendText(ctx, 1234, "a")
 	_, _ = router.SendTemplate(ctx, 1234, bird.TemplateConfig{ProjectID: "p"})
-	_, _, _ = router.Available(ctx, 1234)
+	_, _, _ = router.Available(ctx, 1234, nil)
 	_ = router.IsLegacy(ctx, 1234)
 	if st.reads != 0 {
 		t.Fatalf("lecturas del store = %d, quiero 0", st.reads)
+	}
+}
+
+// La disponibilidad por equipo sale por la línea de la conversación, con el mismo ?team_id=.
+func TestLineRouter_AvailabilityWithTeamUsesConversationLine(t *testing.T) {
+	r := newRouterRig(t)
+	if err := r.reg.Register(context.Background(), 1234, LineLegacy); err != nil {
+		t.Fatal(err)
+	}
+	team := int64(7)
+	if _, _, err := r.router.Available(context.Background(), 1234, &team); err != nil {
+		t.Fatal(err)
+	}
+	if m, l := r.callCounts(); m != 0 || l != 1 {
+		t.Fatalf("main=%d legacy=%d, quiero 0 y 1", m, l)
+	}
+	r.legacy.mu.Lock()
+	defer r.legacy.mu.Unlock()
+	if q, _ := url.ParseQuery(r.legacy.queries[0]); q.Get("team_id") != "7" {
+		t.Fatalf("consulta = %q", r.legacy.queries[0])
 	}
 }

@@ -32,6 +32,8 @@ type fakeNectarBridge struct {
 	escalateErr error
 	// availableCalls cuenta las consultas de disponibilidad (gate de asesores).
 	availableCalls int
+	// availableTeams guarda el equipo de cada consulta (nil = por canal).
+	availableTeams []*int64
 }
 
 func (b *fakeNectarBridge) SendText(_ context.Context, _ int64, text string) (string, error) {
@@ -59,9 +61,10 @@ func (b *fakeNectarBridge) SendTemplate(context.Context, int64, bird.TemplateCon
 	return "m4", nil
 }
 
-func (b *fakeNectarBridge) Available(context.Context, int64) (bool, string, error) {
+func (b *fakeNectarBridge) Available(_ context.Context, _ int64, teamID *int64) (bool, string, error) {
 	b.mu.Lock()
 	b.availableCalls++
+	b.availableTeams = append(b.availableTeams, teamID)
 	b.mu.Unlock()
 	if b.unavailable {
 		return false, "fuera del horario de atención", nil
@@ -1005,3 +1008,47 @@ func TestNectarEscalation_SIAUSuggestsSIAUTeam(t *testing.T) {
 		t.Errorf("SuggestedTeamID = %v, quiero 12 (grupo siau)", got)
 	}
 }
+
+// El gate de asesores pregunta la disponibilidad del MISMO equipo que el sobre sugiere: el del
+// grupo del CUPS, el de SIAU, o ninguno (por canal, como siempre) sin mapa.
+func TestEscalate_AvailabilityAsksForTheSuggestedTeam(t *testing.T) {
+	cases := []struct {
+		name   string
+		teams  map[string]int64
+		cups   string
+		reason string
+		want   *int64
+	}{
+		{name: "grupo del CUPS", teams: map[string]int64{"imagenes": 7}, cups: "883100", want: ptrInt64(7)},
+		{
+			name: "SIAU", teams: map[string]int64{"siau": 12, "imagenes": 7}, cups: "883101",
+			reason: sm.EscalationReasonSIAU, want: ptrInt64(12),
+		},
+		{name: "sin mapa", cups: "883100"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testEscalationConfig()
+			cfg.NectarTeamByGroup = tc.teams
+			m, nb := nectarMachine(t, cfg, nil)
+			sess := nectarSession(true)
+			sess.SetContext("cups_code", tc.cups)
+			if tc.reason != "" {
+				sess.SetContext(sm.CtxEscalationReason, tc.reason)
+			}
+
+			escalateOnce(t, m, sess)
+
+			if len(nb.availableTeams) == 0 {
+				t.Fatal("el gate no preguntó la disponibilidad")
+			}
+			for _, got := range nb.availableTeams {
+				if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+					t.Fatalf("equipo preguntado = %v, quiero %v", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func ptrInt64(v int64) *int64 { return &v }

@@ -38,6 +38,7 @@ type fakeBridge struct {
 	escalations                      []escalateCall
 	closed                           []int64
 	available                        bool
+	availableTeams                   []*int64 // el equipo de cada pregunta de disponibilidad
 	availableAsks                    int
 	availableErr                     error
 	closeErr                         error
@@ -91,8 +92,9 @@ func (f *fakeBridge) SendTemplate(_ context.Context, id int64, _ TemplateConfig)
 	return "n-4", nil
 }
 
-func (f *fakeBridge) Available(_ context.Context, _ int64) (bool, string, error) {
+func (f *fakeBridge) Available(_ context.Context, _ int64, teamID *int64) (bool, string, error) {
 	f.availableAsks++
+	f.availableTeams = append(f.availableTeams, teamID)
 	return f.available, "x", f.availableErr
 }
 
@@ -479,6 +481,22 @@ func TestAvailabilityIsPerConversationInNectar(t *testing.T) {
 	}
 }
 
+// Con un equipo sugerido la pregunta va por ese equipo; sin él, como siempre (por canal).
+func TestAvailabilityAsksForTheSuggestedTeam(t *testing.T) {
+	c, fb, _ := newBridgedClient(t)
+	fb.available = true
+	team := int64(7)
+	if !c.HasAvailableAgentsForTeam("nectar:5", "5", &team) {
+		t.Fatal("Néctar dijo que sí")
+	}
+	if !c.HasAvailableAgentsFor("nectar:5", "5") {
+		t.Fatal("Néctar dijo que sí")
+	}
+	if len(fb.availableTeams) != 2 || fb.availableTeams[0] == nil || *fb.availableTeams[0] != 7 || fb.availableTeams[1] != nil {
+		t.Fatalf("equipos preguntados = %v, quiero [7 nil]", fb.availableTeams)
+	}
+}
+
 func TestAvailabilityForARealPhoneAsksBirdNotNectar(t *testing.T) {
 	c, fb, stub := newBridgedClient(t)
 	if c.HasAvailableAgentsFor("+573001234567", "1a2b3c4d-uuid-de-bird") {
@@ -725,7 +743,7 @@ func (b tripwireBridge) SendTemplate(context.Context, int64, TemplateConfig) (st
 	return "", nil
 }
 
-func (b tripwireBridge) Available(context.Context, int64) (bool, string, error) {
+func (b tripwireBridge) Available(context.Context, int64, *int64) (bool, string, error) {
 	b.trip("Available")
 	return false, "", nil
 }

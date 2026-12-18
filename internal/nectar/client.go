@@ -385,10 +385,17 @@ func (c *Client) GetState(ctx context.Context, conversationID int64) (State, err
 }
 
 // GetAvailability llama a GET /api/bot/conversations/{id}/availability. «No se puede escalar» es
-// una respuesta NORMAL (Available=false con su Reason), no un error (§6.2.3).
-func (c *Client) GetAvailability(ctx context.Context, conversationID int64) (Availability, error) {
+// una respuesta NORMAL (Available=false con su Reason), no un error (§6.2.3). Con teamID (> 0) va
+// `?team_id=N` (Plan 64): Néctar contesta solo por ese equipo y, si no le vale, por canal, sin 400;
+// las rutas de lectura del bot ignoran los parámetros que no conocen, así que antes del Plan 64 es
+// la pregunta de siempre. La firma cubre la URL entera, consulta y nonce incluidos.
+func (c *Client) GetAvailability(ctx context.Context, conversationID int64, teamID *int64) (Availability, error) {
+	path := c.convPath(conversationID, "availability")
+	if teamID != nil && *teamID > 0 {
+		path += "?team_id=" + strconv.FormatInt(*teamID, 10)
+	}
 	var out Availability
-	err := c.do(ctx, http.MethodGet, c.convPath(conversationID, "availability"), nil, &out)
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
 	return out, err
 }
 
