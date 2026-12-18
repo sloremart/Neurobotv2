@@ -114,9 +114,9 @@ func enterAIAgent(ctx context.Context, agent sm.AIAgent, sess *session.Session, 
 
 // Payloads de la elección y de la opción del asistente en la retoma.
 const (
-	askAIAgent    = "ask_ai_agent"
+	askAIAgent    = sm.AIAgentChoicePayloadAsk
 	askPerson     = "ask_person"
-	retakeAIAgent = "retake_ai_agent"
+	retakeAIAgent = sm.AIAgentChoicePayloadRetake
 )
 
 // Títulos de los botones (WhatsApp: máx. 20 caracteres). «Esperar a una persona» del spec tiene 21.

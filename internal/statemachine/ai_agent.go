@@ -27,6 +27,14 @@ type AIAgentEntry struct {
 	PatientAsked bool
 }
 
+// Payloads de los botones con que el paciente elige al asistente: «Asistente virtual» en la elección
+// al pedir asesor y en la pregunta de retoma. Viven aquí porque el asistente los traduce para el
+// modelo (el id interno del botón no es texto del paciente).
+const (
+	AIAgentChoicePayloadAsk    = "ask_ai_agent"
+	AIAgentChoicePayloadRetake = "retake_ai_agent"
+)
+
 // AIAgent es el asistente virtual con IA.
 type AIAgent interface {
 	// Admits decide sin efectos: activo, Néctar, motivo elegible, < 2 entradas en Step, < máx. por
