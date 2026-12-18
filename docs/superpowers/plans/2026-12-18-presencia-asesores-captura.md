@@ -30,7 +30,8 @@
 ## Review Focus
 
 1. **Arranque tras una caída larga:** el primer latido bueno después de horas sin bot debe dejar un hueco desde el último latido guardado. No debe dejar cambios de estado fechados en el pasado. → prueba `TestCapture_RestartAfterOutageRecordsGap` (Task 3).
-2. **Asesor que desaparece de la lista de Néctar o de Bird:** no se borra y no se le inventa un `offline`. Queda en el directorio con `inactive_since`, y su presencia se cierra con `offline` solo si la plataforma lo da como inactivo. → `TestCapture_AgentMissingFromListIsNotOffline` (Task 3).
+2. **Asesor que desaparece de la lista de Néctar o de Bird:** no se borra del directorio (queda con `inactive_since`). Su presencia se cierra UNA vez con `unknown` y crudo `missing`, para que no siga contando como presente para siempre. → `TestCapture_AgentMissingFromListClosesAsUnknown` (Task 3).
+6. **Asesor de Néctar «disponible» con la pestaña congelada o sin señal:** no cuenta como presente cuando Néctar dice `can_receive=false`. → `TestNectarStatus` (Task 2).
 3. **Néctar con la clave global (403 `account_key_required`):** la fuente Néctar se detiene con un solo error y Bird sigue. → `TestCapture_AccountKeyRequiredStopsOnlyNectar` (Task 3).
 4. **Correo con mayúsculas o espacios:** se guarda normalizado (minúsculas, sin espacios). Uno vacío es NULL, nunca `''`, para que dos vacíos no se unan. → `TestNormalizeEmail` (Task 2) y la prueba de integración del directorio (Task 2).
 5. **Día con festivo, o un cambio de horario a media jornada:** la fila de ventanas del día se reescribe cuando cambian, y con `TESTING_ALWAYS_OPEN` no se escribe. → `TestShiftWindows_RewrittenWhenScheduleChanges` y `TestShiftWindows_SkippedWhenAlwaysOpen` (Task 4).
@@ -51,6 +52,7 @@
   - `birdvoice.Agent.Emails []string` (`json:"userEmails"`)
   - `birdvoice.Availability.Status string` (`json:"status"`)
   - `nectar.ReportAgent.Email string` (`json:"email"`, puede faltar)
+  - `nectar.ReportAgent.CanReceive *bool` (`json:"can_receive"`). Nil si Néctar todavía no lo manda: lo pedimos a Néctar con la regla única `CanReceiveSQL` (activo, Disponible y vivo).
   - `nectar.WithoutDownCount(ctx context.Context) context.Context`: exporta el `withoutDownCount` que ya existe, sin cambiar su comportamiento.
   - `nectar.CountsTowardDown(ctx context.Context) bool`: false si el contexto lleva esa marca. La usan las pruebas de la captura.
   - Las tablas de abajo.
@@ -152,7 +154,8 @@ La migración down deshace todo en orden inverso, incluidas las columnas de `nec
   - `type Status string`, con las cinco constantes: `StatusAvailable`, `StatusBusy`, `StatusAway`, `StatusOffline`, `StatusUnknown`.
   - `type Reading struct { AgentID, Name, Email string; Active bool; Status Status; Raw string; PlatformChangedAt *time.Time }`
   - `func NormalizeEmail(s string) string`: minúsculas y sin espacios; vacío da `""`.
-  - `func NectarStatus(presence string) Status`
+  - `func NectarStatus(presence string, canReceive *bool) Status`
+  - `func NectarRaw(presence string, canReceive *bool) string`: la presencia tal cual, más `/sin_senal` cuando `canReceive` es false.
   - `func BirdStatus(status, activity string) Status`
   - `type Store interface`:
     - `LastStatuses(ctx, p Platform) (map[string]Status, error)`: el último estado guardado de cada asesor.
@@ -165,7 +168,8 @@ La migración down deshace todo en orden inverso, incluidas las columnas de `nec
     - `Purge(ctx, before time.Time) error`: borra cambios y huecos anteriores a `before`.
   - `local.NewPresenceRepo(db *sql.DB) *PresenceRepo`, que implementa `presence.Store`.
 - `NectarStatus`:
-  - `available` y `online` dan available; `busy` da busy; `away` da away; `offline` da offline.
+  - Néctar guarda tres estados: `available`, `away` y `offline` (`nectar/internal/agents/agents.go:91-95`). La columna NO dice si el asesor puede recibir: una pestaña congelada sigue `available` (`assignment/candidates.go:614-638`).
+  - `available` y `online` dan available, salvo `canReceive` false, que da away. `busy` da busy, `away` da away y `offline` da offline.
   - Cualquier otro valor da unknown. Sin importar mayúsculas.
 - `BirdStatus`. La regla es esta, porque el código y la lectura real se contradicen. El valor crudo se guarda siempre, así que se puede reinterpretar:
 
@@ -184,7 +188,7 @@ si no, por status (o lastStatusSet si status viene vacío):
     - `" Ana@X.COM "` → `"ana@x.com"`
     - `""` → `""`
     - `"a b@x.com"` → `"ab@x.com"`
-  - `TestNectarStatus` y `TestBirdStatus`, con una tabla que cubre cada fila de las reglas de arriba. Debe incluir `("away","not-available")` → away, que es la lectura real del 2026-12-17.
+  - `TestNectarStatus` y `TestBirdStatus`, con una tabla que cubre cada fila de las reglas de arriba. Debe incluir `("away","not-available")` → away, que es la lectura real del 2026-12-17. En Néctar: `("available", nil)` → available; `("available", &false)` → away, con crudo `available/sin_senal`; `("available", &true)` → available.
 - [ ] **Step 2: Pruebas de integración que fallan** (`//go:build integration`, con `openLocalTestDB`):
   - `TestPresenceRepo_ChangesAndLastStatuses`: guardar dos lecturas de `a1` (available a las 10:00, away a las 10:05) y una de `a2`. `LastStatuses` devuelve `{a1: away, a2: …}`.
   - `TestPresenceRepo_HeartbeatAndGaps`: `Heartbeat` empieza en nil; `SetHeartbeat` dos veces sobrescribe; `SaveGap` guarda `gap_from` y `gap_to` exactos.
@@ -223,7 +227,7 @@ si no, por status (o lastStatusSet si status viene vacío):
   1. Leer. A Néctar se le pasa `nectar.WithoutDownCount(ctx)`. Si falla, no se escribe nada de esa plataforma: el hueco lo deja la siguiente pasada buena. Un `ErrAccountKeyRequired` apaga Néctar para siempre, con un solo `slog.Error`, sin valores.
   2. Leer el latido. Si es nil (primera vez), no hay hueco. Si `now - latido > GapAfter`, se guarda el hueco `(latido, now)`.
   3. Leer `LastStatuses`. Guardar en `SaveChanges(now)` solo las lecturas cuyo estado normalizado cambió, o que no tenían estado. Si hubo hueco, todas cuentan como cambio, para que el estado después del hueco quede registrado aunque sea el mismo.
-  4. Un asesor que estaba en `LastStatuses` y ya no viene en la lista no recibe ninguna fila. Un asesor de Néctar con `Active=false` es `offline`.
+  4. Un asesor que estaba en `LastStatuses` con un estado distinto de `unknown` y ya no viene en la lista recibe UNA fila `unknown` con crudo `missing`. Las pasadas siguientes no repiten esa fila. Un asesor de Néctar con `Active=false` es `offline`, porque Néctar ya lo devuelve así.
   5. Bird: `SaveBirdAgents(now, lecturas)`. Néctar no escribe directorio: lo hace el sincronizador.
   6. `SetHeartbeat(now)`.
 - Una vez por día (el primer tic después de las 03:00), `Purge(now - Retention)`.
@@ -236,7 +240,9 @@ si no, por status (o lastStatusSet si status viene vacío):
     - En la pasada de las 10:05, una fila por asesor aunque el estado sea el mismo.
     - Ninguna fila con estado `offline` ni `away` por el fallo.
   - `TestCapture_RestartAfterOutageRecordsGap`: el store trae un latido de hace 6 h y un `Capture` nuevo hace su primera pasada. Resultado: un hueco (latido, now) y ninguna fila con `seen_at` anterior a `now`.
-  - `TestCapture_AgentMissingFromListIsNotOffline`: `a2` estaba available y desaparece de la lista. Resultado: ninguna fila para `a2`. En Bird, `SaveBirdAgents` la recibe sin `a2`.
+  - `TestCapture_AgentMissingFromListClosesAsUnknown`: `a2` estaba available y desaparece de la lista en dos pasadas seguidas. Resultado:
+    - Una sola fila `unknown`/`missing` para `a2`.
+    - En Bird, `SaveBirdAgents` la recibe sin `a2`.
   - `TestCapture_AccountKeyRequiredStopsOnlyNectar`:
     - Néctar devuelve `ErrAccountKeyRequired`. Después de dos pasadas, Néctar se llamó 1 vez y Bird 2.
     - Hay un solo log de error. Comprobarlo con un `slog` capturado, como en las pruebas de `nectarreports`.
