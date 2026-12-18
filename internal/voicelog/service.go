@@ -208,9 +208,11 @@ func (s *Service) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	stored := map[string]bool{}
 	for _, ch := range s.cfg.Channels {
 		rows, rings := Build(ch, legs[ch], confs, names)
 		for _, r := range rows {
+			stored[r.CallID] = true
 			r.Note = notes[r.CallID]
 			r.PhoneHash = s.hash(r.Phone)
 			r.Outcome = Resolve(r, now)
@@ -219,10 +221,12 @@ func (s *Service) Sync(ctx context.Context) error {
 			return err
 		}
 	}
-	return s.syncAudios(ctx, since)
+	return s.syncAudios(ctx, since, stored)
 }
 
-func (s *Service) syncAudios(ctx context.Context, since time.Time) error {
+// syncAudios registra las grabaciones de las llamadas guardadas en este repaso (stored); las demás del canal, como
+// las del IVR de recordatorios, no son de un asesor.
+func (s *Service) syncAudios(ctx context.Context, since time.Time, stored map[string]bool) error {
 	recs, err := s.src.RecordingsSince(ctx, since)
 	if err != nil {
 		return err
@@ -233,7 +237,7 @@ func (s *Service) syncAudios(ctx context.Context, since time.Time) error {
 	}
 	var audios []Audio
 	for _, r := range recs {
-		if mine[r.ChannelID] && r.Status == "available" && r.CallID != "" {
+		if mine[r.ChannelID] && r.Status == "available" && stored[r.CallID] {
 			audios = append(audios, Audio{ID: r.ID, CallID: r.CallID, RecordedAt: r.CreatedAt, DurationSec: r.Duration})
 		}
 	}

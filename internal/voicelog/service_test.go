@@ -180,7 +180,8 @@ func TestSync_JoinsTheNoteAndHashesThePhone(t *testing.T) {
 	src := &fakeSource{legs: []birdvoice.Call{
 		{ID: "c1", Type: "pstn", Direction: Incoming, From: "+573000000000", CreatedAt: *ago(time.Hour), AnsweredAt: ago(time.Hour), EndedAt: ago(50 * time.Minute), HangupSource: "api"},
 		{ID: "c2", Type: "pstn", Direction: Incoming, From: "anonymous", CreatedAt: *ago(time.Hour)},
-		{ID: "c3", Type: "pstn", Direction: Outgoing, To: "3000000000", CreatedAt: *ago(time.Hour)},
+		{ID: "c3", Type: "pstn", Direction: Outgoing, To: "3000000000", ParentID: "p3", CreatedAt: *ago(time.Hour)},
+		{ID: "p3", Type: "webrtc", Direction: Incoming, From: "client:a1", CreatedAt: *ago(time.Hour)},
 	}}
 	s, st := newService(t, src)
 	st.notes = map[string]Note{"c1": {Reason: MaxWait}}
@@ -199,7 +200,11 @@ func TestSync_JoinsTheNoteAndHashesThePhone(t *testing.T) {
 }
 
 func TestAudios_OnlyOursAreSavedAndServed(t *testing.T) {
-	src := &fakeSource{audio: "mp3", recs: []birdvoice.Recording{
+	src := &fakeSource{audio: "mp3", legs: []birdvoice.Call{
+		{ID: "c1", Type: "pstn", Direction: Incoming, CreatedAt: *ago(time.Hour)},
+		{ID: "c2", Type: "pstn", Direction: Incoming, CreatedAt: *ago(time.Hour)},
+		{ID: "c3", Type: "pstn", Direction: Incoming, CreatedAt: *ago(time.Hour)},
+	}, recs: []birdvoice.Recording{
 		{ID: "r1", CallID: "c1", ChannelID: "ch", Status: "available", CreatedAt: *ago(time.Hour)},
 		{ID: "r2", CallID: "c2", ChannelID: "otro", Status: "available"},
 		{ID: "r3", CallID: "c3", ChannelID: "ch", Status: "failed"},
@@ -258,5 +263,24 @@ func TestNote_NeverBlocksAndFlushes(t *testing.T) {
 	s.Flush(time.Second)
 	if _, ok := st.saved["c0"]; ok || st.saved["c1"].Reason != Closed || !st.saved["c2"].KeyOne {
 		t.Errorf("%+v", st.saved)
+	}
+}
+
+// El audio de una llamada que no se guarda (el IVR de recordatorios comparte el canal) no se baja.
+func TestAudios_OnlyOfStoredCalls(t *testing.T) {
+	src := &fakeSource{legs: []birdvoice.Call{
+		{ID: "p1", Type: "webrtc", Direction: Incoming, From: "client:a1", CreatedAt: *ago(time.Hour)},
+		{ID: "agent-out", Type: "pstn", Direction: Outgoing, ParentID: "p1", CreatedAt: *ago(time.Hour)},
+		{ID: "ivr-out", Type: "pstn", Direction: Outgoing, CreatedAt: *ago(time.Hour)},
+	}, recs: []birdvoice.Recording{
+		{ID: "r-agent", CallID: "agent-out", ChannelID: "ch", Status: "available", CreatedAt: *ago(time.Hour)},
+		{ID: "r-ivr", CallID: "ivr-out", ChannelID: "ch", Status: "available", CreatedAt: *ago(time.Hour)},
+	}}
+	s, st := newService(t, src)
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.audios) != 1 || st.audios["r-agent"] == nil {
+		t.Errorf("audios guardados: %v", st.audios)
 	}
 }

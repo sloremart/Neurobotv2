@@ -104,3 +104,23 @@ func TestResolve_StuckCallIsClosed(t *testing.T) {
 		t.Errorf("%q: quedaría abierta para siempre", got)
 	}
 }
+
+// Solo es saliente de un asesor la que cuelga de una pata client:<asesor>; la del IVR de recordatorios (sin padre o
+// con otro padre) no se guarda.
+func TestBuild_OnlyAgentOutgoingCalls(t *testing.T) {
+	at := time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
+	legs := []birdvoice.Call{
+		{ID: "p-agent", Type: "webrtc", Direction: Incoming, From: "client:a1", CreatedAt: at},
+		{ID: "by-agent", Type: "pstn", Direction: Outgoing, To: "3000000000", ParentID: "p-agent", CreatedAt: at},
+		{ID: "ivr-no-parent", Type: "pstn", Direction: Outgoing, To: "3000000001", CreatedAt: at},
+		{ID: "p-other", Type: "sip", Direction: Incoming, From: "+576000000000", CreatedAt: at},
+		{ID: "ivr-other-parent", Type: "pstn", Direction: Outgoing, To: "3000000002", ParentID: "p-other", CreatedAt: at},
+		{ID: "lost-parent", Type: "pstn", Direction: Outgoing, To: "3000000003", ParentID: "fuera-de-la-lectura", CreatedAt: at},
+	}
+	rows, _ := Build("ch", legs, nil, map[string]string{"a1": "Ana"})
+	if len(rows) != 1 || rows[0].CallID != "by-agent" || rows[0].AgentName != "Ana" {
+		for _, r := range rows {
+			t.Errorf("guardada: %s", r.CallID)
+		}
+	}
+}

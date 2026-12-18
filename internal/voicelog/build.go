@@ -93,12 +93,16 @@ func Build(channelID string, legs []birdvoice.Call, confs []birdvoice.Conference
 			r.Phone = l.From
 			incoming[l.ID] = r
 		case Outgoing:
-			r.Phone = l.To
-			if parent, ok := byID[l.ParentID]; ok {
-				r.AgentID = agentOf(parent.From)
-				r.AgentName = names[r.AgentID]
-				r.Price += amount(parent)
+			// Solo la que marcó un asesor: su pata (client:<asesor>) es el padre. Las demás del canal (p. ej. el IVR
+			// de recordatorios) no son de un asesor: inflarían «Salientes» y se bajarían sus audios.
+			parent, ok := byID[l.ParentID]
+			if !ok || agentOf(parent.From) == "" {
+				continue
 			}
+			r.Phone = l.To
+			r.AgentID = agentOf(parent.From)
+			r.AgentName = names[r.AgentID]
+			r.Price += amount(parent)
 		default:
 			continue
 		}
