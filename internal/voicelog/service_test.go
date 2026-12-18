@@ -27,6 +27,9 @@ type fakeSource struct {
 	confReads   int
 	audioDelay  time.Duration
 	audioLimits int // descargas que responden 429
+	downloadAt  []time.Time
+	afterWrite  func()
+	expiring    bool // la página siguiente vence entre pasadas: 429 y luego 400
 }
 
 func (f *fakeSource) err(op string) error {
@@ -46,6 +49,13 @@ func (f *fakeSource) CallsSince(ctx context.Context, _ string, since time.Time, 
 	}
 	if err := f.err("calls"); err != nil {
 		return nil, err
+	}
+	if f.expiring {
+		if sw.Token == "" {
+			sw.Token = "p2"
+			return f.legs[:1], errLimited
+		}
+		return nil, &birdvoice.StatusError{Op: "fake", Code: 400}
 	}
 	if f.limitCalls && sw.Token == "" {
 		f.limitCalls, sw.Token = false, "p2"
@@ -80,9 +90,17 @@ func (f *fakeSource) ListAgents(context.Context) ([]birdvoice.Agent, error) {
 	return []birdvoice.Agent{{ID: "a1", Name: "Ana"}}, f.err("agents")
 }
 
-func (f *fakeSource) DownloadRecording(_ context.Context, _ string, _ int64, w io.Writer) (int64, error) {
+func (f *fakeSource) DownloadRecording(ctx context.Context, _ string, _ int64, w io.Writer) (int64, error) {
 	f.downld++
-	time.Sleep(f.audioDelay)
+	f.downloadAt = append(f.downloadAt, time.Now())
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-time.After(f.audioDelay):
+	}
+	if f.afterWrite != nil {
+		defer f.afterWrite()
+	}
 	if f.audioLimits > 0 {
 		f.audioLimits--
 		return 0, errLimited
@@ -177,6 +195,8 @@ func newService(t *testing.T, src *fakeSource) (*Service, *fakeStore) {
 	st := &fakeStore{saved: map[string]birdvoice.Note{}, audios: map[string]*Audio{}}
 	s := New(src, st, Config{Channels: []string{"ch"}, Dir: t.TempDir(), AudioDays: 365, HashSecret: "clave"})
 	s.now = func() time.Time { return testNow }
+	// Las pruebas que miran el ritmo o los plazos de las descargas los fijan.
+	s.downloadWait, s.audioTimeout, s.cleanReserve = 0, 200*time.Millisecond, 0
 	return s, st
 }
 
@@ -416,23 +436,94 @@ func TestRunPass_HungBirdDoesNotBlock(t *testing.T) {
 	}
 }
 
-// Una descarga que empezó termina y queda anotada aunque la pasada venza a mitad (fila con su propio plazo, marca
-// con ctx nuevo): si no, el archivo quedaría en disco sin constar y se bajaría otra vez.
-func TestRunPass_DownloadStartedIsMarkedAfterDeadline(t *testing.T) {
-	src := &fakeSource{audio: "mp3", audioDelay: 300 * time.Millisecond}
+// Un audio ya en disco queda anotado aunque la app se apague justo después (marca con ctx nuevo): si no, el
+// archivo quedaría sin constar y se bajaría otra vez.
+func TestDownload_MarkSurvivesShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	src := &fakeSource{audio: "mp3", afterWrite: cancel}
 	s, st := newService(t, src)
 	st.audios["r1"] = &Audio{ID: "r1", RecordedAt: testNow}
-	st.audios["r2"] = &Audio{ID: "r2", RecordedAt: testNow}
-	s.passTimeout, s.downloadsBudget = 100*time.Millisecond, 100*time.Millisecond
-	s.runPass(context.Background())
-	saved := 0
-	for _, a := range st.audios {
-		if a.LocalPath != "" {
-			saved++
+	s.runPass(ctx)
+	if st.audios["r1"].LocalPath == "" || len(st.failed) != 0 {
+		t.Errorf("no consta: %+v %v", st.audios["r1"], st.failed)
+	}
+}
+
+// Los plazos suman: una descarga solo empieza si cabe entera (con su plazo) antes del fin de la pasada, así la
+// pasada no vence a mitad ni deja de limpiar.
+func TestRunPass_BudgetsAddUp(t *testing.T) {
+	src := &fakeSource{audio: "mp3", audioDelay: 300 * time.Millisecond}
+	s, st := newService(t, src)
+	for _, id := range []string{"r1", "r2", "r3", "r4"} {
+		st.audios[id] = &Audio{ID: id, RecordedAt: testNow}
+	}
+	s.passTimeout, s.audioTimeout, s.cleanReserve, s.downloadsBudget = 800*time.Millisecond, 400*time.Millisecond, 0, 10*time.Second
+	if expired := s.runPass(context.Background()); expired || src.downld != 2 {
+		t.Errorf("venció=%v descargas=%d", expired, src.downld)
+	}
+}
+
+// Un audio que siempre pasa de su plazo gasta un intento: si no, se reintentaría para siempre.
+func TestAudios_TimeoutSpendsAnAttempt(t *testing.T) {
+	src := &fakeSource{audio: "mp3", audioDelay: time.Second}
+	s, st := newService(t, src)
+	st.audios["r1"] = &Audio{ID: "r1"}
+	s.audioTimeout = 30 * time.Millisecond
+	s.downloadAudios(context.Background())
+	if len(st.failed) != 1 {
+		t.Errorf("intentos %v", st.failed)
+	}
+}
+
+// Las descargas van al ritmo del historial: cada una pide la grabación a Bird con la clave de la atención en vivo.
+func TestAudios_ArePaced(t *testing.T) {
+	src := &fakeSource{audio: "mp3"}
+	s, st := newService(t, src)
+	for _, id := range []string{"r1", "r2", "r3"} {
+		st.audios[id] = &Audio{ID: id, RecordedAt: testNow}
+	}
+	s.downloadWait = 50 * time.Millisecond
+	s.downloadAudios(context.Background())
+	if len(src.downloadAt) != 3 {
+		t.Fatalf("descargas %d", len(src.downloadAt))
+	}
+	for i := 1; i < 3; i++ {
+		if gap := src.downloadAt[i].Sub(src.downloadAt[i-1]); gap < s.downloadWait {
+			t.Errorf("descarga %d a %v de la anterior", i, gap)
 		}
 	}
-	if src.downld != 1 || saved != 1 || len(st.failed) != 0 {
-		t.Errorf("descargas %d, anotadas %d, fallos %v", src.downld, saved, st.failed)
+}
+
+// Si Bird limitó la lectura (429), la pasada no sigue con las descargas: también usan su clave.
+func TestRunPass_RateLimitedSyncSkipsDownloads(t *testing.T) {
+	src := &fakeSource{audio: "mp3", limitCalls: true, legs: []birdvoice.Call{
+		{ID: "c2", Type: "pstn", Direction: Incoming, CreatedAt: *ago(time.Hour)},
+		{ID: "c1", Type: "pstn", Direction: Incoming, CreatedAt: *ago(2 * time.Hour)},
+	}}
+	s, st := newService(t, src)
+	st.audios["r1"] = &Audio{ID: "r1", RecordedAt: testNow}
+	s.runPass(context.Background())
+	if src.downld != 0 {
+		t.Errorf("bajó %d audios tras el 429", src.downld)
+	}
+}
+
+// Si las páginas de Bird vencen entre pasadas, ponerse al día volvería a empezar para siempre sin guardar nada: tras
+// maxResets reinicios se lee solo lo que relee un repaso normal.
+func TestSync_ExpiringTokensShrinkTheCatchUp(t *testing.T) {
+	src := &fakeSource{expiring: true, legs: []birdvoice.Call{
+		{ID: "c2", Type: "pstn", Direction: Incoming, CreatedAt: *ago(time.Hour)},
+		{ID: "c1", Type: "pstn", Direction: Incoming, CreatedAt: *ago(2 * time.Hour)},
+	}}
+	s, _ := newService(t, src)
+	ctx := context.Background()
+	for range maxResets {
+		_ = s.Sync(ctx) // 429 tras la primera página
+		_ = s.Sync(ctx) // la página venció: se empieza de nuevo
+	}
+	_ = s.Sync(ctx)
+	if got := testNow.Sub(src.since); got > openFor+overlap {
+		t.Errorf("tras %d reinicios sigue leyendo %v atrás", maxResets, got)
 	}
 }
 
