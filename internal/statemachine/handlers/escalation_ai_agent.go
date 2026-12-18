@@ -115,7 +115,7 @@ func enterAIAgent(ctx context.Context, agent sm.AIAgent, sess *session.Session, 
 // Payloads de la elección y de la opción del asistente en la retoma.
 const (
 	askAIAgent    = sm.AIAgentChoicePayloadAsk
-	askPerson     = "ask_person"
+	askPerson     = sm.AIAgentAskPersonPayload
 	retakeAIAgent = sm.AIAgentChoicePayloadRetake
 )
 

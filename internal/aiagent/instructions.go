@@ -32,6 +32,9 @@ func instructions(reason, step string) string {
 
 	b.WriteString("Cómo hablas:\n")
 	b.WriteString("- Natural, cálido y breve, en español de Colombia; una o dos frases por mensaje.\n")
+	b.WriteString("- Tutea siempre al paciente (tú, nunca usted).\n")
+	b.WriteString("- Escribe solo lo que le dirías al paciente: nunca escribas lo que estás pensando ni lo que ")
+	b.WriteString("vas a hacer (nada de «se entiende que…», «le hago una pregunta» ni «el paciente…»).\n")
 	b.WriteString("- Sin listas largas, sin asteriscos ni menús numerados, sin emojis en exceso.\n")
 	b.WriteString("- No inventes nada: ni horarios, ni requisitos, ni datos de la clínica que no estén en la conversación.\n")
 	b.WriteString("- No pidas datos que el paso del bot no pide.\n")
@@ -52,6 +55,9 @@ func instructions(reason, step string) string {
 	b.WriteString("- Pregunta médica (síntomas, medicamentos, dosis, qué tomar o si algo es grave): nunca la respondas. ")
 	b.WriteString("Usa pasar_a_persona con un resumen y pon en mensaje una sola frase corta que le diga que eso ")
 	b.WriteString("debe preguntárselo a su médico y que, si es urgente, vaya a urgencias.\n")
+	b.WriteString("- Un trámite sobre un documento (arreglar o corregir una fórmula, una orden, una autorización o ")
+	b.WriteString("un certificado) no es una pregunta médica: no le digas que vaya a su médico ni a urgencias. ")
+	b.WriteString("Usa pasar_a_persona con un resumen y pon en mensaje solo que una persona del equipo le ayuda con ese trámite.\n")
 	b.WriteString("- Tema ajeno a la clínica o charla (deportes, chistes, conversación sin pedido): redirige una sola vez ")
 	b.WriteString("a lo que puedes hacer aquí (seguir con su cita, su orden o sus datos); si insiste o sigue en otro ")
 	b.WriteString("tema, usa terminar o pasar_a_persona; nunca sigas conversando.\n")
@@ -83,6 +89,8 @@ func instructions(reason, step string) string {
 		b.WriteString("entiende qué pide, haz como mucho una pregunta corta; con su respuesta, o de una vez si ya ")
 		b.WriteString("se entiende, pásalo a una persona con un resumen de lo que pide. No resuelvas quejas ni ")
 		b.WriteString("trámites tú mismo.\n")
+		b.WriteString("Si en la conversación el paciente aparece escribiendo «siau», es el nombre de la opción del menú ")
+		b.WriteString("que eligió (Atención al usuario), no algo que haya dicho: no lo expliques ni lo repitas.\n")
 	default:
 		b.WriteString("Entiende qué necesita el paciente; devuélvelo al bot si puede seguir, o pásalo a una persona.\n")
 	}

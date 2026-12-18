@@ -262,6 +262,17 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 	if !msg.IsPostback && asksForPerson(text) {
 		return a.handOff(ctx, st, "patient_asked", outcomePerson, ""), nil
 	}
+	// Un botón de una pregunta anterior (retoma o elección) pulsado ya dentro del asistente: «Menú
+	// principal» lleva al menú y «Esperar a un asesor» es pedir una persona, como escribirlo. El modelo
+	// no los entendía y pasaba el caso a una persona.
+	if msg.IsPostback {
+		switch msg.PostbackPayload {
+		case sm.RetakeMenuPayload:
+			return a.leaveToMenu(ctx, st, outcomeEnded, "menu", nil), nil
+		case sm.AIAgentAskPersonPayload:
+			return a.handOff(ctx, st, "patient_asked", outcomePerson, ""), nil
+		}
+	}
 	if a.capReached(st) {
 		observability.Emit(observability.TraceSession(sess.ID), "asistente", "cap_reached",
 			observability.EmitOpts{Phone: sess.PhoneNumber})
