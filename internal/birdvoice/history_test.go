@@ -115,3 +115,37 @@ func TestClient_SweepWaitsBeforeEveryPage(t *testing.T) {
 		t.Error("la primera página salió sin esperar")
 	}
 }
+
+// El cliente lee el cupo que Bird informa (RateLimit, RateLimit-Policy; Retry-After en un 429): con poco cupo
+// quien hace trabajo de fondo debe parar. El cupo es de la organización, compartido con la atención en vivo.
+func TestClient_RateLow(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+		code    int
+		low     bool
+	}{
+		{"sin cabeceras", nil, 200, false},
+		{"holgado", map[string]string{"RateLimit": "r=50;t=10", "RateLimit-Policy": `"default";q=100;w=60`}, 200, false},
+		{"20 % o menos", map[string]string{"RateLimit": `"default";r=20;t=10`, "RateLimit-Policy": `"default";q=100;w=60`}, 200, true},
+		{"sin política, r ≤ 5", map[string]string{"RateLimit": "r=5;t=3"}, 200, true},
+		{"429 con Retry-After", map[string]string{"Retry-After": "30"}, 429, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				for k, v := range tc.headers {
+					w.Header().Set(k, v)
+				}
+				w.WriteHeader(tc.code)
+				_, _ = fmt.Fprint(w, `{"results":[]}`)
+			}))
+			defer srv.Close()
+			c := NewClient(srv.URL, "ws", "k", "", "")
+			_, _ = c.RecordingsSince(context.Background(), time.Now(), &Sweep{})
+			if c.RateLow() != tc.low {
+				t.Errorf("RateLow=%v", c.RateLow())
+			}
+		})
+	}
+}

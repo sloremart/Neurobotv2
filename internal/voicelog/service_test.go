@@ -30,7 +30,10 @@ type fakeSource struct {
 	downloadAt  []time.Time
 	afterWrite  func()
 	expiring    bool // la página siguiente vence entre pasadas: 429 y luego 400
+	lowAfter    int  // >0: el cupo de Bird queda bajo tras esa cantidad de descargas
 }
+
+func (f *fakeSource) RateLow() bool { return f.lowAfter > 0 && f.downld >= f.lowAfter }
 
 func (f *fakeSource) err(op string) error {
 	if f.fail == op {
@@ -564,5 +567,18 @@ func TestRunPass_NeverClosedLineDoesNotStarveDownloads(t *testing.T) {
 	s.runPass(context.Background())
 	if src.downld != 1 {
 		t.Errorf("descargas %d", src.downld)
+	}
+}
+
+// Con poco cupo en Bird (lo informa el cliente) no se empieza otra descarga.
+func TestAudios_StopWhenBirdQuotaIsLow(t *testing.T) {
+	src := &fakeSource{audio: "mp3"}
+	s, st := newService(t, src)
+	st.audios["r1"] = &Audio{ID: "r1"}
+	st.audios["r2"] = &Audio{ID: "r2"}
+	src.lowAfter = 1
+	s.downloadAudios(context.Background())
+	if src.downld != 1 || len(st.failed) != 0 {
+		t.Errorf("descargas %d, intentos %v", src.downld, st.failed)
 	}
 }

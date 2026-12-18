@@ -460,6 +460,10 @@ func (s *Service) downloadAudios(passCtx context.Context) {
 			if !fits() {
 				return
 			}
+			if g, ok := s.src.(interface{ RateLow() bool }); ok && g.RateLow() {
+				slog.Info("métricas de voz: poco cupo en Bird; los audios siguen en el próximo repaso")
+				return
+			}
 			started = true
 			ok, stop := s.download(ctx, a)
 			if stop {

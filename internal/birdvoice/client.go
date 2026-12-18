@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -135,6 +136,63 @@ type Client struct {
 	key     string
 	queueID string
 	hoursID string
+
+	rate rateGauge
+}
+
+// rateGauge guarda el cupo que Bird informa en cada respuesta. El cupo es de la organización (todas sus claves),
+// compartido con la atención en vivo: el trabajo de fondo lo mira para no gastarlo (RateLow).
+type rateGauge struct {
+	mu       sync.Mutex
+	low      bool      // la última respuesta dejó poco cupo
+	lowUntil time.Time // un 429 pidió esperar hasta aquí (Retry-After)
+}
+
+// rateLowShare: poco cupo es lo que queda ≤ 1/5 del de la política; sin política, ≤ rateLowLeft peticiones.
+const (
+	rateLowShare     = 5
+	rateLowLeft      = 5
+	rateDefaultRetry = time.Minute // un 429 sin Retry-After legible
+)
+
+// RateLow dice si Bird informó poco cupo (o pidió esperar tras un 429): el trabajo de fondo debe parar.
+func (c *Client) RateLow() bool {
+	c.rate.mu.Lock()
+	defer c.rate.mu.Unlock()
+	return c.rate.low || time.Now().Before(c.rate.lowUntil)
+}
+
+// noteRate lee RateLimit (r = lo que queda), RateLimit-Policy (q = el cupo) y, en un 429, Retry-After.
+func (c *Client) noteRate(resp *http.Response) {
+	c.rate.mu.Lock()
+	defer c.rate.mu.Unlock()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		wait := rateDefaultRetry
+		if sec, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && sec >= 0 {
+			wait = time.Duration(sec) * time.Second
+		}
+		c.rate.lowUntil = time.Now().Add(wait)
+	}
+	left, ok := rateParam(resp.Header.Get("RateLimit"), "r")
+	if !ok {
+		return
+	}
+	if quota, ok := rateParam(resp.Header.Get("RateLimit-Policy"), "q"); ok && quota > 0 {
+		c.rate.low = left*rateLowShare <= quota
+	} else {
+		c.rate.low = left <= rateLowLeft
+	}
+}
+
+// rateParam saca key=<entero> de una cabecera de cupo («"default";r=20;t=10»).
+func rateParam(header, key string) (int, bool) {
+	for _, part := range strings.FieldsFunc(header, func(r rune) bool { return r == ';' || r == ',' }) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(part), key+"="); ok {
+			n, err := strconv.Atoi(v)
+			return n, err == nil
+		}
+	}
+	return 0, false
 }
 
 // NewClient arma el cliente; baseURL sin /workspaces (https://api.bird.com).
@@ -171,6 +229,7 @@ func (c *Client) do(ctx context.Context, op, method, path string, in, out any) e
 		return fmt.Errorf("bird voice: %s: %w", op, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	c.noteRate(resp)
 	if resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		return &StatusError{Op: op, Code: resp.StatusCode}
