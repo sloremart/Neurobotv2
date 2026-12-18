@@ -56,6 +56,7 @@ func (e *Engine) startVoicemail(c *call) {
 	stopTimer(c.waitTimer)
 	c.stage = stageVoicemail
 	trace(c.apptID, "ivr_voicemail", c.id)
+	go e.track(c.id, notifications.CallDetails{Voicemail: true})
 	c.waitTimer = time.AfterFunc(e.cfg.BeepWait, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()

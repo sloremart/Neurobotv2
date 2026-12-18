@@ -378,6 +378,14 @@ func main() {
 	// Fase 22: Notification persistence + preparations + tracking
 	notifRepo := localrepo.NewNotificationRepo(localDB)
 	callRepo := localrepo.NewCallRepo(localDB)
+	// El buzón de las llamadas anteriores a la 059 (solo en flow_events); idempotente, en cada arranque.
+	safeGo("voicemail-backfill", func() {
+		bctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if _, err := callRepo.BackfillVoicemail(bctx); err != nil {
+			slog.Warn("buzón del IVR: copia desde flow_events incompleta; se repite al próximo arranque", "error", err)
+		}
+	})
 
 	// IVR por Telnyx (IVR_PROVIDER=telnyx): el bot conduce la llamada; Bird Voice queda como siempre
 	// con IVR_PROVIDER=bird (docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md).
@@ -391,9 +399,12 @@ func main() {
 	voiceCaller, ivrProvider := voiceCallerFor(cfg, birdClient, telnyxEngine)
 	// Llamadas entrantes de Bird sin su flujo (BIRD_INBOUND_ENABLED); nil = las atiende el flujo.
 	voiceHandoffs := localrepo.NewVoiceAgentRepo(localDB)
-	birdInbound, birdInboundHours := birdInboundFromConfig(cfg, voiceWhatsAppFromConfig(cfg, birdClient, voiceHandoffs))
+	birdInbound, birdInboundHours, voiceCalls := birdInboundFromConfig(cfg, voiceWhatsAppFromConfig(cfg, birdClient, voiceHandoffs),
+		localrepo.NewVoiceCallRepo(localDB))
 	if birdInbound != nil {
 		safeGo("bird-inbound", func() { runBirdInbound(ctx, birdInbound, birdInboundHours) })
+		safeGo("voice-calls", func() { voiceCalls.Run(ctx) })
+		safeGo("voice-notes", func() { voiceCalls.RunNotes(ctx) })
 	}
 	var recordings *ivr.RecordingService
 	if telnyxEngine != nil {
@@ -736,6 +747,9 @@ func main() {
 		internalMux.HandleFunc("GET /api/internal/ivr/calls", ivrHandler.HandleCalls)
 		internalMux.HandleFunc("GET /api/internal/ivr/calls/summary", ivrHandler.HandleSummary)
 		internalMux.HandleFunc("GET /api/internal/ivr/recordings/{call_id}", ivrHandler.HandleRecording)
+		if voiceCalls != nil {
+			internalMux.HandleFunc("GET /api/internal/voice/recordings/{recording_id}", api.VoiceRecordingHandler(voiceCalls.AudioFile))
+		}
 		// Asistente virtual con IA: conversaciones por motivo y desenlace (sin datos de pacientes).
 		internalMux.Handle("GET /api/internal/ai-agent/summary", api.NewAIAgentSummaryHandler(aiAgentRepo))
 		aiAgentConversations := api.NewAIAgentConversationsHandler(aiAgentRepo)
@@ -833,6 +847,7 @@ func main() {
 	// Las llamadas en espera no se cuelgan: siguen con música y el bot las retoma al volver.
 	if birdInbound != nil {
 		birdInbound.Wait(time.Second)
+		voiceCalls.Flush(time.Second)
 	}
 	<-schedDone
 

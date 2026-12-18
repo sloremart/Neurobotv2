@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
@@ -24,6 +25,99 @@ func (r *CallRepo) InsertCall(ctx context.Context, callID, phone, appointmentID 
 		 VALUES (?, ?, 'ivr_reminder', 'initiated', ?)`,
 		phone, appointmentID, callID)
 	return err
+}
+
+// BackfillVoicemail copia a communication_calls.voicemail el buzón que solo constaba en flow_events (paso
+// ivr_voicemail de notif:<cita>, a menos de 5 min del inicio de la llamada) y da cuántas marcó. Estaba en la
+// migración 059: un UPDATE con COLLATE que no usaba índices y, si fallaba, dejaba la migración sucia. Corre en
+// cada arranque y es barato: lee los buzones (45 días de flow_events) y las llamadas sin marcar desde el más viejo
+// (por created_at, con índice), los cruza en Go (sin mezclar cotejamientos) y solo escribe, por id, si hay algo
+// que llenar; lo nuevo ya se escribe al llamar.
+func (r *CallRepo) BackfillVoicemail(ctx context.Context) (int64, error) {
+	marks, err := r.voicemailMarks(ctx)
+	if err != nil || len(marks) == 0 {
+		return 0, err
+	}
+	byAppt := map[string][]time.Time{}
+	oldest := marks[0].at
+	for _, m := range marks {
+		byAppt[m.appt] = append(byAppt[m.appt], m.at)
+		if m.at.Before(oldest) {
+			oldest = m.at
+		}
+	}
+	ids, err := r.unmarkedVoicemails(ctx, oldest.Add(-voicemailWindow), byAppt)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	//nolint:gosec // G202: solo se repiten marcadores fijos; los ids van en args
+	res, err := r.db.ExecContext(ctx, `UPDATE communication_calls SET voicemail = 1 WHERE id IN (`+
+		strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// voicemailWindow: el buzón se anota a menos de esto del inicio de la llamada.
+const voicemailWindow = 5 * time.Minute
+
+// unmarkedVoicemails da las llamadas sin marcar desde since cuya cita tiene un buzón a menos de voicemailWindow
+// de su inicio.
+func (r *CallRepo) unmarkedVoicemails(ctx context.Context, since time.Time, byAppt map[string][]time.Time) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id, appointment_id, created_at FROM communication_calls
+		WHERE created_at >= ? AND voicemail = 0 AND appointment_id IS NOT NULL`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var appt string
+		var at time.Time
+		if err := rows.Scan(&id, &appt, &at); err != nil {
+			return nil, err
+		}
+		for _, m := range byAppt[appt] {
+			if !m.Before(at) && !m.After(at.Add(voicemailWindow)) {
+				ids = append(ids, id)
+				break
+			}
+		}
+	}
+	return ids, rows.Err()
+}
+
+// voicemailMark es un buzón de flow_events: la cita y cuándo.
+type voicemailMark struct {
+	appt string
+	at   time.Time
+}
+
+func (r *CallRepo) voicemailMarks(ctx context.Context) ([]voicemailMark, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT trace_id, created_at FROM flow_events
+		WHERE flow = 'notif_recordatorio' AND step = 'ivr_voicemail'`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var marks []voicemailMark
+	for rows.Next() {
+		var trace string
+		var at time.Time
+		if err := rows.Scan(&trace, &at); err != nil {
+			return nil, err
+		}
+		if appt, ok := strings.CutPrefix(trace, "notif:"); ok && appt != "" {
+			marks = append(marks, voicemailMark{appt, at})
+		}
+	}
+	return marks, rows.Err()
 }
 
 // UpdateCallResult updates the status and result of an existing call by bird_call_id.
@@ -50,9 +144,10 @@ func (r *CallRepo) UpdateCallDetails(ctx context.Context, callID string, d notif
 			dtmf_keys = COALESCE(NULLIF(?, ''), dtmf_keys),
 			hangup_cause = COALESCE(NULLIF(?, ''), hangup_cause),
 			answered_at = COALESCE(?, answered_at),
-			duration_sec = COALESCE(?, duration_sec)
+			duration_sec = COALESCE(?, duration_sec),
+			voicemail = voicemail OR ?
 		 WHERE bird_call_id = ?`,
-		d.Provider, d.Keys, d.HangupCause, answered, duration, callID)
+		d.Provider, d.Keys, d.HangupCause, answered, duration, d.Voicemail, callID)
 	return err
 }
 

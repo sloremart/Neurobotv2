@@ -1220,6 +1220,7 @@ type CallDetails struct {
 	Provider, Keys, HangupCause string
 	AnsweredAt                  *time.Time
 	DurationSec                 *int
+	Voicemail                   bool // contestó un buzón de voz
 }
 
 // HandleVoiceGatherResult processes the DTMF result from a Bird voice IVR call.

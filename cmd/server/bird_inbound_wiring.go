@@ -3,22 +3,24 @@ package main
 import (
 	"context"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/birdvoice"
 	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/voicelog"
 )
 
 // birdInboundFromConfig arma la atención de llamadas entrantes de Bird sin flujo. nil = apagada (el flujo de
 // Bird sigue atendiendo): BIRD_INBOUND_ENABLED apagada o configuración a medias (con un error en el log).
-func birdInboundFromConfig(cfg *config.Config, wa *voiceWhatsApp) (*birdvoice.Engine, *birdvoice.Schedule) {
+func birdInboundFromConfig(cfg *config.Config, wa *voiceWhatsApp, store voicelog.Store) (*birdvoice.Engine, *birdvoice.Schedule, *voicelog.Service) {
 	if !cfg.BirdInboundEnabled {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if missing := cfg.BirdInboundMissing(); len(missing) > 0 {
 		slog.Error("voz entrante APAGADA: faltan variables; debe atender el flujo de Bird", "missing", strings.Join(missing, ", "))
-		return nil, nil
+		return nil, nil, nil
 	}
 	client := birdvoice.NewClient("https://api.bird.com", cfg.BirdWorkspaceID, cfg.BirdAPIKeyVoice, cfg.BirdInboundQueueID, cfg.BirdInboundHoursID)
 	schedule := birdvoice.NewSchedule(client, time.Duration(cfg.BirdInboundHoursRefreshMin)*time.Minute,
@@ -30,6 +32,7 @@ func birdInboundFromConfig(cfg *config.Config, wa *voiceWhatsApp) (*birdvoice.En
 	opt := birdvoice.Options{
 		Channels: cfg.BirdInboundChannelIDs,
 		Open:     open,
+		Hours:    schedule.Spoken,
 		MaxQueue: cfg.BirdInboundMaxQueue,
 		MaxWait:  time.Duration(cfg.BirdInboundMaxWaitMin) * time.Minute,
 		Announce: time.Duration(cfg.BirdInboundAnnounceSec) * time.Second,
@@ -38,7 +41,18 @@ func birdInboundFromConfig(cfg *config.Config, wa *voiceWhatsApp) (*birdvoice.En
 		opt.Mobile = wa.mobile
 		opt.WhatsApp = wa.send
 	}
-	return birdvoice.NewEngine(client, opt), schedule
+	// Los audios se bajan con la línea cerrada (el mismo horario del motor, que sin el de Bird usa el del bot); con
+	// TESTING_ALWAYS_OPEN la línea nunca cierra y se bajan a cualquier hora.
+	lineOpen := schedule.Open
+	if cfg.TestingAlwaysOpen {
+		lineOpen = nil
+	}
+	calls := voicelog.New(client, store, voicelog.Config{
+		Channels: cfg.BirdInboundChannelIDs, Dir: filepath.Join(cfg.IVRRecordingsDir, "bird"),
+		AudioDays: cfg.VoiceRecordingLocalDays, HashSecret: cfg.VoiceHashSecret, LineOpen: lineOpen,
+	})
+	opt.Note = calls.Note
+	return birdvoice.NewEngine(client, opt), schedule, calls
 }
 
 // runBirdInbound lee el horario antes de atender y lo mantiene al día.

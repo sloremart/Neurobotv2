@@ -51,8 +51,9 @@ func voiceWhatsAppFromConfig(cfg *config.Config, sender voiceagent.TemplateSende
 
 func (w *voiceWhatsApp) mobile(from string) string { return voiceagent.MobilePhone(from, w.forwarded) }
 
-// send envía la plantilla una sola vez: un fallo no se reintenta, porque el mensaje pudo haber salido.
-func (w *voiceWhatsApp) send(ctx context.Context, callID, phone string) {
+// send envía la plantilla una sola vez: un fallo no se reintenta, porque el mensaje pudo haber salido. Dice qué pasó,
+// para las métricas: sent, recent (ya se le escribió), open_chat (ya habla con un asesor), not_sent o in_doubt.
+func (w *voiceWhatsApp) send(ctx context.Context, callID, phone string) string {
 	log, now := slog.With("call_id", callID), w.now()
 	w.mu.Lock()
 	for p, at := range w.last {
@@ -67,30 +68,33 @@ func (w *voiceWhatsApp) send(ctx context.Context, callID, phone string) {
 	w.mu.Unlock()
 	if recent {
 		log.Info("voz entrante: ya se le había escrito hace poco; no se repite")
-		return
+		return "recent"
 	}
 	sent, err := w.sender.SendProactiveTemplate(ctx, phone, w.tmpl)
 	if errors.Is(err, bird.ErrConversationWithAgent) {
 		log.Info("voz entrante: quien oprimió 1 ya conversa con un asesor por WhatsApp; no se le escribe")
-		return
+		return "open_chat"
 	}
 	if err != nil {
-		if nectar.NotSent(err) { // seguro que no salió: si vuelve a pedirlo, se intenta
+		status := "in_doubt"
+		if nectar.NotSent(err) {
+			status = "not_sent" // seguro que no salió: si vuelve a pedirlo, se intenta
 			w.mu.Lock()
 			delete(w.last, phone)
 			w.mu.Unlock()
 		}
 		log.Error("voz entrante: no salió el WhatsApp a quien oprimió 1", "error_types", voiceagent.ErrorTypes(err))
-		return
+		return status
 	}
 	log.Info("voz entrante: WhatsApp enviado a quien oprimió 1")
 	if !strings.HasPrefix(sent.Key, "nectar:") {
-		return
+		return "sent"
 	}
 	observability.Emit(observability.TraceSession(sent.Key), "voz", "handoff_sent", observability.EmitOpts{Reason: "agendar"})
 	if err := w.store.AddHandoff(ctx, local.VoiceHandoff{CallID: callID, Key: sent.Key, SentAt: now}); err != nil {
 		log.Error("voz entrante: registrar el WhatsApp enviado", "error", err)
 	}
+	return "sent"
 }
 
 // closeUnansweredVoice cierra cada hora en Néctar las conversaciones que abrió una llamada y nadie contestó en 24 h.

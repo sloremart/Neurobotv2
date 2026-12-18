@@ -2,17 +2,14 @@ package ivr
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
-	"regexp"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/recfile"
 	localrepo "github.com/neuro-bot/neuro-bot/internal/repository/local"
 	"github.com/neuro-bot/neuro-bot/internal/telnyx"
 )
@@ -97,17 +94,9 @@ func (s *RecordingService) RetryDownloads(ctx context.Context) error {
 	return nil
 }
 
-// signedQuery es la parte firmada de un enlace de descarga (X-Amz-Signature…): da acceso a la grabación.
-var signedQuery = regexp.MustCompile(`\?[^\s"']*`)
-
-// sanitizeErr quita de un error los parámetros firmados de los enlaces que trae (url.Error los incluye).
-func sanitizeErr(err error) string {
-	return signedQuery.ReplaceAllString(err.Error(), "")
-}
-
 func (s *RecordingService) attemptFailed(ctx context.Context, row localrepo.IVRRecording, attempt int, rawErr error) {
 	callID := row.CallID
-	err := errors.New(sanitizeErr(rawErr))
+	err := errors.New(recfile.ErrText(rawErr))
 	if mErr := s.repo.MarkAttempt(ctx, callID, err.Error()); mErr != nil {
 		slog.Warn("telnyx: anotar intento de grabación", "call_id", callID, "error", mErr)
 	}
@@ -119,7 +108,7 @@ func (s *RecordingService) attemptFailed(ctx context.Context, row localrepo.IVRR
 	slog.Warn("telnyx: descarga de grabación fallida", "call_id", callID, "attempt", attempt, "error", err)
 }
 
-// download baja el mp3 a <dir>/AAAA/MM/<hash>.mp3 (escritura a temporal y rename).
+// download baja el mp3 a <dir>/AAAA/MM/<hash>.mp3 (recfile.Save).
 func (s *RecordingService) download(ctx context.Context, row localrepo.IVRRecording, url string) error {
 	if url == "" {
 		rec, err := s.api.GetRecording(ctx, row.TelnyxRecordingID)
@@ -128,31 +117,10 @@ func (s *RecordingService) download(ctx context.Context, row localrepo.IVRRecord
 		}
 		url = rec.MP3URL
 	}
-	at := row.RecordedAt
-	if at.IsZero() {
-		at = time.Now()
-	}
-	folder := filepath.Join(s.dir, at.Format("2006"), at.Format("01"))
-	if err := os.MkdirAll(folder, 0o750); err != nil {
-		return err
-	}
-	sum := sha256.Sum256([]byte(row.CallID))
-	path := filepath.Join(folder, hex.EncodeToString(sum[:])[:32]+".mp3")
-	tmp, err := os.CreateTemp(folder, ".rec-*.tmp")
+	path, n, err := recfile.Save(s.dir, row.RecordedAt, row.CallID, func(w io.Writer) (int64, error) {
+		return s.api.Download(ctx, url, maxRecordingBytes, w)
+	})
 	if err != nil {
-		return err
-	}
-	n, dlErr := s.api.Download(ctx, url, maxRecordingBytes, tmp)
-	closeErr := tmp.Close()
-	if dlErr != nil || closeErr != nil {
-		_ = os.Remove(tmp.Name())
-		if dlErr != nil {
-			return dlErr
-		}
-		return closeErr
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		_ = os.Remove(tmp.Name())
 		return err
 	}
 	if err := s.repo.MarkDownloaded(ctx, row.CallID, path, n); err != nil {

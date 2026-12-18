@@ -303,7 +303,7 @@ func TestEngine_Farewells(t *testing.T) {
 		mod   func(*Options)
 		want  string
 	}{
-		{"cerrado", ok, func(o *Options) { o.Open = func(time.Time) bool { return false } }, ClosedText},
+		{"cerrado", ok, func(o *Options) { o.Open = func(time.Time) bool { return false } }, closedMessage("")},
 		{"nadie conectado", agent("a1", "not-available", 0), nil, NoAgentsText},
 		{"el único está trabado", agent("a1", "in-call", time.Hour), nil, NoAgentsText},
 		{"espera máxima", agent("a1", "in-call", 0), func(o *Options) { o.MaxWait = 30 * time.Millisecond }, MaxWaitText},
@@ -387,7 +387,7 @@ func TestEngine_ResumesAfterRestart(t *testing.T) {
 	if got := strings.Join(f.rings, ","); got != "esperando,sin-aviso" {
 		t.Errorf("timbres %s: no se le timbra a quien ya habla con un asesor", got)
 	}
-	if len(f.answered) != 1 || f.answered[0] != "sin-aviso" || len(f.said["esperando"])+len(f.said["hablando"]) != 0 {
+	if len(f.answered) != 1 || f.answered[0] != "sin-aviso" || strings.Join(f.said["esperando"], "|") != RecordedText || len(f.said["hablando"]) != 0 {
 		t.Errorf("contestadas=%v dicho=%v", f.answered, f.said)
 	}
 }
@@ -559,10 +559,11 @@ func (h *handoffs) on(o *Options) {
 		}
 		return ""
 	}
-	o.WhatsApp = func(_ context.Context, id, phone string) {
+	o.WhatsApp = func(_ context.Context, id, phone string) string {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.got = append(h.got, id+" "+phone)
+		return "sent"
 	}
 }
 
@@ -684,16 +685,72 @@ func TestEngine_OfferOnlyToMobilesAndWhenBirdAccepts(t *testing.T) {
 
 // Las despedidas también ofrecen la tecla; si nadie la oprime cuelga el motor, y eso no es haber elegido.
 func TestEngine_FarewellOffersTheKey(t *testing.T) {
-	f, h := newFake(agent("a1", "available", 0)), &handoffs{}
-	e := startEngine(t, f, func(o *Options) { h.on(o); o.Open = func(time.Time) bool { return false } })
+	f, h := newFake(agent("a1", "in-call", 0)), &handoffs{}
+	e := startEngine(t, f, func(o *Options) { h.on(o); o.MaxQueue = 1 })
+	e.HandleEvent(f.incoming("c0", "ringing", time.Second)) // llena la fila
 	ev := f.incoming("c1", "ringing", 0)
 	f.from("c1", testMobile)
 	e.HandleEvent(ev)
 	eventually(t, "cuelga", func() bool { return f.isHung("c1") })
 	f.finish(e, ev, "api")
 	time.Sleep(20 * time.Millisecond)
-	if h.list() != "" || f.offeredTo("c1") != closedText.offer || f.saidTo("c1") != "" {
+	if h.list() != "" || f.offeredTo("c1") != fullText.offer || f.saidTo("c1") != "" {
 		t.Errorf("escritos %q, ofrecido %q, dicho %q", h.list(), f.offeredTo("c1"), f.saidTo("c1"))
+	}
+}
+
+// Fuera de horario WhatsApp tampoco agenda: ni se ofrece la tecla ni se le escribe; se dicen las horas vigentes.
+func TestEngine_ClosedSaysTheHoursWithoutWhatsApp(t *testing.T) {
+	f, h := newFake(agent("a1", "available", 0)), &handoffs{}
+	e := startEngine(t, f, func(o *Options) {
+		h.on(o)
+		o.Open = func(time.Time) bool { return false }
+		o.Hours = func() string { return "los lunes, de 8 de la mañana a 12 del día" }
+	})
+	ev := f.incoming("c1", "ringing", 0)
+	f.from("c1", testMobile)
+	e.HandleEvent(ev)
+	eventually(t, "cuelga", func() bool { return f.isHung("c1") })
+	f.finish(e, ev, "api")
+	time.Sleep(20 * time.Millisecond)
+	want := closedMessage("los lunes, de 8 de la mañana a 12 del día")
+	if h.list() != "" || f.offeredTo("c1") != "" || f.saidTo("c1") != want || len(f.ringsOf()) != 0 {
+		t.Errorf("escritos %q, ofrecido %q, dicho %q", h.list(), f.offeredTo("c1"), f.saidTo("c1"))
+	}
+}
+
+// El asesor no puede contestar antes de que el paciente oiga que se graba, tampoco si llama de un fijo.
+func TestEngine_DoesNotRingBeforeTheRecordingNotice(t *testing.T) {
+	f := newFake(agent("a1", "available", 0))
+	f.onRing = connect
+	e := startEngine(t, f, func(o *Options) { o.TalkTime = func(string) time.Duration { return 80 * time.Millisecond } })
+	e.HandleEvent(f.incoming("c1", "ringing", 0))
+	eventually(t, "saludo", func() bool { return f.saidTo("c1") != "" })
+	time.Sleep(40 * time.Millisecond)
+	if n := len(f.ringsOf()); n != 0 {
+		t.Fatalf("timbró %d veces con el saludo a medias", n)
+	}
+	eventually(t, "timbra al terminar", func() bool { return len(f.ringsOf()) == 1 })
+}
+
+// Tras un reinicio no se sabe si alcanzó a oír el aviso: se le dice antes de timbrar, una sola vez.
+func TestEngine_ResumedCallHearsTheNoticeBeforeRinging(t *testing.T) {
+	f := newFake(agent("a1", "available", 0))
+	f.onRing = func(f *fakeBird, conf string) {
+		if len(f.said["c1"]) == 0 {
+			t.Error("timbró sin decir que se graba")
+		}
+		if len(f.rings) < 2 {
+			unanswered(f, conf)
+		} else {
+			connect(f, conf)
+		}
+	}
+	f.incoming("c1", "ongoing", 5*time.Second)
+	startEngine(t, f, nil)
+	eventually(t, "segundo timbre", func() bool { return len(f.ringsOf()) == 2 })
+	if f.saidTo("c1") != RecordedText {
+		t.Errorf("dicho %q", f.saidTo("c1"))
 	}
 }
 
@@ -912,11 +969,113 @@ func TestEngine_ResumedWithAnAgentIsLeftAlone(t *testing.T) {
 
 func TestEngine_EndedByAPILongAfterTheOfferIsNotKeyOne(t *testing.T) {
 	var sent atomic.Int32
-	e := NewEngine(newFake(), Options{WhatsApp: func(context.Context, string, string) { sent.Add(1) }})
+	e := NewEngine(newFake(), Options{WhatsApp: func(context.Context, string, string) string { sent.Add(1); return "sent" }})
 	c := &call{id: "c1", phone: "+573000000000", offerUntil: time.Now().Add(-time.Hour), ended: make(chan struct{})}
 	c.end()
 	e.checkKey(context.Background(), c)
 	if sent.Load() != 0 {
 		t.Error("escribió a quien no lo pidió")
 	}
+}
+
+// Lo que el motor anota es lo único que distingue después una despedida de otra.
+func TestEngine_NotesWhatBirdDoesNotSay(t *testing.T) {
+	notes := func(t *testing.T, f *fakeBird, source string, mod func(*Options)) string {
+		var mu sync.Mutex
+		var got []string
+		h := &handoffs{}
+		e := startEngine(t, f, func(o *Options) {
+			h.on(o)
+			o.Note = func(id string, n Note) {
+				mu.Lock()
+				defer mu.Unlock()
+				if n.Greeting > 0 {
+					n.Greeting = 1
+				}
+				got = append(got, fmt.Sprintf("%s%+v", id, n))
+			}
+			if mod != nil {
+				mod(o)
+			}
+		})
+		ev := f.incoming("c1", "ringing", 0)
+		f.from("c1", testMobile)
+		e.HandleEvent(ev)
+		if source != "" {
+			eventually(t, "oferta", func() bool { return f.offeredTo("c1") != "" })
+			f.finish(e, ev, source)
+		}
+		list := func() string { mu.Lock(); defer mu.Unlock(); return strings.Join(got, "\n") }
+		last := ""
+		eventually(t, "notas quietas", func() bool {
+			prev := last
+			last = list()
+			time.Sleep(60 * time.Millisecond)
+			return last != "" && last == prev
+		})
+		return last
+	}
+	has := func(t *testing.T, got string, want ...Note) {
+		for _, n := range want {
+			if !strings.Contains(got, fmt.Sprintf("c1%+v", n)) {
+				t.Errorf("falta %+v en:\n%s", n, got)
+			}
+		}
+	}
+	t.Run("fuera de horario", func(t *testing.T) {
+		got := notes(t, newFake(agent("a1", "available", 0)), "", func(o *Options) { o.Open = func(time.Time) bool { return false } })
+		has(t, got, Note{Taken: true}, Note{Reason: "closed"})
+	})
+	t.Run("sin asesores", func(t *testing.T) {
+		has(t, notes(t, newFake(), "", nil), Note{Taken: true}, Note{Reason: "no_agents"})
+	})
+	t.Run("contestada", func(t *testing.T) {
+		f := newFake(agent("a1", "available", 0))
+		f.onRing = connect
+		got := notes(t, f, "", nil)
+		has(t, got, Note{Taken: true}, Note{Greeting: 1}, Note{Answered: true})
+		if strings.Contains(got, "KeyOne:true") {
+			t.Error(got)
+		}
+	})
+	t.Run("tecla 1", func(t *testing.T) {
+		has(t, notes(t, newFake(agent("a1", "in-call", 0)), "api", nil), Note{KeyOne: true, WhatsApp: "sent"})
+	})
+}
+
+// Al fijo o al número oculto (saludo simple, sin oferta de WhatsApp) se le timbra apenas termina el aviso de
+// grabación, no al final del saludo; a quien se le ofrece WhatsApp, el silencio sigue durante la oferta y la tecla.
+func TestEngine_RingsRightAfterRecordingNotice(t *testing.T) {
+	const notice, rest = 60 * time.Millisecond, 3 * time.Second
+	talk := func(s string) time.Duration {
+		if s == RecordedText {
+			return notice
+		}
+		return rest
+	}
+	t.Run("saludo simple", func(t *testing.T) {
+		f := newFake(agent("a1", "available", 0))
+		f.onRing = connect
+		e := startEngine(t, f, func(o *Options) { o.TalkTime = talk })
+		start := time.Now()
+		e.HandleEvent(f.incoming("c1", "ringing", 0))
+		eventually(t, "timbre", func() bool { return len(f.ringsOf()) == 1 })
+		if took := time.Since(start); took < notice || took > rest/2 {
+			t.Errorf("timbró a los %v; el aviso dura %v y el saludo %v", took, notice, rest)
+		}
+	})
+	t.Run("con oferta de WhatsApp", func(t *testing.T) {
+		f := newFake(agent("a1", "available", 0))
+		f.onRing = connect
+		h := &handoffs{}
+		e := startEngine(t, f, func(o *Options) { h.on(o); o.TalkTime = talk })
+		ev := f.incoming("c1", "ringing", 0)
+		f.from("c1", testMobile)
+		e.HandleEvent(ev)
+		eventually(t, "oferta", func() bool { return f.offeredTo("c1") != "" })
+		time.Sleep(300 * time.Millisecond)
+		if len(f.ringsOf()) != 0 {
+			t.Error("timbró durante la oferta de WhatsApp")
+		}
+	})
 }
