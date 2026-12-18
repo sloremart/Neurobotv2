@@ -770,6 +770,9 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Horario: el de Bird (`BIRD_INBOUND_HOURS_ID`), en memoria y releído cada 5 min; falla → último bueno, y antes del primero el del bot. `TESTING_ALWAYS_OPEN` lo salta.
 - Webhook firmado `POST /api/webhooks/bird/voice-inbound`; además repasa cada 10 s las llamadas abiertas (avisos perdidos, reinicios). Si el flujo atiende la
   llamada (`flowRun`/`callFlow`), el bot no la toca. Asesor «in-call» sin llamada abierta 20 s = trabado: el bot le devuelve su `lastActivitySet` (autorizado 2026-12-14); si no puede, no cuenta y un ERROR a Telegram.
+- Audios de las llamadas (`internal/voicelog`, se bajan con la línea cerrada): solo desde `VOICE_AUDIOS_FROM` (AAAA-MM-DD, Bogotá; decisión
+  del dueño 2026-12-18: las grabaciones que ya estaban en Bird no se respaldan). Vacía o inválida = no se baja ni se registra ningún audio (WARN al
+  arrancar). El filtro está en `PendingAudios` (`recorded_at >= desde`) y en `saveAudios`; las llamadas y métricas siguen leyendo 30 días.
 
 ## RESULTADOS Y SIAU (2026-11-27; spec `docs/superpowers/specs/2026-11-27-resultados-y-siau-design.md`)
 

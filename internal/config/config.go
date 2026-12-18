@@ -340,6 +340,7 @@ type Config struct {
 	BirdInboundAnnounceSec     int      // BIRD_INBOUND_ANNOUNCE_SEC: mensaje en la espera (default 120)
 	VoiceHashSecret            string   // VOICE_HASH_SECRET: HMAC del teléfono en voice_calls; vacía = sin «volvieron a llamar»
 	VoiceRecordingLocalDays    int      // VOICE_RECORDING_LOCAL_DAYS: días de los audios del canal de voz en el servidor (default 365)
+	VoiceAudiosFrom            string   // VOICE_AUDIOS_FROM: AAAA-MM-DD (Bogotá) desde el que se bajan los audios de Bird; vacía = ninguno
 	BirdInboundHoursRefreshMin int      // BIRD_INBOUND_HOURS_REFRESH_MIN: releer el horario (default 5)
 
 	// IVR por Telnyx (2026-12-02, docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md).
@@ -634,6 +635,7 @@ func Load() *Config {
 	cfg.IVRRecordingTelnyxDays = getEnvInt("IVR_RECORDING_TELNYX_DAYS", 30)
 	cfg.VoiceHashSecret = os.Getenv("VOICE_HASH_SECRET")
 	cfg.VoiceRecordingLocalDays = getEnvInt("VOICE_RECORDING_LOCAL_DAYS", 365)
+	cfg.VoiceAudiosFrom = os.Getenv("VOICE_AUDIOS_FROM")
 	cfg.IVRRecordingLocalDays = getEnvInt("IVR_RECORDING_LOCAL_DAYS", 365)
 
 	voiceProvider, err := parseVoiceAgentProvider(os.Getenv("VOICE_AGENT_PROVIDER"))

@@ -47,9 +47,14 @@ func birdInboundFromConfig(cfg *config.Config, wa *voiceWhatsApp, store voicelog
 	if cfg.TestingAlwaysOpen {
 		lineOpen = nil
 	}
+	// Solo se respaldan los audios desde VOICE_AUDIOS_FROM; sin ella (o mal escrita) no se baja ninguno.
+	audiosFrom, err := config.ParseVoiceAudiosFrom(cfg.VoiceAudiosFrom)
+	if err != nil {
+		slog.Warn("métricas de voz: los audios de Bird no se bajan; fije VOICE_AUDIOS_FROM (AAAA-MM-DD)", "error", err)
+	}
 	calls := voicelog.New(client, store, voicelog.Config{
 		Channels: cfg.BirdInboundChannelIDs, Dir: filepath.Join(cfg.IVRRecordingsDir, "bird"),
-		AudioDays: cfg.VoiceRecordingLocalDays, HashSecret: cfg.VoiceHashSecret, LineOpen: lineOpen,
+		AudioDays: cfg.VoiceRecordingLocalDays, AudiosFrom: audiosFrom, HashSecret: cfg.VoiceHashSecret, LineOpen: lineOpen,
 	})
 	opt.Note = calls.Note
 	return birdvoice.NewEngine(client, opt), schedule, calls

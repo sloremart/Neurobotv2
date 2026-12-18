@@ -85,9 +85,9 @@ type Store interface {
 	SaveNote(ctx context.Context, callID string, n birdvoice.Note) error
 	SaveCalls(ctx context.Context, rows []*Row, rings []Ring) error
 	SaveAudios(ctx context.Context, audios []Audio) error
-	// PendingAudios da los audios sin bajar con menos de maxAttempts intentos y cuyo último intento fallido fue
+	// PendingAudios da los audios sin bajar grabados desde from, con menos de maxAttempts intentos y cuyo último fallo fue
 	// hace al menos RetryDelay(intentos).
-	PendingAudios(ctx context.Context, maxAttempts, limit int) ([]Audio, error)
+	PendingAudios(ctx context.Context, from time.Time, maxAttempts, limit int) ([]Audio, error)
 	AudioSaved(ctx context.Context, id, path string, bytes int64) error
 	AudioFailed(ctx context.Context, id, errText string) error
 	DueAudios(ctx context.Context, before time.Time) ([]Audio, error)
@@ -98,9 +98,12 @@ type Store interface {
 
 // Config es lo que se configura del registro.
 type Config struct {
-	Channels   []string
-	Dir        string // carpeta de los audios
-	AudioDays  int    // días que se guardan en el servidor
+	Channels  []string
+	Dir       string // carpeta de los audios
+	AudioDays int    // días que se guardan en el servidor
+	// AudiosFrom es desde cuándo se respaldan los audios (VOICE_AUDIOS_FROM): las grabaciones anteriores que ya estaban
+	// en Bird no se registran ni se bajan (decisión del dueño, 2026-12-18). Cero = no se baja ninguno.
+	AudiosFrom time.Time
 	HashSecret string // clave del HMAC del teléfono; vacía = no se puede saber quién volvió a llamar
 	// LineOpen es el horario de la línea (el del motor). Con la línea abierta no se bajan audios: la clave de Bird
 	// es de la atención en vivo. nil = se bajan a cualquier hora.
@@ -413,16 +416,19 @@ func (s *Service) agentNames(ctx context.Context) map[string]string {
 	return names
 }
 
-// saveAudios registra las grabaciones de las llamadas guardadas en este repaso; las demás del canal, como las del
-// IVR de recordatorios, no son de un asesor.
+// saveAudios registra las grabaciones de las llamadas guardadas en este repaso desde cfg.AudiosFrom; las demás del
+// canal, como las del IVR de recordatorios, no son de un asesor.
 func (s *Service) saveAudios(ctx context.Context, sw *sweep) error {
+	if s.cfg.AudiosFrom.IsZero() {
+		return nil
+	}
 	mine := map[string]bool{}
 	for _, ch := range s.cfg.Channels {
 		mine[ch] = true
 	}
 	var audios []Audio
 	for _, r := range sw.recs {
-		if mine[r.ChannelID] && r.Status == "available" && sw.saved[r.CallID] {
+		if mine[r.ChannelID] && r.Status == "available" && sw.saved[r.CallID] && !r.CreatedAt.Before(s.cfg.AudiosFrom) {
 			audios = append(audios, Audio{ID: r.ID, CallID: r.CallID, RecordedAt: r.CreatedAt, DurationSec: r.Duration})
 		}
 	}
@@ -435,6 +441,9 @@ func (s *Service) saveAudios(ctx context.Context, sw *sweep) error {
 // a Bird con la clave de la atención en vivo: van espaciados (downloadWait). Los plazos suman: uno empieza solo
 // dentro de downloadsBudget y si cabe entero antes del fin de la pasada, con lo que guarda para anotarlo y limpiar.
 func (s *Service) downloadAudios(passCtx context.Context) {
+	if s.cfg.AudiosFrom.IsZero() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(passCtx, s.downloadsBudget)
 	defer cancel()
 	deadline, bounded := passCtx.Deadline()
@@ -443,7 +452,7 @@ func (s *Service) downloadAudios(passCtx context.Context) {
 	}
 	started := false
 	for fits() {
-		list, err := s.store.PendingAudios(ctx, maxAttempts, downloadsBatch)
+		list, err := s.store.PendingAudios(ctx, s.cfg.AudiosFrom, maxAttempts, downloadsBatch)
 		if err != nil {
 			slog.Warn("métricas de voz: audios pendientes", "error", err)
 			return
