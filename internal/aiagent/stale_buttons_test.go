@@ -76,3 +76,12 @@ func TestInstructions_NoMedicalAdviceForPaperwork(t *testing.T) {
 		}
 	}
 }
+
+// TestInstructions_SIAUMenuWord: «siau» es el nombre de la opción del menú que el paciente eligió, no una
+// frase suya: el modelo no debe explicarla (producción: «Con "siau" se entiende que…»).
+func TestInstructions_SIAUMenuWord(t *testing.T) {
+	text := instructions(sm.EscalationReasonSIAU, "MAIN_MENU")
+	if !strings.Contains(text, "«siau»") || !strings.Contains(text, "opción del menú") {
+		t.Fatalf("las instrucciones de SIAU no aclaran la palabra del menú:\n%s", text)
+	}
+}

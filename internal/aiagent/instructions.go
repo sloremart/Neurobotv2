@@ -89,6 +89,8 @@ func instructions(reason, step string) string {
 		b.WriteString("entiende qué pide, haz como mucho una pregunta corta; con su respuesta, o de una vez si ya ")
 		b.WriteString("se entiende, pásalo a una persona con un resumen de lo que pide. No resuelvas quejas ni ")
 		b.WriteString("trámites tú mismo.\n")
+		b.WriteString("Si en la conversación el paciente aparece escribiendo «siau», es el nombre de la opción del menú ")
+		b.WriteString("que eligió (Atención al usuario), no algo que haya dicho: no lo expliques ni lo repitas.\n")
 	default:
 		b.WriteString("Entiende qué necesita el paciente; devuélvelo al bot si puede seguir, o pásalo a una persona.\n")
 	}
