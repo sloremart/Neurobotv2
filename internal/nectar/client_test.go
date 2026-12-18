@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ type fakeNectar struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
 	calls    []string // "METHOD path"
+	queries  []string // la consulta cruda de cada llamada
 	bodies   [][]byte
 	notMine  bool
 	conflict string // reason del 409 a devolver en /messages
@@ -51,6 +53,7 @@ func newFakeNectar(t *testing.T) *fakeNectar {
 		}
 		f.mu.Lock()
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
+		f.queries = append(f.queries, r.URL.RawQuery)
 		f.bodies = append(f.bodies, body)
 		notMine, conflict, stateBody, availBody := f.notMine, f.conflict, f.stateBody, f.availBody
 		f.mu.Unlock()
@@ -172,7 +175,7 @@ func TestA404IsErrNotMineOnEveryRoute(t *testing.T) {
 	ctx := context.Background()
 	checks := []error{
 		func() error { _, e := c.GetState(ctx, 1234); return e }(),
-		func() error { _, e := c.GetAvailability(ctx, 1234); return e }(),
+		func() error { _, e := c.GetAvailability(ctx, 1234, nil); return e }(),
 		func() error { _, e := c.Resolve(ctx, "57300", 0); return e }(),
 		func() error { _, e := c.SendText(ctx, 1234, "x"); return e }(),
 		c.Close(ctx, 1234),
@@ -224,12 +227,38 @@ func TestEscalateCarriesReasonAndSummary(t *testing.T) {
 func TestAvailabilityFalseIsANormalAnswer(t *testing.T) {
 	f := newFakeNectar(t)
 	c := newTestClient(f)
-	a, err := c.GetAvailability(context.Background(), 1234)
+	a, err := c.GetAvailability(context.Background(), 1234, nil)
 	if err != nil {
 		t.Fatalf("«no se puede escalar» es respuesta normal, no error: %v", err)
 	}
 	if a.Available || a.Reason != "fuera_de_horario" {
 		t.Fatalf("%+v", a)
+	}
+}
+
+// Con un equipo sugerido la disponibilidad viaja con ?team_id= (Plan 64 de Néctar) y la firma
+// cubre esa consulta junto al nonce (el falso la verifica sobre la URL entera); sin equipo, la
+// petición de siempre.
+func TestAvailabilityCarriesTheSuggestedTeam(t *testing.T) {
+	f := newFakeNectar(t)
+	c := newTestClient(f)
+	team := int64(7)
+	if _, err := c.GetAvailability(context.Background(), 1234, &team); err != nil {
+		t.Fatalf("con equipo: %v", err)
+	}
+	if _, err := c.GetAvailability(context.Background(), 1234, nil); err != nil {
+		t.Fatalf("sin equipo: %v", err)
+	}
+	if len(f.queries) != 2 {
+		t.Fatalf("llamadas = %d", len(f.queries))
+	}
+	withTeam, _ := url.ParseQuery(f.queries[0])
+	if withTeam.Get("team_id") != "7" || withTeam.Get("n") == "" {
+		t.Fatalf("con equipo: consulta = %q", f.queries[0])
+	}
+	without, _ := url.ParseQuery(f.queries[1])
+	if without.Has("team_id") || without.Get("n") == "" {
+		t.Fatalf("sin equipo: consulta = %q", f.queries[1])
 	}
 }
 
@@ -587,7 +616,7 @@ func TestBodylessGetsCarryAOneTimeNonce(t *testing.T) {
 	fixed := time.Date(2026, 11, 29, 23, 33, 55, 0, time.UTC)
 	c.now = func() time.Time { return fixed }
 	for i := 0; i < 2; i++ {
-		if _, err := c.GetAvailability(context.Background(), 111); err != nil {
+		if _, err := c.GetAvailability(context.Background(), 111, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

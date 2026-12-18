@@ -21,7 +21,7 @@ func TestButtonSteps_MaxRetriesKeepsEscalationNotice(t *testing.T) {
 		{sm.StateAskBabyWeight, askBabyWeightHandler(), nil},
 		{sm.StateGfrDisease, gfrDiseaseHandler(), nil},
 		{sm.StateAskSedation, askSedationHandler(), map[string]string{"cups_code": "883533", "ocr_is_sedated": "", "_prompted_sedation": "1"}},
-		{sm.StateConfirmOCRResult, confirmOCRResultHandler(nil, nil), nil},
+		{sm.StateConfirmOCRResult, confirmOCRResultHandler(nil, nil, nil), nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.state, func(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
@@ -30,19 +31,19 @@ import (
 // dependiente-sola, el flujo pide la orden de la EMG en lugar de consolidar).
 // medRepo se usa para bloquear órdenes de inyección/infusión cuando el paciente no tiene
 // autorización en medication_pending (evita que el flujo de orden eluda la validación de medicamentos).
-func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, procedureRepo repository.ProcedureRepository, birdClient *bird.Client, wlRepo WaitingListCreator, apptSvc *services.AppointmentService, medRepo *local.MedicationPendingRepo) {
-	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(wlRepo, ocrSvc, birdClient))
+func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, procedureRepo repository.ProcedureRepository, birdClient *bird.Client, wlRepo WaitingListCreator, apptSvc *services.AppointmentService, medRepo *local.MedicationPendingRepo, cfg *config.Config) {
+	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(wlRepo, ocrSvc, birdClient, cfg))
 	m.Register(sm.StateSelectWaitingList, selectWaitingListHandler(wlRepo))
 	sm.RegisterReturnMenu(sm.StateSelectWaitingList, waitingListReturnOptions)
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandlerFor(m, ocrSvc, birdClient))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandlerFor(m, ocrSvc, birdClient, cfg))
 	// La segunda lectura del código la hace el OCR; sin él (nil) se salta ese paso.
 	var cupsReader CupsCodeReader
 	if ocrSvc != nil {
 		cupsReader = ocrSvc
 	}
 	m.Register(sm.StateValidateOCR, validateOCRHandler(procedureRepo, cupsReader, medRepo))
-	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(procedureRepo, birdClient))
-	m.Register(sm.StateOCRFailed, ocrFailedHandler(birdClient))
+	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(procedureRepo, birdClient, cfg))
+	m.Register(sm.StateOCRFailed, ocrFailedHandler(birdClient, cfg))
 	m.Register(sm.StateAskManualCups, askManualCupsHandler(procedureRepo))
 	m.Register(sm.StateSelectProcedure, selectProcedureHandler())
 	sm.RegisterReturnMenu(sm.StateSelectProcedure, procedureReturnOptions)
@@ -98,7 +99,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 		payloadOption("Tiene la orden de electromiografía", "emg_order_yes"),
 		payloadOption("No tiene la orden", "emg_order_no"),
 	)
-	m.Register(sm.StateUploadEmgOrder, uploadEmgOrderHandler(ocrSvc, birdClient))
+	m.Register(sm.StateUploadEmgOrder, uploadEmgOrderHandler(ocrSvc, birdClient, cfg))
 	// Los CUPS escritos aquí son los de la orden de EMG: en Néctar el comando de CUPS los suma a
 	// los dependientes de la 1ª orden (emg_dep_cups_json) si los hay, como el handler con la foto (C5).
 	emgCups := agentCupsReturnInput()
@@ -157,11 +158,11 @@ func agentCupsReplaceOrderInput() sm.ReturnInput {
 
 // ocrRetryButtons builds the retry/escalation buttons for OCR errors.
 // Only includes "Hablar con agente" if agents are available.
-func ocrRetryButtons(birdClient *bird.Client, sess *session.Session) []sm.Button {
+func ocrRetryButtons(birdClient *bird.Client, sess *session.Session, cfg *config.Config) []sm.Button {
 	buttons := []sm.Button{
 		{Text: "Enviar de nuevo", Payload: "retry_photo"},
 	}
-	if birdClient != nil && birdClient.HasAvailableAgentsFor(sess.PhoneNumber, sess.ConversationID) {
+	if birdClient != nil && agentsAvailable(birdClient, cfg, sess) {
 		buttons = append(buttons, sm.Button{Text: "Hablar con agente", Payload: "escalate_agent"})
 	}
 	return buttons
@@ -189,7 +190,7 @@ func ocrFailureMessage(errReason string) string {
 // ASK_MEDICAL_ORDER (automático) — pide foto de la orden y transiciona a UPLOAD.
 // Para pacientes PARTICULAR: primero pregunta si tienen orden médica.
 // Si sí → sube foto y flujo normal. Si no → escala a agente y registra en lista de espera.
-func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
+func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRService, birdClient *bird.Client, cfg *config.Config) sm.StateHandler {
 	return withFreshOrderURL(func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (res *sm.StateResult, err error) {
 		// El stash que NO se pudo leer debe borrarse de la BD, no solo del mapa en memoria: la sesión se
 		// recarga de BD en el mensaje siguiente y la URL rota volvería, reintentándose para siempre
@@ -221,7 +222,7 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 		// Orden GUARDADA antes de llegar aquí (stash, §8.1 #1): usarla directamente, sin re-pedir la foto.
 		// Un solo intento: el stash se limpia SIEMPRE; si el OCR falla se cae al flujo normal (pedir foto).
 		if pages := sm.StashedOrderURLs(sess); len(pages) > 0 && ocrSvc != nil {
-			stashRes, stashErr := processStashedOrder(ctx, sess, ocrSvc, birdClient, pages)
+			stashRes, stashErr := processStashedOrder(ctx, sess, ocrSvc, birdClient, pages, cfg)
 			if stashErr == nil && stashRes != nil && (stashRes.NextState == sm.StateValidateOCR || stashRes.NextState == sm.StateEscalateToAgent) {
 				stashRes.ClearCtx = append(stashRes.ClearCtx, sm.StashKeysToClear()...)
 				stashRes.WithEvent("stashed_order_used", map[string]interface{}{"pages": len(pages)})
@@ -542,13 +543,15 @@ func selectWaitingListHandler(wlRepo WaitingListCreator) sm.StateHandler {
 }
 
 // UPLOAD_MEDICAL_ORDER (interactivo) — espera imagen, procesa OCR
-func uploadMedicalOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
-	return uploadMedicalOrderHandlerFor(nil, ocrSvc, birdClient)
+//
+//nolint:unparam // deuda previa (envoltorio de pruebas): el cambio solo añade cfg a la firma
+func uploadMedicalOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client, cfg *config.Config) sm.StateHandler {
+	return uploadMedicalOrderHandlerFor(nil, ocrSvc, birdClient, cfg)
 }
 
 // uploadMedicalOrderHandlerFor es uploadMedicalOrderHandler con la máquina, para saber si el asistente
 // virtual atendería «Hablar con agente» (m nil = sin asistente, como siempre).
-func uploadMedicalOrderHandlerFor(m *sm.Machine, ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
+func uploadMedicalOrderHandlerFor(m *sm.Machine, ocrSvc *services.OCRService, birdClient *bird.Client, cfg *config.Config) sm.StateHandler {
 	return withFreshOrderURL(func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		switch msg.MessageType {
 		case "image", "document":
@@ -560,7 +563,7 @@ func uploadMedicalOrderHandlerFor(m *sm.Machine, ocrSvc *services.OCRService, bi
 				return sm.NewResult(sess.CurrentState).
 					WithText("No pudimos obtener el archivo. Por favor envía otra foto o PDF."), nil
 			}
-			res, err := processOrderMedia(ctx, sess, ocrSvc, birdClient, mediaURL)
+			res, err := processOrderMedia(ctx, sess, ocrSvc, birdClient, mediaURL, cfg)
 			if err != nil {
 				return res, err
 			}
@@ -574,7 +577,7 @@ func uploadMedicalOrderHandlerFor(m *sm.Machine, ocrSvc *services.OCRService, bi
 				aiAgentTakesAskedEscalation(ctx, m, sess, sm.EscalationReasonOCRAskedForAgent) {
 				return ocrAskedForAgentResult(), nil
 			}
-			return uploadNonMedia(sess, birdClient, msg)
+			return uploadNonMedia(sess, birdClient, msg, cfg) //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 		}
 	})
 }
@@ -695,8 +698,8 @@ func budgetAllowsExtraPage(ctx context.Context) bool {
 // ciclo 133). La primera hoja decide el siguiente paso (mismo camino de siempre) y las demás se fusionan
 // con el mismo mecanismo que las páginas adicionales del paso "¿Es correcto?" (mergeCupsJSON, dedupe por
 // código). Una hoja ilegible NO tumba la orden: se registra y se sigue con las que sí se leyeron.
-func processStashedOrder(ctx context.Context, sess *session.Session, ocrSvc *services.OCRService, birdClient *bird.Client, pages []string) (*sm.StateResult, error) {
-	res, err := processOrderMedia(ctx, sess, ocrSvc, birdClient, pages[0])
+func processStashedOrder(ctx context.Context, sess *session.Session, ocrSvc *services.OCRService, birdClient *bird.Client, pages []string, cfg *config.Config) (*sm.StateResult, error) {
+	res, err := processOrderMedia(ctx, sess, ocrSvc, birdClient, pages[0], cfg)
 	if err != nil || res == nil || res.NextState != sm.StateValidateOCR {
 		return res, err
 	}
@@ -725,7 +728,9 @@ func processStashedOrder(ctx context.Context, sess *session.Session, ocrSvc *ser
 // processOrderMedia corre el OCR sobre una imagen/PDF de orden médica y decide el siguiente paso.
 // Extraído de uploadMedicalOrderHandler SIN cambios de lógica para poder reutilizarlo con la orden
 // GUARDADA del primer mensaje (stash, §8.1 #1): mismo código para foto recién enviada o guardada.
-func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *services.OCRService, birdClient *bird.Client, mediaURL string) (*sm.StateResult, error) {
+//
+//nolint:unparam // deuda previa (el error ya era siempre nil): el cambio solo añade cfg a la firma
+func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *services.OCRService, birdClient *bird.Client, mediaURL string, cfg *config.Config) (*sm.StateResult, error) {
 	ocrResult, err := ocrSvc.AnalyzeDocument(ctx, mediaURL)
 	if err != nil {
 		eventType := "ocr_error"
@@ -736,7 +741,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 		observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_failed",
 			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: eventType})
 		return sm.NewResult(sess.CurrentState).
-			WithButtons(msg, ocrRetryButtons(birdClient, sess)...). //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+			WithButtons(msg, ocrRetryButtons(birdClient, sess, cfg)...). //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 			WithContext(sm.CtxOCRFailureCause, eventType).
 			WithEvent(eventType, map[string]interface{}{"error": err.Error()}), nil
 	}
@@ -749,7 +754,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 		return sm.NewResult(sess.CurrentState).
 			WithButtons(
 				ocrFailureMessage(ocrResult.Error),
-				ocrRetryButtons(birdClient, sess)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+				ocrRetryButtons(birdClient, sess, cfg)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 			).
 			WithContext(sm.CtxOCRFailureCause, cause).
 			WithEvent("ocr_failed", map[string]interface{}{"error": ocrResult.Error}), nil
@@ -808,7 +813,7 @@ func ocrAskedForAgentResult() *sm.StateResult {
 
 // uploadNonMedia maneja texto/postbacks en UPLOAD_MEDICAL_ORDER (extraído del default del switch,
 // sin cambios de lógica).
-func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.InboundMessage) (*sm.StateResult, error) {
+func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.InboundMessage, cfg *config.Config) (*sm.StateResult, error) {
 	// Texto u otro tipo de mensaje
 	if msg.IsPostback {
 		switch msg.PostbackPayload {
@@ -817,7 +822,7 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 				WithText("Envía otra foto o PDF de tu orden médica."), nil
 		case "escalate_agent":
 			// Re-check agent availability (button may have been shown before agents went offline)
-			if birdClient != nil && !birdClient.HasAvailableAgentsFor(sess.PhoneNumber, sess.ConversationID) {
+			if birdClient != nil && !agentsAvailable(birdClient, cfg, sess) {
 				return sm.NewResult(sess.CurrentState).
 					WithButtons(
 						"En este momento no hay agentes disponibles. ¿Qué deseas hacer?",
@@ -1393,7 +1398,7 @@ const maxTextRunes = 4096
 const maxOrderNameRunes = 60
 
 // CONFIRM_OCR_RESULT (interactivo) — usuario confirma o corrige
-func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdClient *bird.Client) sm.StateHandler {
+func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdClient *bird.Client, cfg *config.Config) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, "ocr_correct", "ocr_incorrect")
 		if result != nil {
@@ -1561,7 +1566,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 			return sm.NewResult(sm.StateUploadMedicalOrder).
 				WithButtons(
 					"Entendido. ¿Qué deseas hacer?",
-					ocrRetryButtons(birdClient, sess)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+					ocrRetryButtons(birdClient, sess, cfg)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				).
 				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource).
 				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), nil
@@ -1572,12 +1577,12 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 }
 
 // OCR_FAILED (automático) — error en OCR, redirige
-func ocrFailedHandler(birdClient *bird.Client) sm.StateHandler {
+func ocrFailedHandler(birdClient *bird.Client, cfg *config.Config) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		return sm.NewResult(sm.StateUploadMedicalOrder).
 			WithButtons(
 				"No pudimos procesar tu orden médica. ¿Qué deseas hacer?",
-				ocrRetryButtons(birdClient, sess)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+				ocrRetryButtons(birdClient, sess, cfg)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 			).
 			WithEvent("ocr_failed_redirect", nil), nil
 	}

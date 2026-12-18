@@ -6,13 +6,14 @@ import (
 	"strings"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
 // RegisterPostActionHandlers registra los handlers de post-acción y estados terminales (Fase 11).
-func RegisterPostActionHandlers(m *sm.Machine, birdClient *bird.Client) {
-	m.Register(sm.StatePostActionMenu, postActionMenuHandler(birdClient))
+func RegisterPostActionHandlers(m *sm.Machine, birdClient *bird.Client, cfg *config.Config) {
+	m.Register(sm.StatePostActionMenu, postActionMenuHandler(birdClient, cfg))
 	sm.RegisterStaticReturnMenu(sm.StatePostActionMenu,
 		payloadOption("Consultar mis citas", "ver_citas"),
 		payloadOption("Ir al menú principal", "menu_principal"),
@@ -55,7 +56,7 @@ func buildPostActionList(body string) *sm.ListMessage {
 
 // POST_ACTION_MENU (interactivo) — menú con lista de 3 opciones + texto "agente".
 // Acepta payloads: ver_citas, menu_principal, terminar_chat, y texto "agente".
-func postActionMenuHandler(birdClient *bird.Client) sm.StateHandler {
+func postActionMenuHandler(birdClient *bird.Client, cfg *config.Config) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		payload := msg.Text
 		if msg.PostbackPayload != "" {
@@ -64,7 +65,7 @@ func postActionMenuHandler(birdClient *bird.Client) sm.StateHandler {
 
 		// Accept "agente" as free-text input (case insensitive)
 		if strings.EqualFold(strings.TrimSpace(payload), "agente") {
-			if birdClient != nil && !birdClient.HasAvailableAgentsFor(sess.PhoneNumber, sess.ConversationID) { //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+			if birdClient != nil && !agentsAvailable(birdClient, cfg, sess) { //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				r := sm.NewResult(sess.CurrentState).
 					WithEvent("agent_unavailable", nil)
 				r.Messages = append(r.Messages, buildPostActionList("En este momento no hay agentes disponibles. Por favor selecciona una opción."))
@@ -77,7 +78,7 @@ func postActionMenuHandler(birdClient *bird.Client) sm.StateHandler {
 				WithEvent("post_action_selected", map[string]interface{}{"action": "escalate"}), nil
 		}
 
-		agentsAvailable := birdClient != nil && birdClient.HasAvailableAgentsFor(sess.PhoneNumber, sess.ConversationID) //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+		offerAgent := birdClient != nil && agentsAvailable(birdClient, cfg, sess) //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 
 		result, selected := sm.ValidateButtonResponse(sess, msg,
 			"ver_citas", "menu_principal", "terminar_chat")
@@ -87,7 +88,7 @@ func postActionMenuHandler(birdClient *bird.Client) sm.StateHandler {
 			}
 			result.Messages = nil
 			listText := "¿Qué deseas hacer ahora?"
-			if agentsAvailable {
+			if offerAgent {
 				listText += "\n\nTambién puedes escribir *agente* para hablar con un asesor."
 			}
 			result.Messages = append(result.Messages, buildPostActionList(listText))

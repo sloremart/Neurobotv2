@@ -249,11 +249,11 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// El chequeo de HORARIO existe porque HasAvailableAgents confía en la presencia de Bird, y
 		// un agente que deja su estado encendido al irse mantiene el gate abierto toda la noche —
 		// así pasó el bucle del 11/12-ago-2026 a las 4 a.m. El reloj del centro no depende de nadie.
-		// En Néctar la disponibilidad es por conversación (HasAvailableAgentsFor); en Bird cae en
-		// la presencia global de siempre.
+		// En Néctar la disponibilidad es por conversación y por el equipo que el sobre sugerirá
+		// (suggestedTeam; sin equipo, por canal); en Bird cae en la presencia global de siempre.
 		gate := ""
 		//nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
-		if birdClient != nil && !birdClient.HasAvailableAgentsFor(msg.Phone, sess.ConversationID) {
+		if birdClient != nil && !birdClient.HasAvailableAgentsForTeam(msg.Phone, sess.ConversationID, suggestedTeam(cfg, sess)) {
 			gate = "no_agents"
 		} else if !businessHoursOpen(cfg) {
 			gate = gateOutOfHours

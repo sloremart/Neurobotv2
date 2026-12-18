@@ -323,7 +323,7 @@ func TestProcessOrderMedia_LeavesOrderURLForSecondReading(t *testing.T) {
 	ocrSvc := services.NewOCRServiceForTest(ocrSrv.URL)
 
 	url := fileSrv.URL + "/p1.jpg"
-	res, err := processOrderMedia(context.Background(), testSess(sm.StateUploadMedicalOrder), ocrSvc, nil, url)
+	res, err := processOrderMedia(context.Background(), testSess(sm.StateUploadMedicalOrder), ocrSvc, nil, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestProcessOrderMedia_LeavesOrderURLForSecondReading(t *testing.T) {
 	}
 
 	pages := []string{fileSrv.URL + "/p1.jpg", fileSrv.URL + "/p2.jpg"}
-	res, err = processStashedOrder(context.Background(), testSess(sm.StateAskMedicalOrder), ocrSvc, nil, pages)
+	res, err = processStashedOrder(context.Background(), testSess(sm.StateAskMedicalOrder), ocrSvc, nil, pages, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,15 +348,15 @@ func TestUploadSteps_DropStaleOrderURL(t *testing.T) {
 	ctx := context.Background()
 	for name, run := range map[string]func(*session.Session) (*sm.StateResult, error){
 		"upload": func(s *session.Session) (*sm.StateResult, error) {
-			return uploadMedicalOrderHandler(nil, nil)(ctx, s, textM("hola"))
+			return uploadMedicalOrderHandler(nil, nil, nil)(ctx, s, textM("hola"))
 		},
 		"upload_emg": func(s *session.Session) (*sm.StateResult, error) {
-			return uploadEmgOrderHandler(nil, nil)(ctx, s, textM("hola"))
+			return uploadEmgOrderHandler(nil, nil, nil)(ctx, s, textM("hola"))
 		},
 		"ask_order": func(s *session.Session) (*sm.StateResult, error) {
 			s.SetContext("entity_category", "PARTICULAR")
 			s.SetContext("_prompted_has_order", "1")
-			return askMedicalOrderHandler(nil, nil, nil)(ctx, s, postbackM("has_order_yes"))
+			return askMedicalOrderHandler(nil, nil, nil, nil)(ctx, s, postbackM("has_order_yes"))
 		},
 	} {
 		sess := testSess(sm.StateUploadMedicalOrder)
@@ -377,7 +377,7 @@ func TestUploadSteps_DropStaleOrderURL(t *testing.T) {
 	sess := testSess(sm.StateUploadMedicalOrder)
 	sess.SetContext(ctxOCROrderURL, stale)
 	url := fileSrv.URL + "/p1.jpg"
-	res, err := uploadMedicalOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil)(ctx, sess, imageMsg(url))
+	res, err := uploadMedicalOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)(ctx, sess, imageMsg(url))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +434,7 @@ func TestProcessOrderMedia_NewOrderClearsPreviousCorrections(t *testing.T) {
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	sess.SetContext(ctxCupsCorrections, `[{"leido":"890279","usado":"890274","via":"nombre","nombre":"NEURO"}]`)
-	res, err := processOrderMedia(context.Background(), sess, services.NewOCRServiceForTest(ocrSrv.URL), nil, fileSrv.URL+"/p1.jpg")
+	res, err := processOrderMedia(context.Background(), sess, services.NewOCRServiceForTest(ocrSrv.URL), nil, fileSrv.URL+"/p1.jpg", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

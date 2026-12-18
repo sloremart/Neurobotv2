@@ -31,7 +31,7 @@ func ensureMenus() {
 		cfg := &config.Config{BotName: "NeuroBot", CenterName: "Neuro"}
 		handlers.RegisterGreetingHandlers(m, cfg, nil)
 		handlers.RegisterIdentificationHandlers(m, nil)
-		handlers.RegisterMedicalOrderHandlers(m, nil, nil, nil, nil, nil, nil)
+		handlers.RegisterMedicalOrderHandlers(m, nil, nil, nil, nil, nil, nil, nil)
 		handlers.RegisterAppointmentHandlers(m, nil, nil, nil, nil, nil)
 		handlers.RegisterSlotHandlers(m, nil, nil, nil, nil, nil, nil, nil, nil)
 		handlers.RegisterRegistrationHandlers(m, nil, nil)

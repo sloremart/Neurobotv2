@@ -40,7 +40,7 @@ func (b *escalationBridge) SendTemplate(context.Context, int64, bird.TemplateCon
 	return "m", nil
 }
 
-func (b *escalationBridge) Available(context.Context, int64) (bool, string, error) {
+func (b *escalationBridge) Available(context.Context, int64, *int64) (bool, string, error) {
 	return true, "", nil
 }
 

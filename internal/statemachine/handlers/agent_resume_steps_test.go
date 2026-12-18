@@ -186,7 +186,7 @@ func TestMedicationConfirmOrden_NectarResumeRepeatsTheMismatch(t *testing.T) {
 
 func TestConfirmOCRResult_NectarResumeRepeatsWhatWasRead(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(nil, nil))
+	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(nil, nil, nil))
 	cups := []services.CUPSEntry{{Code: "930810", Name: "ELECTROMIOGRAFIA", Quantity: 4}, {Code: "891509", Name: "NEUROCONDUCCION", Quantity: 1}}
 	cupsJSON, _ := json.Marshal(cups)
 	sess := resumeTurnSess(sm.StateConfirmOCRResult, true)
@@ -331,7 +331,7 @@ func TestConfirmOCRResult_NectarResumeKeepsTheSkippedNote(t *testing.T) {
 	read, _ := json.Marshal([]services.CUPSEntry{{Code: "890271", Name: "EMG", Quantity: 1}, {Code: "999999", Name: "OTRO", Quantity: 1}})
 	m := sm.NewMachine()
 	m.Register(sm.StateValidateOCR, validateOCRHandler(procRepo, nil, nil))
-	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(procRepo, nil))
+	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(procRepo, nil, nil))
 
 	validate := testSess(sm.StateValidateOCR)
 	validate.Context["ocr_cups_json"] = string(read)

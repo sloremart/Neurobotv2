@@ -68,7 +68,7 @@ func TestUploadOrder_ThirdFailedReadEscalates(t *testing.T) {
 	ocrSrv := scriptedOCRServer(t, &calls, "error", ocrNoCupsResponse, ocrNoCupsResponse, ocrNoCupsResponse)
 	fileSrv := newMockFileServer()
 	defer fileSrv.Close()
-	handler := uploadMedicalOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil)
+	handler := uploadMedicalOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	for i := 1; i <= 2; i++ {
@@ -114,7 +114,7 @@ func TestUploadOrder_SuccessfulReadResetsFailedReads(t *testing.T) {
 		ocrNoCupsResponse, ocrNoCupsResponse)
 	fileSrv := newMockFileServer()
 	defer fileSrv.Close()
-	handler := uploadMedicalOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil)
+	handler := uploadMedicalOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	want := []string{
@@ -168,7 +168,7 @@ func TestAskMedicalOrder_StashFailureDoesNotCount(t *testing.T) {
 	sess.SetContext("wl_offer_done", "1")
 	sess.SetContext(sm.CtxOCRFailedReads, "2")
 	sess.SetContext(sm.StashedOrderURLsKey, `["`+fileSrv.URL+`/p1.jpg"]`)
-	res, err := askMedicalOrderHandler(nil, services.NewOCRServiceForTest(ocrSrv.URL), nil)(
+	res, err := askMedicalOrderHandler(nil, services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)(
 		context.Background(), sess, textM(""))
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +186,7 @@ func TestAskMedicalOrder_StashFailureDoesNotCount(t *testing.T) {
 func TestEscalationExit_ClearsFailedReads(t *testing.T) {
 	sess := testSess(sm.StateUploadMedicalOrder)
 	sess.SetContext(sm.CtxOCRFailedReads, "2")
-	res, err := uploadNonMedia(sess, nil, postbackM("escalate_agent"))
+	res, err := uploadNonMedia(sess, nil, postbackM("escalate_agent"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestConfirmOCR_CorrectClearsFailedReads(t *testing.T) {
 	sess := testSess(sm.StateConfirmOCRResult)
 	sess.SetContext("ocr_cups_json", `[{"cups_code":"883141","cups_name":"RM","quantity":1}]`)
 	sess.SetContext(sm.CtxOCRFailedReads, "2")
-	res, err := confirmOCRResultHandler(activeCatalogRepo(), nil)(context.Background(), sess, postbackM("ocr_correct"))
+	res, err := confirmOCRResultHandler(activeCatalogRepo(), nil, nil)(context.Background(), sess, postbackM("ocr_correct"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestUploadEmgOrder_ThirdFailedReadEscalates(t *testing.T) {
 	ocrSrv := scriptedOCRServer(t, &calls, "error", ocrNoCupsResponse, ocrNoCupsResponse)
 	fileSrv := newMockFileServer()
 	defer fileSrv.Close()
-	handler := uploadEmgOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil)
+	handler := uploadEmgOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)
 
 	sess := testSess(sm.StateUploadEmgOrder)
 	sess.Context["emg_dep_cups_json"] = `[{"cups_code":"891509","cups_name":"NEUROCONDUCCION","quantity":4}]`
@@ -264,7 +264,7 @@ func TestUploadEmgOrder_SuccessfulReadResetsFailedReads(t *testing.T) {
 	ocrSrv := scriptedOCRServer(t, &calls, "error", ocrNoCupsResponse, ocrCupsResponse("930810", "ELECTROMIOGRAFIA"))
 	fileSrv := newMockFileServer()
 	defer fileSrv.Close()
-	handler := uploadEmgOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil)
+	handler := uploadEmgOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)
 
 	sess := testSess(sm.StateUploadEmgOrder)
 	sess.Context["emg_dep_cups_json"] = `[{"cups_code":"891509","cups_name":"NEUROCONDUCCION","quantity":4}]`

@@ -58,7 +58,7 @@ func TestWaitingListEntry_NectarStoresPhone(t *testing.T) {
 			s := prep(testSess(sm.StateAskMedicalOrder))
 			s.SetContext("entity_category", "PARTICULAR")
 			s.SetContext("_prompted_has_order", "1")
-			res, err := askMedicalOrderHandler(repo, nil, nil)(context.Background(), s, postbackM("has_order_no"))
+			res, err := askMedicalOrderHandler(repo, nil, nil, nil)(context.Background(), s, postbackM("has_order_no"))
 			if err != nil {
 				t.Fatal(err)
 			}

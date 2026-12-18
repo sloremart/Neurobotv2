@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -157,7 +158,7 @@ func askEmgOrderHandler() sm.StateHandler {
 // UPLOAD_EMG_ORDER (interactivo): recibe la 2ª foto (orden EMG), corre OCR y FUSIONA sus CUPS con los
 // dependientes de la 1ª orden → vuelve a VALIDATE_OCR para agendar UNA sola cita (ya con EMG el bloque
 // es válido y sigue el flujo normal).
-func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client) sm.StateHandler {
+func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client, cfg *config.Config) sm.StateHandler {
 	return withFreshOrderURL(func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		switch msg.MessageType {
 		case "image", "document":
@@ -184,7 +185,7 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client)
 				}
 				//nolint:nilerr // el fallo de OCR se maneja re-pidiendo la foto, no se propaga a la FSM.
 				return capFailedOrderReads(sess, sm.NewResult(sess.CurrentState).
-					WithButtons("No pudimos leer la orden de la EMG. ¿Qué deseas hacer?", ocrRetryButtons(birdClient, sess)...). //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+					WithButtons("No pudimos leer la orden de la EMG. ¿Qué deseas hacer?", ocrRetryButtons(birdClient, sess, cfg)...). //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 					WithContext(sm.CtxOCRFailureCause, cause).
 					WithEvent("emg_ocr_failed", nil)), nil
 			}
