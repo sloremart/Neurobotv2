@@ -66,6 +66,8 @@ type Capture struct {
 	warnedRead  map[Platform]bool
 	warnedBadID map[Platform]bool
 	lastPurge   string
+	// lastShiftKey es el último día+hora cuyas ventanas del turno se guardaron bien.
+	lastShiftKey string
 }
 
 // New crea la captura. Una fuente nil no se lee.
@@ -103,6 +105,7 @@ func (c *Capture) RunOnce(ctx context.Context, now time.Time) {
 	if c.bird != nil {
 		c.passBird(ctx, now)
 	}
+	c.saveShift(ctx, now)
 	c.purgeDaily(ctx, now)
 }
 

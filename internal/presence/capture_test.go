@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,16 @@ type memStore struct {
 	birdSaves   [][]Reading
 	purges      []time.Time
 	failChanges int
+	shiftSaves  []shiftSave
+	failShift   int
+}
+
+type shiftSave struct {
+	day     time.Time
+	channel string
+	windows [][2]string
+	at      time.Time
+	changed bool
 }
 
 func newMemStore() *memStore { return &memStore{heartbeats: map[Platform]time.Time{}} }
@@ -91,8 +102,33 @@ func (m *memStore) SaveBirdAgents(_ context.Context, _ time.Time, rs []Reading) 
 	return nil
 }
 
-func (m *memStore) SaveShiftWindows(context.Context, time.Time, string, [][2]string, time.Time) (bool, error) {
-	return false, nil
+func (m *memStore) SaveShiftWindows(_ context.Context, day time.Time, channel string, w [][2]string, at time.Time) (bool, error) {
+	if m.failShift > 0 {
+		m.failShift--
+		return false, errors.New("escritura fallida")
+	}
+	// Simula el almacén real: solo escribe si lo último guardado del día y canal es distinto.
+	changed := true
+	for i := len(m.shiftSaves) - 1; i >= 0; i-- {
+		last := m.shiftSaves[i]
+		if last.channel == channel && last.day.Format("2006-01-02") == day.Format("2006-01-02") && last.changed {
+			changed = !reflect.DeepEqual(last.windows, w)
+			break
+		}
+	}
+	m.shiftSaves = append(m.shiftSaves, shiftSave{day, channel, w, at, changed})
+	return changed, nil
+}
+
+// lastWindows devuelve las últimas ventanas que cambiaron para el canal.
+func (m *memStore) lastWindows(channel string) [][2]string {
+	var out [][2]string
+	for _, s := range m.shiftSaves {
+		if s.channel == channel && s.changed {
+			out = s.windows
+		}
+	}
+	return out
 }
 
 func (m *memStore) Purge(_ context.Context, before time.Time) error {
