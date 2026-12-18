@@ -175,3 +175,36 @@ func TestCallRepo_VoicemailStays(t *testing.T) {
 		t.Errorf("%v %v", vm, err)
 	}
 }
+
+// El buzón que antes solo constaba en flow_events se copia a communication_calls; repetirlo no cambia nada, y un
+// buzón de otra llamada de la misma cita (fuera de los 5 minutos) no la marca.
+func TestCallRepo_BackfillVoicemail(t *testing.T) {
+	db, ctx := openLocalTestDB(t), context.Background()
+	repo, stamp := NewCallRepo(db), time.Now().UnixNano()
+	hit, miss, appt := fmt.Sprintf("itest-bf-hit-%d", stamp), fmt.Sprintf("itest-bf-miss-%d", stamp), fmt.Sprintf("APT%d", stamp)
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM communication_calls WHERE bird_call_id IN (?, ?)", hit, miss)
+		_, _ = db.Exec("DELETE FROM flow_events WHERE trace_id = ?", "notif:"+appt)
+	})
+	for id, ago := range map[string]int{hit: 1, miss: 60} {
+		if _, err := db.Exec(`INSERT INTO communication_calls (phone_number, appointment_id, call_type, status, bird_call_id, created_at)
+			VALUES ('+573000000000', ?, 'ivr_reminder', 'initiated', ?, NOW() - INTERVAL ? MINUTE)`, appt, id, ago); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO flow_events (trace_id, flow, step, level, outcome) VALUES (?, 'notif_recordatorio', 'ivr_voicemail', 3, 'info')`,
+		"notif:"+appt); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := repo.BackfillVoicemail(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]bool{hit: true, miss: false} {
+		var vm bool
+		if err := db.QueryRow(`SELECT voicemail FROM communication_calls WHERE bird_call_id = ?`, id).Scan(&vm); err != nil || vm != want {
+			t.Errorf("%s: %v %v", id, vm, err)
+		}
+	}
+}

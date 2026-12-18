@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS voice_call_notes (
     answered        TINYINT(1)  NOT NULL DEFAULT 0,
     whatsapp_status VARCHAR(20) NULL,
     greeting_ms     INT         NULL,
-    updated_at      TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    updated_at      TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_voice_call_notes_updated (updated_at)
 );
 
 CREATE TABLE IF NOT EXISTS voice_rings (
@@ -71,10 +72,24 @@ CREATE TABLE IF NOT EXISTS voice_recordings (
     INDEX idx_voice_recordings_pending (downloaded_at, recorded_at)
 );
 
--- El buzón del IVR solo constaba en flow_events, que se borra a los 45 días. COLLATE: las tablas restauradas de un respaldo
--- pueden tener otro cotejamiento, y la comparación fallaría.
-ALTER TABLE communication_calls ADD COLUMN voicemail TINYINT(1) NOT NULL DEFAULT 0;
-UPDATE communication_calls c
-  JOIN flow_events f ON f.trace_id COLLATE utf8mb4_bin = CONCAT('notif:', c.appointment_id) COLLATE utf8mb4_bin AND f.flow = 'notif_recordatorio'
-   AND f.step = 'ivr_voicemail' AND f.created_at BETWEEN c.created_at AND DATE_ADD(c.created_at, INTERVAL 5 MINUTE)
-   SET c.voicemail = 1;
+-- Índices de las lecturas por hora de las notas (Notes): voice_call_notes.updated_at y voice_agent_handoffs.sent_at
+-- (tabla de la 054).
+--
+-- El buzón del IVR solo constaba en flow_events, que se borra a los 45 días: la columna se crea aquí y la copia la
+-- hace el bot al arrancar (CallRepo.BackfillVoicemail), idempotente. MySQL no tiene ADD ... IF NOT EXISTS: cada
+-- ALTER se arma solo si falta, para que repetir esta migración tras una falla a medias no choque con lo ya hecho.
+SET @ddl = (SELECT IF(COUNT(*) = 0,
+    'ALTER TABLE voice_agent_handoffs ADD INDEX idx_voice_agent_handoffs_sent (sent_at)', 'DO 0')
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'voice_agent_handoffs' AND index_name = 'idx_voice_agent_handoffs_sent');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(COUNT(*) = 0,
+    'ALTER TABLE communication_calls ADD COLUMN voicemail TINYINT(1) NOT NULL DEFAULT 0', 'DO 0')
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'communication_calls' AND column_name = 'voicemail');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

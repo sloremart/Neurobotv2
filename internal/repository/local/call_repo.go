@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
@@ -24,6 +25,52 @@ func (r *CallRepo) InsertCall(ctx context.Context, callID, phone, appointmentID 
 		 VALUES (?, ?, 'ivr_reminder', 'initiated', ?)`,
 		phone, appointmentID, callID)
 	return err
+}
+
+// BackfillVoicemail copia a communication_calls.voicemail el buzón que solo constaba en flow_events (paso
+// ivr_voicemail de notif:<cita>, a menos de 5 min del inicio de la llamada). Estaba en la migración 059: un
+// UPDATE con COLLATE que no usa índices y, si fallaba, dejaba la migración sucia. Aquí se compara en Go (sin
+// mezclar cotejamientos) y es idempotente: se puede correr en cada arranque; lo nuevo ya se escribe al llamar.
+func (r *CallRepo) BackfillVoicemail(ctx context.Context) error {
+	marks, err := r.voicemailMarks(ctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range marks {
+		if _, err := r.db.ExecContext(ctx, `UPDATE communication_calls SET voicemail = 1
+			WHERE appointment_id = ? AND voicemail = 0 AND created_at BETWEEN ? - INTERVAL 5 MINUTE AND ?`,
+			m.appt, m.at, m.at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// voicemailMark es un buzón de flow_events: la cita y cuándo.
+type voicemailMark struct {
+	appt string
+	at   time.Time
+}
+
+func (r *CallRepo) voicemailMarks(ctx context.Context) ([]voicemailMark, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT trace_id, created_at FROM flow_events
+		WHERE flow = 'notif_recordatorio' AND step = 'ivr_voicemail'`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var marks []voicemailMark
+	for rows.Next() {
+		var trace string
+		var at time.Time
+		if err := rows.Scan(&trace, &at); err != nil {
+			return nil, err
+		}
+		if appt, ok := strings.CutPrefix(trace, "notif:"); ok && appt != "" {
+			marks = append(marks, voicemailMark{appt, at})
+		}
+	}
+	return marks, rows.Err()
 }
 
 // UpdateCallResult updates the status and result of an existing call by bird_call_id.

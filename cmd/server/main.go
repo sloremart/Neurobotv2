@@ -378,6 +378,14 @@ func main() {
 	// Fase 22: Notification persistence + preparations + tracking
 	notifRepo := localrepo.NewNotificationRepo(localDB)
 	callRepo := localrepo.NewCallRepo(localDB)
+	// El buzón de las llamadas anteriores a la 059 (solo en flow_events); idempotente, en cada arranque.
+	safeGo("voicemail-backfill", func() {
+		bctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if err := callRepo.BackfillVoicemail(bctx); err != nil {
+			slog.Warn("buzón del IVR: copia desde flow_events incompleta; se repite al próximo arranque", "error", err)
+		}
+	})
 
 	// IVR por Telnyx (IVR_PROVIDER=telnyx): el bot conduce la llamada; Bird Voice queda como siempre
 	// con IVR_PROVIDER=bird (docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md).
