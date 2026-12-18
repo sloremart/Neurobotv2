@@ -40,7 +40,7 @@ mientras que el repaso recupera todo. Queda como opción si algún día se quier
 
 ## Bot
 
-### Datos (migración 055, horas en DATETIME como la 054)
+### Datos (migración 059, horas en DATETIME como la 054)
 
 - `voice_calls`, una fila por llamada con un paciente: `call_id`, `channel_id`, `direction`, `phone`, `phone_hash`,
   `created_at`, `answered_at`, `ended_at`, `status`, `hangup_source`, `agent_id`, `agent_name`, `agent_answered_at`,

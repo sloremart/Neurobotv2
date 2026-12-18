@@ -12,7 +12,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/voicelog"
 )
 
-// VoiceCallRepo persiste voice_calls, voice_call_notes, voice_rings y voice_recordings (migración 055).
+// VoiceCallRepo persiste voice_calls, voice_call_notes, voice_rings y voice_recordings (migración 059).
 type VoiceCallRepo struct {
 	db *sql.DB
 }

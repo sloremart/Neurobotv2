@@ -1,6 +1,6 @@
 //go:build integration
 
-// Llamadas del canal de voz (migración 055) contra MySQL real. Correr con: make test-integration (LOCAL_TEST_DSN).
+// Llamadas del canal de voz (migración 059) contra MySQL real. Correr con: make test-integration (LOCAL_TEST_DSN).
 package local
 
 import (

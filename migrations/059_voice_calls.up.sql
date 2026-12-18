@@ -1,4 +1,4 @@
--- Migration 055: llamadas del canal de voz de Bird (docs/superpowers/specs/2026-12-14-metricas-de-voz-design.md).
+-- Migration 059: llamadas del canal de voz de Bird (docs/superpowers/specs/2026-12-14-metricas-de-voz-design.md).
 --
 -- voice_calls: una fila por llamada con un paciente, entrante o saliente. Todas las horas son de Bird. outcome es
 -- NULL mientras la llamada no esté cerrada. by_flow: la atendió el flujo de Bird, sin motivo de las perdidas: no
