@@ -43,7 +43,7 @@ func TestEscalationSites_WriteTheirReason(t *testing.T) {
 			sess := testSess(sm.StateAskMedicalOrder)
 			sess.SetContext("entity_category", "PARTICULAR")
 			sess.SetContext("_prompted_has_order", "1")
-			return must(askMedicalOrderHandler(nil, nil, nil)(ctx, sess, postbackM("has_order_no")))(t)
+			return must(askMedicalOrderHandler(nil, nil, nil, nil)(ctx, sess, postbackM("has_order_no")))(t)
 		}},
 		{"ocr_sin_codigo", sm.EscalationReasonOCRNoCode, false, func(t *testing.T) *sm.StateResult {
 			res, _, _ := runValidate(t, []services.CUPSEntry{{Name: "SIN CODIGO", Quantity: 1}}, "", nil)
@@ -51,10 +51,10 @@ func TestEscalationSites_WriteTheirReason(t *testing.T) {
 		}},
 		{"ocr_sin_codigo_ni_nombre", sm.EscalationReasonOCRNoCode, false, func(t *testing.T) *sm.StateResult {
 			sess := testSess(sm.StateUploadMedicalOrder)
-			return must(processOrderMedia(ctx, sess, services.NewOCRServiceForTest(ocrSrv.URL), nil, fileSrv.URL+"/p1.jpg"))(t)
+			return must(processOrderMedia(ctx, sess, services.NewOCRServiceForTest(ocrSrv.URL), nil, fileSrv.URL+"/p1.jpg", nil))(t)
 		}},
 		{"ocr_pidio_agente", sm.EscalationReasonOCRAskedForAgent, true, func(t *testing.T) *sm.StateResult {
-			return must(uploadNonMedia(testSess(sm.StateUploadMedicalOrder), nil, postbackM("escalate_agent")))(t)
+			return must(uploadNonMedia(testSess(sm.StateUploadMedicalOrder), nil, postbackM("escalate_agent"), nil))(t)
 		}},
 		{"ocr_json_invalido_validate", sm.EscalationReasonOCRInvalidJSON, false, func(t *testing.T) *sm.StateResult {
 			sess := testSess(sm.StateValidateOCR)
@@ -64,7 +64,7 @@ func TestEscalationSites_WriteTheirReason(t *testing.T) {
 		{"ocr_json_invalido_confirm", sm.EscalationReasonOCRInvalidJSON, false, func(t *testing.T) *sm.StateResult {
 			sess := testSess(sm.StateConfirmOCRResult)
 			sess.SetContext("ocr_cups_json", "no-es-json")
-			return must(confirmOCRResultHandler(&mockProcedureRepo{}, nil)(ctx, sess, postbackM("ocr_correct")))(t)
+			return must(confirmOCRResultHandler(&mockProcedureRepo{}, nil, nil)(ctx, sess, postbackM("ocr_correct")))(t)
 		}},
 		{"bloqueo_sanitas", sm.EscalationReasonSanitasBlock, false, func(*testing.T) *sm.StateResult {
 			return sanitasBloqueoEscalation(testSess(sm.StateSearchSlots), "053105", "test")
@@ -142,16 +142,16 @@ func TestEscalationSites_WriteTheirReason(t *testing.T) {
 		{"agrupacion_vacia", sm.EscalationReasonEmptyGrouping, false, func(t *testing.T) *sm.StateResult {
 			sess := testSess(sm.StateConfirmOCRResult)
 			sess.SetContext("ocr_cups_json", "[]")
-			return must(confirmOCRResultHandler(&mockProcedureRepo{}, nil)(ctx, sess, postbackM("ocr_correct")))(t)
+			return must(confirmOCRResultHandler(&mockProcedureRepo{}, nil, nil)(ctx, sess, postbackM("ocr_correct")))(t)
 		}},
 		{"consolidacion_emg_fallida", sm.EscalationReasonEmgConsolidationFailed, false, func(t *testing.T) *sm.StateResult {
 			return must(confirmConsolidateHandler(nil)(ctx, testSess(sm.StateConfirmConsolidate), postbackM("consolidate_yes")))(t)
 		}},
 		{"emg_pidio_agente", sm.EscalationReasonEmgAskedForAgent, true, func(t *testing.T) *sm.StateResult {
-			return must(uploadEmgOrderHandler(nil, nil)(ctx, testSess(sm.StateUploadEmgOrder), postbackM("escalate_agent")))(t)
+			return must(uploadEmgOrderHandler(nil, nil, nil)(ctx, testSess(sm.StateUploadEmgOrder), postbackM("escalate_agent")))(t)
 		}},
 		{"paciente_pidio_asesor_post_action", sm.EscalationReasonPatientAsked, true, func(t *testing.T) *sm.StateResult {
-			return must(postActionMenuHandler(nil)(ctx, testSess(sm.StatePostActionMenu), textM("agente")))(t)
+			return must(postActionMenuHandler(nil, nil)(ctx, testSess(sm.StatePostActionMenu), textM("agente")))(t)
 		}},
 	}
 
@@ -258,7 +258,7 @@ func TestEscalate_BirdParticularLigaStaysSilent(t *testing.T) {
 
 // El botón «Hablar con agente» de la orden es el paciente pidiendo la persona: el sobre lo dice.
 func TestEscalate_OCRButtonIsPatientAsked(t *testing.T) {
-	res := must(uploadNonMedia(nectarSession(false), nil, postbackM("escalate_agent")))(t)
+	res := must(uploadNonMedia(nectarSession(false), nil, postbackM("escalate_agent"), nil))(t)
 	sess := nectarSession(false)
 	for k, v := range res.UpdateCtx {
 		sess.SetContext(k, v)

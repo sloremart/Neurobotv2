@@ -29,7 +29,9 @@ type fakeNectarBridge struct {
 	events      []string // "text:<mensaje>" y "escalate", en el orden real
 	escalations []bird.Escalation
 	unavailable bool
-	escalateErr error
+	// noTeamAgents: el equipo preguntado no tiene a nadie, pero el canal sí (Plan 64 de Néctar).
+	noTeamAgents bool
+	escalateErr  error
 	// availableCalls cuenta las consultas de disponibilidad (gate de asesores).
 	availableCalls int
 	// availableTeams guarda el equipo de cada consulta (nil = por canal).
@@ -68,6 +70,9 @@ func (b *fakeNectarBridge) Available(_ context.Context, _ int64, teamID *int64) 
 	b.mu.Unlock()
 	if b.unavailable {
 		return false, "fuera del horario de atención", nil
+	}
+	if b.noTeamAgents && teamID != nil {
+		return false, "no_agents_online", nil
 	}
 	return true, "", nil
 }
@@ -1052,3 +1057,71 @@ func TestEscalate_AvailabilityAsksForTheSuggestedTeam(t *testing.T) {
 }
 
 func ptrInt64(v int64) *int64 { return &v }
+
+// El equipo sugerido sin nadie y el canal con asesores: el gate desvía (no escala al vacío del
+// equipo) y las ofertas previas de asesor tampoco salen, porque preguntan por el mismo equipo.
+func TestEscalate_SuggestedTeamWithoutAgentsDivertsAndHidesTheOffer(t *testing.T) {
+	cfg := testEscalationConfig()
+	cfg.NectarTeamByGroup = map[string]int64{"imagenes": 7}
+	sessWithCups := func() *session.Session {
+		s := nectarSession(false)
+		s.SetContext("cups_code", "883100")
+		return s
+	}
+
+	m, nb := nectarMachine(t, cfg, nil)
+	nb.noTeamAgents = true
+	res := escalateOnce(t, m, sessWithCups())
+	if res.NextState != sm.StateMainMenu || len(nb.escalations) != 0 {
+		t.Fatalf("equipo sin asesores: el gate desvía; %s / %d escalaciones", res.NextState, len(nb.escalations))
+	}
+
+	client := bird.NewClientForTest("http://127.0.0.1:1")
+	client.SetNectar(&fakeNectarBridge{noTeamAgents: true})
+	if got := buttonPayloads(ocrRetryButtons(client, sessWithCups(), cfg)); len(got) != 1 || got[0] != "retry_photo" {
+		t.Fatalf("equipo sin asesores: no se ofrece el botón de agente; got %v", got)
+	}
+	upload := sessWithCups()
+	upload.CurrentState = sm.StateUploadMedicalOrder
+	if res, err := uploadNonMedia(upload, client, postbackM("escalate_agent"), cfg); err != nil || res.NextState == sm.StateEscalateToAgent {
+		t.Fatalf("equipo sin asesores: «Hablar con agente» no escala; %v / %v", res, err)
+	}
+	post := sessWithCups()
+	post.CurrentState = sm.StatePostActionMenu
+	postRes, err := postActionMenuHandler(client, cfg)(context.Background(), post,
+		bird.InboundMessage{Phone: post.PhoneNumber, ConversationID: post.ConversationID, Text: "agente"})
+	if err != nil || postRes.NextState == sm.StateEscalateToAgent {
+		t.Fatalf("equipo sin asesores: «agente» en el menú final no escala; %v / %v", postRes, err)
+	}
+
+	// Control: sin equipo sugerido se pregunta por canal, que sí tiene asesores.
+	if got := buttonPayloads(ocrRetryButtons(client, sessWithCups(), testEscalationConfig())); len(got) != 2 {
+		t.Fatalf("por canal hay asesores: el botón sale; got %v", got)
+	}
+}
+
+// En una misma escalación, el equipo que pregunta el gate es el que viaja en el sobre.
+func TestEscalate_AvailabilityTeamIsTheEnvelopeTeam(t *testing.T) {
+	for _, reason := range []string{"", sm.EscalationReasonSIAU} {
+		cfg := testEscalationConfig()
+		cfg.NectarTeamByGroup = map[string]int64{"siau": 12, "imagenes": 7}
+		m, nb := nectarMachine(t, cfg, nil)
+		sess := nectarSession(true)
+		sess.SetContext("cups_code", "883100")
+		if reason != "" {
+			sess.SetContext(sm.CtxEscalationReason, reason)
+		}
+
+		escalateOnce(t, m, sess)
+
+		if len(nb.escalations) != 1 || nb.escalations[0].SuggestedTeamID == nil || len(nb.availableTeams) == 0 {
+			t.Fatalf("motivo %q: escalaciones=%d equipos preguntados=%v", reason, len(nb.escalations), nb.availableTeams)
+		}
+		want := *nb.escalations[0].SuggestedTeamID
+		for _, got := range nb.availableTeams {
+			if got == nil || *got != want {
+				t.Fatalf("motivo %q: gate preguntó %v, el sobre sugiere %d", reason, got, want)
+			}
+		}
+	}
+}

@@ -146,7 +146,7 @@ func TestResultsKeys_ClearedOnEscalationExitAndSessionEnd(t *testing.T) {
 		}
 	}
 	m := sm.NewMachine()
-	RegisterPostActionHandlers(m, nil)
+	RegisterPostActionHandlers(m, nil, nil)
 	res, err := m.Process(context.Background(), testSess(sm.StateTerminated), bird.InboundMessage{})
 	if err != nil {
 		t.Fatal(err)

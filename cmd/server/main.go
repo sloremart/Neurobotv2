@@ -320,7 +320,7 @@ func main() {
 	// Fase 8: Orden Médica y OCR
 	waitingListRepo := localrepo.NewWaitingListRepo(localDB)
 	if repos != nil {
-		handlers.RegisterMedicalOrderHandlers(machine, ocrSvc, repos.Procedure, birdClient, waitingListRepo, appointmentSvc, medRepo)
+		handlers.RegisterMedicalOrderHandlers(machine, ocrSvc, repos.Procedure, birdClient, waitingListRepo, appointmentSvc, medRepo, cfg)
 	}
 	// Fase 9: Validaciones Médicas
 	gfrSvc := services.NewGFRService()
@@ -339,7 +339,7 @@ func main() {
 		handlers.RegisterSlotHandlers(machine, slotSvc, appointmentSvc, repos.Procedure, repos.Price, repos.Entity, waitingListRepo, addrMapper, birdClient)
 	}
 	// Fase 11: Post-Acción y Escalación
-	handlers.RegisterPostActionHandlers(machine, birdClient)
+	handlers.RegisterPostActionHandlers(machine, birdClient, cfg)
 	handlers.RegisterEscalationHandlers(machine, birdClient, cfg, escalationRepo)
 
 	// Recuperación asistida por IA (capa antes de escalar; docs/RECUPERACION-IA.md). Se cablea tras

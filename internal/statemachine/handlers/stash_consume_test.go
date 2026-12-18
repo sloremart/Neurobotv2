@@ -55,7 +55,7 @@ func TestAskMedicalOrder_StashedMultiPage_ReadsEveryPage(t *testing.T) {
 	sess := testSess(sm.StateAskMedicalOrder)
 	sess.Context["stashed_order_urls"] = `["` + fileSrv.URL + `/p1.jpg","` + fileSrv.URL + `/p2.jpg"]`
 
-	res, err := askMedicalOrderHandler(nil, ocrSvc, nil)(context.Background(), sess, textM("x"))
+	res, err := askMedicalOrderHandler(nil, ocrSvc, nil, nil)(context.Background(), sess, textM("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestAskMedicalOrder_StashConsumed_ClearsStashFromDB(t *testing.T) {
 	sess := testSess(sm.StateAskMedicalOrder)
 	sess.Context["stashed_order_urls"] = `["` + fileSrv.URL + `/p1.jpg"]`
 
-	res, err := askMedicalOrderHandler(nil, services.NewOCRServiceForTest(ocrSrv.URL), nil)(context.Background(), sess, textM("x"))
+	res, err := askMedicalOrderHandler(nil, services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)(context.Background(), sess, textM("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestAskMedicalOrder_StashFailure_ClearsStashFromDB(t *testing.T) {
 	sess := testSess(sm.StateAskMedicalOrder)
 	sess.Context["stashed_order_url"] = fileSrv.URL + "/rota.jpg"
 
-	res, err := askMedicalOrderHandler(nil, services.NewOCRServiceForTest(ocrSrv.URL), nil)(context.Background(), sess, textM("x"))
+	res, err := askMedicalOrderHandler(nil, services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)(context.Background(), sess, textM("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestAskMedicalOrder_StashClearSurvivesAutoChain(t *testing.T) {
 	defer fileSrv.Close()
 
 	m := sm.NewMachine()
-	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(nil, services.NewOCRServiceForTest(ocrSrv.URL), nil))
+	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(nil, services.NewOCRServiceForTest(ocrSrv.URL), nil, nil))
 	m.Register(sm.StateValidateOCR, func(_ context.Context, _ *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
 		return sm.NewResult(sm.StateConfirmOCRResult), nil
 	})

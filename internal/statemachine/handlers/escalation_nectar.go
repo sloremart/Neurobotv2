@@ -60,6 +60,13 @@ func suggestedTeam(cfg *config.Config, sess *session.Session) *int64 {
 	return cfg.SuggestedTeamForCups(teamCupsCode(sess))
 }
 
+// agentsAvailable dice si hay asesores para ESTA sesión con la misma pregunta que el gate de la
+// escalación (el equipo sugerido o, sin él, el canal): una oferta de asesor que el gate luego
+// desviaría con «no hay asesores» no debe salir. Quien llama decide qué hacer sin cliente.
+func agentsAvailable(birdClient *bird.Client, cfg *config.Config, sess *session.Session) bool {
+	return birdClient.HasAvailableAgentsForTeam(sess.PhoneNumber, sess.ConversationID, suggestedTeam(cfg, sess))
+}
+
 // emitSuggestedTeam deja `escalacion/equipo_sugerido` DESPUÉS de que Néctar aceptó el escalado:
 // emitirlo al armar el sobre contaría equipos sugeridos de casos que Néctar nunca recibió. Solo
 // cuando hay algo que sugerir: un evento por cada escalación sin mapeo no diría nada.

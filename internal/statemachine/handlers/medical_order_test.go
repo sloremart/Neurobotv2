@@ -105,7 +105,7 @@ func TestAskMedicalOrder_ShowsWaitingList(t *testing.T) {
 	}
 	sess := testSess(sm.StateAskMedicalOrder)
 	sess.SetContext("patient_id", "123")
-	res, err := askMedicalOrderHandler(repo, nil, nil)(context.Background(), sess, textM("x"))
+	res, err := askMedicalOrderHandler(repo, nil, nil, nil)(context.Background(), sess, textM("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestAskMedicalOrder_NoWaitingList_Proceeds(t *testing.T) {
 	}
 	sess := testSess(sm.StateAskMedicalOrder)
 	sess.SetContext("patient_id", "123")
-	res, err := askMedicalOrderHandler(repo, nil, nil)(context.Background(), sess, textM("x"))
+	res, err := askMedicalOrderHandler(repo, nil, nil, nil)(context.Background(), sess, textM("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestAskMedicalOrder_SkipsWhenOfferDone(t *testing.T) {
 	sess := testSess(sm.StateAskMedicalOrder)
 	sess.SetContext("patient_id", "123")
 	sess.SetContext("wl_offer_done", "1") // ya se ofreció (eligió "nueva")
-	res, err := askMedicalOrderHandler(repo, nil, nil)(context.Background(), sess, textM("x"))
+	res, err := askMedicalOrderHandler(repo, nil, nil, nil)(context.Background(), sess, textM("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestSelectWaitingList_New_GoesToAskOrder(t *testing.T) {
 
 func TestAskMedicalOrder_Automatic(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(nil, nil, nil))
+	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(nil, nil, nil, nil))
 
 	sess := testSess(sm.StateAskMedicalOrder)
 	result, err := m.Process(context.Background(), sess, textM("any"))
@@ -225,7 +225,7 @@ func TestAskMedicalOrder_Automatic(t *testing.T) {
 // a la validación SANITAS de medicamentos (punto único de intercepción del flujo reutilizado de agendar).
 func TestAskMedicalOrder_MedicationFlowDiverts(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(nil, nil, nil))
+	m.Register(sm.StateAskMedicalOrder, askMedicalOrderHandler(nil, nil, nil, nil))
 
 	sess := testSess(sm.StateAskMedicalOrder)
 	sess.SetContext("medication_flow", "1")
@@ -240,7 +240,7 @@ func TestAskMedicalOrder_MedicationFlowDiverts(t *testing.T) {
 
 func TestUploadMedicalOrder_TextReceived(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(nil, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(nil, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, textM("hello"))
@@ -255,7 +255,7 @@ func TestUploadMedicalOrder_TextReceived(t *testing.T) {
 
 func TestUploadMedicalOrder_RetryPostback(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(nil, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(nil, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, postbackM("retry_photo"))
@@ -269,7 +269,7 @@ func TestUploadMedicalOrder_RetryPostback(t *testing.T) {
 
 func TestUploadMedicalOrder_EscalateAgentPostback(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(nil, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(nil, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, postbackM("escalate_agent"))
@@ -425,7 +425,7 @@ func TestConfirmOCRResult_Correct(t *testing.T) {
 	cupsJSON, _ := json.Marshal(cups)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(&mockProcedureRepo{}, nil))
+	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(&mockProcedureRepo{}, nil, nil))
 
 	sess := testSess(sm.StateConfirmOCRResult)
 	sess.Context["ocr_cups_json"] = string(cupsJSON)
@@ -441,7 +441,7 @@ func TestConfirmOCRResult_Correct(t *testing.T) {
 
 func TestConfirmOCRResult_Incorrect(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(&mockProcedureRepo{}, nil))
+	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(&mockProcedureRepo{}, nil, nil))
 
 	sess := testSess(sm.StateConfirmOCRResult)
 	result, err := m.Process(context.Background(), sess, postbackM("ocr_incorrect"))
@@ -492,7 +492,7 @@ func TestUploadMedicalOrder_ImageSuccess(t *testing.T) {
 	ocrSvc := services.NewOCRServiceForTest(ocrSrv.URL)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, imageMsg(fileSrv.URL+"/order.jpg"))
@@ -517,7 +517,7 @@ func TestUploadMedicalOrder_DocumentSuccess(t *testing.T) {
 	ocrSvc := services.NewOCRServiceForTest(ocrSrv.URL)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, documentMsg(fileSrv.URL+"/order.pdf"))
@@ -536,7 +536,7 @@ func TestUploadMedicalOrder_DocumentEmptyURL(t *testing.T) {
 	ocrSvc := services.NewOCRServiceForTest("http://unused")
 
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, documentMsg(""))
@@ -552,7 +552,7 @@ func TestUploadMedicalOrder_ImageEmptyURL(t *testing.T) {
 	ocrSvc := services.NewOCRServiceForTest("http://unused")
 
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, imageMsg(""))
@@ -578,7 +578,7 @@ func TestUploadMedicalOrder_ImageOCRError(t *testing.T) {
 	ocrSvc := services.NewOCRServiceForTest(ocrSrv.URL)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, imageMsg(fileSrv.URL+"/order.jpg"))
@@ -601,7 +601,7 @@ func TestUploadMedicalOrder_ImageNoCups(t *testing.T) {
 	ocrSvc := services.NewOCRServiceForTest(ocrSrv.URL)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, imageMsg(fileSrv.URL+"/order.jpg"))
@@ -625,7 +625,7 @@ func TestUploadMedicalOrder_StoresDocument(t *testing.T) {
 	ocrSvc := services.NewOCRServiceForTest(ocrSrv.URL)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil))
+	m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandler(ocrSvc, nil, nil))
 
 	sess := testSess(sm.StateUploadMedicalOrder)
 	result, err := m.Process(context.Background(), sess, imageMsg(fileSrv.URL+"/order.jpg"))
@@ -809,7 +809,7 @@ func TestValidateOCR_DocumentMatch(t *testing.T) {
 
 func TestOCRFailed_RedirectsToUpload(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateOCRFailed, ocrFailedHandler(nil))
+	m.Register(sm.StateOCRFailed, ocrFailedHandler(nil, nil))
 
 	sess := testSess(sm.StateOCRFailed)
 
@@ -852,7 +852,7 @@ func TestConfirmOCRResult_PreservesSedation(t *testing.T) {
 	cupsJSON, _ := json.Marshal(cups)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(&mockProcedureRepo{}, nil))
+	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(&mockProcedureRepo{}, nil, nil))
 
 	sess := testSess(sm.StateConfirmOCRResult)
 	sess.Context["ocr_cups_json"] = string(cupsJSON)
@@ -890,7 +890,7 @@ func TestProcessOrderMedia_FailureKeepsCauseAndSuccessClearsIt(t *testing.T) {
 
 	failSrv := newMockOCRServer(`{"choices":[{"message":{"content":"{\"cups\":[],\"entity\":\"\",\"error\":\"imagen_borrosa\"}"}}]}`)
 	defer failSrv.Close()
-	res, err := processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(failSrv.URL), nil, fileSrv.URL+"/p1.jpg")
+	res, err := processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(failSrv.URL), nil, fileSrv.URL+"/p1.jpg", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -900,7 +900,7 @@ func TestProcessOrderMedia_FailureKeepsCauseAndSuccessClearsIt(t *testing.T) {
 
 	okSrv := newMockOCRServer(ocrCupsResponse("883141", "RM"))
 	defer okSrv.Close()
-	res, err = processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(okSrv.URL), nil, fileSrv.URL+"/p1.jpg")
+	res, err = processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(okSrv.URL), nil, fileSrv.URL+"/p1.jpg", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -921,7 +921,7 @@ func TestProcessOrderMedia_NoCodeKeepsUnreadNames(t *testing.T) {
 	fileSrv := newMockFileServer()
 	defer fileSrv.Close()
 
-	res, err := processOrderMedia(context.Background(), testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(srv.URL), nil, fileSrv.URL+"/p1.jpg")
+	res, err := processOrderMedia(context.Background(), testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(srv.URL), nil, fileSrv.URL+"/p1.jpg", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -948,7 +948,7 @@ func TestProcessOrderMedia_SuccessClearsUnreadNamesAndNoCodeWithoutNamesWritesNo
 
 	okSrv := newMockOCRServer(ocrCupsResponse("883141", "RM"))
 	defer okSrv.Close()
-	res, err := processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(okSrv.URL), nil, fileSrv.URL+"/p1.jpg")
+	res, err := processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(okSrv.URL), nil, fileSrv.URL+"/p1.jpg", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -958,7 +958,7 @@ func TestProcessOrderMedia_SuccessClearsUnreadNamesAndNoCodeWithoutNamesWritesNo
 
 	noNameSrv := newMockOCRServer(ocrCupsResponse("", ""))
 	defer noNameSrv.Close()
-	res, err = processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(noNameSrv.URL), nil, fileSrv.URL+"/p1.jpg")
+	res, err = processOrderMedia(ctx, testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(noNameSrv.URL), nil, fileSrv.URL+"/p1.jpg", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -982,7 +982,7 @@ func TestAskMedicalOrder_NoOrderWritesWaitingListID(t *testing.T) {
 		sess := testSess(sm.StateAskMedicalOrder)
 		sess.SetContext("entity_category", "PARTICULAR")
 		sess.SetContext("_prompted_has_order", "1")
-		res, err := askMedicalOrderHandler(repo, nil, nil)(ctx, sess, postbackM("has_order_no"))
+		res, err := askMedicalOrderHandler(repo, nil, nil, nil)(ctx, sess, postbackM("has_order_no"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1013,13 +1013,13 @@ func TestOCRRetryButtons_NectarUsesConversationAvailability(t *testing.T) {
 	client := bird.NewClientForTest("http://127.0.0.1:1") // Bird inalcanzable: su presencia diría «no hay»
 	client.SetNectar(&fakeNectarBridge{})
 
-	got := buttonPayloads(ocrRetryButtons(client, nectarSession(false)))
+	got := buttonPayloads(ocrRetryButtons(client, nectarSession(false), nil))
 	if len(got) != 2 || got[1] != "escalate_agent" {
 		t.Fatalf("con Néctar disponible el botón de agente tiene que salir: %v", got)
 	}
 
 	client.SetNectar(&fakeNectarBridge{unavailable: true})
-	got = buttonPayloads(ocrRetryButtons(client, nectarSession(false)))
+	got = buttonPayloads(ocrRetryButtons(client, nectarSession(false), nil))
 	if len(got) != 1 || got[0] != "retry_photo" {
 		t.Fatalf("con Néctar no disponible solo queda reintentar: %v", got)
 	}
@@ -1030,7 +1030,7 @@ func TestUploadNonMedia_NectarUsesConversationAvailability(t *testing.T) {
 	client.SetNectar(&fakeNectarBridge{})
 	sess := nectarSession(false)
 	sess.CurrentState = sm.StateUploadMedicalOrder
-	res, err := uploadNonMedia(sess, client, postbackM("escalate_agent"))
+	res, err := uploadNonMedia(sess, client, postbackM("escalate_agent"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1053,12 +1053,12 @@ func TestOCRRetryButtons_BirdUnchanged(t *testing.T) {
 	client := bird.NewClientForTest(srv.URL)
 	client.SetNectar(&fakeNectarBridge{unavailable: true}) // Néctar no debe consultarse
 
-	got := buttonPayloads(ocrRetryButtons(client, testSess(sm.StateUploadMedicalOrder)))
+	got := buttonPayloads(ocrRetryButtons(client, testSess(sm.StateUploadMedicalOrder), nil))
 	if len(got) != 2 || got[1] != "escalate_agent" {
 		t.Fatalf("Bird con asesores: botón de agente; got %v", got)
 	}
 	agents = false
-	got = buttonPayloads(ocrRetryButtons(client, testSess(sm.StateUploadMedicalOrder)))
+	got = buttonPayloads(ocrRetryButtons(client, testSess(sm.StateUploadMedicalOrder), nil))
 	if len(got) != 1 {
 		t.Fatalf("Bird sin asesores: solo reintentar; got %v", got)
 	}
@@ -1071,7 +1071,7 @@ func TestAskMedicalOrderParticular_NectarExhaustedRetriesKeepsNotice(t *testing.
 	sess.SetContext("entity_category", "PARTICULAR")
 	sess.SetContext("_prompted_has_order", "1")
 	sess.RetryCount = 2
-	res, err := askMedicalOrderHandler(&testutil.MockWaitingListCreator{}, nil, nil)(context.Background(), sess, textM("hola"))
+	res, err := askMedicalOrderHandler(&testutil.MockWaitingListCreator{}, nil, nil, nil)(context.Background(), sess, textM("hola"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1083,7 +1083,7 @@ func TestAskMedicalOrderParticular_BirdExhaustedRetriesKeepsNotice(t *testing.T)
 	sess.SetContext("entity_category", "PARTICULAR")
 	sess.SetContext("_prompted_has_order", "1")
 	sess.RetryCount = 2
-	res, err := askMedicalOrderHandler(&testutil.MockWaitingListCreator{}, nil, nil)(context.Background(), sess, textM("hola"))
+	res, err := askMedicalOrderHandler(&testutil.MockWaitingListCreator{}, nil, nil, nil)(context.Background(), sess, textM("hola"))
 	if err != nil {
 		t.Fatal(err)
 	}

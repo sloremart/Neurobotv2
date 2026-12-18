@@ -509,7 +509,7 @@ func TestAsesorWord_OrderAgentButtonNoAgentsEntersAssistant(t *testing.T) {
 		if agent != nil {
 			m.SetAIAgent(agent)
 		}
-		m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandlerFor(m, nil, client))
+		m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandlerFor(m, nil, client, nil))
 		return m
 	}
 	orderSess := func() *session.Session {
@@ -708,7 +708,7 @@ func TestOffer_DisabledInNectar_OrderAgentButtonAsToday(t *testing.T) {
 		if agent != nil {
 			m.SetAIAgent(agent)
 		}
-		m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandlerFor(m, nil, client))
+		m.Register(sm.StateUploadMedicalOrder, uploadMedicalOrderHandlerFor(m, nil, client, nil))
 		return m
 	}
 	orderSess := func() *session.Session {
@@ -740,7 +740,7 @@ func TestAsesorWord_EmgOrderAgentButton(t *testing.T) {
 		if agent != nil {
 			m.SetAIAgent(agent)
 		}
-		m.Register(sm.StateUploadEmgOrder, uploadEmgOrderHandler(nil, client))
+		m.Register(sm.StateUploadEmgOrder, uploadEmgOrderHandler(nil, client, nil))
 		return m, db
 	}
 	emgSess := func() *session.Session {

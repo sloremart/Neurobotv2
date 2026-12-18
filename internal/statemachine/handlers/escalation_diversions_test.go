@@ -168,7 +168,7 @@ func TestEscalationCap_SilentAfterCap(t *testing.T) {
 	m := sm.NewMachine()
 	sm.RegisterInterceptors(m)
 	RegisterEscalationHandlers(m, bird.NewClientForTest(noAgentsServer(t).URL), testEscalationConfig(), nil)
-	RegisterPostActionHandlers(m, nil)
+	RegisterPostActionHandlers(m, nil, nil)
 
 	stored := map[string]string{sm.CtxEscalationCount: strconv.Itoa(escalationSessionCap)}
 	res := escalateTurn(t, m, stored)
@@ -244,7 +244,7 @@ func TestEscalationCap_TextPromisesNoReview(t *testing.T) {
 func TestEscalationCap_MenuKeywordStillRestarts(t *testing.T) {
 	m := sm.NewMachine()
 	sm.RegisterInterceptors(m)
-	RegisterPostActionHandlers(m, nil)
+	RegisterPostActionHandlers(m, nil, nil)
 
 	sess := testSess(sm.StateFallbackMenu)
 	sess.SetContext(sm.CtxEscalationCapped, "1")
@@ -261,7 +261,7 @@ func TestEscalationCap_MenuKeywordStillRestarts(t *testing.T) {
 func TestFallbackMenu_WithoutCapMarkStillReplies(t *testing.T) {
 	m := sm.NewMachine()
 	sm.RegisterInterceptors(m)
-	RegisterPostActionHandlers(m, nil)
+	RegisterPostActionHandlers(m, nil, nil)
 
 	res, err := m.Process(context.Background(), testSess(sm.StateFallbackMenu), textM("hola?"))
 	if err != nil {

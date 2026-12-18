@@ -116,7 +116,7 @@ func TestOCRSummary_LongListGoesCompleteBeforeTheButtons(t *testing.T) {
 // El retorno sin dato del agente repite lo leído con la misma forma: lista aparte si es larga.
 func TestConfirmOCRResult_ResumeWithLongListKeepsItWhole(t *testing.T) {
 	m := sm.NewMachine()
-	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(nil, nil))
+	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(nil, nil, nil))
 	cups := longOrder(15)
 	cupsJSON, _ := json.Marshal(cups)
 	sess := resumeTurnSess(sm.StateConfirmOCRResult, true)

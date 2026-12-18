@@ -47,7 +47,7 @@ func voiceMachine(cfg *config.Config) (m *sm.Machine, keys *[]string) {
 	m.AddInterceptor(PhotoIntentInterceptor())
 	m.AddInterceptor(PhotoStartInterceptor(cfg))
 	RegisterGreetingHandlers(m, cfg, nil)
-	RegisterPostActionHandlers(m, nil)
+	RegisterPostActionHandlers(m, nil, nil)
 	return m, keys
 }
 
@@ -283,7 +283,7 @@ func TestVoiceHandoff_ProviderOff_SameAsToday(t *testing.T) {
 			today := sm.NewMachine()
 			sm.RegisterInterceptors(today)
 			RegisterGreetingHandlers(today, cfg, nil)
-			RegisterPostActionHandlers(today, nil)
+			RegisterPostActionHandlers(today, nil, nil)
 			with, keys := voiceMachine(cfg)
 
 			want := processAt(t, voiceOpenTime, today, voiceSess(state), msg)

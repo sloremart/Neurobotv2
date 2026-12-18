@@ -102,7 +102,7 @@ func TestConfirmOCRResult_IncorrectEmitsCounts(t *testing.T) {
 	sess.SetContext(ctxCupsCorrections, `[{"used":"1"}]`)
 	sess.SetContext(ctxCupsNameAssignments, `[{"used":"2"},{"used":"3"}]`)
 	sess.SetContext(ctxOCRSource, "pdf_text")
-	res, err := confirmOCRResultHandler(&mockProcedureRepo{}, nil)(context.Background(), sess, postbackM("ocr_incorrect"))
+	res, err := confirmOCRResultHandler(&mockProcedureRepo{}, nil, nil)(context.Background(), sess, postbackM("ocr_incorrect"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestConfirmOCRResult_IncorrectEmitsCounts(t *testing.T) {
 		}
 	}
 	sess2 := testSess(sm.StateConfirmOCRResult)
-	res2, _ := confirmOCRResultHandler(&mockProcedureRepo{}, nil)(context.Background(), sess2, postbackM("ocr_incorrect"))
+	res2, _ := confirmOCRResultHandler(&mockProcedureRepo{}, nil, nil)(context.Background(), sess2, postbackM("ocr_incorrect"))
 	for _, e := range res2.Events {
 		if e.Type == "ocr_rejected" && e.Data["source"] != "vision" {
 			t.Errorf("source por defecto = %v", e.Data["source"])
