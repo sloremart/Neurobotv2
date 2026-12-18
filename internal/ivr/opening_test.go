@@ -10,7 +10,7 @@ import (
 // dueño, 2026-12-16): quien no sabe quién llama cuelga en el aviso.
 func TestOpening_IntroducesCenterBeforeRecordingNotice(t *testing.T) {
 	got := noticeText(testParams)
-	want := "Esta llamada es importante. Te hablamos de Neurodx. Esta llamada puede ser grabada."
+	want := "Esta llamada es importante. Te hablamos de Neurodx. Esta llamada será grabada."
 	if got != want {
 		t.Fatalf("aviso = %q, quiero %q", got, want)
 	}

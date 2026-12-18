@@ -17,7 +17,7 @@ const (
 // grabación (decisión del dueño, 2026-12-16: quien no sabía quién llamaba colgaba en el aviso). Sin
 // datos del paciente: también lo puede oír un buzón.
 func noticeText(params map[string]string) string {
-	return fmt.Sprintf("Esta llamada es importante. Te hablamos de %s. Esta llamada puede ser grabada.", params["clinic_name"])
+	return fmt.Sprintf("Esta llamada es importante. Te hablamos de %s. Esta llamada será grabada.", params["clinic_name"])
 }
 
 // greeting arma el recordatorio; el centro ya se nombró en el aviso.
