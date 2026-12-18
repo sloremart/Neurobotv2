@@ -29,17 +29,37 @@ type Recording struct {
 	URL       string    `json:"url"`
 }
 
-// listSince recorre un listado de Bird, de lo más nuevo a lo más viejo, hasta pasar since. Incompleto = error: una
-// lectura a medias haría pasar por cierto lo que falta.
-func listSince[T any](ctx context.Context, c *Client, op, path string, since time.Time, at func(T) time.Time) ([]T, error) {
+// Sweep es una lectura de un listado que puede quedar a medias y retomarse donde quedó: el historial usa la misma
+// clave que la atención en vivo, y ponerse al día no puede quitarle cupo.
+type Sweep struct {
+	// Wait se espera antes de CADA página, también la primera (ponerse al día, despacio); 0 = historyPause entre
+	// páginas de una misma llamada.
+	Wait  time.Duration
+	Token string // página siguiente; vacío = desde la más nueva
+	Done  bool   // ya se pasó since
+}
+
+// IsRateLimited dice si Bird respondió 429: quien lee el historial debe parar y seguir después.
+func IsRateLimited(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && se.Code == http.StatusTooManyRequests
+}
+
+// listSince recorre un listado de Bird, de lo más nuevo a lo más viejo, hasta pasar since, desde donde quedó sw.
+// Devuelve lo leído en esta llamada aunque falle; sw queda en la página que falta, y con Done al terminar. Quien
+// llama no debe dar por completa la lectura hasta Done: a medias haría pasar por cierto lo que falta.
+func listSince[T any](ctx context.Context, c *Client, op, path string, since time.Time, sw *Sweep, at func(T) time.Time) ([]T, error) {
 	var all []T
-	token := ""
 	for page := 0; page < historyPages; page++ {
-		if page > 0 {
+		pause := sw.Wait
+		if pause <= 0 && page > 0 {
+			pause = historyPause
+		}
+		if pause > 0 {
 			select {
 			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(historyPause):
+				return all, ctx.Err()
+			case <-time.After(pause):
 			}
 		}
 		var out struct {
@@ -47,40 +67,42 @@ func listSince[T any](ctx context.Context, c *Client, op, path string, since tim
 			NextPageToken string `json:"nextPageToken"`
 		}
 		p := path
-		if token != "" {
-			p += "&pageToken=" + url.QueryEscape(token)
+		if sw.Token != "" {
+			p += "&pageToken=" + url.QueryEscape(sw.Token)
 		}
 		if err := c.do(ctx, op, http.MethodGet, p, nil, &out); err != nil {
-			return nil, err
+			return all, err
 		}
 		for _, r := range out.Results {
 			if !at(r).Before(since) {
 				all = append(all, r)
 			}
 		}
-		token = out.NextPageToken
-		if token == "" || len(out.Results) == 0 || at(out.Results[len(out.Results)-1]).Before(since) {
+		sw.Token = out.NextPageToken
+		if sw.Token == "" || len(out.Results) == 0 || at(out.Results[len(out.Results)-1]).Before(since) {
+			sw.Token, sw.Done = "", true
 			return all, nil
 		}
 	}
-	return nil, fmt.Errorf("bird voice: %s: más de %d páginas", op, historyPages)
+	return all, fmt.Errorf("bird voice: %s: más de %d páginas", op, historyPages)
 }
 
-// CallsSince da todas las patas de un canal desde since.
-func (c *Client) CallsSince(ctx context.Context, channelID string, since time.Time) ([]Call, error) {
-	return listSince(ctx, c, "calls since", "channels/"+url.PathEscape(channelID)+"/calls?limit=100", since,
+// CallsSince da las patas de un canal desde since, desde donde quedó sw (listSince).
+func (c *Client) CallsSince(ctx context.Context, channelID string, since time.Time, sw *Sweep) ([]Call, error) {
+	return listSince(ctx, c, "calls since", "channels/"+url.PathEscape(channelID)+"/calls?limit=100", since, sw,
 		func(k Call) time.Time { return k.CreatedAt })
 }
 
-// ConferencesSince da las conferencias de la cuenta desde since, con sus participantes aunque ya terminaran.
-func (c *Client) ConferencesSince(ctx context.Context, since time.Time) ([]Conference, error) {
-	return listSince(ctx, c, "conferences since", "conferences?limit=100", since,
+// ConferencesSince da las conferencias de la cuenta desde since, con sus participantes aunque ya terminaran, desde
+// donde quedó sw.
+func (c *Client) ConferencesSince(ctx context.Context, since time.Time, sw *Sweep) ([]Conference, error) {
+	return listSince(ctx, c, "conferences since", "conferences?limit=100", since, sw,
 		func(k Conference) time.Time { return k.CreatedAt })
 }
 
-// RecordingsSince da las grabaciones de la cuenta desde since.
-func (c *Client) RecordingsSince(ctx context.Context, since time.Time) ([]Recording, error) {
-	return listSince(ctx, c, "recordings since", "recordings?limit=100", since,
+// RecordingsSince da las grabaciones de la cuenta desde since, desde donde quedó sw.
+func (c *Client) RecordingsSince(ctx context.Context, since time.Time, sw *Sweep) ([]Recording, error) {
+	return listSince(ctx, c, "recordings since", "recordings?limit=100", since, sw,
 		func(r Recording) time.Time { return r.CreatedAt })
 }
 

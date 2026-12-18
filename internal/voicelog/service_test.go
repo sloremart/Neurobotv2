@@ -14,13 +14,19 @@ import (
 )
 
 type fakeSource struct {
-	legs   []birdvoice.Call
-	confs  []birdvoice.Conference
-	recs   []birdvoice.Recording
-	since  time.Time
-	fail   string
-	audio  string
-	downld int
+	legs        []birdvoice.Call
+	confs       []birdvoice.Conference
+	recs        []birdvoice.Recording
+	since       time.Time
+	fail        string
+	audio       string
+	downld      int
+	waits       []time.Duration // Sweep.Wait de cada lectura de llamadas
+	limitCalls  bool            // la primera lectura de llamadas da la primera pata y luego 429
+	block       bool            // las llamadas no responden hasta que venza ctx
+	confReads   int
+	audioDelay  time.Duration
+	audioLimits int // descargas que responden 429
 }
 
 func (f *fakeSource) err(op string) error {
@@ -30,17 +36,44 @@ func (f *fakeSource) err(op string) error {
 	return nil
 }
 
-func (f *fakeSource) CallsSince(_ context.Context, _ string, since time.Time) ([]birdvoice.Call, error) {
-	f.since = since
-	return f.legs, f.err("calls")
+var errLimited = &birdvoice.StatusError{Op: "fake", Code: 429}
+
+func (f *fakeSource) CallsSince(ctx context.Context, _ string, since time.Time, sw *birdvoice.Sweep) ([]birdvoice.Call, error) {
+	f.since, f.waits = since, append(f.waits, sw.Wait)
+	if f.block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if err := f.err("calls"); err != nil {
+		return nil, err
+	}
+	if f.limitCalls && sw.Token == "" {
+		f.limitCalls, sw.Token = false, "p2"
+		return f.legs[:1], errLimited
+	}
+	legs := f.legs
+	if sw.Token == "p2" {
+		legs = f.legs[1:]
+	}
+	sw.Done = true
+	return legs, nil
 }
 
-func (f *fakeSource) ConferencesSince(context.Context, time.Time) ([]birdvoice.Conference, error) {
-	return f.confs, f.err("confs")
+func (f *fakeSource) ConferencesSince(_ context.Context, _ time.Time, sw *birdvoice.Sweep) ([]birdvoice.Conference, error) {
+	f.confReads++
+	if err := f.err("confs"); err != nil {
+		return nil, err
+	}
+	sw.Done = true
+	return f.confs, nil
 }
 
-func (f *fakeSource) RecordingsSince(context.Context, time.Time) ([]birdvoice.Recording, error) {
-	return f.recs, f.err("recs")
+func (f *fakeSource) RecordingsSince(_ context.Context, _ time.Time, sw *birdvoice.Sweep) ([]birdvoice.Recording, error) {
+	if err := f.err("recs"); err != nil {
+		return nil, err
+	}
+	sw.Done = true
+	return f.recs, nil
 }
 
 func (f *fakeSource) ListAgents(context.Context) ([]birdvoice.Agent, error) {
@@ -49,6 +82,11 @@ func (f *fakeSource) ListAgents(context.Context) ([]birdvoice.Agent, error) {
 
 func (f *fakeSource) DownloadRecording(_ context.Context, _ string, _ int64, w io.Writer) (int64, error) {
 	f.downld++
+	time.Sleep(f.audioDelay)
+	if f.audioLimits > 0 {
+		f.audioLimits--
+		return 0, errLimited
+	}
 	if err := f.err("audio"); err != nil {
 		return 0, err
 	}
@@ -101,7 +139,10 @@ func (f *fakeStore) PendingAudios(context.Context, int, int) ([]Audio, error) {
 	return out, nil
 }
 
-func (f *fakeStore) AudioSaved(_ context.Context, id, path string, _ int64) error {
+func (f *fakeStore) AudioSaved(ctx context.Context, id, path string, _ int64) error {
+	if err := ctx.Err(); err != nil {
+		return err // como MySQL con el plazo vencido
+	}
 	f.audios[id].LocalPath = path
 	return nil
 }
@@ -320,5 +361,89 @@ func TestRetryDelay(t *testing.T) {
 	}
 	if total < 24*time.Hour {
 		t.Errorf("los %d intentos se gastan en %v: una caída de Bird de un día perdería audios", maxAttempts, total)
+	}
+}
+
+// Un 429 de Bird para el repaso sin guardar nada ni seguir leyendo; el siguiente lo retoma donde quedó (no relee lo
+// ya leído) con el mismo since, y guarda todo.
+func TestSync_RateLimitPausesAndResumes(t *testing.T) {
+	src := &fakeSource{limitCalls: true, legs: []birdvoice.Call{
+		{ID: "c2", Type: "pstn", Direction: Incoming, CreatedAt: *ago(time.Hour)},
+		{ID: "c1", Type: "pstn", Direction: Incoming, CreatedAt: *ago(2 * time.Hour)},
+	}}
+	s, st := newService(t, src)
+	ctx := context.Background()
+	if err := s.Sync(ctx); !birdvoice.IsRateLimited(err) || st.saves != 0 || src.confReads != 0 {
+		t.Fatalf("err=%v guardados=%d conferencias=%d", err, st.saves, src.confReads)
+	}
+	first := src.since
+	s.now = func() time.Time { return testNow.Add(every) }
+	if err := s.Sync(ctx); err != nil || st.saves != 1 || len(st.rows) != 2 || !src.since.Equal(first) {
+		t.Fatalf("retomado: err=%v guardados=%d filas=%d since %v/%v", err, st.saves, len(st.rows), src.since, first)
+	}
+	st.newest = ago(time.Minute)
+	if err := s.Sync(ctx); err != nil || src.since.Equal(first) {
+		t.Errorf("terminado, el siguiente repaso empieza otro: %v %v", err, src.since)
+	}
+}
+
+// Ponerse al día va despacio (≥1 s antes de cada página); al día, al ritmo normal.
+func TestSync_BacklogIsPacedSlowly(t *testing.T) {
+	src := &fakeSource{}
+	s, st := newService(t, src)
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st.newest = ago(time.Minute)
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(src.waits) != 2 || src.waits[0] < time.Second || src.waits[1] != 0 {
+		t.Errorf("esperas %v", src.waits)
+	}
+}
+
+// Bird colgado no deja el bucle parado: la pasada tiene plazo.
+func TestRunPass_HungBirdDoesNotBlock(t *testing.T) {
+	s, _ := newService(t, &fakeSource{block: true})
+	s.passTimeout, s.syncBudget = 100*time.Millisecond, 50*time.Millisecond
+	done := make(chan struct{})
+	go func() { s.runPass(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("la pasada no venció")
+	}
+}
+
+// Una descarga que empezó termina y queda anotada aunque la pasada venza a mitad (fila con su propio plazo, marca
+// con ctx nuevo): si no, el archivo quedaría en disco sin constar y se bajaría otra vez.
+func TestRunPass_DownloadStartedIsMarkedAfterDeadline(t *testing.T) {
+	src := &fakeSource{audio: "mp3", audioDelay: 300 * time.Millisecond}
+	s, st := newService(t, src)
+	st.audios["r1"] = &Audio{ID: "r1", RecordedAt: testNow}
+	st.audios["r2"] = &Audio{ID: "r2", RecordedAt: testNow}
+	s.passTimeout, s.downloadsBudget = 100*time.Millisecond, 100*time.Millisecond
+	s.runPass(context.Background())
+	saved := 0
+	for _, a := range st.audios {
+		if a.LocalPath != "" {
+			saved++
+		}
+	}
+	if src.downld != 1 || saved != 1 || len(st.failed) != 0 {
+		t.Errorf("descargas %d, anotadas %d, fallos %v", src.downld, saved, st.failed)
+	}
+}
+
+// Un 429 al bajar audios para las descargas de esta pasada y no gasta un intento.
+func TestAudios_RateLimitStopsWithoutSpendingAttempts(t *testing.T) {
+	src := &fakeSource{audio: "mp3", audioLimits: 1}
+	s, st := newService(t, src)
+	st.audios["r1"] = &Audio{ID: "r1"}
+	st.audios["r2"] = &Audio{ID: "r2"}
+	s.downloadAudios(context.Background())
+	if src.downld != 1 || len(st.failed) != 0 {
+		t.Errorf("descargas %d, intentos %v", src.downld, st.failed)
 	}
 }

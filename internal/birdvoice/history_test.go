@@ -27,9 +27,10 @@ func TestClient_CallsSincePagesUntilTheDate(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	calls, err := NewClient(srv.URL, "ws", "k", "", "").CallsSince(context.Background(), "ch", since)
-	if err != nil || len(calls) != 2 || calls[0].ParentID != "p" || calls[0].Price.Amount != "0.01" || len(pages) != 2 {
-		t.Errorf("%+v %v %q", calls, err, pages)
+	var sw Sweep
+	calls, err := NewClient(srv.URL, "ws", "k", "", "").CallsSince(context.Background(), "ch", since, &sw)
+	if err != nil || len(calls) != 2 || calls[0].ParentID != "p" || calls[0].Price.Amount != "0.01" || len(pages) != 2 || !sw.Done {
+		t.Errorf("%+v %v %q %+v", calls, err, pages, sw)
 	}
 }
 
@@ -64,5 +65,53 @@ func TestClient_DownloadRecording(t *testing.T) {
 	}
 	if _, err := c.DownloadRecording(ctx, "otro", 99, &b); err == nil || strings.Contains(err.Error(), "secreta") {
 		t.Errorf("%v", err)
+	}
+}
+
+// Un 429 corta la lectura sin perder lo leído: devuelve lo que alcanzó y la lectura se retoma en la página siguiente,
+// sin repetir las anteriores ni insistir (la clave es la misma de la atención en vivo).
+func TestClient_SweepStopsOnRateLimitAndResumes(t *testing.T) {
+	since := time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
+	var pages []string
+	limited := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := r.URL.Query().Get("pageToken")
+		pages = append(pages, tok)
+		switch {
+		case tok == "":
+			_, _ = fmt.Fprint(w, `{"results":[{"id":"c3","createdAt":"2026-12-14T10:00:00Z"}],"nextPageToken":"p2"}`)
+		case tok == "p2" && limited:
+			limited = false
+			w.WriteHeader(http.StatusTooManyRequests)
+		case tok == "p2":
+			_, _ = fmt.Fprint(w, `{"results":[{"id":"c2","createdAt":"2026-12-14T09:00:00Z"}]}`)
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "ws", "k", "", "")
+	sw := Sweep{}
+	got, err := c.CallsSince(context.Background(), "ch", since, &sw)
+	if !IsRateLimited(err) || len(got) != 1 || got[0].ID != "c3" || sw.Done || sw.Token != "p2" {
+		t.Fatalf("primera: %+v %v %+v", got, err, sw)
+	}
+	more, err := c.CallsSince(context.Background(), "ch", since, &sw)
+	if err != nil || len(more) != 1 || more[0].ID != "c2" || !sw.Done || strings.Join(pages, ",") != ",p2,p2" {
+		t.Errorf("retomada: %+v %v %+v %q", more, err, sw, pages)
+	}
+}
+
+// Poniéndose al día (Wait) espera antes de CADA página, también la primera de una lectura retomada.
+func TestClient_SweepWaitsBeforeEveryPage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"results":[]}`)
+	}))
+	defer srv.Close()
+	sw := Sweep{Wait: 50 * time.Millisecond}
+	start := time.Now()
+	if _, err := NewClient(srv.URL, "ws", "k", "", "").RecordingsSince(context.Background(), time.Now(), &sw); err != nil || !sw.Done {
+		t.Fatal(err)
+	}
+	if time.Since(start) < sw.Wait {
+		t.Error("la primera página salió sin esperar")
 	}
 }

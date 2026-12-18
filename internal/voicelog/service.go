@@ -15,6 +15,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/birdvoice"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/recfile"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 const (
@@ -24,10 +25,15 @@ const (
 	history         = 30 * 24 * time.Hour
 	notesQueue      = 256
 	noteTimeout     = 3 * time.Second
-	downloadsBudget = 3 * time.Minute // por repaso, para no atrasar el siguiente
+	passTimeout     = 4 * time.Minute  // una pasada entera, menos que every (utils.RunPass)
+	syncBudget      = 75 * time.Second // leer Bird; lo que falte se retoma en la pasada siguiente
+	downloadsBudget = 90 * time.Second // empezar descargas; la que empezó termina con su propio plazo
 	downloadsBatch  = 100
-	maxAttempts     = 20
-	maxAudioBytes   = 64 << 20
+	// backlogWait se espera antes de cada página al ponerse al día (primer repaso, tras un apagón): el historial
+	// usa la clave de Bird de la atención en vivo y no puede quitarle cupo.
+	backlogWait   = time.Second
+	maxAttempts   = 20
+	maxAudioBytes = 64 << 20
 )
 
 // Espera entre intentos de un audio (RetryDelay); la consulta de pendientes del repositorio aplica la misma regla.
@@ -47,9 +53,9 @@ func RetryDelay(attempts int) time.Duration {
 
 // Source es lo que se lee de Bird (birdvoice.Client).
 type Source interface {
-	CallsSince(ctx context.Context, channelID string, since time.Time) ([]birdvoice.Call, error)
-	ConferencesSince(ctx context.Context, since time.Time) ([]birdvoice.Conference, error)
-	RecordingsSince(ctx context.Context, since time.Time) ([]birdvoice.Recording, error)
+	CallsSince(ctx context.Context, channelID string, since time.Time, sw *birdvoice.Sweep) ([]birdvoice.Call, error)
+	ConferencesSince(ctx context.Context, since time.Time, sw *birdvoice.Sweep) ([]birdvoice.Conference, error)
+	RecordingsSince(ctx context.Context, since time.Time, sw *birdvoice.Sweep) ([]birdvoice.Recording, error)
 	ListAgents(ctx context.Context) ([]birdvoice.Agent, error)
 	DownloadRecording(ctx context.Context, id string, maxBytes int64, w io.Writer) (int64, error)
 }
@@ -95,6 +101,23 @@ type Service struct {
 	cfg   Config
 	notes chan queued
 	now   func() time.Time
+	sweep *sweep // repaso a medias; solo lo toca el bucle de Run
+
+	passTimeout, syncBudget, downloadsBudget time.Duration
+	cleaned                                  time.Time
+}
+
+// sweep es un repaso a medias: lo leído de Bird y dónde sigue cada listado. Vive en memoria: un reinicio lo empieza
+// de nuevo, y como nada se guarda hasta terminar de leer las llamadas, no se pierde nada.
+type sweep struct {
+	since   time.Time
+	calls   map[string]*birdvoice.Sweep
+	legs    map[string][]birdvoice.Call
+	confsAt birdvoice.Sweep
+	confs   []birdvoice.Conference
+	saved   map[string]bool // llamadas ya guardadas (nil = aún no); faltan sus grabaciones
+	recsAt  birdvoice.Sweep
+	recs    []birdvoice.Recording
 }
 
 type queued struct {
@@ -104,7 +127,10 @@ type queued struct {
 
 // New arma el servicio.
 func New(src Source, store Store, cfg Config) *Service {
-	return &Service{src: src, store: store, cfg: cfg, notes: make(chan queued, notesQueue), now: time.Now}
+	return &Service{
+		src: src, store: store, cfg: cfg, notes: make(chan queued, notesQueue), now: time.Now,
+		passTimeout: passTimeout, syncBudget: syncBudget, downloadsBudget: downloadsBudget,
+	}
 }
 
 // Note encola lo que anota el motor. Nunca espera: con la base lenta se pierde la nota, no la llamada.
@@ -168,16 +194,8 @@ func (s *Service) saveNote(ctx context.Context, q queued) {
 func (s *Service) Run(ctx context.Context) {
 	t := time.NewTicker(every)
 	defer t.Stop()
-	var cleaned time.Time
 	for {
-		if err := s.Sync(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("métricas de voz: repaso incompleto; se repite en el próximo", "error", err)
-		}
-		s.downloadAudios(ctx)
-		if now := s.now(); now.Sub(cleaned) >= openFor && ctx.Err() == nil {
-			cleaned = now
-			s.clean(ctx, now)
-		}
+		s.runPass(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -186,12 +204,54 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// Sync lee de Bird lo reciente (la primera vez, 30 días) y lo guarda. Puede repetirse sin duplicar.
+// runPass es UNA pasada con plazo (utils.RunPass): leer y guardar Bird, bajar audios y, una vez al día, limpiar.
+func (s *Service) runPass(ctx context.Context) {
+	utils.RunPass(ctx, "voice-calls", s.passTimeout, func(passCtx context.Context) {
+		syncCtx, cancel := context.WithTimeout(passCtx, s.syncBudget)
+		err := s.Sync(syncCtx)
+		cancel()
+		switch {
+		case err == nil || ctx.Err() != nil: // al apagar no hay nada que avisar
+		case birdvoice.IsRateLimited(err), errors.Is(err, context.DeadlineExceeded):
+			slog.Info("métricas de voz: lectura de Bird en pausa; se retoma en el próximo repaso", "error", err)
+		default:
+			slog.Warn("métricas de voz: repaso incompleto; se retoma en el próximo", "error", err)
+		}
+		s.downloadAudios(passCtx)
+		if now := s.now(); now.Sub(s.cleaned) >= openFor && passCtx.Err() == nil {
+			s.cleaned = now
+			s.clean(passCtx, now)
+		}
+	})
+}
+
+// Sync lee de Bird lo reciente (la primera vez, 30 días) y lo guarda. Puede repetirse sin duplicar. Si la lectura
+// queda a medias (429, plazo, falla) devuelve el error y la pasada siguiente la retoma donde quedó, con el mismo
+// since; nada se guarda hasta tener todas las llamadas y sus conferencias.
 func (s *Service) Sync(ctx context.Context) error {
 	now := s.now()
+	if s.sweep == nil {
+		since, err := s.since(ctx, now)
+		if err != nil {
+			return err
+		}
+		s.sweep = s.newSweep(since, now)
+	}
+	sw := s.sweep
+	err := s.read(ctx, sw, now)
+	var se *birdvoice.StatusError
+	if errors.As(err, &se) && se.Code >= 400 && se.Code < 500 && se.Code != 429 {
+		s.sweep = nil // Bird rechaza la página: se empieza de nuevo
+	}
+	return err
+}
+
+// since es desde dónde leer: lo último guardado menos un margen, o la más vieja sin cerrar; la primera vez o tras un
+// apagón largo, 30 días.
+func (s *Service) since(ctx context.Context, now time.Time) (time.Time, error) {
 	newest, open, err := s.store.Progress(ctx, now.Add(-openFor))
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	since := now.Add(-history)
 	if newest != nil {
@@ -201,37 +261,87 @@ func (s *Service) Sync(ctx context.Context) error {
 		}
 		since = latest(since, now.Add(-history))
 	}
+	return since, nil
+}
 
-	// Las conferencias se leen después: así ninguna llamada leída se queda sin la suya.
-	legs := map[string][]birdvoice.Call{}
+// newSweep arma un repaso. Ponerse al día (más de lo que relee uno normal) va despacio: backlogWait por página.
+func (s *Service) newSweep(since, now time.Time) *sweep {
+	wait := time.Duration(0)
+	if now.Sub(since) > openFor+overlap {
+		wait = backlogWait
+	}
+	sw := &sweep{since: since, calls: map[string]*birdvoice.Sweep{}, legs: map[string][]birdvoice.Call{}}
 	for _, ch := range s.cfg.Channels {
-		if legs[ch], err = s.src.CallsSince(ctx, ch, since); err != nil {
+		sw.calls[ch] = &birdvoice.Sweep{Wait: wait}
+	}
+	sw.confsAt.Wait, sw.recsAt.Wait = wait, wait
+	return sw
+}
+
+// read sigue el repaso donde quedó. Las conferencias se leen después de las llamadas: así ninguna llamada leída se
+// queda sin la suya; las grabaciones, después de guardarlas.
+func (s *Service) read(ctx context.Context, sw *sweep, now time.Time) error {
+	for _, ch := range s.cfg.Channels {
+		if cur := sw.calls[ch]; !cur.Done {
+			got, err := s.src.CallsSince(ctx, ch, sw.since, cur)
+			sw.legs[ch] = append(sw.legs[ch], got...)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if !sw.confsAt.Done {
+		got, err := s.src.ConferencesSince(ctx, sw.since, &sw.confsAt)
+		sw.confs = append(sw.confs, got...)
+		if err != nil {
 			return err
 		}
 	}
-	confs, err := s.src.ConferencesSince(ctx, since)
-	if err != nil {
+	if sw.saved == nil {
+		saved, err := s.saveCalls(ctx, sw, now)
+		if err != nil {
+			return err
+		}
+		sw.saved = saved
+	}
+	if !sw.recsAt.Done {
+		got, err := s.src.RecordingsSince(ctx, sw.since, &sw.recsAt)
+		sw.recs = append(sw.recs, got...)
+		if err != nil {
+			return err
+		}
+	}
+	if err := s.saveAudios(ctx, sw); err != nil {
 		return err
 	}
+	s.sweep = nil
+	return nil
+}
+
+// saveCalls arma y guarda las llamadas leídas; da las guardadas. El guardado tiene su propio plazo
+// (utils.RowContext): una vez empezado no lo corta el de la lectura.
+func (s *Service) saveCalls(ctx context.Context, sw *sweep, now time.Time) (map[string]bool, error) {
 	names := s.agentNames(ctx)
-	notes, err := s.store.Notes(ctx, since.Add(-overlap))
+	notes, err := s.store.Notes(ctx, sw.since.Add(-overlap))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	stored := map[string]bool{}
+	rowCtx, cancel := utils.RowContext(ctx)
+	defer cancel()
+	saved := map[string]bool{}
 	for _, ch := range s.cfg.Channels {
-		rows, rings := Build(ch, legs[ch], confs, names)
+		rows, rings := Build(ch, sw.legs[ch], sw.confs, names)
 		for _, r := range rows {
-			stored[r.CallID] = true
+			saved[r.CallID] = true
 			r.Note = notes[r.CallID]
 			r.PhoneHash = s.hash(r.Phone)
 			r.Outcome = Resolve(r, now)
 		}
-		if err := s.store.SaveCalls(ctx, rows, rings); err != nil {
-			return err
+		if err := s.store.SaveCalls(rowCtx, rows, rings); err != nil {
+			return nil, err
 		}
 	}
-	return s.syncAudios(ctx, since, stored)
+	return saved, nil
 }
 
 // agentNames da asesor → nombre. Si Bird no la da, el repaso sigue sin nombres: el guardado conserva el que ya
@@ -249,29 +359,28 @@ func (s *Service) agentNames(ctx context.Context) map[string]string {
 	return names
 }
 
-// syncAudios registra las grabaciones de las llamadas guardadas en este repaso (stored); las demás del canal, como
-// las del IVR de recordatorios, no son de un asesor.
-func (s *Service) syncAudios(ctx context.Context, since time.Time, stored map[string]bool) error {
-	recs, err := s.src.RecordingsSince(ctx, since)
-	if err != nil {
-		return err
-	}
+// saveAudios registra las grabaciones de las llamadas guardadas en este repaso; las demás del canal, como las del
+// IVR de recordatorios, no son de un asesor.
+func (s *Service) saveAudios(ctx context.Context, sw *sweep) error {
 	mine := map[string]bool{}
 	for _, ch := range s.cfg.Channels {
 		mine[ch] = true
 	}
 	var audios []Audio
-	for _, r := range recs {
-		if mine[r.ChannelID] && r.Status == "available" && stored[r.CallID] {
+	for _, r := range sw.recs {
+		if mine[r.ChannelID] && r.Status == "available" && sw.saved[r.CallID] {
 			audios = append(audios, Audio{ID: r.ID, CallID: r.CallID, RecordedAt: r.CreatedAt, DurationSec: r.Duration})
 		}
 	}
-	return s.store.SaveAudios(ctx, audios)
+	rowCtx, cancel := utils.RowContext(ctx)
+	defer cancel()
+	return s.store.SaveAudios(rowCtx, audios)
 }
 
-// downloadAudios baja los pendientes, los más viejos primero: son los que Bird borra antes.
-func (s *Service) downloadAudios(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, downloadsBudget)
+// downloadAudios baja los pendientes, los más viejos primero: son los que Bird borra antes. passCtx decide si se
+// empieza otro; cada uno corre con su propio plazo (utils.RowContext) y termina aunque la pasada venza.
+func (s *Service) downloadAudios(passCtx context.Context) {
+	ctx, cancel := context.WithTimeout(passCtx, s.downloadsBudget)
 	defer cancel()
 	for ctx.Err() == nil {
 		list, err := s.store.PendingAudios(ctx, maxAttempts, downloadsBatch)
@@ -284,26 +393,43 @@ func (s *Service) downloadAudios(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			failed = !s.download(ctx, a) || failed
+			ok, stop := s.download(ctx, a)
+			if stop {
+				return
+			}
+			failed = !ok || failed
 		}
-		if failed || len(list) < downloadsBatch { // un fallo se reintenta en el próximo repaso, no enseguida
+		if failed || len(list) < downloadsBatch { // un fallo se reintenta en un repaso siguiente, no enseguida
 			return
 		}
 	}
 }
 
-func (s *Service) download(ctx context.Context, a Audio) bool {
+// download baja un audio. stop: Bird pide bajar el ritmo (429) o se apaga; no cuenta como intento.
+func (s *Service) download(ctx context.Context, a Audio) (ok, stop bool) {
+	rowCtx, cancel := utils.RowContext(ctx)
+	defer cancel()
 	path, n, err := recfile.Save(s.cfg.Dir, a.RecordedAt, a.ID, func(w io.Writer) (int64, error) {
-		return s.src.DownloadRecording(ctx, a.ID, maxAudioBytes, w)
+		return s.src.DownloadRecording(rowCtx, a.ID, maxAudioBytes, w)
 	})
 	if err == nil {
-		err = s.store.AudioSaved(ctx, a.ID, path, n)
+		markCtx, markCancel := utils.MarkContext(rowCtx) // el archivo ya está en disco: que conste
+		err = s.store.AudioSaved(markCtx, a.ID, path, n)
+		markCancel()
 	}
-	if err == nil || ctx.Err() != nil { // cortada por el plazo: no cuenta como intento
-		return err == nil
+	switch {
+	case err == nil:
+		return true, false
+	case birdvoice.IsRateLimited(err):
+		slog.Info("métricas de voz: Bird pide bajar el ritmo; los audios siguen en el próximo repaso", "recording_id", a.ID)
+		return false, true
+	case rowCtx.Err() != nil: // cortada por el plazo o el apagado: no cuenta como intento
+		return false, ctx.Err() != nil
 	}
 	text := recfile.ErrText(err)
-	if mErr := s.store.AudioFailed(ctx, a.ID, text); mErr != nil {
+	markCtx, markCancel := utils.MarkContext(rowCtx)
+	defer markCancel()
+	if mErr := s.store.AudioFailed(markCtx, a.ID, text); mErr != nil {
 		slog.Warn("métricas de voz: anotar intento de audio", "recording_id", a.ID, "error", mErr)
 	}
 	if a.Attempts+1 >= maxAttempts {
@@ -311,27 +437,35 @@ func (s *Service) download(ctx context.Context, a Audio) bool {
 	} else {
 		slog.Warn("métricas de voz: audio no bajado", "recording_id", a.ID, "error", text)
 	}
-	return false
+	return false, false
 }
 
 // clean enmascara teléfonos a los 30 días y borra del disco los audios vencidos.
-func (s *Service) clean(ctx context.Context, now time.Time) {
-	if err := s.store.MaskPhones(ctx, now.Add(-history)); err != nil {
+func (s *Service) clean(passCtx context.Context, now time.Time) {
+	rowCtx, cancel := utils.RowContext(passCtx)
+	err := s.store.MaskPhones(rowCtx, now.Add(-history))
+	cancel()
+	if err != nil {
 		slog.Error("métricas de voz: enmascarar teléfonos", "error", err)
 	}
-	due, err := s.store.DueAudios(ctx, now.AddDate(0, 0, -s.cfg.AudioDays))
+	due, err := s.store.DueAudios(passCtx, now.AddDate(0, 0, -s.cfg.AudioDays))
 	if err != nil {
 		slog.Error("métricas de voz: audios vencidos", "error", err)
 		return
 	}
 	for _, a := range due {
+		if passCtx.Err() != nil {
+			return
+		}
 		if err := os.Remove(a.LocalPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("métricas de voz: borrar audio", "recording_id", a.ID, "error", err)
 			continue
 		}
-		if err := s.store.AudioDeleted(ctx, a.ID); err != nil {
+		markCtx, markCancel := utils.MarkContext(passCtx) // el archivo ya no está: que conste
+		if err := s.store.AudioDeleted(markCtx, a.ID); err != nil {
 			slog.Warn("métricas de voz: anotar audio borrado", "recording_id", a.ID, "error", err)
 		}
+		markCancel()
 	}
 }
 
