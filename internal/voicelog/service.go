@@ -30,6 +30,21 @@ const (
 	maxAudioBytes   = 64 << 20
 )
 
+// Espera entre intentos de un audio (RetryDelay); la consulta de pendientes del repositorio aplica la misma regla.
+const (
+	// RetryStep es lo que suma cada intento fallido a la espera.
+	RetryStep = 10 * time.Minute
+	// RetryCap es la espera máxima entre dos intentos.
+	RetryCap = 6 * time.Hour
+)
+
+// RetryDelay es cuánto espera un audio tras su último intento fallido: intentos × RetryStep, hasta RetryCap. Así los
+// 20 intentos cubren unas 32 h y una caída del almacenamiento de Bird de horas no lo agota (Bird lo borra a los ~30
+// días).
+func RetryDelay(attempts int) time.Duration {
+	return min(time.Duration(attempts)*RetryStep, RetryCap)
+}
+
 // Source es lo que se lee de Bird (birdvoice.Client).
 type Source interface {
 	CallsSince(ctx context.Context, channelID string, since time.Time) ([]birdvoice.Call, error)
@@ -54,6 +69,8 @@ type Store interface {
 	SaveNote(ctx context.Context, callID string, n birdvoice.Note) error
 	SaveCalls(ctx context.Context, rows []*Row, rings []Ring) error
 	SaveAudios(ctx context.Context, audios []Audio) error
+	// PendingAudios da los audios sin bajar con menos de maxAttempts intentos y cuyo último intento fallido fue
+	// hace al menos RetryDelay(intentos).
 	PendingAudios(ctx context.Context, maxAttempts, limit int) ([]Audio, error)
 	AudioSaved(ctx context.Context, id, path string, bytes int64) error
 	AudioFailed(ctx context.Context, id, errText string) error

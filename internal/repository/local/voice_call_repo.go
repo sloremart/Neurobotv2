@@ -147,9 +147,13 @@ func (r *VoiceCallRepo) SaveAudios(ctx context.Context, audios []voicelog.Audio)
 
 const voiceAudioColumns = `SELECT recording_id, call_id, COALESCE(local_path, ''), recorded_at, duration_sec, attempts FROM voice_recordings `
 
-// PendingAudios da los audios sin bajar, los más viejos primero.
+// PendingAudios da los audios sin bajar, los más viejos primero, salvo los que esperan su próximo intento
+// (voicelog.RetryDelay: intentos × RetryStep, hasta RetryCap, desde el último fallo).
 func (r *VoiceCallRepo) PendingAudios(ctx context.Context, maxAttempts, limit int) ([]voicelog.Audio, error) {
-	return r.audios(ctx, `WHERE downloaded_at IS NULL AND attempts < ? ORDER BY recorded_at LIMIT ?`, maxAttempts, limit)
+	return r.audios(ctx, `WHERE downloaded_at IS NULL AND attempts < ?
+		AND (last_attempt_at IS NULL OR last_attempt_at <= NOW() - INTERVAL LEAST(attempts * ?, ?) MINUTE)
+		ORDER BY recorded_at LIMIT ?`,
+		maxAttempts, int(voicelog.RetryStep/time.Minute), int(voicelog.RetryCap/time.Minute), limit)
 }
 
 // DueAudios da los audios en disco grabados antes de before.
@@ -193,7 +197,7 @@ func (r *VoiceCallRepo) AudioFailed(ctx context.Context, id, errText string) err
 	if len(errText) > 255 {
 		errText = strings.ToValidUTF8(errText[:255], "")
 	}
-	return r.mark(ctx, `UPDATE voice_recordings SET attempts = attempts + 1, last_error = ? WHERE recording_id = ?`, errText, id)
+	return r.mark(ctx, `UPDATE voice_recordings SET attempts = attempts + 1, last_error = ?, last_attempt_at = NOW() WHERE recording_id = ?`, errText, id)
 }
 
 // AudioDeleted deja constancia del borrado en el disco.

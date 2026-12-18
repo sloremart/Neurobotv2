@@ -5,7 +5,8 @@
 -- entra en el porcentaje de atención. phone se enmascara a los 30 días; phone_hash (HMAC) queda.
 -- voice_call_notes: lo que solo sabe el bot (motivo, tecla 1, WhatsApp, que contestó un asesor). Tabla aparte: la escribe el motor y el
 -- repaso solo la lee, así ninguno pisa al otro.
--- voice_rings: un timbre a un asesor. voice_recordings: audio con copia en el servidor.
+-- voice_rings: un timbre a un asesor. voice_recordings: audio con copia en el servidor; last_attempt_at espacia los
+-- reintentos (voicelog.RetryDelay).
 CREATE TABLE IF NOT EXISTS voice_calls (
     call_id           VARCHAR(64)   NOT NULL PRIMARY KEY,
     channel_id        VARCHAR(64)   NOT NULL,
@@ -64,6 +65,7 @@ CREATE TABLE IF NOT EXISTS voice_recordings (
     downloaded_at    DATETIME     NULL,
     local_deleted_at DATETIME     NULL,
     attempts         INT          NOT NULL DEFAULT 0,
+    last_attempt_at  DATETIME     NULL,
     last_error       VARCHAR(255) NULL,
     INDEX idx_voice_recordings_call (call_id),
     INDEX idx_voice_recordings_pending (downloaded_at, recorded_at)

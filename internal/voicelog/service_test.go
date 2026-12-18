@@ -306,3 +306,19 @@ func TestSync_AgentsDownStillSaves(t *testing.T) {
 		t.Errorf("err=%v guardados=%d filas=%+v", err, st.saves, st.rows)
 	}
 }
+
+// Los reintentos de un audio se espacian: 20 intentos cubren más de un día, no 100 minutos.
+func TestRetryDelay(t *testing.T) {
+	for attempts, want := range map[int]time.Duration{0: 0, 1: 10 * time.Minute, 3: 30 * time.Minute, 36: 6 * time.Hour, 50: 6 * time.Hour} {
+		if got := RetryDelay(attempts); got != want {
+			t.Errorf("%d intentos: %v, quería %v", attempts, got, want)
+		}
+	}
+	var total time.Duration
+	for a := 1; a < maxAttempts; a++ {
+		total += RetryDelay(a)
+	}
+	if total < 24*time.Hour {
+		t.Errorf("los %d intentos se gastan en %v: una caída de Bird de un día perdería audios", maxAttempts, total)
+	}
+}
