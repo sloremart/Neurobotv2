@@ -196,9 +196,10 @@ func TestCallRepo_BackfillVoicemail(t *testing.T) {
 		"notif:"+appt); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if err := repo.BackfillVoicemail(ctx); err != nil {
-			t.Fatal(err)
+	// La segunda vez no hay nada que llenar: no escribe (ni bloquea filas).
+	for run, want := range []int64{1, 0} {
+		if n, err := repo.BackfillVoicemail(ctx); err != nil || n != want {
+			t.Fatalf("vuelta %d: %d marcadas, quería %d (%v)", run, n, want, err)
 		}
 	}
 	for id, want := range map[string]bool{hit: true, miss: false} {

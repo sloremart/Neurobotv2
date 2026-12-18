@@ -382,7 +382,7 @@ func main() {
 	safeGo("voicemail-backfill", func() {
 		bctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		if err := callRepo.BackfillVoicemail(bctx); err != nil {
+		if _, err := callRepo.BackfillVoicemail(bctx); err != nil {
 			slog.Warn("buzón del IVR: copia desde flow_events incompleta; se repite al próximo arranque", "error", err)
 		}
 	})
