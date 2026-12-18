@@ -14,8 +14,8 @@ const (
 	MaxWaitText  = "Lamentamos no haber podido atenderte todavía. Escríbenos por WhatsApp a este mismo número y te atendemos por allí. Hasta pronto."
 )
 
-// welcomeNotice abre el saludo: primero quién llama y luego el aviso de grabación, como el IVR por Telnyx (decisión
-// del dueño: quien no sabía quién llamaba colgaba en el aviso).
+// welcomeNotice abre el saludo: primero quién llama y luego el aviso de grabación, el mismo orden del IVR por Telnyx
+// (decisión del dueño, 2026-12-17).
 const welcomeNotice = "Bienvenido a Neuro de equis. " + RecordedText
 
 // message es un texto con sus dos formas: offer ofrece la tecla 1 (hay celular al que escribirle) y plain no. offer
