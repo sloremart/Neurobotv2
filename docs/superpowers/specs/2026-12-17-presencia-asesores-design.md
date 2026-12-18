@@ -149,3 +149,10 @@ El dueño eligió la presencia medida sin plan de turnos (opción A) y el enfoqu
   expone por la API interna. Lo esperado: el dashboard lee la BD, como el resto de los KPIs.
 - El diseño visual de las pantallas, dentro del estilo actual del dashboard («Llamadas → Asesores» y «Escalación →
   Por agente»).
+
+## Estado al 2026-12-18
+
+- Néctar ya entrega `email` en `GET /api/bot/agents` (Plan 64, desplegado el 2026-12-18).
+- La migración 059 del bot (llamadas de Bird) ya está desplegada.
+- El dueño pidió empezar el 2026-12-18. Hay dos planes: la captura en el bot (`docs/superpowers/plans/2026-12-18-presencia-asesores-captura.md`), que va primero, y después el reporte en el dashboard.
+- La tabla de vínculos manuales (`agent_links` y su registro) la crea la migración del bot y la escribe el dashboard.
