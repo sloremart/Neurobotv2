@@ -17,7 +17,7 @@ CREATE TABLE agent_presence_gaps (
   platform ENUM('nectar','bird') NOT NULL,
   gap_from DATETIME NOT NULL,
   gap_to DATETIME NOT NULL,
-  KEY idx_gaps (platform, gap_from)
+  UNIQUE KEY uq_gaps (platform, gap_from)
 );
 
 CREATE TABLE agent_presence_heartbeat (

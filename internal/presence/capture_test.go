@@ -28,11 +28,12 @@ type savedGap struct {
 }
 
 type memStore struct {
-	rows       []savedRow
-	gaps       []savedGap
-	heartbeats map[Platform]time.Time
-	birdSaves  [][]Reading
-	purges     []time.Time
+	rows        []savedRow
+	gaps        []savedGap
+	heartbeats  map[Platform]time.Time
+	birdSaves   [][]Reading
+	purges      []time.Time
+	failChanges int
 }
 
 func newMemStore() *memStore { return &memStore{heartbeats: map[Platform]time.Time{}} }
@@ -48,6 +49,10 @@ func (m *memStore) LastStatuses(_ context.Context, p Platform) (map[string]Statu
 }
 
 func (m *memStore) SaveChanges(_ context.Context, p Platform, at time.Time, rs []Reading) error {
+	if m.failChanges > 0 {
+		m.failChanges--
+		return errors.New("escritura fallida")
+	}
 	for _, r := range rs {
 		m.rows = append(m.rows, savedRow{p, at, r})
 	}
@@ -68,6 +73,15 @@ func (m *memStore) SetHeartbeat(_ context.Context, p Platform, at time.Time) err
 }
 
 func (m *memStore) SaveGap(_ context.Context, p Platform, from, to time.Time) error {
+	// Simula el upsert por (plataforma, desde) con el hasta mayor.
+	for i, g := range m.gaps {
+		if g.platform == p && g.from.Equal(from) {
+			if to.After(g.to) {
+				m.gaps[i].to = to
+			}
+			return nil
+		}
+	}
 	m.gaps = append(m.gaps, savedGap{p, from, to})
 	return nil
 }
@@ -386,5 +400,80 @@ func TestCapture_PurgesOncePerDay(t *testing.T) {
 	}
 	if want := day.Add(3 * time.Hour).Add(-testConfig().Retention); !st.purges[0].Equal(want) {
 		t.Fatalf("corte = %v, quería %v", st.purges[0], want)
+	}
+}
+
+func TestCapture_FailedWriteAfterOutageLeavesOneGapAndNoHeartbeat(t *testing.T) {
+	st := newMemStore()
+	n := &fakeNectar{agents: []nectar.ReportAgent{nectarAgent(1, "available")}}
+	c := New(n, nil, st, testConfig())
+	ctx := context.Background()
+	c.RunOnce(ctx, t0)
+
+	st.failChanges = 2
+	c.RunOnce(ctx, t0.Add(10*time.Minute))
+	c.RunOnce(ctx, t0.Add(11*time.Minute))
+	if !st.heartbeats[Nectar].Equal(t0) {
+		t.Fatalf("el latido no debía avanzar: %v", st.heartbeats[Nectar])
+	}
+	if len(st.gaps) != 0 {
+		t.Fatalf("el hueco no debe escribirse si fallaron los cambios: %+v", st.gaps)
+	}
+
+	c.RunOnce(ctx, t0.Add(12*time.Minute))
+	if len(st.gaps) != 1 || !st.gaps[0].from.Equal(t0) || !st.gaps[0].to.Equal(t0.Add(12*time.Minute)) {
+		t.Fatalf("huecos = %+v, quería uno (10:00, 10:12)", st.gaps)
+	}
+	if !st.heartbeats[Nectar].Equal(t0.Add(12 * time.Minute)) {
+		t.Fatalf("latido = %v", st.heartbeats[Nectar])
+	}
+}
+
+func TestCapture_LongRawIsTruncatedAndBadIDsSkipped(t *testing.T) {
+	logs := captureLogs(t)
+	st := newMemStore()
+	long := nectarAgent(1, strings.Repeat("ñ", 100))
+	b := &fakeBird{agents: []birdvoice.Agent{
+		birdAgent("b1", "available"), birdAgent("", "available"), birdAgent(strings.Repeat("x", 65), "available"),
+	}}
+	c := New(&fakeNectar{agents: []nectar.ReportAgent{long}}, b, st, testConfig())
+	c.RunOnce(context.Background(), t0)
+	c.RunOnce(context.Background(), t0.Add(time.Minute))
+
+	if raw := st.rowsOf(Nectar, "1")[0].r.Raw; len([]rune(raw)) != 80 {
+		t.Fatalf("crudo = %d runas, quería 80", len([]rune(raw)))
+	}
+	if len(st.rows) != 2 || len(st.birdSaves[0]) != 1 || st.birdSaves[0][0].AgentID != "b1" {
+		t.Fatalf("debían omitirse los identificadores malos: rows=%d bird=%+v", len(st.rows), st.birdSaves[0])
+	}
+	if got := strings.Count(logs.String(), "level=WARN"); got != 1 {
+		t.Fatalf("avisos = %d, quería 1:\n%s", got, logs.String())
+	}
+}
+
+func TestCapture_InactiveNectarAgentIsOffline(t *testing.T) {
+	st := newMemStore()
+	a := nectarAgent(1, "available")
+	a.Active = false
+	New(&fakeNectar{agents: []nectar.ReportAgent{a}}, nil, st, testConfig()).RunOnce(context.Background(), t0)
+	if r := st.rowsOf(Nectar, "1")[0].r; r.Status != StatusOffline || r.Active {
+		t.Fatalf("lectura: %+v", r)
+	}
+}
+
+func TestCapture_ReadErrorLoggedOncePerStreak(t *testing.T) {
+	logs := captureLogs(t)
+	n := &fakeNectar{err: errors.New("boom")}
+	c := New(n, nil, newMemStore(), testConfig())
+	ctx := context.Background()
+	c.RunOnce(ctx, t0)
+	c.RunOnce(ctx, t0.Add(time.Minute))
+	n.err = nil
+	n.agents = []nectar.ReportAgent{nectarAgent(1, "available")}
+	c.RunOnce(ctx, t0.Add(2*time.Minute))
+	n.err = errors.New("boom")
+	c.RunOnce(ctx, t0.Add(3*time.Minute))
+	if got := strings.Count(logs.String(), "lectura fallida"); got != 2 {
+		t.Fatalf("avisos = %d, quería 2 (uno por racha):\n%s", got, logs.String())
 	}
 }

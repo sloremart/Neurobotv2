@@ -220,3 +220,24 @@ func TestPresenceRepo_Purge(t *testing.T) {
 		t.Fatalf("after purge changes=%d gaps=%d, want 1/1", nc, ng)
 	}
 }
+
+func TestPresenceRepo_SaveGapIsUpsertKeepingLargestEnd(t *testing.T) {
+	db := openLocalTestDB(t)
+	presenceClean(t, db)
+	ctx := context.Background()
+	repo := NewPresenceRepo(db)
+	from := time.Date(2026, 12, 17, 10, 0, 0, 0, time.Local)
+	for _, to := range []time.Time{from.Add(5 * time.Minute), from.Add(7 * time.Minute), from.Add(6 * time.Minute)} {
+		if err := repo.SaveGap(ctx, presence.Nectar, from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	var to time.Time
+	if err := db.QueryRow("SELECT COUNT(*), MAX(gap_to) FROM agent_presence_gaps WHERE platform='nectar'").Scan(&n, &to); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || !trunc(to).Equal(trunc(from.Add(7*time.Minute))) {
+		t.Fatalf("filas = %d, gap_to = %v, quería 1 y %v", n, to, from.Add(7*time.Minute))
+	}
+}

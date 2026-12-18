@@ -106,10 +106,12 @@ func (r *PresenceRepo) SetHeartbeat(ctx context.Context, p presence.Platform, at
 	return nil
 }
 
-// SaveGap registra un tramo sin lectura.
+// SaveGap registra un tramo sin lectura. Es un upsert por (plataforma, desde): repetirlo con un
+// hasta mayor alarga el mismo hueco en vez de duplicarlo.
 func (r *PresenceRepo) SaveGap(ctx context.Context, p presence.Platform, from, to time.Time) error {
 	if _, err := r.db.ExecContext(ctx,
-		`INSERT INTO agent_presence_gaps (platform, gap_from, gap_to) VALUES (?, ?, ?)`,
+		`INSERT INTO agent_presence_gaps (platform, gap_from, gap_to) VALUES (?, ?, ?)
+		 ON DUPLICATE KEY UPDATE gap_to = GREATEST(gap_to, VALUES(gap_to))`,
 		string(p), from, to); err != nil {
 		return fmt.Errorf("save presence gap: %w", err)
 	}
