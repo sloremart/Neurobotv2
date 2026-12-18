@@ -31,3 +31,17 @@ func TestLocalDSN_ConnectTimeoutOnly(t *testing.T) {
 		t.Errorf("se perdió charset: %q", dsn)
 	}
 }
+
+// La sesión de MySQL del bot fija la zona en -05:00 (Bogotá, sin horario de verano): NOW() y
+// CURRENT_TIMESTAMP coinciden con las horas que Go escribe con loc=America/Bogota aunque el
+// servidor corra en otra zona (antes dependía del TZ del contenedor de la base).
+func TestLocalDSN_SessionTimeZoneBogota(t *testing.T) {
+	dsn := localDSN(&config.Config{DBUser: "u", DBPassword: "p", DBHost: "db", DBPort: "3306", DBDatabase: "neuro_bot"})
+	parsed, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("DSN inválido: %v", err)
+	}
+	if got := parsed.Params["time_zone"]; got != "'-05:00'" {
+		t.Errorf("time_zone = %q, want %q (dsn %q)", got, "'-05:00'", dsn)
+	}
+}

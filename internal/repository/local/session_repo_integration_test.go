@@ -45,6 +45,12 @@ func openLocalTestDB(t *testing.T) *sql.DB {
 	cfg.ParseTime = true
 	cfg.Loc = loc
 	cfg.Collation = "utf8mb4_unicode_ci"
+	// Y la zona de la sesión de MySQL fija en -05:00 (como database.localDSN): NOW() da la hora de
+	// Bogotá aunque el servidor de pruebas corra en UTC.
+	if cfg.Params == nil {
+		cfg.Params = map[string]string{}
+	}
+	cfg.Params["time_zone"] = "'-05:00'"
 	db, err := sql.Open("mysql", cfg.FormatDSN())
 	if err != nil {
 		t.Fatalf("open: %v", err)

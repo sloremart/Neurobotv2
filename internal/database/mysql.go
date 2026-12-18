@@ -20,9 +20,11 @@ import (
 // consulta lo pone su ctx.
 const localDialTimeout = 10 * time.Second
 
-// localDSN arma el DSN de la BD local (neuro_bot).
+// localDSN arma el DSN de la BD local (neuro_bot). La sesión fija time_zone='-05:00' (Bogotá, sin
+// horario de verano): NOW() y CURRENT_TIMESTAMP del servidor quedan en la misma hora que Go escribe
+// con loc=America/Bogota, sin depender del TZ del contenedor de la base.
 func localDSN(cfg *config.Config) string {
-	return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&multiStatements=true&loc=America%%2FBogota&charset=utf8mb4&collation=utf8mb4_unicode_ci&timeout=%s",
+	return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?parseTime=true&multiStatements=true&loc=America%%2FBogota&time_zone=%%27-05%%3A00%%27&charset=utf8mb4&collation=utf8mb4_unicode_ci&timeout=%s",
 		cfg.DBUser, cfg.DBPassword, cfg.DBHost, cfg.DBPort, cfg.DBDatabase, localDialTimeout)
 }
 
