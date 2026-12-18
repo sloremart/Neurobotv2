@@ -124,3 +124,25 @@ func TestSchedule_KeepsLastGoodAndFallsBack(t *testing.T) {
 		}
 	}
 }
+
+func TestListAgents_ReadsEmailsAndStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"id":"a1","name":"Ana","userEmails":["Ana@X.com"],` +
+			`"availability":{"status":"away","activity":"not-available","updatedAt":"2026-12-18T10:00:00Z"}}]}`))
+	}))
+	defer srv.Close()
+	agents, err := NewClient(srv.URL, "ws", "k", "q1", "h").ListAgents(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agents) != 1 {
+		t.Fatalf("agentes = %d", len(agents))
+	}
+	a := agents[0]
+	if len(a.Emails) != 1 || a.Emails[0] != "Ana@X.com" {
+		t.Errorf("correos = %v", a.Emails)
+	}
+	if a.Availability.Status != "away" || a.Availability.Activity != "not-available" {
+		t.Errorf("disponibilidad = %+v", a.Availability)
+	}
+}

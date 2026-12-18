@@ -355,3 +355,18 @@ func TestUrgent_ExtraRetryTransportDoesNotCount(t *testing.T) {
 		t.Fatalf("la lectura cuenta: %d", len(got))
 	}
 }
+
+func TestWithoutDownCount_DoesNotCountTowardNectarDown(t *testing.T) {
+	c, u := statusClient(t, http.StatusServiceUnavailable, "")
+	_ = c.Close(WithoutDownCount(context.Background()), 1234)
+	if got := u.of(monitor.TriggerNectarDown); len(got) != 0 {
+		t.Fatalf("con la marca no suma: %+v", got)
+	}
+	_ = c.Close(context.Background(), 1234)
+	if got := u.of(monitor.TriggerNectarDown); len(got) != 1 {
+		t.Fatalf("sin la marca suma 1: %+v", got)
+	}
+	if CountsTowardDown(WithoutDownCount(context.Background())) || !CountsTowardDown(context.Background()) {
+		t.Error("CountsTowardDown debe ser false con la marca y true sin ella")
+	}
+}
