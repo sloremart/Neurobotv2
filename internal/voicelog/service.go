@@ -196,14 +196,7 @@ func (s *Service) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	names := map[string]string{}
-	agents, err := s.src.ListAgents(ctx)
-	if err != nil {
-		return err
-	}
-	for _, a := range agents {
-		names[a.ID] = a.Name
-	}
+	names := s.agentNames(ctx)
 	notes, err := s.store.Notes(ctx, since.Add(-overlap))
 	if err != nil {
 		return err
@@ -222,6 +215,21 @@ func (s *Service) Sync(ctx context.Context) error {
 		}
 	}
 	return s.syncAudios(ctx, since, stored)
+}
+
+// agentNames da asesor → nombre. Si Bird no la da, el repaso sigue sin nombres: el guardado conserva el que ya
+// tenía cada llamada, y una nueva lo toma en un repaso siguiente mientras siga en lo que se relee.
+func (s *Service) agentNames(ctx context.Context) map[string]string {
+	names := map[string]string{}
+	agents, err := s.src.ListAgents(ctx)
+	if err != nil {
+		slog.Warn("métricas de voz: sin la lista de asesores; se guarda sin nombres", "error", err)
+		return names
+	}
+	for _, a := range agents {
+		names[a.ID] = a.Name
+	}
+	return names
 }
 
 // syncAudios registra las grabaciones de las llamadas guardadas en este repaso (stored); las demás del canal, como

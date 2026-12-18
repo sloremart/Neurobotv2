@@ -168,7 +168,7 @@ func TestSync_HowFarBackItReads(t *testing.T) {
 
 // Con una lectura a medias no se guarda nada: una llamada sin su conferencia quedaría cerrada con otro resultado.
 func TestSync_PartialReadSavesNothing(t *testing.T) {
-	for _, op := range []string{"calls", "confs", "agents"} {
+	for _, op := range []string{"calls", "confs"} {
 		s, st := newService(t, &fakeSource{fail: op})
 		if err := s.Sync(context.Background()); err == nil || st.saves != 0 {
 			t.Errorf("%s: err=%v, guardados=%d", op, err, st.saves)
@@ -292,5 +292,17 @@ func TestNote_AnsweredIsSaved(t *testing.T) {
 	s.Flush(time.Second)
 	if n, ok := st.saved["c1"]; !ok || !n.Answered {
 		t.Errorf("%+v", st.saved)
+	}
+}
+
+// Sin la lista de asesores el repaso sigue: se guardan las llamadas sin nombre (el guardado conserva el conocido).
+func TestSync_AgentsDownStillSaves(t *testing.T) {
+	src := &fakeSource{fail: "agents", legs: []birdvoice.Call{
+		{ID: "p1", Type: "webrtc", Direction: Incoming, From: "client:a1", CreatedAt: *ago(time.Hour)},
+		{ID: "c1", Type: "pstn", Direction: Outgoing, ParentID: "p1", CreatedAt: *ago(time.Hour)},
+	}}
+	s, st := newService(t, src)
+	if err := s.Sync(context.Background()); err != nil || st.saves != 1 || len(st.rows) != 1 || st.rows[0].AgentID != "a1" || st.rows[0].AgentName != "" {
+		t.Errorf("err=%v guardados=%d filas=%+v", err, st.saves, st.rows)
 	}
 }
