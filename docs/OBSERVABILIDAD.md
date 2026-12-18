@@ -668,3 +668,11 @@ Lectura (solo GET, `INTERNAL_API_KEY`, rango como `summary`: 7 días por defecto
 **Regla de rollout:** durante las fases NO se quita nada; `flow_events` se construye en paralelo. El
 *downgrade* Info→Debug de un `slog.Info` promovido se hace **solo** cuando ese flujo ya quedó
 instrumentado y probado — nunca antes, y nunca a los `Error`.
+
+## Presencia de asesores (retención)
+
+La captura de presencia (`internal/presence`, migración 060) guarda un cambio de estado por asesor y plataforma
+(`agent_presence_changes`), los tramos sin lectura (`agent_presence_gaps`) y el directorio de Bird con correo
+(`bird_agents`). Es un dato LABORAL (cuándo estuvo cada persona conectada): se conserva
+`AGENT_PRESENCE_RETENTION_DAYS` (400 por defecto) y la purga diaria (desde las 03:00) borra lo anterior. No pasa por
+`chat_events` ni `flow_events`; los correos no van a logs. Acceso solo por la API interna / el dashboard.
