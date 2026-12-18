@@ -1044,24 +1044,46 @@ func TestEngine_NotesWhatBirdDoesNotSay(t *testing.T) {
 }
 
 // Al fijo o al número oculto (saludo simple, sin oferta de WhatsApp) se le timbra apenas termina el aviso de
-// grabación, no al final del saludo; a quien se le ofrece WhatsApp, el silencio sigue durante la oferta y la tecla.
+// grabación, que va tras la bienvenida (primero quién llama), no al final del saludo; a quien se le ofrece WhatsApp,
+// el silencio sigue durante la oferta y la tecla.
 func TestEngine_RingsRightAfterRecordingNotice(t *testing.T) {
-	const notice, rest = 60 * time.Millisecond, 3 * time.Second
+	// welcome es la bienvenida con el aviso: lo que se dice antes de poder timbrar. El aviso solo dura poco a
+	// propósito: el silencio no puede medirse con él, que ya no va primero.
+	const welcome, notice, rest = "Bienvenido a Neuro de equis. Esta llamada será grabada.", 300 * time.Millisecond, 3 * time.Second
 	talk := func(s string) time.Duration {
-		if s == RecordedText {
+		switch s {
+		case welcome:
 			return notice
+		case RecordedText:
+			return time.Millisecond
 		}
 		return rest
 	}
 	t.Run("saludo simple", func(t *testing.T) {
 		f := newFake(agent("a1", "available", 0))
 		f.onRing = connect
-		e := startEngine(t, f, func(o *Options) { o.TalkTime = talk })
+		var mu sync.Mutex
+		var greeting time.Duration
+		e := startEngine(t, f, func(o *Options) {
+			o.TalkTime = talk
+			o.Note = func(_ string, n Note) {
+				mu.Lock()
+				defer mu.Unlock()
+				if n.Greeting > 0 {
+					greeting = n.Greeting
+				}
+			}
+		})
 		start := time.Now()
 		e.HandleEvent(f.incoming("c1", "ringing", 0))
 		eventually(t, "timbre", func() bool { return len(f.ringsOf()) == 1 })
 		if took := time.Since(start); took < notice || took > rest/2 {
-			t.Errorf("timbró a los %v; el aviso dura %v y el saludo %v", took, notice, rest)
+			t.Errorf("timbró a los %v; la bienvenida con el aviso dura %v y el saludo %v", took, notice, rest)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if greeting < notice/2 || greeting > notice {
+			t.Errorf("Note{Greeting} = %v, want ~%v (hasta el fin del aviso)", greeting, notice)
 		}
 	})
 	t.Run("con oferta de WhatsApp", func(t *testing.T) {

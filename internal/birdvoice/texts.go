@@ -5,14 +5,18 @@ import "fmt"
 // Textos que oye el paciente. Español neutro, tuteo como el bot. «Neuro de equis»: así pronuncia bien
 // la voz de Bird el nombre «Neuro DX».
 const (
-	// RecordedText va primero en el saludo: el asesor no puede contestar antes de que se oiga.
+	// RecordedText es el aviso de grabación: el asesor no puede contestar antes de que se oiga.
 	RecordedText = "Esta llamada será grabada."
-	GreetingText = RecordedText + " Bienvenido a Neuro de equis. También puedes agendar por WhatsApp en este mismo número. Te comunico con un asesor."
+	GreetingText = welcomeNotice + " También puedes agendar por WhatsApp en este mismo número. Te comunico con un asesor."
 	BusyText     = "Nuestros asesores siguen ocupados. Puedes esperar en línea o escribirnos por WhatsApp a este mismo número."
 	FullText     = "Gracias por llamar a Neuro de equis. En este momento tenemos muchas llamadas. Escríbenos por WhatsApp a este mismo número y te atendemos por allí. Hasta pronto."
 	NoAgentsText = "En este momento no hay asesores disponibles. Escríbenos por WhatsApp a este mismo número y te atendemos por allí. Hasta pronto."
 	MaxWaitText  = "Lamentamos no haber podido atenderte todavía. Escríbenos por WhatsApp a este mismo número y te atendemos por allí. Hasta pronto."
 )
+
+// welcomeNotice abre el saludo: primero quién llama y luego el aviso de grabación, el mismo orden del IVR por Telnyx
+// (decisión del dueño, 2026-12-17).
+const welcomeNotice = "Bienvenido a Neuro de equis. " + RecordedText
 
 // message es un texto con sus dos formas: offer ofrece la tecla 1 (hay celular al que escribirle) y plain no. offer
 // vacío = nunca se ofrece.
@@ -24,7 +28,7 @@ const AcceptedText = "Listo. Te escribiremos por WhatsApp a este número. Hasta 
 const pressOne = " Oprime uno y te escribimos por WhatsApp para que agendes tu cita por allí."
 
 var (
-	greetingText = message{GreetingText, RecordedText + " Bienvenido a Neuro de equis. Si prefieres seguir por WhatsApp, oprime uno y te escribimos. Si no, espera en línea y te comunico con un asesor."}
+	greetingText = message{GreetingText, welcomeNotice + " Si prefieres seguir por WhatsApp, oprime uno y te escribimos. Si no, espera en línea y te comunico con un asesor."}
 	busyText     = message{BusyText, "Nuestros asesores siguen ocupados. Puedes esperar en línea, u oprimir uno y te escribimos por WhatsApp."}
 	fullText     = message{FullText, "Gracias por llamar a Neuro de equis. En este momento tenemos muchas llamadas." + pressOne}
 	noAgentsText = message{NoAgentsText, "Gracias por llamar a Neuro de equis. En este momento no hay asesores disponibles." + pressOne}

@@ -402,9 +402,9 @@ func (e *Engine) run(ctx context.Context, c *call) {
 		musicAt = e.talk(ctx, c, log, greetingText)
 		c.noticed = true
 		// El asesor no contesta antes de que se oiga que se graba. Con la oferta de WhatsApp el silencio ya dura la
-		// oferta y la tecla (offer); con el saludo simple (fijo, número oculto), solo el aviso: se timbra mientras
-		// se dice el resto, como antes del aviso.
-		if notice := time.Now().Add(e.opt.TalkTime(RecordedText)); c.quietUntil.Before(notice) {
+		// oferta y la tecla (offer); con el saludo simple (fijo, número oculto), hasta el fin del aviso, que va tras
+		// la bienvenida: se timbra mientras se dice el resto.
+		if notice := time.Now().Add(e.opt.TalkTime(welcomeNotice)); c.quietUntil.Before(notice) {
 			c.quietUntil = notice
 		}
 		e.opt.Note(c.id, Note{Greeting: max(0, time.Until(c.quietUntil))})
