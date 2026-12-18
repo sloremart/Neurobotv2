@@ -18,7 +18,7 @@ import (
 const (
 	retakeRetry = "retake_retry"
 	retakeWait  = "retake_wait"
-	retakeMenu  = "retake_menu"
+	retakeMenu  = sm.RetakeMenuPayload
 )
 
 // orderRetakePrompt es lo que lee el paciente que elige intentar de nuevo con la orden.

@@ -22,6 +22,10 @@ var (
 	nonDigitRe        = regexp.MustCompile(`\D`)
 	// «valor» solo como palabra entera: «valoración» (preanestésica) es habitual y no es un precio.
 	guardValorRe = regexp.MustCompile(`\bvalor\b`)
+	// guardNarrationRe delata un texto que el modelo escribe para sí mismo (lo que entiende o lo que va a
+	// hacer) y no para el paciente. Se busca en minúsculas y sin tildes; al paciente se le tutea, así que
+	// «le hago», «le pregunto» o «el paciente» nunca van dirigidos a él.
+	guardNarrationRe = regexp.MustCompile(`\b(?:el|la) paciente\b|\bse entiende que\b|\ble (?:hago|pregunto|voy a|explico)\b|\bvoy a preguntarle\b`)
 )
 
 // guardWords son fragmentos que el asistente no puede escribir: prometería una cita, una
@@ -61,6 +65,9 @@ func guardReply(text string, tr transcript) string {
 	}
 	if guardValorRe.MatchString(lower) {
 		return "promesa o precio («valor»)"
+	}
+	if guardNarrationRe.MatchString(lower) {
+		return "narración"
 	}
 	return ""
 }

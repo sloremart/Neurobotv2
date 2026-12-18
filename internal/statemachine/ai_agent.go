@@ -33,6 +33,11 @@ type AIAgentEntry struct {
 const (
 	AIAgentChoicePayloadAsk    = "ask_ai_agent"
 	AIAgentChoicePayloadRetake = "retake_ai_agent"
+	// AIAgentAskPersonPayload es «Esperar a un asesor» de la elección al pedir asesor.
+	AIAgentAskPersonPayload = "ask_person"
+	// RetakeMenuPayload es «Menú principal» de la pregunta de retoma. Un botón viejo de esas preguntas
+	// puede llegar ya dentro del asistente: lo reconoce en vez de pasarle el id al modelo.
+	RetakeMenuPayload = "retake_menu"
 )
 
 // AIAgent es el asistente virtual con IA.
