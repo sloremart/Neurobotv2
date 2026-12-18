@@ -35,6 +35,9 @@ const (
 	// maxResets: si Bird hace empezar de nuevo (página vencida, 4xx) tantas veces seguidas un repaso para ponerse
 	// al día, el siguiente lee solo lo que relee uno normal (openFor+overlap): lo más viejo se abandona.
 	maxResets = 3
+	// starveAfter: si la línea no ha cerrado en este tiempo (horario mal puesto), los audios se bajan igual: Bird
+	// los borra a los ~30 días.
+	starveAfter = 48 * time.Hour
 	// audioTimeout acota una descarga; cleanReserve es lo que la pasada guarda tras la última, para anotarla y
 	// limpiar sin vencer (los plazos suman: ver downloadAudios).
 	audioTimeout  = time.Minute
@@ -99,6 +102,9 @@ type Config struct {
 	Dir        string // carpeta de los audios
 	AudioDays  int    // días que se guardan en el servidor
 	HashSecret string // clave del HMAC del teléfono; vacía = no se puede saber quién volvió a llamar
+	// LineOpen es el horario de la línea (el del motor). Con la línea abierta no se bajan audios: la clave de Bird
+	// es de la atención en vivo. nil = se bajan a cualquier hora.
+	LineOpen func(time.Time) bool
 }
 
 // Service guarda las llamadas de Bird y baja sus audios.
@@ -113,7 +119,9 @@ type Service struct {
 	passTimeout, syncBudget, downloadsBudget time.Duration
 	downloadWait, audioTimeout, cleanReserve time.Duration
 	cleaned                                  time.Time
-	resets                                   int // repasos para ponerse al día que Bird hizo empezar de nuevo
+	resets                                   int       // repasos para ponerse al día que Bird hizo empezar de nuevo
+	lastClosed                               time.Time // última vez que se vio la línea cerrada (o el arranque)
+	starving                                 bool      // ya se avisó que la línea no cierra
 }
 
 // sweep es un repaso a medias: lo leído de Bird y dónde sigue cada listado. Vive en memoria: un reinicio lo empieza
@@ -228,7 +236,8 @@ func (s *Service) runPass(ctx context.Context) bool {
 		default:
 			slog.Warn("métricas de voz: repaso incompleto; se retoma en el próximo", "error", err)
 		}
-		if !birdvoice.IsRateLimited(err) { // Bird pidió bajar el ritmo: las descargas usan la misma clave
+		// Bird pidió bajar el ritmo, o la línea atiende: las descargas usan la misma clave.
+		if !birdvoice.IsRateLimited(err) && s.downloadsAllowed(s.now()) {
 			s.downloadAudios(passCtx)
 		}
 		if now := s.now(); now.Sub(s.cleaned) >= openFor && passCtx.Err() == nil {
@@ -236,6 +245,29 @@ func (s *Service) runPass(ctx context.Context) bool {
 			s.clean(passCtx, now)
 		}
 	})
+}
+
+// downloadsAllowed dice si se pueden bajar audios: con la línea cerrada, o sin horario. Si la línea no cierra en
+// starveAfter (horario mal puesto), se bajan igual y se avisa una vez.
+func (s *Service) downloadsAllowed(now time.Time) bool {
+	if s.cfg.LineOpen == nil {
+		return true
+	}
+	if s.lastClosed.IsZero() {
+		s.lastClosed = now
+	}
+	if !s.cfg.LineOpen(now) {
+		s.lastClosed, s.starving = now, false
+		return true
+	}
+	if now.Sub(s.lastClosed) < starveAfter {
+		return false
+	}
+	if !s.starving {
+		s.starving = true
+		slog.Error("métricas de voz: la línea no ha cerrado en dos días; los audios se bajan en horario", "since", s.lastClosed)
+	}
+	return true
 }
 
 // Sync lee de Bird lo reciente (la primera vez, 30 días) y lo guarda. Puede repetirse sin duplicar. Si la lectura

@@ -538,3 +538,31 @@ func TestAudios_RateLimitStopsWithoutSpendingAttempts(t *testing.T) {
 		t.Errorf("descargas %d, intentos %v", src.downld, st.failed)
 	}
 }
+
+// Los audios se bajan solo con la línea cerrada: de día la clave de Bird es de la atención en vivo.
+func TestRunPass_DownloadsOnlyWhenLineIsClosed(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		src := &fakeSource{audio: "mp3"}
+		s, st := newService(t, src)
+		s.cfg.LineOpen = func(time.Time) bool { return open }
+		st.audios["r1"] = &Audio{ID: "r1", RecordedAt: testNow}
+		s.runPass(context.Background())
+		if want := map[bool]int{true: 0, false: 1}[open]; src.downld != want {
+			t.Errorf("línea abierta=%v: %d descargas, quería %d", open, src.downld, want)
+		}
+	}
+}
+
+// Un horario que nunca cierra no deja los audios sin bajar para siempre: pasado starveAfter se bajan igual.
+func TestRunPass_NeverClosedLineDoesNotStarveDownloads(t *testing.T) {
+	src := &fakeSource{audio: "mp3"}
+	s, st := newService(t, src)
+	s.cfg.LineOpen = func(time.Time) bool { return true }
+	st.audios["r1"] = &Audio{ID: "r1", RecordedAt: testNow}
+	s.runPass(context.Background())
+	s.now = func() time.Time { return testNow.Add(starveAfter + time.Minute) }
+	s.runPass(context.Background())
+	if src.downld != 1 {
+		t.Errorf("descargas %d", src.downld)
+	}
+}

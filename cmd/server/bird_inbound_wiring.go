@@ -41,9 +41,15 @@ func birdInboundFromConfig(cfg *config.Config, wa *voiceWhatsApp, store voicelog
 		opt.Mobile = wa.mobile
 		opt.WhatsApp = wa.send
 	}
+	// Los audios se bajan con la línea cerrada (el mismo horario del motor, que sin el de Bird usa el del bot); con
+	// TESTING_ALWAYS_OPEN la línea nunca cierra y se bajan a cualquier hora.
+	lineOpen := schedule.Open
+	if cfg.TestingAlwaysOpen {
+		lineOpen = nil
+	}
 	calls := voicelog.New(client, store, voicelog.Config{
 		Channels: cfg.BirdInboundChannelIDs, Dir: filepath.Join(cfg.IVRRecordingsDir, "bird"),
-		AudioDays: cfg.VoiceRecordingLocalDays, HashSecret: cfg.VoiceHashSecret,
+		AudioDays: cfg.VoiceRecordingLocalDays, HashSecret: cfg.VoiceHashSecret, LineOpen: lineOpen,
 	})
 	opt.Note = calls.Note
 	return birdvoice.NewEngine(client, opt), schedule, calls
