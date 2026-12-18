@@ -34,7 +34,7 @@ func (r *VoiceCallRepo) Progress(ctx context.Context, openSince time.Time) (newe
 // Notes da lo que anotó el motor desde since. Un WhatsApp enviado prueba la tecla 1 aunque su nota se perdiera.
 func (r *VoiceCallRepo) Notes(ctx context.Context, since time.Time) (map[string]voicelog.Note, error) {
 	out := map[string]voicelog.Note{}
-	rows, err := r.db.QueryContext(ctx, `SELECT call_id, COALESCE(reason, ''), key_one, COALESCE(whatsapp_status, ''),
+	rows, err := r.db.QueryContext(ctx, `SELECT call_id, COALESCE(reason, ''), key_one, answered, COALESCE(whatsapp_status, ''),
 		COALESCE(greeting_ms, 0) FROM voice_call_notes WHERE updated_at >= ?`, since)
 	if err != nil {
 		return nil, err
@@ -43,7 +43,7 @@ func (r *VoiceCallRepo) Notes(ctx context.Context, since time.Time) (map[string]
 	for rows.Next() {
 		var id string
 		var n voicelog.Note
-		if err := rows.Scan(&id, &n.Reason, &n.KeyOne, &n.WhatsAppStatus, &n.GreetingMs); err != nil {
+		if err := rows.Scan(&id, &n.Reason, &n.KeyOne, &n.Answered, &n.WhatsAppStatus, &n.GreetingMs); err != nil {
 			return nil, err
 		}
 		out[id] = n
@@ -73,12 +73,13 @@ func (r *VoiceCallRepo) Notes(ctx context.Context, since time.Time) (map[string]
 
 // SaveNote guarda un hecho del motor sin borrar los anteriores de la misma llamada.
 func (r *VoiceCallRepo) SaveNote(ctx context.Context, callID string, n birdvoice.Note) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO voice_call_notes (call_id, reason, key_one, whatsapp_status, greeting_ms)
-		VALUES (?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, 0))
+	_, err := r.db.ExecContext(ctx, `INSERT INTO voice_call_notes (call_id, reason, key_one, answered, whatsapp_status, greeting_ms)
+		VALUES (?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), NULLIF(?, 0))
 		ON DUPLICATE KEY UPDATE reason = COALESCE(VALUES(reason), reason), key_one = key_one OR VALUES(key_one),
+			answered = answered OR VALUES(answered),
 			whatsapp_status = COALESCE(VALUES(whatsapp_status), whatsapp_status),
 			greeting_ms = COALESCE(VALUES(greeting_ms), greeting_ms)`,
-		callID, n.Reason, n.KeyOne, n.WhatsApp, n.Greeting.Milliseconds())
+		callID, n.Reason, n.KeyOne, n.Answered, n.WhatsApp, n.Greeting.Milliseconds())
 	return err
 }
 

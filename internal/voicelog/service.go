@@ -103,7 +103,7 @@ func (s *Service) Note(callID string, n birdvoice.Note) {
 	case n.KeyOne:
 		observability.Emit(trace, "voz", "inbound_whatsapp", observability.EmitOpts{Reason: n.WhatsApp})
 	}
-	if n.Taken || n.Answered {
+	if n.Taken {
 		return // eso lo cuenta Bird
 	}
 	select {

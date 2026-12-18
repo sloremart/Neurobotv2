@@ -98,7 +98,7 @@ func TestVoiceCallRepo_NotesAddUp(t *testing.T) {
 	db, ctx := openLocalTestDB(t), context.Background()
 	cleanVoiceCalls(t, db)
 	r := NewVoiceCallRepo(db)
-	for _, n := range []birdvoice.Note{{Greeting: 9 * time.Second}, {Reason: "max_wait"}, {KeyOne: true, WhatsApp: "recent"}, {Greeting: 0}} {
+	for _, n := range []birdvoice.Note{{Greeting: 9 * time.Second}, {Reason: "max_wait"}, {KeyOne: true, WhatsApp: "recent"}, {Answered: true}, {Greeting: 0}} {
 		if err := r.SaveNote(ctx, "c1", n); err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +107,7 @@ func TestVoiceCallRepo_NotesAddUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := r.Notes(ctx, time.Now().Add(-time.Minute))
-	want := voicelog.Note{Reason: "max_wait", KeyOne: true, WhatsAppStatus: "recent", GreetingMs: 9000}
+	want := voicelog.Note{Reason: "max_wait", KeyOne: true, Answered: true, WhatsAppStatus: "recent", GreetingMs: 9000}
 	if err != nil || got["c1"] != want {
 		t.Errorf("%+v %v", got["c1"], err)
 	}

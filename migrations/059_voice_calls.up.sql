@@ -3,7 +3,7 @@
 -- voice_calls: una fila por llamada con un paciente, entrante o saliente. Todas las horas son de Bird. outcome es
 -- NULL mientras la llamada no esté cerrada. by_flow: la atendió el flujo de Bird, sin motivo de las perdidas: no
 -- entra en el porcentaje de atención. phone se enmascara a los 30 días; phone_hash (HMAC) queda.
--- voice_call_notes: lo que solo sabe el bot (motivo, tecla 1, WhatsApp). Tabla aparte: la escribe el motor y el
+-- voice_call_notes: lo que solo sabe el bot (motivo, tecla 1, WhatsApp, que contestó un asesor). Tabla aparte: la escribe el motor y el
 -- repaso solo la lee, así ninguno pisa al otro.
 -- voice_rings: un timbre a un asesor. voice_recordings: audio con copia en el servidor.
 CREATE TABLE IF NOT EXISTS voice_calls (
@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS voice_call_notes (
     call_id         VARCHAR(64) NOT NULL PRIMARY KEY,
     reason          VARCHAR(20) NULL,
     key_one         TINYINT(1)  NOT NULL DEFAULT 0,
+    answered        TINYINT(1)  NOT NULL DEFAULT 0,
     whatsapp_status VARCHAR(20) NULL,
     greeting_ms     INT         NULL,
     updated_at      TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP

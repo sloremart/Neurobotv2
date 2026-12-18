@@ -58,10 +58,10 @@ type Row struct {
 	Outcome                                                              string // vacío = sin cerrar
 }
 
-// Note es lo que anotó el motor.
+// Note es lo que anotó el motor. Answered: vio contestar a un asesor, aunque el timbre no se pueda unir a la llamada.
 type Note struct {
 	Reason, WhatsAppStatus string
-	KeyOne                 bool
+	KeyOne, Answered       bool
 	GreetingMs             int
 }
 
@@ -197,7 +197,7 @@ func Resolve(r *Row, now time.Time) string {
 	}
 	lasted := r.EndedAt.Sub(r.CreatedAt)
 	switch {
-	case r.AgentAnsweredAt != nil:
+	case r.AgentAnsweredAt != nil, r.Note.Answered:
 		return Answered
 	case r.Note.KeyOne:
 		return WhatsApp

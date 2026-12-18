@@ -284,3 +284,13 @@ func TestAudios_OnlyOfStoredCalls(t *testing.T) {
 		t.Errorf("audios guardados: %v", st.audios)
 	}
 }
+
+// «Contestó un asesor» se guarda: sin él una llamada cuyo timbre no se une quedaría como perdida.
+func TestNote_AnsweredIsSaved(t *testing.T) {
+	s, st := newService(t, &fakeSource{})
+	s.Note("c1", birdvoice.Note{Answered: true})
+	s.Flush(time.Second)
+	if n, ok := st.saved["c1"]; !ok || !n.Answered {
+		t.Errorf("%+v", st.saved)
+	}
+}

@@ -124,3 +124,16 @@ func TestBuild_OnlyAgentOutgoingCalls(t *testing.T) {
 		}
 	}
 }
+
+// El motor vio contestar a un asesor aunque el timbre no se pudo unir a la llamada: gana «contestada».
+func TestResolve_EngineAnsweredWins(t *testing.T) {
+	at := time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
+	end := at.Add(5 * time.Minute)
+	r := &Row{
+		Direction: Incoming, CreatedAt: at, AnsweredAt: &at, EndedAt: &end, HangupSource: "api",
+		Note: Note{Answered: true, Reason: MaxWait},
+	}
+	if got := Resolve(r, end.Add(time.Hour)); got != Answered {
+		t.Errorf("%q", got)
+	}
+}
