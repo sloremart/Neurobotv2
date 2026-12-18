@@ -579,6 +579,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   (`config.SecurityWarnings`). `GOMEMLIMIT=1536MiB` va en el compose junto a `memory: 2048M`, y el overlay high-load fija `GOMEMLIMIT=768MiB` junto a su `memory: 1024M` (cambiar cada par). La
   zona horaria se fija antes de la primera goroutine. Activar el cifrado a SIESA, el riesgo aceptado de la API interna por el túnel y cómo comprobar en logs si Bird firma
   el DTMF: `docs/MONITOREO-EXTERNO.md` («Revisiones de despliegue»).
+- Zona de la BD local: la sesión de MySQL del bot fija `time_zone='-05:00'` en el DSN (`database.localDSN`; Colombia no tiene
+  horario de verano), así que `NOW()` coincide con las horas que Go escribe en Bogotá y ya no depende del `TZ` del contenedor `db`.
 
 ## OCR DE LA ORDEN (mejoras tomadas de hdg-bot, 2026-11-03; plan en `docs/PLAN-MEJORA-OCR-CUPS.md`)
 
