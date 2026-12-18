@@ -875,4 +875,6 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - La lectura de Néctar no cuenta para `nectar_down` (aviso URGENTE): un fallo de la captura no dispara el aviso de volver a Bird.
 - Huecos: si pasa más de 3 min desde el último latido (reinicio, caída, lectura fallida) se registra un tramo en `agent_presence_gaps`; ahí no hay dato, no «sin cambios».
 - Retención: la purga diaria (desde las 03:00) borra cambios y huecos de más de 400 días. Es un dato laboral (`docs/OBSERVABILIDAD.md`).
-- Néctar `can_receive` (si el asesor puede recibir) se usa para decidir el estado cuando Néctar lo publique; hoy solo se lee el campo `presence`.
+- Néctar `can_receive`: el código ya lo lee; si viene false baja `available` a `away` (raw `/sin_senal`); si falta se trata como desconocido y manda `presence`.
+- Bird: la `activity` manda (`available` = disponible, `in-call` = ocupado, cualquier otra = no recibe llamadas: `away`, u `offline` si el estado es offline/inactive); solo con la `activity` vacía decide el `status` (`active` = disponible).
+- Contrato del lector: mientras la captura está caída o apagada la última fila de cada asesor sigue «abierta». El lector debe tratar como «sin dato» todo lo posterior a `agent_presence_heartbeat.last_ok_at` + 3 min (por plataforma), además de los tramos de `agent_presence_gaps`, y no alargar el último estado más allá de eso.

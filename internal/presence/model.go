@@ -99,16 +99,27 @@ func NectarRaw(presence string, canReceive *bool) string {
 	return presence
 }
 
-// BirdStatus traduce el estado de Bird: manda la actividad (available, in-call) y, si no dice
-// nada, el estado del asesor. status vacío se reemplaza por lastStatusSet que quien llama pasa.
+// BirdStatus traduce el estado de Bird. La actividad manda cuando viene: available es disponible,
+// in-call es ocupado, y cualquier otra (p. ej. not-available) es que no recibe llamadas, así que el
+// estado del asesor solo decide entre offline (offline, inactive) y away (cualquier otro, incluido
+// active). Solo con la actividad vacía se usa la tabla del estado: active = disponible, away y
+// out-of-office = away, offline e inactive = offline; lo demás, unknown.
 func BirdStatus(status, activity string) Status {
-	switch strings.ToLower(strings.TrimSpace(activity)) {
+	st := strings.ToLower(strings.TrimSpace(status))
+	switch act := strings.ToLower(strings.TrimSpace(activity)); act {
+	case "":
+		// Sin actividad: manda el estado.
 	case "available":
 		return StatusAvailable
 	case "in-call":
 		return StatusBusy
+	default:
+		if st == "offline" || st == "inactive" {
+			return StatusOffline
+		}
+		return StatusAway
 	}
-	switch strings.ToLower(strings.TrimSpace(status)) {
+	switch st {
 	case "away", "out-of-office":
 		return StatusAway
 	case "offline", "inactive":

@@ -63,6 +63,10 @@ func TestBirdStatus(t *testing.T) {
 		{"ACTIVE", "", StatusAvailable},
 		{"", "", StatusUnknown},
 		{"raro", "", StatusUnknown},
+		// La actividad manda: una activity distinta de available/in-call no recibe llamadas.
+		{"active", "not-available", StatusAway},
+		{"", "not-available", StatusAway},
+		{"offline", "not-available", StatusOffline},
 	}
 	for _, c := range cases {
 		if got := BirdStatus(c.status, c.activity); got != c.want {
