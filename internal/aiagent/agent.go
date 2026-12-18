@@ -781,7 +781,12 @@ func patientText(msg bird.InboundMessage) string {
 		return strings.TrimSpace("[el paciente envió una imagen] " + msg.Text)
 	case msg.MessageType == "document" || msg.DocumentURL != "":
 		return strings.TrimSpace("[el paciente envió un documento] " + msg.Text)
-	case msg.IsPostback && msg.Text == "":
+	case msg.IsPostback:
+		// El texto de una pulsación es el id interno del botón, no algo que el paciente escribió.
+		switch msg.PostbackPayload {
+		case sm.AIAgentChoicePayloadAsk, sm.AIAgentChoicePayloadRetake:
+			return "[el paciente eligió hablar con el asistente virtual]"
+		}
 		return "[el paciente pulsó un botón]"
 	}
 	return msg.Text
