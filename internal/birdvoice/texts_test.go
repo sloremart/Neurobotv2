@@ -13,8 +13,8 @@ import (
 // Textos de referencia: lo que oye el paciente solo cambia a propósito.
 func TestTexts_Golden(t *testing.T) {
 	for name, tc := range map[string]struct{ got, want string }{
-		"saludo fijo":         {GreetingText, "Esta llamada será grabada. Bienvenido a Neuro de equis. También puedes agendar por WhatsApp en este mismo número. Te comunico con un asesor."},
-		"saludo celular":      {greetingText.offer, "Esta llamada será grabada. Bienvenido a Neuro de equis. Si prefieres seguir por WhatsApp, oprime uno y te escribimos. Si no, espera en línea y te comunico con un asesor."},
+		"saludo fijo":         {GreetingText, "Bienvenido a Neuro de equis. Esta llamada será grabada. También puedes agendar por WhatsApp en este mismo número. Te comunico con un asesor."},
+		"saludo celular":      {greetingText.offer, "Bienvenido a Neuro de equis. Esta llamada será grabada. Si prefieres seguir por WhatsApp, oprime uno y te escribimos. Si no, espera en línea y te comunico con un asesor."},
 		"cerrado sin horario": {closedMessage(""), "Gracias por llamar a Neuro de equis. En este momento estamos fuera del horario de atención. Por favor, llámanos más tarde. Hasta pronto."},
 		"cerrado": {
 			closedMessage("de lunes a viernes, de 7 de la mañana a 6 de la tarde, y los sábados, de 7 de la mañana a 12 del día"),

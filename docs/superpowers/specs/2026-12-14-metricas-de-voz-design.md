@@ -105,7 +105,8 @@ Una llamada en curso no tiene resultado ni entra en los totales. La suma de los 
 
 ### Mensajes al paciente
 
-- **Aviso de grabación**, primera frase del saludo: «Esta llamada será grabada.» No se timbra a un asesor hasta que
+- **Aviso de grabación**, tras la bienvenida (primero quién llama, como el IVR por Telnyx; decisión del dueño
+  2026-12-17): «Bienvenido a Neuro de equis. Esta llamada será grabada.» No se timbra a un asesor hasta que
   termine el saludo, también desde fijos, donde hoy puede empezar antes. Una llamada retomada que no oyó el saludo lo
   oye antes de timbrar.
 - En las **salientes** Bird no reproduce nada: el asesor debe decirlo al comenzar.
