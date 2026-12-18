@@ -147,13 +147,13 @@ func (r *VoiceCallRepo) SaveAudios(ctx context.Context, audios []voicelog.Audio)
 
 const voiceAudioColumns = `SELECT recording_id, call_id, COALESCE(local_path, ''), recorded_at, duration_sec, attempts FROM voice_recordings `
 
-// PendingAudios da los audios sin bajar, los más viejos primero, salvo los que esperan su próximo intento
-// (voicelog.RetryDelay: intentos × RetryStep, hasta RetryCap, desde el último fallo).
-func (r *VoiceCallRepo) PendingAudios(ctx context.Context, maxAttempts, limit int) ([]voicelog.Audio, error) {
-	return r.audios(ctx, `WHERE downloaded_at IS NULL AND attempts < ?
+// PendingAudios da los audios sin bajar grabados desde from, los más viejos primero, salvo los que esperan su próximo
+// intento (voicelog.RetryDelay: intentos × RetryStep, hasta RetryCap, desde el último fallo).
+func (r *VoiceCallRepo) PendingAudios(ctx context.Context, from time.Time, maxAttempts, limit int) ([]voicelog.Audio, error) {
+	return r.audios(ctx, `WHERE downloaded_at IS NULL AND recorded_at >= ? AND attempts < ?
 		AND (last_attempt_at IS NULL OR last_attempt_at <= NOW() - INTERVAL LEAST(attempts * ?, ?) MINUTE)
 		ORDER BY recorded_at LIMIT ?`,
-		maxAttempts, int(voicelog.RetryStep/time.Minute), int(voicelog.RetryCap/time.Minute), limit)
+		from, maxAttempts, int(voicelog.RetryStep/time.Minute), int(voicelog.RetryCap/time.Minute), limit)
 }
 
 // DueAudios da los audios en disco grabados antes de before.

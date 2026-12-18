@@ -150,10 +150,10 @@ func (f *fakeStore) SaveAudios(_ context.Context, list []Audio) error {
 	return nil
 }
 
-func (f *fakeStore) PendingAudios(context.Context, int, int) ([]Audio, error) {
+func (f *fakeStore) PendingAudios(_ context.Context, from time.Time, _, _ int) ([]Audio, error) {
 	var out []Audio
 	for _, a := range f.audios {
-		if a.LocalPath == "" {
+		if a.LocalPath == "" && !a.RecordedAt.Before(from) {
 			out = append(out, *a)
 		}
 	}
@@ -196,7 +196,10 @@ var testNow = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 
 func newService(t *testing.T, src *fakeSource) (*Service, *fakeStore) {
 	st := &fakeStore{saved: map[string]birdvoice.Note{}, audios: map[string]*Audio{}}
-	s := New(src, st, Config{Channels: []string{"ch"}, Dir: t.TempDir(), AudioDays: 365, HashSecret: "clave"})
+	s := New(src, st, Config{
+		Channels: []string{"ch"}, Dir: t.TempDir(), AudioDays: 365, HashSecret: "clave",
+		AudiosFrom: testNow.AddDate(0, 0, -30),
+	})
 	s.now = func() time.Time { return testNow }
 	// Las pruebas que miran el ritmo o los plazos de las descargas los fijan.
 	s.downloadWait, s.audioTimeout, s.cleanReserve = 0, 200*time.Millisecond, 0
@@ -298,7 +301,7 @@ func TestAudios_FailureWaitsForTheNextRound(t *testing.T) {
 	s, st := newService(t, src)
 	for i := range downloadsBatch { // una tanda llena pediría otra
 		id := strconv.Itoa(i)
-		st.audios[id] = &Audio{ID: id}
+		st.audios[id] = &Audio{ID: id, RecordedAt: testNow}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -470,7 +473,7 @@ func TestRunPass_BudgetsAddUp(t *testing.T) {
 func TestAudios_TimeoutSpendsAnAttempt(t *testing.T) {
 	src := &fakeSource{audio: "mp3", audioDelay: time.Second}
 	s, st := newService(t, src)
-	st.audios["r1"] = &Audio{ID: "r1"}
+	st.audios["r1"] = &Audio{ID: "r1", RecordedAt: testNow}
 	s.audioTimeout = 30 * time.Millisecond
 	s.downloadAudios(context.Background())
 	if len(st.failed) != 1 {
@@ -534,8 +537,8 @@ func TestSync_ExpiringTokensShrinkTheCatchUp(t *testing.T) {
 func TestAudios_RateLimitStopsWithoutSpendingAttempts(t *testing.T) {
 	src := &fakeSource{audio: "mp3", audioLimits: 1}
 	s, st := newService(t, src)
-	st.audios["r1"] = &Audio{ID: "r1"}
-	st.audios["r2"] = &Audio{ID: "r2"}
+	st.audios["r1"] = &Audio{ID: "r1", RecordedAt: testNow}
+	st.audios["r2"] = &Audio{ID: "r2", RecordedAt: testNow}
 	s.downloadAudios(context.Background())
 	if src.downld != 1 || len(st.failed) != 0 {
 		t.Errorf("descargas %d, intentos %v", src.downld, st.failed)
@@ -574,11 +577,57 @@ func TestRunPass_NeverClosedLineDoesNotStarveDownloads(t *testing.T) {
 func TestAudios_StopWhenBirdQuotaIsLow(t *testing.T) {
 	src := &fakeSource{audio: "mp3"}
 	s, st := newService(t, src)
-	st.audios["r1"] = &Audio{ID: "r1"}
-	st.audios["r2"] = &Audio{ID: "r2"}
+	st.audios["r1"] = &Audio{ID: "r1", RecordedAt: testNow}
+	st.audios["r2"] = &Audio{ID: "r2", RecordedAt: testNow}
 	src.lowAfter = 1
 	s.downloadAudios(context.Background())
 	if src.downld != 1 || len(st.failed) != 0 {
 		t.Errorf("descargas %d, intentos %v", src.downld, st.failed)
+	}
+}
+
+// Solo se respaldan los audios desde VOICE_AUDIOS_FROM (decisión del dueño, 2026-12-18): las grabaciones viejas que ya
+// estaban en Bird no se registran ni se bajan, aunque sus filas ya existan de antes.
+func TestAudios_OnlyFromTheStartDate(t *testing.T) {
+	src := &fakeSource{audio: "mp3", legs: []birdvoice.Call{
+		{ID: "c1", Type: "pstn", Direction: Incoming, CreatedAt: *ago(3 * time.Hour)},
+		{ID: "c2", Type: "pstn", Direction: Incoming, CreatedAt: *ago(time.Hour)},
+	}, recs: []birdvoice.Recording{
+		{ID: "r-viejo", CallID: "c1", ChannelID: "ch", Status: "available", CreatedAt: *ago(3 * time.Hour)},
+		{ID: "r-nuevo", CallID: "c2", ChannelID: "ch", Status: "available", CreatedAt: *ago(time.Hour)},
+	}}
+	s, st := newService(t, src)
+	s.cfg.AudiosFrom = testNow.Add(-2 * time.Hour)
+	st.audios["fila-vieja"] = &Audio{ID: "fila-vieja", RecordedAt: testNow.Add(-5 * time.Hour)}
+	ctx := context.Background()
+	if err := s.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.audios["r-viejo"]; ok {
+		t.Error("se registró una grabación anterior a la fecha")
+	}
+	s.downloadAudios(ctx)
+	if src.downld != 1 || st.audios["r-nuevo"].LocalPath == "" || st.audios["fila-vieja"].LocalPath != "" {
+		t.Errorf("descargas %d: solo debía bajar r-nuevo", src.downld)
+	}
+}
+
+// Sin VOICE_AUDIOS_FROM no se registra ni se baja ningún audio.
+func TestAudios_NoStartDateDownloadsNothing(t *testing.T) {
+	src := &fakeSource{audio: "mp3", legs: []birdvoice.Call{
+		{ID: "c1", Type: "pstn", Direction: Incoming, CreatedAt: *ago(time.Hour)},
+	}, recs: []birdvoice.Recording{
+		{ID: "r1", CallID: "c1", ChannelID: "ch", Status: "available", CreatedAt: *ago(time.Hour)},
+	}}
+	s, st := newService(t, src)
+	s.cfg.AudiosFrom = time.Time{}
+	st.audios["fila"] = &Audio{ID: "fila", RecordedAt: testNow}
+	ctx := context.Background()
+	if err := s.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.runPass(ctx)
+	if _, ok := st.audios["r1"]; ok || src.downld != 0 {
+		t.Errorf("sin fecha: registrado=%v, descargas %d", ok, src.downld)
 	}
 }

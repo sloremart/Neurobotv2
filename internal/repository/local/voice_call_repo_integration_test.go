@@ -127,12 +127,16 @@ func TestVoiceCallRepo_Audios(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pending, err := r.PendingAudios(ctx, 2, 10)
+	from := at.Add(-time.Minute)
+	if pending, _ := r.PendingAudios(ctx, at.Add(30*time.Second), 2, 10); len(pending) != 1 || pending[0].ID != "nuevo" {
+		t.Errorf("antes de la fecha mínima no se baja: %+v", pending)
+	}
+	pending, err := r.PendingAudios(ctx, from, 2, 10)
 	if err != nil || len(pending) != 2 || pending[0].ID != "viejo" {
 		t.Fatalf("%+v %v", pending, err)
 	}
 	_ = r.AudioFailed(ctx, "nuevo", "x")
-	if pending, _ = r.PendingAudios(ctx, 3, 10); len(pending) != 1 || pending[0].ID != "viejo" {
+	if pending, _ = r.PendingAudios(ctx, from, 3, 10); len(pending) != 1 || pending[0].ID != "viejo" {
 		t.Errorf("recién fallado se reintenta enseguida: %+v", pending)
 	}
 	// Pasada su espera (1 intento = RetryStep) vuelve a la lista.
@@ -140,13 +144,13 @@ func TestVoiceCallRepo_Audios(t *testing.T) {
 		int(voicelog.RetryStep/time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if pending, _ = r.PendingAudios(ctx, 3, 10); len(pending) != 2 {
+	if pending, _ = r.PendingAudios(ctx, from, 3, 10); len(pending) != 2 {
 		t.Errorf("cumplida la espera no vuelve: %+v", pending)
 	}
 	_ = r.AudioFailed(ctx, "nuevo", "x")
 	_, _ = db.Exec(`UPDATE voice_recordings SET last_attempt_at = NOW() - INTERVAL 1 DAY WHERE recording_id = 'nuevo'`)
 	_ = r.AudioSaved(ctx, "viejo", "/a.mp3", 5)
-	if pending, _ = r.PendingAudios(ctx, 2, 10); len(pending) != 0 {
+	if pending, _ = r.PendingAudios(ctx, from, 2, 10); len(pending) != 0 {
 		t.Errorf("agotado o ya bajado sigue pendiente: %+v", pending)
 	}
 	if a, err := r.Audio(ctx, "viejo"); err != nil || a == nil || a.LocalPath != "/a.mp3" {
