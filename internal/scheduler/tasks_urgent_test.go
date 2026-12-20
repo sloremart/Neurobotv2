@@ -14,7 +14,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/testutil/fakeurgent"
 )
 
-// Aviso urgente de volver a Bird desde las corridas de recordatorios (Tasks.Urgent).
+// Aviso urgente de Néctar desde las corridas de recordatorios (Tasks.Urgent).
 
 // Corrida detenida por configuración: ReportProactiveConfigStop dispara el aviso, una
 // vez, con la corrida y cuántos quedaron. No se suma el aviso de «sin enviar»: los pacientes que
@@ -161,7 +161,7 @@ func TestUrgent_NonLineFailuresDoNotCount(t *testing.T) {
 	}
 }
 
-// Los suprimidos por entregas de WhatsApp fallando quedan para el IVR pero no avisan «volver a Bird».
+// Los suprimidos por entregas de WhatsApp fallando quedan para el IVR pero no disparan el aviso urgente.
 func TestUrgent_NoWhatsAppDoesNotCount(t *testing.T) {
 	rig := newNectarReminderRigN(t, &fakenectar.Bridge{OpenID: 77}, false, 1)
 	stopRigTimers(t, rig.nm, 1)

@@ -1,4 +1,10 @@
-# Guía: volver a Bird
+# Guía: volver a Bird (RETIRADA)
+
+> **RETIRADA el 2026-12-20: no seguir esta guía.** El canal de WhatsApp de Bird y sus plantillas se
+> borraron. Vaciar `NECTAR_BASE_URL` ya no devuelve el bot a Bird: lo deja intentando enviar por un canal que
+> no existe, con todos los pacientes. Ante el aviso «🚨 URGENTE — Néctar», la contingencia es que un
+> supervisor de Néctar rescate las conversaciones del bot («escalar», motivo `bot_down`). El texto de abajo
+> queda solo como historia.
 
 > **Tras el traslado del número viejo a Néctar (línea vieja, `NECTAR_LEGACY_*`) esta guía NO aplica.**
 > Ese número ya no está en Bird: vaciar `NECTAR_BASE_URL` no lo devuelve y dejaría esas conversaciones

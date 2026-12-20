@@ -424,8 +424,8 @@ func TestNectarWiring_NoChannelLogsError(t *testing.T) {
 	}
 }
 
-// El aviso urgente de volver a Bird existe solo con Telegram configurado Y el puente encendido: con
-// el puente apagado no hay nada a qué volver y no se dispara nada (el cliente de Néctar queda sin aviso).
+// El aviso urgente existe solo con Telegram configurado Y el puente encendido: con el puente apagado
+// no hay nada que vigilar y no se dispara nada (el cliente de Néctar queda sin aviso).
 func TestUrgentAlerter_OnlyWithTelegramAndBridge(t *testing.T) {
 	cfg := &config.Config{
 		UrgentAlertCooldownMin: 10, UrgentNectarDownCount: 5, UrgentNectarDownWindowMin: 5,
@@ -469,7 +469,7 @@ func TestWireNectarRuntime_FirstScheduleFailureCounts(t *testing.T) {
 		t.Fatal("con Telegram y puente hay aviso")
 	}
 	waitFor(t, "el primer fallo del horario cuenta para el aviso urgente", func() bool {
-		return strings.Contains(logs.String(), "aviso urgente: volver a Bird") &&
+		return strings.Contains(logs.String(), "aviso urgente") &&
 			strings.Contains(logs.String(), "trigger=nectar_down")
 	})
 }

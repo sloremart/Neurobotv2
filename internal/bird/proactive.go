@@ -69,7 +69,7 @@ type ProactiveStopReporter interface {
 
 // ReportProactiveConfigStop deja el ÚNICO error de una corrida de plantillas proactivas que se detuvo
 // por configuración (no uno por paciente): qué corrida, el error y cuántos quedaron sin enviar
-// (unsent cuenta al paciente en el que se detuvo); y dispara el aviso urgente de volver a Bird. La
+// (unsent cuenta al paciente en el que se detuvo); y dispara el aviso urgente de Néctar. La
 // comparten los tres lotes (avisos administrativos, recordatorios, lista de espera). urgent nil (sin
 // Telegram o con el puente apagado) deja solo el error. El detalle no lleva teléfonos: la corrida,
 // cuántos quedaron y la clase del error de Néctar.

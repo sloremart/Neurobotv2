@@ -305,7 +305,7 @@ type Config struct {
 	TelegramBotToken string
 	TelegramChatID   string
 
-	// Aviso URGENTE de volver a Bird (internal/monitor/urgent.go): solo con Telegram y el puente de
+	// Aviso URGENTE de Néctar (internal/monitor/urgent.go): solo con Telegram y el puente de
 	// Néctar encendido. Enteros positivos (parsePositiveInt); un valor ilegible tumba el arranque.
 	UrgentAlertCooldownMin        int // URGENT_ALERT_COOLDOWN_MIN: minutos entre avisos del mismo disparador
 	UrgentUnsentThreshold         int // URGENT_UNSENT_THRESHOLD: recordatorios sin enviar por corrida que avisan
@@ -727,7 +727,7 @@ func Load() *Config {
 	}
 	cfg.EscalationNectarCloseMin = nectarClose
 
-	// Umbrales del aviso urgente de volver a Bird: mismo criterio, un valor ilegible se ve al arrancar.
+	// Umbrales del aviso urgente de Néctar: mismo criterio, un valor ilegible se ve al arrancar.
 	for _, u := range []struct {
 		key  string
 		def  int

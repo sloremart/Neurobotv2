@@ -7,12 +7,12 @@ import (
 	"log/slog"
 	"math"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
-// Aviso URGENTE de la transición Bird → Néctar: cuando Néctar o la línea nueva fallan, una persona
-// tiene que devolver el bot a Bird a mano (NECTAR_BASE_URL vacía + reinicio) siguiendo la guía.
+// Aviso URGENTE de Néctar: cuando Néctar o el puente fallan, una persona pide a un supervisor de Néctar
+// que rescate las conversaciones del bot. Ya no hay vuelta a Bird: su canal de WhatsApp y sus plantillas
+// se borraron (2026-12-20).
 // Es un mensaje PROPIO a Telegram, aparte de los errores comunes: NO pasa por slog.Error, porque el
 // AlertHandler los agrupa con su enfriamiento y este aviso quedaría tapado entre ellos.
 
@@ -53,14 +53,10 @@ const (
 // la decisión (enfriamiento, ventana) es síncrona bajo el candado y el envío lo hace Start en su
 // propia goroutine, como el AlertHandler de internal/telegram.
 type UrgentAlerter struct {
-	send      func(ctx context.Context, text string) error
-	guidePath string
-	cooldown  time.Duration
-	now       func() time.Time
-	queue     chan urgentMessage
-	// legacyArmed: con la línea vieja armada, volver a Bird ya no devuelve ninguna línea de
-	// WhatsApp; el aviso pide el rescate por los supervisores de Néctar.
-	legacyArmed atomic.Bool
+	send     func(ctx context.Context, text string) error
+	cooldown time.Duration
+	now      func() time.Time
+	queue    chan urgentMessage
 
 	mu        sync.Mutex
 	lastFired map[UrgentTrigger]time.Time
@@ -72,28 +68,18 @@ type urgentMessage struct {
 	text    string
 }
 
-// NewUrgentAlerter arma el aviso. send es el envío directo a Telegram (tg.Client.SendMessage),
-// guidePath la ruta de la guía de vuelta a Bird y now el reloj (inyectable para las pruebas).
-// Los avisos salen solo con Start corriendo.
-func NewUrgentAlerter(send func(ctx context.Context, text string) error, guidePath string,
+// NewUrgentAlerter arma el aviso. send es el envío directo a Telegram (tg.Client.SendMessage) y now el
+// reloj (inyectable para las pruebas). Los avisos salen solo con Start corriendo.
+func NewUrgentAlerter(send func(ctx context.Context, text string) error,
 	cooldown time.Duration, now func() time.Time,
 ) *UrgentAlerter {
 	return &UrgentAlerter{
 		send:      send,
-		guidePath: guidePath,
 		cooldown:  cooldown,
 		now:       now,
 		queue:     make(chan urgentMessage, urgentQueueSize),
 		lastFired: map[UrgentTrigger]time.Time{},
 		hits:      map[UrgentTrigger][]time.Time{},
-	}
-}
-
-// SetLegacyLineArmed cambia el texto del aviso: con la línea vieja armada ya no manda volver a Bird
-// sino pedir a un supervisor de Néctar que rescate las conversaciones. Se llama al arrancar.
-func (a *UrgentAlerter) SetLegacyLineArmed(armed bool) {
-	if a != nil {
-		a.legacyArmed.Store(armed)
 	}
 }
 
@@ -147,7 +133,7 @@ func (a *UrgentAlerter) Fire(_ context.Context, trigger UrgentTrigger, detail st
 	a.lastFired[trigger] = now
 	a.mu.Unlock()
 
-	slog.Warn("aviso urgente: volver a Bird", "trigger", string(trigger), "detail", detail)
+	slog.Warn("aviso urgente", "trigger", string(trigger), "detail", detail)
 	select {
 	case a.queue <- urgentMessage{trigger: trigger, text: a.message(trigger, detail, now)}:
 	default:
@@ -214,19 +200,10 @@ func (a *UrgentAlerter) message(trigger UrgentTrigger, detail string, at time.Ti
 	if label == "" {
 		label = string(trigger)
 	}
-	if a.legacyArmed.Load() {
-		return fmt.Sprintf("🚨 <b>URGENTE — Néctar</b>\n\n"+
-			"Disparador: <b>%s</b> (<code>%s</code>)\n"+
-			"Detalle: %s\n"+
-			"Hora: %s\n\n"+
-			"Pide a un supervisor de Néctar que rescate las conversaciones del bot (motivo bot_down).",
-			html.EscapeString(label), trigger, html.EscapeString(detail), at.Format("2006-01-02 15:04:05"))
-	}
-	return fmt.Sprintf("🚨 <b>URGENTE — volver a Bird</b>\n\n"+
+	return fmt.Sprintf("🚨 <b>URGENTE — Néctar</b>\n\n"+
 		"Disparador: <b>%s</b> (<code>%s</code>)\n"+
 		"Detalle: %s\n"+
 		"Hora: %s\n\n"+
-		"Guía: <code>%s</code>",
-		html.EscapeString(label), trigger, html.EscapeString(detail),
-		at.Format("2006-01-02 15:04:05"), html.EscapeString(a.guidePath))
+		"Pide a un supervisor de Néctar que rescate las conversaciones del bot (motivo bot_down).",
+		html.EscapeString(label), trigger, html.EscapeString(detail), at.Format("2006-01-02 15:04:05"))
 }

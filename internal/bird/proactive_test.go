@@ -206,7 +206,7 @@ func TestSendProactiveTemplate_NonE164NeverOpens(t *testing.T) {
 
 // ReportProactiveConfigStop es la ÚNICA secuencia de una corrida detenida por configuración que
 // comparten los tres lotes (avisos administrativos, recordatorios, lista de espera): un Error con la
-// corrida y cuántos quedaron, y el aviso urgente de volver a Bird. Sin aviso cableado, solo el Error.
+// corrida y cuántos quedaron, y el aviso urgente de Néctar. Sin aviso cableado, solo el Error.
 func TestReportProactiveConfigStop_LogsOnceAndFires(t *testing.T) {
 	var logged bytes.Buffer
 	previous := slog.Default()

@@ -243,7 +243,7 @@ type NotificationManager struct {
 	agendaResolver AgendaAsuntoResolver // matching por slot: asuntos de la agenda liberada
 	cupsResolver   EligibleCupsResolver // matching por slot: CUPS elegibles del médico+asuntos
 	patientReader  PatientReader        // teléfono en SIESA de las entradas nacidas en Néctar (nil = se saltan)
-	urgent         UrgentReporter       // aviso urgente de volver a Bird (nil = sin aviso)
+	urgent         UrgentReporter       // aviso urgente de Néctar (nil = sin aviso)
 
 	// phoneLock serializa por-teléfono TODO acceso al estado de notificación (pending/callIDMap),
 	// que es propiedad exclusiva de este manager. Cierra el data race N-17 (campos de
@@ -420,7 +420,7 @@ func (m *NotificationManager) SetEscalationRecorder(e EscalationRecorder) {
 	m.escalations = e
 }
 
-// UrgentReporter es el aviso urgente de volver a Bird (monitor.UrgentAlerter): la corrida de lista de
+// UrgentReporter es el aviso urgente de Néctar (monitor.UrgentAlerter): la corrida de lista de
 // espera lo dispara cuando se detiene por configuración de Néctar.
 type UrgentReporter interface {
 	Fire(ctx context.Context, trigger monitor.UrgentTrigger, detail string)

@@ -14,7 +14,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/monitor"
 )
 
-// Aviso urgente de volver a Bird desde el cliente: cada fallo de transporte o 5xx de Néctar cuenta
+// Aviso urgente de Néctar desde el cliente: cada fallo de transporte o 5xx de Néctar cuenta
 // para TriggerNectarDown; cada error del escalado, para TriggerEscalationFailing. Las respuestas de
 // negocio (404 «ya no es mía», 409) no son fallos.
 
@@ -197,7 +197,7 @@ func TestUrgent_BlockedTelegramDoesNotSlowOrMisclassify(t *testing.T) {
 	block := make(chan struct{})
 	t.Cleanup(func() { close(block) })
 	alerter := monitor.NewUrgentAlerter(func(context.Context, string) error { <-block; return nil },
-		"docs/GUIA-VOLVER-A-BIRD.md", time.Minute, time.Now)
+		time.Minute, time.Now)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go alerter.Start(ctx)

@@ -198,13 +198,13 @@ func main() {
 		scheduleClient = nectarClient
 	}
 
-	// Aviso urgente de volver a Bird (Telegram directo, aparte de los errores comunes): solo con
+	// Aviso urgente de Néctar (Telegram directo, aparte de los errores comunes): solo con
 	// Telegram y el puente encendido; scheduleClient es el cliente del puente (nil si está apagado).
 	// wireNectarRuntime lo cablea ANTES de arrancar el horario (su primera petición a Néctar).
 	urgent := wireNectarRuntime(ctx, cfg, tgClient, scheduleClient, schedule)
 	if urgent != nil {
 		safeGo("urgent-alerts", func() { urgent.Start(ctx) })
-		slog.Info("aviso urgente de volver a Bird activo", "cooldown_min", cfg.UrgentAlertCooldownMin)
+		slog.Info("aviso urgente activo", "cooldown_min", cfg.UrgentAlertCooldownMin)
 	}
 	// Informes de asesores (D5): sincroniza tramos y roster de Néctar. Solo con el puente
 	// encendido, y después de wireNectarRuntime (el aviso urgente ya cableado en el cliente).
