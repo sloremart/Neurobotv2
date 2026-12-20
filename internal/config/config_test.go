@@ -194,7 +194,7 @@ func TestNectarLegacy_EmptyIsOffNoError(t *testing.T) {
 	}
 }
 
-// --- Aviso urgente de volver a Bird (URGENT_*) ---
+// --- Aviso urgente de Néctar (URGENT_*) ---
 
 // Sin variables, los umbrales del aviso urgente son los del diseño de la transición.
 func TestLoad_UrgentAlertDefaults(t *testing.T) {

@@ -40,7 +40,7 @@ docker compose up -d bot        # «restart» NO sirve: no relee el .env
 curl -s http://localhost:8085/health     # nectar_host debe decir "none"
 ```
 
-El número nuevo queda sin bot: seguir con «El número nuevo», abajo. Más detalle en `docs/GUIA-VOLVER-A-BIRD.md`.
+El número nuevo queda sin bot: seguir con «El número nuevo», abajo. (`docs/GUIA-VOLVER-A-BIRD.md` está retirada desde el 2026-12-20: el WhatsApp de Bird ya no existe.)
 
 ## Nivel 2: volver al código anterior
 

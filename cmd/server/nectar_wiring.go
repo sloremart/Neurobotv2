@@ -71,8 +71,8 @@ func nectarBridgeFromConfig(cfg *config.Config, store nectar.LineStore) (mainCli
 	return client, legacyClient, nectar.NewLineRouter(reg, bridges), reg, legacyErr
 }
 
-// legacyLineReporter es el UrgentReporter de la línea vieja: sus fallos no disparan el URGENTE de
-// volver a Bird (la línea vieja caída no deja muda a la principal); van a un ERROR del log, que
+// legacyLineReporter es el UrgentReporter de la línea vieja: sus fallos no disparan el URGENTE
+// (la línea vieja caída no deja muda a la principal); van a un ERROR del log, que
 // llega a Telegram, a lo sumo una vez por disparador y ventana.
 type legacyLineReporter struct {
 	now   func() time.Time
@@ -121,19 +121,16 @@ func nectarHealth(baseURL string) string {
 	return "none"
 }
 
-// urgentGuidePath es la guía que sigue la persona de turno para devolver el bot a Bird.
-const urgentGuidePath = "docs/GUIA-VOLVER-A-BIRD.md"
-
-// wireUrgentAlerter arma el aviso urgente de volver a Bird y lo cablea en el cliente de Néctar
+// wireUrgentAlerter arma el aviso urgente (rescate por los supervisores de Néctar) y lo cablea en el cliente de Néctar
 // (fallos de transporte/5xx y escalados). Solo con Telegram configurado Y el puente encendido
-// (bridgeClient nil = puente apagado): sin puente no hay a qué volver. Devuelve nil en otro caso,
+// (bridgeClient nil = puente apagado): sin puente no hay nada que vigilar. Devuelve nil en otro caso,
 // y quien lo recibe no avisa nada; main corre su Start. El envío va directo a Telegram, NO por
 // slog.Error (el AlertHandler lo agruparía con los errores comunes).
 func wireUrgentAlerter(cfg *config.Config, tgClient *tg.Client, bridgeClient *nectar.Client) *monitor.UrgentAlerter {
 	if tgClient == nil || bridgeClient == nil {
 		return nil
 	}
-	urgent := monitor.NewUrgentAlerter(tgClient.SendMessage, urgentGuidePath,
+	urgent := monitor.NewUrgentAlerter(tgClient.SendMessage,
 		time.Duration(cfg.UrgentAlertCooldownMin)*time.Minute, time.Now)
 	bridgeClient.SetUrgentReporter(urgent, nectar.UrgentLimits{
 		DownCount:            cfg.UrgentNectarDownCount,
@@ -141,8 +138,6 @@ func wireUrgentAlerter(cfg *config.Config, tgClient *tg.Client, bridgeClient *ne
 		EscalationFailCount:  cfg.UrgentEscalationFailCount,
 		EscalationFailWindow: time.Duration(cfg.UrgentEscalationFailWindowMin) * time.Minute,
 	})
-	// Con la línea vieja armada el texto del aviso ya no manda volver a Bird.
-	urgent.SetLegacyLineArmed(cfg.NectarLegacyArmed)
 	return urgent
 }
 

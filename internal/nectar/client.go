@@ -70,7 +70,7 @@ type Client struct {
 	// sleep es la espera entre reintentos de la apertura (503 con Retry-After). Inyectable para
 	// que las pruebas no duerman; respeta el contexto.
 	sleep func(ctx context.Context, d time.Duration) error
-	// urgent cuenta los fallos de Néctar para el aviso urgente de volver a Bird (urgent.go); nil = sin aviso.
+	// urgent cuenta los fallos de Néctar para el aviso urgente de Néctar (urgent.go); nil = sin aviso.
 	urgent       UrgentReporter
 	urgentLimits UrgentLimits
 	// inDoubt guarda la idempotency_key de cada envío que quedó EN DUDA (ver send), por

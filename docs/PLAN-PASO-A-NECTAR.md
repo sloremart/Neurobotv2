@@ -46,7 +46,7 @@ Solo el `.env` de producción (nunca en el repo). Cada cambio se aplica con `doc
 | `IMAGING_RESULTS_URL` | El enlace de Lumier que hoy manda n8n | Igual | Lumier corre en el servidor de prod de Neuro; no se pudo probar desde local |
 | `AI_RECOVERY_MODEL` | `gpt-4.1-mini` (valor por defecto) | Igual | `gpt-4.1-nano` ya no existe (404) |
 
-Vuelta atrás: `docs/GUIA-VOLVER-A-BIRD.md`. Con la línea vieja armada, antes de quitar `NECTAR_LEGACY_*` hay que
+Vuelta atrás a Bird: ya no existe (guía retirada el 2026-12-20). Con la línea vieja armada, antes de quitar `NECTAR_LEGACY_*` hay que
 desactivar o repuntar su `channel_bot` en Néctar.
 
 ## Néctar (Colibrixa)

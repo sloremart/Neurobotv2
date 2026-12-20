@@ -191,7 +191,7 @@ type InternalHandler struct {
 	cupsMedico      CupsMedicoReader      // optional: cups_medico reader for the conciliación cross
 	patientRepo     PatientReader         // optional: resolver teléfono/nombre del paciente al notificar
 	agentsInNectar  bool                  // puente de Néctar cableado y AGENTS_SOURCE=nectar: los agentes viven allá
-	urgent          UrgentReporter        // optional: aviso urgente de volver a Bird (nil = sin aviso)
+	urgent          UrgentReporter        // optional: aviso urgente de Néctar (nil = sin aviso)
 	reminders       ReminderReader        // optional: avisos de confirmación (vistas de detalle)
 	reminderCache   reminderCache         // cruce de avisos de las vistas de detalle (5 min)
 }
@@ -210,7 +210,7 @@ type ReminderReader interface {
 // quedan en «no consta envío»).
 func (h *InternalHandler) SetReminderReader(r ReminderReader) { h.reminders = r }
 
-// UrgentReporter es el aviso urgente de volver a Bird (monitor.UrgentAlerter): los lotes de avisos
+// UrgentReporter es el aviso urgente de Néctar (monitor.UrgentAlerter): los lotes de avisos
 // administrativos lo disparan cuando se detienen por configuración de Néctar.
 type UrgentReporter interface {
 	Fire(ctx context.Context, trigger monitor.UrgentTrigger, detail string)
@@ -2093,7 +2093,7 @@ func (h *InternalHandler) sendTemplateAndRegister(ctx context.Context, phone str
 // stopOnProactiveConfig dice si un lote de avisos tiene que DETENERSE: el error es de configuración
 // de Néctar (clave, plantilla, canal) y fallaría igual con cada paciente que queda. Deja el único
 // error del lote, con cuántos quedaron sin enviar (unsent cuenta al paciente en el que se detuvo), y
-// dispara el aviso urgente de volver a Bird.
+// dispara el aviso urgente de Néctar.
 func (h *InternalHandler) stopOnProactiveConfig(ctx context.Context, run string, err error, unsent int) bool {
 	if !bird.IsProactiveConfigError(err) {
 		return false

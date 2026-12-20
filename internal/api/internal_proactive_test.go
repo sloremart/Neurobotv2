@@ -397,7 +397,7 @@ func TestAdminBatches_ConfigErrorStopsBatch(t *testing.T) {
 			if rig.nm.PendingCount() != 0 {
 				t.Fatal("sin pending")
 			}
-			// El lote detenido también dispara el aviso urgente de volver a Bird, una vez.
+			// El lote detenido también dispara el aviso urgente de Néctar, una vez.
 			if fires := urgent.Fires(); len(fires) != 1 || fires[0].Trigger != monitor.TriggerProactiveStopped ||
 				!strings.Contains(fires[0].Detail, "unsent=3") || strings.Contains(fires[0].Detail, "300111") {
 				t.Fatalf("un aviso urgente sin teléfonos: %+v", fires)

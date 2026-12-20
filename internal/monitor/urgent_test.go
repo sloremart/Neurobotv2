@@ -24,7 +24,7 @@ func newUrgentRig(t *testing.T, cooldown time.Duration) *urgentRig {
 		defer r.mu.Unlock()
 		r.sent = append(r.sent, text)
 		return nil
-	}, "docs/GUIA-VOLVER-A-BIRD.md", cooldown, func() time.Time {
+	}, cooldown, func() time.Time {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return r.clock
@@ -73,15 +73,23 @@ func (r *urgentRig) text(i int) string {
 	return r.sent[i]
 }
 
-func TestUrgentFire_TextHasUrgentTriggerDetailAndGuide(t *testing.T) {
+// El WhatsApp de Bird ya no existe (canal y plantillas borrados, 2026-12-20): el aviso nunca manda volver a
+// Bird; siempre pide el rescate a los supervisores de Néctar.
+func TestUrgentFire_TextAsksNectarRescueNeverBird(t *testing.T) {
 	r := newUrgentRig(t, 10*time.Minute)
 	r.a.Fire(context.Background(), TriggerNectarDown, "5 fallos seguidos")
 	r.expectSent(t, 1, "un aviso")
 	text := r.text(0)
-	for _, want := range []string{"URGENTE", "volver a Bird", string(TriggerNectarDown), "5 fallos seguidos", "docs/GUIA-VOLVER-A-BIRD.md"} {
+	for _, want := range []string{
+		"URGENTE", string(TriggerNectarDown), "5 fallos seguidos",
+		"Pide a un supervisor de Néctar que rescate las conversaciones del bot (motivo bot_down).",
+	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("el aviso no contiene %q: %s", want, text)
 		}
+	}
+	if strings.Contains(text, "Bird") || strings.Contains(text, "GUIA-VOLVER-A-BIRD") {
+		t.Errorf("el aviso no debe mandar volver a Bird: %s", text)
 	}
 }
 
@@ -159,7 +167,7 @@ func TestUrgentFire_NeverBlocksAndSurvivesCanceledContext(t *testing.T) {
 		<-release
 		delivered <- ctx.Err()
 		return nil
-	}, "docs/GUIA-VOLVER-A-BIRD.md", time.Minute, time.Now)
+	}, time.Minute, time.Now)
 	startAlerter(t, a)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -224,7 +232,7 @@ func TestUrgentCount_TextSaysAtLeastAndWholeMinutes(t *testing.T) {
 func TestUrgentFire_QueueFullDoesNotSpendCooldown(t *testing.T) {
 	clock := time.Date(2026, 10, 30, 9, 0, 0, 0, time.UTC)
 	a := NewUrgentAlerter(func(context.Context, string) error { return nil },
-		"docs/GUIA-VOLVER-A-BIRD.md", time.Hour, func() time.Time { return clock })
+		time.Hour, func() time.Time { return clock })
 	// Sin Start: la cola se llena con avisos de otro disparador, uno por enfriamiento.
 	for i := 0; i < urgentQueueSize; i++ {
 		a.Fire(context.Background(), TriggerNectarDown, "x")
@@ -245,24 +253,5 @@ func TestUrgentFire_QueueFullDoesNotSpendCooldown(t *testing.T) {
 	}
 	if last.trigger != TriggerProactiveStopped || !strings.Contains(last.text, "reintento") {
 		t.Fatalf("el último encolado debe ser el reintento: %+v", last)
-	}
-}
-
-// Con la línea vieja armada, volver a Bird ya no devuelve ninguna línea de WhatsApp: el aviso pide el
-// rescate a los supervisores de Néctar y no menciona Bird.
-func TestUrgent_LegacyArmedTextDoesNotSayBird(t *testing.T) {
-	r := newUrgentRig(t, time.Hour)
-	r.a.SetLegacyLineArmed(true)
-	r.a.Fire(context.Background(), TriggerNectarDown, "5 fallos seguidos")
-	r.expectSent(t, 1, "el aviso sale igual")
-	got := r.text(0)
-	if strings.Contains(got, "volver a Bird") || strings.Contains(got, "GUIA-VOLVER-A-BIRD") {
-		t.Fatalf("no debe mandar volver a Bird: %q", got)
-	}
-	if !strings.Contains(got, "Pide a un supervisor de Néctar que rescate las conversaciones del bot (motivo bot_down).") {
-		t.Fatalf("falta la instrucción de rescate: %q", got)
-	}
-	if !strings.Contains(got, string(TriggerNectarDown)) || !strings.Contains(got, "5 fallos seguidos") {
-		t.Fatalf("faltan disparador o detalle: %q", got)
 	}
 }

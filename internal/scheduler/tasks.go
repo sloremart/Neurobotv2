@@ -76,7 +76,7 @@ type AIAgentTranscriptPurger interface {
 	PurgeTranscripts(ctx context.Context, cutoff time.Time) (int64, error)
 }
 
-// UrgentReporter es el aviso urgente de volver a Bird (monitor.UrgentAlerter): las corridas de
+// UrgentReporter es el aviso urgente de Néctar (monitor.UrgentAlerter): las corridas de
 // recordatorios lo disparan cuando se detienen por configuración o dejan demasiados sin enviar.
 type UrgentReporter interface {
 	Fire(ctx context.Context, trigger monitor.UrgentTrigger, detail string)
@@ -100,7 +100,7 @@ type Tasks struct {
 	FlowMaint       FlowMaintainer            // rollup + purga de flow_events (Fase 3, optional)
 	ReengageSource  ReengageSource            // re-enganche matutino (optional; nil = tarea muda)
 	NotifHistory    NotificationHistory       // dedup del recordatorio de corta antelación (optional; sin él la tarea NO envía — fail-closed)
-	Urgent          UrgentReporter            // aviso urgente de volver a Bird (optional; nil = sin aviso)
+	Urgent          UrgentReporter            // aviso urgente de Néctar (optional; nil = sin aviso)
 	ChatEventsPII   ChatEventsPIIMasker       // retención de PII de chat_events (C-04, optional)
 	// AIAgentTranscripts purga el texto del asistente con IA tras AI_AGENT_TRANSCRIPT_DAYS (optional; nil = tarea muda).
 	AIAgentTranscripts AIAgentTranscriptPurger
@@ -572,7 +572,7 @@ func (t *Tasks) sendSameDayReminders(ctx context.Context) error {
 	visited := 0
 	var inDoubt []string
 	// failed cuenta los envíos que fallaron por la línea (fuera de los en duda) y configStopped la detención por
-	// configuración: los dos van al aviso urgente de volver a Bird.
+	// configuración: los dos van al aviso urgente de Néctar.
 	failed, rateLimited := 0, 0
 	configStopped := false
 	defer func() {
@@ -788,7 +788,7 @@ func logInDoubtSummary(notifType string, apptIDs []string) {
 }
 
 // proactiveConfigStop deja el único error de la corrida detenida por configuración de Néctar y
-// dispara el aviso urgente de volver a Bird (sin aviso cableado, solo el error de siempre).
+// dispara el aviso urgente de Néctar (sin aviso cableado, solo el error de siempre).
 func (t *Tasks) proactiveConfigStop(ctx context.Context, run string, err error, unsent int) {
 	bird.ReportProactiveConfigStop(ctx, t.Urgent, run, err, unsent)
 }

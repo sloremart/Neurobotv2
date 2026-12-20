@@ -14,7 +14,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/monitor"
 )
 
-// Aviso urgente de volver a Bird desde el cliente. Todas las rutas (las siete de siempre, la apertura
+// Aviso urgente de Néctar desde el cliente. Todas las rutas (las siete de siempre, la apertura
 // y el horario) pasan por exchangeWithHeaders: es el único punto donde se ve un fallo de transporte o
 // un 5xx de Néctar antes de que cada llamador lo traduzca a su manera. El escalado se cuenta aparte,
 // en Client.Escalate, que es la única llamada de escalado del bot (Bridge.Escalate la envuelve).
