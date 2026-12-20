@@ -54,6 +54,7 @@ func (e *Engine) startMenu(c *call, text string) {
 // startVoicemail calla y espera el tono, con plazo. Se llama con c.mu tomado.
 func (e *Engine) startVoicemail(c *call) {
 	stopTimer(c.waitTimer)
+	stopTimer(c.verdictTimer)
 	c.stage = stageVoicemail
 	trace(c.apptID, "ivr_voicemail", c.id)
 	go e.track(c.id, notifications.CallDetails{Voicemail: true})
@@ -96,7 +97,8 @@ func (e *Engine) onDetection(ev telnyx.Event) {
 	defer c.mu.Unlock()
 	c.verdict = ev.Result
 	if ev.Result != "machine" && ev.Result != "fax_detected" {
-		c.human = true // también not_sure y silence: ante la duda se atiende a una persona
+		c.human = true  // también not_sure y silence: ante la duda se atiende a una persona
+		e.maybeSpeak(c) // llegó en la pausa: ya se puede hablar
 		if c.stage == stageDetecting && c.noticeDone {
 			e.startMenu(c, c.greet+" "+MenuText)
 		}

@@ -162,6 +162,9 @@ func newTestEngine(t *testing.T, api *fakeAPI, app *fakeApplier, cfg Config) *En
 	if cfg.AnswerPause == 0 {
 		cfg.AnswerPause = -1 // sin pausa: las pruebas de la pausa la fijan
 	}
+	if cfg.VerdictWait == 0 {
+		cfg.VerdictWait = -1 // habla sin esperar el veredicto: las pruebas de la espera la fijan
+	}
 	if cfg.SlotWait == 0 {
 		cfg.SlotWait = time.Second
 	}
@@ -740,4 +743,17 @@ func TestConversation_TestCallHearsKeyText(t *testing.T) {
 	waitFor(t, "gather", func() bool { return api.count("gather") == 1 })
 	e.HandleEvent(ev("call.gather.ended", id, digits("1")))
 	waitFor(t, "texto", func() bool { s, ok := api.last("speak"); return ok && s.payload == ConfirmedText })
+}
+
+// Telnyx (2026-12-20): con 36 s, 5 llamadas del 17 y 18-dic llegaron al corte de 57 s y se cortó la
+// despedida a media frase (las demás sin tecla acabaron en 53-56 s). Repetir y esperar la tecla, más la
+// despedida, cuesta unos 25 s: el tope por defecto deja 26 s.
+func TestRepeatCutoffLeavesRoomForTheClosing(t *testing.T) {
+	e := NewEngine(&fakeAPI{}, fakeGuard{}, Config{})
+	if got := e.cfg.RepeatCutoff; got != 31*time.Second {
+		t.Fatalf("RepeatCutoff por defecto = %v, quiero 31s", got)
+	}
+	if limit := time.Duration(dialTimeLimitSecs) * time.Second; limit-e.cfg.RepeatCutoff < 26*time.Second {
+		t.Fatalf("quedan %v tras el tope, quiero ≥26s", limit-e.cfg.RepeatCutoff)
+	}
 }
