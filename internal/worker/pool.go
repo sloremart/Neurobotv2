@@ -2431,7 +2431,7 @@ func (p *MessageWorkerPool) EnqueueVirtual(phone string) {
 		ID:          fmt.Sprintf("virtual-%s-%d", phone, time.Now().UnixNano()),
 		Phone:       phone,
 		MessageType: "text",
-		Text:        "__waiting_list_trigger__",
+		Text:        statemachine.VirtualTriggerText,
 		ReceivedAt:  time.Now(),
 	}
 
