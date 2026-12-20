@@ -393,3 +393,39 @@ func TestNotifPending_RescheduleWithSeveralAppointmentsFixesThePatient(t *testin
 		t.Errorf("no se borra el horario del trámite viejo; ClearCtx=%v", result.ClearCtx)
 	}
 }
+
+// «Cancelar» del recordatorio abre CONFIRM_CANCEL_NOTIF y encola el mensaje virtual: el paciente
+// recibe la pregunta «¿Confirmas…?» con sus dos botones, sin reintento gastado ni invalid_input
+// (cita 34272, 2026-12-19: el disparo contaba como respuesta inválida).
+func TestConfirmCancelNotif_VirtualTriggerAsksWithoutSpendingRetry(t *testing.T) {
+	repo := newNotifApptRepo()
+	m := sm.NewMachine()
+	RegisterAppointmentHandlers(m, services.NewAppointmentService(repo, nil), nil, nil, nil, nil)
+	sess := testSess(sm.StateConfirmCancelNotif)
+	sess.Context["notif_appt_id"] = "APT-NOTIF"
+	sess.Context["notif_appt_ids"] = `["APT-NOTIF"]`
+	sess.Context["notif_cups_name"] = "Electromiografia"
+
+	result, err := m.Process(context.Background(), sess, textM(sm.VirtualTriggerText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.NextState != sm.StateConfirmCancelNotif || sess.RetryCount != 0 {
+		t.Fatalf("next=%s retry=%d", result.NextState, sess.RetryCount)
+	}
+	for _, ev := range result.Events {
+		if ev.Type == "invalid_input" {
+			t.Error("el disparo interno no es una respuesta inválida")
+		}
+	}
+	bm := onlyButtons(t, result)
+	if !strings.Contains(bm.Text, "Electromiografia") {
+		t.Errorf("pregunta = %q", bm.Text)
+	}
+	if got := payloadsOf(bm); !slices.Equal(got, []string{"cancel_yes", "cancel_no"}) {
+		t.Errorf("botones = %v", got)
+	}
+	if len(repo.cancelled) != 0 {
+		t.Errorf("no debe cancelar nada: %v", repo.cancelled)
+	}
+}

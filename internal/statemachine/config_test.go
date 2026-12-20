@@ -388,3 +388,62 @@ func TestValidatedPayload_Empty(t *testing.T) {
 		t.Errorf("expected empty string, got %q", got)
 	}
 }
+
+// El disparo interno con que el bot abre un paso de botones (p. ej. «Cancelar» del recordatorio abre
+// CONFIRM_CANCEL_NOTIF y encola «__waiting_list_trigger__») no es una respuesta del paciente: muestra
+// la pregunta sin gastar reintento ni registrar invalid_input (caso cita 34272, 2026-12-19).
+func TestRegisterWithConfig_ButtonInternalTriggerShowsPromptWithoutRetry(t *testing.T) {
+	m := NewMachine()
+	promptCalled := false
+	m.RegisterWithConfig("TEST_BTN", HandlerConfig{
+		InputType: InputButton,
+		Options:   []string{"opt_a"},
+		RetryPrompt: func(_ *session.Session, result *StateResult) {
+			promptCalled = true
+			result.Messages = append(result.Messages, &ButtonMessage{
+				Text:    "Pick one:",
+				Buttons: []Button{{Text: "A", Payload: "opt_a"}},
+			})
+		},
+		Handler: func(_ context.Context, _ *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+			return NewResult("NEXT"), nil
+		},
+	})
+
+	sess := configSess("TEST_BTN")
+	result, _ := m.handlers["TEST_BTN"](context.Background(), sess, cfgTextMsg("__waiting_list_trigger__"))
+	if !promptCalled {
+		t.Fatal("RetryPrompt was not called")
+	}
+	if result.NextState != "TEST_BTN" {
+		t.Errorf("expected to stay in TEST_BTN, got %s", result.NextState)
+	}
+	if len(result.Messages) != 1 {
+		t.Errorf("expected 1 message (the prompt only), got %d", len(result.Messages))
+	}
+	if sess.RetryCount != 0 {
+		t.Errorf("internal trigger must not spend a retry, RetryCount=%d", sess.RetryCount)
+	}
+	for _, ev := range result.Events {
+		if ev.Type == "invalid_input" {
+			t.Error("internal trigger must not be logged as invalid_input")
+		}
+	}
+}
+
+// Sin RetryPrompt el paso no sabe repetir su pregunta: el disparo interno sigue el camino de siempre.
+func TestRegisterWithConfig_ButtonInternalTriggerWithoutPromptKeepsRetry(t *testing.T) {
+	m := NewMachine()
+	m.RegisterWithConfig("TEST_BTN", HandlerConfig{
+		InputType: InputButton,
+		Options:   []string{"opt_a"},
+		Handler: func(_ context.Context, _ *session.Session, _ bird.InboundMessage) (*StateResult, error) {
+			return NewResult("NEXT"), nil
+		},
+	})
+	sess := configSess("TEST_BTN")
+	result, _ := m.handlers["TEST_BTN"](context.Background(), sess, cfgTextMsg("__waiting_list_trigger__"))
+	if result.NextState != "TEST_BTN" || sess.RetryCount != 1 {
+		t.Errorf("expected the usual retry, got state=%s retry=%d", result.NextState, sess.RetryCount)
+	}
+}

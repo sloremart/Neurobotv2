@@ -87,6 +87,16 @@ func wrapButtonHandler(cfg HandlerConfig) StateHandler {
 			}
 		}
 
+		// El mensaje virtual con que el bot abre el paso (p. ej. «Cancelar» del recordatorio abre
+		// CONFIRM_CANCEL_NOTIF) no es una respuesta del paciente: se muestra la pregunta sin gastar
+		// reintento ni registrar invalid_input. Sin RetryPrompt el paso no sabe repetirla y sigue como
+		// siempre. Solo este disparo: `__resume__` en Bird conserva su reintento.
+		if cfg.RetryPrompt != nil && !msg.IsPostback && strings.TrimSpace(msg.Text) == VirtualTriggerText {
+			result := NewResult(sess.CurrentState)
+			cfg.RetryPrompt(sess, result)
+			return result, nil
+		}
+
 		result, selected := ValidateButtonResponse(sess, msg, cfg.Options...)
 		if result != nil {
 			// Only show retry prompt for normal retries (same state), not when escalating
@@ -108,6 +118,10 @@ func wrapButtonHandler(cfg HandlerConfig) StateHandler {
 		return res, err
 	}
 }
+
+// VirtualTriggerText es el texto del mensaje virtual que encola el bot (worker.EnqueueVirtual) para
+// que la máquina procese el paso de una sesión que él mismo abrió. Nunca lo escribe el paciente.
+const VirtualTriggerText = "__waiting_list_trigger__"
 
 // isReservedKeyword returns true for internal trigger texts (e.g. __resume__)
 // that should never be treated as valid user input.
