@@ -70,7 +70,7 @@ type Config struct {
 	CompletedGrace time.Duration
 	// RepeatCutoff: pasado este tiempo desde que contestó, no se repite el menú ni la pregunta de
 	// cancelación (no cabría repetir, esperar la tecla y decir el resultado antes del corte de 57 s);
-	// se aplica «sin tecla» (36 s).
+	// se aplica «sin tecla» (31 s; con 36 la despedida se cortaba en el segundo 57, Telnyx 2026-12-20).
 	RepeatCutoff time.Duration
 	// DetectVoicemail detecta el buzón de voz (voicemail.go).
 	DetectVoicemail bool
@@ -80,6 +80,11 @@ type Config struct {
 	// AnswerPause: silencio al contestar antes del aviso, para que la persona alcance a decir «¿aló?»
 	// (1,5 s). Negativo = sin pausa (pruebas).
 	AnswerPause time.Duration
+	// VerdictWait: con detección, cuánto silencio como máximo, desde que contesta, se espera el veredicto
+	// antes de decir el aviso (3,5 s). Telnyx (2026-12-20): si hablamos mientras detecta, el detector oye
+	// nuestra voz y el veredicto sale sucio. Llega antes (unos 3 s) → se habla en cuanto termina la pausa;
+	// no llega → se habla igual. Negativo = no espera (pruebas).
+	VerdictWait time.Duration
 	// BeepWait: cuánto espera el tono del buzón antes de dejar el mensaje igual (25 s: el mensaje aún
 	// cabe en el corte de 57 s).
 	BeepWait time.Duration
@@ -129,6 +134,9 @@ type call struct {
 	human, machine, noticeDone bool
 	detectTimedOut             bool        // se agotó DetectWait sin veredicto
 	waitTimer                  *time.Timer // espera del veredicto o del tono
+	pauseDone                  bool        // pasó AnswerPause
+	verdictWaitOver            bool        // pasó VerdictWait sin veredicto
+	verdictTimer               *time.Timer // espera del veredicto antes del aviso (VerdictWait)
 
 	// Diagnóstico para ivr_hangup.
 	verdict   string // último veredicto de Telnyx
@@ -180,13 +188,16 @@ func NewEngine(api CallAPI, guard Guard, cfg Config) *Engine {
 		cfg.CompletedGrace = 8 * time.Second
 	}
 	if cfg.RepeatCutoff <= 0 {
-		cfg.RepeatCutoff = 36 * time.Second
+		cfg.RepeatCutoff = 31 * time.Second
 	}
 	if cfg.DetectWait <= 0 {
 		cfg.DetectWait = 5 * time.Second
 	}
 	if cfg.AnswerPause == 0 {
 		cfg.AnswerPause = 1500 * time.Millisecond
+	}
+	if cfg.VerdictWait == 0 {
+		cfg.VerdictWait = 3500 * time.Millisecond
 	}
 	if cfg.BeepWait <= 0 {
 		cfg.BeepWait = 25 * time.Second

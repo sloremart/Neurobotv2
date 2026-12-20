@@ -67,18 +67,53 @@ func (e *Engine) onAnswered(ev telnyx.Event) {
 		return
 	}
 	c.answeredAt = time.Now()
+	c.stage = stagePausing
+	if e.waitsVerdict() {
+		c.verdictTimer = time.AfterFunc(e.cfg.VerdictWait, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.verdictWaitOver = true
+			e.maybeSpeak(c)
+		})
+	}
 	if e.cfg.AnswerPause <= 0 {
-		e.afterPause(c)
+		c.pauseDone = true
+		e.maybeSpeak(c)
 		return
 	}
-	c.stage = stagePausing
 	c.waitTimer = time.AfterFunc(e.cfg.AnswerPause, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.stage == stagePausing {
-			e.afterPause(c)
-		}
+		c.pauseDone = true
+		e.maybeSpeak(c)
 	})
+}
+
+// waitsVerdict dice si al contestar se calla hasta el veredicto (o VerdictWait).
+func (e *Engine) waitsVerdict() bool {
+	return e.cfg.DetectVoicemail && e.cfg.VerdictWait > 0
+}
+
+// maybeSpeak empieza a hablar cuando ya pasó la pausa y, con detección, ya se sabe que es una persona o
+// se agotó VerdictWait: el aviso no suena mientras el detector escucha. Un buzón detectado en la pausa
+// ya salió de stagePausing (startVoicemail); uno sabido antes de contestar va directo al tono. Se llama
+// con c.mu tomado.
+func (e *Engine) maybeSpeak(c *call) {
+	if c.stage != stagePausing {
+		return
+	}
+	if c.machine { // buzón sabido antes de «contestada»: ni aviso ni espera, el tono
+		e.startVoicemail(c)
+		return
+	}
+	if !c.pauseDone {
+		return
+	}
+	if e.waitsVerdict() && !c.human && !c.verdictWaitOver {
+		return
+	}
+	stopTimer(c.verdictTimer)
+	e.afterPause(c)
 }
 
 // afterPause empieza a hablar: el aviso mientras llega el veredicto, o todo de una sin detección. Se
@@ -265,6 +300,7 @@ func (e *Engine) onHangup(ev telnyx.Event) {
 		c.slotOnce.Do(func() { <-e.slots })
 		c.mu.Lock()
 		stopTimer(c.waitTimer)
+		stopTimer(c.verdictTimer)
 		if (c.stage == stagePausing || c.stage == stageDetecting) && !c.answeredAt.IsZero() {
 			// Colgó antes del recordatorio: contestó, aunque no se alcanzó a registrar.
 			answered := c.answeredAt

@@ -727,7 +727,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   2026-12-02), grabación mp3 desde que contesta; cada espera de tecla 8 s.
 - Conversación (la conduce el bot; el gather acepta cualquier tecla y decide el bot): 1,5 s de silencio al contestar (`AnswerPause`), aviso «Esta llamada es importante. Te hablamos de
   {centro}. Esta llamada será grabada.» (2026-12-16; «será», igual que Bird, 2026-12-18), «Hola {nombre}, te recordamos tu cita…» + menú (nunca pisa el aviso); 1 confirma; 2 pregunta «Para confirmar la cancelación, oprime 2 otra vez…» (2 cancela, 1 confirma; nunca se cancela
-  sin el segundo 2); otra tecla o silencio repite una vez y luego `NoKeyText` (aplica «sin tecla»); pasados 36 s desde que contestó
+  sin el segundo 2); otra tecla o silencio repite una vez y luego `NoKeyText` (aplica «sin tecla»); pasados 31 s desde que contestó
   (`RepeatCutoff`) no repite: aplica «sin tecla» de una vez (no cabría antes del corte). Dice el resultado REAL
   que devuelve `HandleVoiceGatherResult` (`VoiceOutcome`: confirmed/cancelled/error/no_key/unknown_call/test; error → «No
   pudimos registrar tu respuesta…»); «Un momento, por favor.» si aplicar tarda >3 s; cuelga al terminar ese speak. Eventos
@@ -737,7 +737,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   igual si es 1 o el segundo 2 (nunca un primer 2); cubre también el colgado que llega antes de `RegisterCallID`. La llamada de
   prueba oye el texto de su tecla. Con Bird la semántica de teclas no cambia (≠1 cancela).
 - Buzón de voz (`internal/ivr/voicemail.go`, `TELNYX_VOICEMAIL_DETECTION`, por defecto true; Premium AMD, se cobra por llamada): al
-  contestar solo se dice el aviso de grabación (sin datos) mientras llega el veredicto (5 s, `DetectWait`); persona, duda o sin veredicto → el
+  contestar se calla hasta el veredicto (como máximo 3,5 s desde que contesta, `VerdictWait`; pedido de Telnyx 2026-12-20: hablar mientras
+  detecta ensucia el veredicto) y luego solo se dice el aviso de grabación (sin datos), que cubre lo que falte de la espera (5 s, `DetectWait`); persona, duda o sin veredicto → el
   recordatorio de siempre. Buzón → espera el tono (25 s, `BeepWait`), deja `voicemailText` (sin nombre, hora ni dirección) y cuelga; la cita
   queda como «no contestada» (`HandleVoiceCallCompleted`) con el paso `ivr_voicemail`. Un veredicto tardío corta el menú (`gather_stop`)
   salvo que ya haya tecla; un tono con el menú en curso no cuenta.
