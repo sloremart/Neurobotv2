@@ -905,7 +905,7 @@ func initLogger(level, logDir string, maxFileMB int) {
 			log.Printf("WARN: could not init log file writer: %v (logging to stdout only)", err)
 		} else {
 			w = io.MultiWriter(os.Stdout, fw)
-			logFileLost = func() int64 { n, _ := fw.Lost(); return n }
+			logFileLost = fw.LostCount
 			// Al volver el archivo: un error con lo perdido (llega a Telegram y queda en el log).
 			fw.OnRecovered(func(lost int64, from, to time.Time, firstErr string) {
 				slog.Error("logging: líneas perdidas en el archivo", "lost", lost,

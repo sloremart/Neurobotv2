@@ -110,8 +110,8 @@ func TestClass_InstanceKeysIgnored(t *testing.T) {
 			t.Errorf("%s: alertas = %d, quería 1", key, len(h.ch))
 		}
 	}
-	if len(instanceAttrKeys) != 29 {
-		t.Errorf("claves de instancia = %d, la lista tiene 29", len(instanceAttrKeys))
+	if len(instanceAttrKeys) != 30 {
+		t.Errorf("claves de instancia = %d, la lista tiene 30", len(instanceAttrKeys))
 	}
 }
 

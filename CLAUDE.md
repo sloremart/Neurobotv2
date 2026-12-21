@@ -591,9 +591,11 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Alertas de Telegram (`internal/telegram`): se agrupan por CLASE (mensaje + atributos, sin los de instancia de
   `instanceAttrKeys` y con UUID, hex de 16+, números de 7+, horas, tramos numéricos de ruta, `nectar:N` y «conversación N» como
   `#`; un código de MySQL, un estado HTTP o un puerto sí separan): sale el primer caso entero y luego el conteo. Con el disyuntor
-  abierto rige el modo «base local caída» (`down_mode.go`): un 🔴 al abrir, los errores de la base local (`isLocalDBError`: marca
-  de MySQL en el error, o plazo vencido/cancelación en una operación de `localDBMessages`) se cuentan sin salir, recordatorio cada
-  15 min y un 🟢 al volver con el total y los 5 más frecuentes. Un plazo vencido de SIESA, Néctar o Telnyx sale como siempre. No es
+  abierto rige el modo «base local caída» (`down_mode.go`): un 🔴 si sigue caída a los 20 s, los errores de la base local
+  (`isLocalDBError`: marca de MySQL en el error, plazo vencido/cancelación en una operación de `localDBMessages`, o la pasada
+  vencida de un bucle de `localDBLoops`) se cuentan sin salir desde que abre, recordatorio cada 15 min y un 🟢 al volver con el
+  total y los 5 más frecuentes. Un corte de menos de 20 s no da 🔴 ni 🟢: sale un 🟡 «cortes breves» con la cuenta, como mucho uno
+  cada 5 min. Los avisos del modo salen por una sola cola, en orden. Un plazo vencido de SIESA, Néctar o Telnyx sale como siempre. No es
   el «🚨 URGENTE»: volver a Bird no arregla la base local. Si el bot se apaga con el disyuntor abierto no hay 🟢.
 - Log en archivo (`logging.DailyFileWriter`): una escritura o rotación que falla (disco lleno, solo lectura) no sube a quien
   escribe el log: se cuenta, la primera de la racha sale a stderr y se reintenta abrir en cada línea; al volver deja un renglón

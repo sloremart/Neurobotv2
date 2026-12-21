@@ -252,7 +252,12 @@ Salieron de refutar cada paso contra el código:
 - **Trabajo de entregas.** Recupera un pánico (fuera del hilo de la petición tumbaría el proceso).
 - **Clave de clase.** Números de 7+ dígitos (no 5+: `131026` y `132000` son causas distintas). Además se
   normalizan horas, tramos numéricos de ruta (`/conversations/3124/`), `nectar:N` y «conversación N», y
-  la lista de claves de instancia creció a 29 (entre ellas `stack`, `key`, `attempt`, `callId`).
+  la lista de claves de instancia creció a 30 (entre ellas `stack`, `key`, `attempt`, `callId`, `lost`).
+- **Avisos del modo.** El 🔴 sale solo si la base sigue caída a los 20 s; un corte más corto se junta en
+  un 🟡 «cortes breves» (uno cada 5 min como mucho), para que una base que aletea no repita la ráfaga.
+  Los tres avisos salen por una sola cola: con una goroutine por aviso el 🟢 llegaba antes que el 🔴.
+  La pasada vencida de un bucle solo se calla si el bucle es de la base local (`localDBLoops`); el
+  resumen pasa por la redacción de PII.
 - **Errores de base local.** Sin «bad connection» (también lo da SIESA). Lista de mensajes en
   `internal/telegram/down_mode.go`.
 - **Log en archivo.** `Write` nunca devuelve error; con líneas perdidas reabre el archivo en cada línea.

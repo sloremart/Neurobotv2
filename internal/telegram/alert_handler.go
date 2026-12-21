@@ -122,8 +122,14 @@ func (h *AlertHandler) Handle(ctx context.Context, r slog.Record) error {
 	}
 
 	// Con la base local caída, sus errores no salen uno por uno: se cuentan para el resumen.
-	if isLocalDBError(r.Message, errorText(h.attrs, r)) && h.down.suppress(r.Message) {
-		return err
+	if loop := attrText(h.attrs, r, "loop"); isLocalDBError(r.Message, errorText(h.attrs, r), loop) {
+		key := r.Message
+		if loop != "" {
+			key += " [" + loop + "]"
+		}
+		if h.down.suppress(key) {
+			return err
+		}
 	}
 
 	body := h.formatBody(r)
@@ -399,6 +405,7 @@ var instanceAttrKeys = map[string]bool{
 	"callId": true, "commandId": true, "msg_conv_id": true, "conv_id": true, "agenda_id": true,
 	"dest_agenda_id": true, "entry_id": true, "patient_id": true, "recording_id": true,
 	"appointment_ids": true, "ids": true, "attempt": true, "queue_size": true, "key": true,
+	"lost":  true, // líneas de log perdidas: otra cuenta, la misma causa
 	"stack": true, // cada traza trae otra goroutine y otras direcciones
 }
 

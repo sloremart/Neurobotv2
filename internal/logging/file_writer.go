@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +28,7 @@ type DailyFileWriter struct {
 	// primer fallo de la racha. El fallo no sube a quien escribe el log: se cuenta y, al volver,
 	// se deja un renglón con la cuenta y se avisa.
 	lost        int64
+	lostN       atomic.Int64 // espejo de lost para LostCount, que no espera al candado
 	lostFrom    time.Time
 	lostErr     string
 	needNewline bool // la última escritura quedó a medias: el renglón siguiente empieza en línea nueva
@@ -56,6 +58,10 @@ func (w *DailyFileWriter) Lost() (int64, time.Time) {
 	return w.lost, w.lostFrom
 }
 
+// LostCount es la cuenta de Lost sin tomar el candado: con el disco colgado dentro de una escritura,
+// /health no se queda esperando.
+func (w *DailyFileWriter) LostCount() int64 { return w.lostN.Load() }
+
 // OnRecovered registra a quién avisar cuando el archivo vuelve a escribir tras perder líneas. Se
 // llama en su propia goroutine, sin el candado: puede escribir al log.
 func (w *DailyFileWriter) OnRecovered(fn func(lost int64, from, to time.Time, firstErr string)) {
@@ -75,6 +81,7 @@ func (w *DailyFileWriter) clock() time.Time {
 // es lo único que queda cuando el archivo no escribe.
 func (w *DailyFileWriter) noteLostLocked(err error) {
 	w.lost++
+	w.lostN.Store(w.lost)
 	if w.lost > 1 {
 		return
 	}
@@ -158,6 +165,7 @@ func (w *DailyFileWriter) write(p []byte) (notify func()) {
 			return nil
 		}
 		w.lost, w.lostFrom, w.lostErr = 0, time.Time{}, ""
+		w.lostN.Store(0)
 		if fn := w.onRecovered; fn != nil {
 			notify = func() { fn(lost, from, now, firstErr) }
 		}
@@ -193,8 +201,9 @@ func (w *DailyFileWriter) lossLine(lost int64, from, to time.Time, firstErr stri
 		Msg   string    `json:"msg"`
 		Lost  int64     `json:"lost"`
 		From  time.Time `json:"from"`
+		To    time.Time `json:"to"`
 		Error string    `json:"error"`
-	}{to, "ERROR", lostLinesMsg, lost, from, firstErr})
+	}{to, "ERROR", lostLinesMsg, lost, from, to, firstErr})
 	if err != nil {
 		b = []byte(`{"level":"ERROR","msg":"` + lostLinesMsg + `"}`)
 	}

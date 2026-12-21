@@ -84,7 +84,7 @@ func TestWrite_RecoveryWritesLossLineFirst(t *testing.T) {
 		got["error"] != "no space left on device" {
 		t.Fatalf("renglón de pérdida: %v", got)
 	}
-	for _, k := range []string{"time", "from"} {
+	for _, k := range []string{"time", "from", "to"} {
 		if _, err := time.Parse(time.RFC3339Nano, got[k].(string)); err != nil {
 			t.Errorf("%s no es una hora: %v", k, got[k])
 		}
