@@ -110,8 +110,8 @@ func TestClass_InstanceKeysIgnored(t *testing.T) {
 			t.Errorf("%s: alertas = %d, quería 1", key, len(h.ch))
 		}
 	}
-	if len(instanceAttrKeys) != 14 {
-		t.Errorf("claves de instancia = %d, el diseño fija 14", len(instanceAttrKeys))
+	if len(instanceAttrKeys) != 29 {
+		t.Errorf("claves de instancia = %d, la lista tiene 29", len(instanceAttrKeys))
 	}
 }
 
@@ -122,5 +122,40 @@ func TestClass_PresetAttrsCount(t *testing.T) {
 	emit(h.WithAttrs([]slog.Attr{slog.String("task", "b")}), "x")
 	if len(h.ch) != 2 {
 		t.Fatalf("alertas = %d, quería 2", len(h.ch))
+	}
+}
+
+// Ids cortos metidos en el texto del error: la ruta de Néctar, la clave de sesión, «conversación N»
+// y las horas. Son el mismo fallo en otra conversación.
+func TestClass_ShortIDsInsideErrorText(t *testing.T) {
+	for name, pair := range map[string][2]string{
+		"ruta de Néctar":  {"POST /api/bot/conversations/3124/messages: status 503", "POST /api/bot/conversations/3150/messages: status 503"},
+		"conversación":    {"no se pudo leer la línea de la conversación 3124: context deadline exceeded", "no se pudo leer la línea de la conversación 3150: context deadline exceeded"},
+		"clave de sesión": {"sesión nectar:3124 sin fila", "sesión nectar:3150 sin fila"},
+		"hora":            {"vence 2026-12-21T09:14:03-05:00", "vence 2026-12-21T09:15:44-05:00"},
+	} {
+		h := newClassHandler()
+		emit(h, "send message error", "error", pair[0])
+		emit(h, "send message error", "error", pair[1])
+		if len(h.ch) != 1 {
+			t.Errorf("%s: alertas = %d, quería 1", name, len(h.ch))
+		}
+	}
+	// El estado HTTP de la misma ruta sigue separando causas.
+	h := newClassHandler()
+	emit(h, "send message error", "error", "POST /api/bot/conversations/3124/messages: status 503")
+	emit(h, "send message error", "error", "POST /api/bot/conversations/3124/messages: status 404")
+	if len(h.ch) != 2 {
+		t.Errorf("otro estado HTTP es otra causa: alertas = %d", len(h.ch))
+	}
+}
+
+// Un pánico repetido trae en cada traza otra goroutine y otras direcciones.
+func TestClass_StackIgnored(t *testing.T) {
+	h := newClassHandler()
+	emit(h, "panic recovered", "error", "nil map", "stack", "goroutine 41 [running]:\nmain.x(0xc000123456)")
+	emit(h, "panic recovered", "error", "nil map", "stack", "goroutine 97 [running]:\nmain.x(0xc000abcdef)")
+	if len(h.ch) != 1 {
+		t.Fatalf("alertas = %d, quería 1", len(h.ch))
 	}
 }

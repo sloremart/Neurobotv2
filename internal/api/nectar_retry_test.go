@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	localrepo "github.com/neuro-bot/neuro-bot/internal/repository/local"
 )
 
 // seedPendingRow deja en el WAL la fila de un aviso que nunca se despachó: el INSERT terminó tarde
@@ -153,3 +155,7 @@ func TestNectarSeen_HasExpires(t *testing.T) {
 		t.Fatal("has: pasado el TTL ya no cuenta")
 	}
 }
+
+// El WAL real sabe decir si una fila sigue pendiente: sin esto el reintento de un aviso guardado
+// dejaría de despacharse en silencio.
+var _ pendingChecker = (*localrepo.InboxRepo)(nil)

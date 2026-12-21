@@ -396,12 +396,21 @@ var instanceAttrKeys = map[string]bool{
 	"event_id": true, "conversation_id": true, "session_id": true, "session": true, "id": true,
 	"call_id": true, "message_id": true, "appointment_id": true, "trace_id": true, "phone": true,
 	"duration_ms": true, "waited": true, "attempts": true, "count": true,
+	"callId": true, "commandId": true, "msg_conv_id": true, "conv_id": true, "agenda_id": true,
+	"dest_agenda_id": true, "entry_id": true, "patient_id": true, "recording_id": true,
+	"appointment_ids": true, "ids": true, "attempt": true, "queue_size": true, "key": true,
+	"stack": true, // cada traza trae otra goroutine y otras direcciones
 }
 
 var (
 	classUUIDRe   = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 	classHexRe    = regexp.MustCompile(`\b[0-9a-fA-F]{16,}\b`)
 	classDigitsRe = regexp.MustCompile(`\d{7,}`)
+	// Ids cortos que solo se reconocen por lo que los rodea: un tramo de ruta («/conversations/3124/»),
+	// la clave de sesión («nectar:3124») y «conversación 3124». Un estado HTTP o un puerto no casan.
+	classPathIDRe  = regexp.MustCompile(`/\d+\b`)
+	classNamedIDRe = regexp.MustCompile(`(?i)\b(nectar:|conversaci[oó]n |conversation )\d+`)
+	classTimeRe    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[0-9.:Z+-]*`)
 )
 
 // normalizeForClass quita de un valor lo que cambia de un caso a otro (UUID, hashes, números
@@ -409,6 +418,9 @@ var (
 // se conservan: separan causas.
 func normalizeForClass(v string) string {
 	v = classUUIDRe.ReplaceAllString(v, "#")
+	v = classTimeRe.ReplaceAllString(v, "#")
+	v = classPathIDRe.ReplaceAllString(v, "/#")
+	v = classNamedIDRe.ReplaceAllString(v, "${1}#")
 	v = classHexRe.ReplaceAllString(v, "#")
 	return classDigitsRe.ReplaceAllString(v, "#")
 }
