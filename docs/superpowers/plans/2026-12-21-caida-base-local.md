@@ -69,7 +69,7 @@
 
 **Interfaces:**
 - Consumes: Task 1.
-- Produces: `func (h *WebhookHandler) SetLocalDBBreaker(b *dbbreaker.Breaker)`; campo `dbBreaker *dbbreaker.Breaker`; constante `nectarWriteTimeout = 3 * time.Second`; variable de paquete `nectarWriteTimeoutForTest` NO: el plazo se lee de un campo `nectarWriteTimeout time.Duration` del handler (0 → 3 s) para que la prueba lo acorte.
+- Produces: `func (h *WebhookHandler) SetLocalDBBreaker(b *dbbreaker.Breaker)`; campo `dbBreaker *dbbreaker.Breaker`; campo `nectarWriteTimeout time.Duration` (0 → 3 s) para que la prueba lo acorte.
 
 - [ ] **Step 1: pruebas que fallan** (reutilizan `newNectarHandler`, `memInbox`, `sinkRecorder`, `newNoticeRequest` y el firmado de `nectar_handler_test.go`):
   - `TestNotice_WriteNotCancelledByClient`: `memInbox` nuevo campo de prueba `onInsert func(ctx context.Context)`; la petición lleva un contexto ya cancelado; el inbox comprueba `ctx.Err()==nil` al insertar. Espera 200 y un mensaje encolado.
@@ -225,3 +225,56 @@
 - [ ] **Step 2:** `CLAUDE.md`: (a) en «Estado de entrega»: ya no se cierra fila del WAL; se acusa con 200 sin WAL ni registro de línea y se procesa en segundo plano; (b) en la línea vieja: el registro de línea y el WAL del webhook tienen plazo propio de 3 s; (c) párrafo nuevo en ROBUSTEZ «Base local caída (2026-12-21)»: disyuntor (3 fallos, prueba cada 15 s, 503 `local_db_down`, cuarto aviso «agent»), reintento de fila pendiente, despacho idempotente (`nectarHandled`), alertas por clase y modo caída, log con líneas perdidas y `log_file` en `/health`, `max-connections` 150 y que aplicarlo recrea `db`.
 - [ ] **Step 3:** `go build ./... && go vet ./internal/api/ ./internal/telegram/ ./internal/logging/ ./internal/dbbreaker/ ./cmd/server/` → sin salida. `go test -p 2 -count=1 ./internal/... ./cmd/...` → PASS.
 - [ ] **Step 4:** commit `chore: más conexiones para la base local y CLAUDE.md al día`.
+
+---
+
+## Correcciones de la refutación del plan (mandan sobre lo de arriba)
+
+**Task 1**
+- `Success()` en cualquier estado cierra (la base respondió). `Failure()` estando abierto no alarga los 15 s; en medio abierto reabre. Pruebas: `TestBreaker_SuccessWhileOpenCloses`, `TestBreaker_FailureWhileOpenDoesNotExtend`.
+- `-race` no está disponible aquí (sin cgo); lo corre el CI.
+- Riesgo anotado: un plazo vencido esperando conexión del pool (base sana pero saturada) cuenta como fallo.
+
+**Task 2**
+- `registerNoticeLine` pasa a devolver `(wrote bool, err error)`. Al disyuntor se informa SOLO lo que tocó MySQL: el registro cuando `wrote || err != nil`, y el INSERT siempre (un `!inserted` es éxito).
+- `TestNotice_SuccessfulWriteClosesBreaker` se acompaña de `TestNotice_TrialThatFailsKeepsOpen` (medio abierto + inbox que vence el plazo → sigue abierto) y `TestNotice_KnownLineDoesNotResetFailures` (sin línea vieja, 3 INSERT fallidos seguidos abren).
+- Un solo `wctx` de 3 s para registro + INSERT (3 s en total).
+- Cuarto aviso: `handleOpenedByAgent` recibe `wctx` (su INSERT deja de colgar sin plazo) y su INSERT se informa al disyuntor. Prueba `TestNotice_FourthNoticeInsertHasDeadline`.
+- Aviso duplicado en memoria que tomó la prueba del medio abierto y no escribe: la prueba vence sola a los 10 s (aceptado).
+- `memInbox` gana `onInsert func(ctx context.Context) error`, contador `inserts`, `failDone error`, contador `doneCalls`. Las pruebas llaman `SetLocalDBBreaker(dbbreaker.New(clock.Now))`.
+- Prueba del Warn: `TestNotice_BreakerRejectedWarnsOncePerMinute` (5 rechazos seguidos → un Warn con `rejected=5` al minuto siguiente o uno inmediato y ninguno más: se implementa «el primero sale ya, los demás se cuentan y salen con el siguiente pasado 1 min»).
+
+**Task 3**
+- `nectarContact`: si `ctx.Err() != nil` al volver del GET (venció el padre, no Néctar), NO se marca la línea inalcanzable; y la lectura de la línea (`nectarLines.Line`) se acota a 2 s con su propio contexto. Prueba `TestNectarContact_ParentDeadlineDoesNotMarkLineUnreachable`.
+- El `ctx` base (`WithoutCancel(r.Context())`) se calcula antes de lanzar la goroutine.
+- `TestNectarDeliveryStatus_CountsOnlyTheNumber` (`delivery_reset_test.go`) se ajusta: espera `deliveryDone` tras cada `postNotice` y ya no exige `isDone`.
+
+**Task 4**
+- `TestHandleNectarNotice_WALDuplicateAfterRestartIsAcked` se reescribe: tras un reinicio el replay de arranque ya encoló el mensaje → `inFlightSink` con `IsInFlight` true → 0 despachos; comentario al día.
+- `nectarSeen.has` comprueba `now.Sub(at) <= nectarSeenTTL`.
+- Prueba de integración de `IsPending` en `inbox_repo_integration_test.go` (tag `integration`; no se corre aquí sin DSN: se deja escrita y se dice).
+- Aceptado y escrito en el comentario del código: un comando encolado por el replay de arranque no figura en `IsInFlight`; su reintento HTTP lo re-despacha y el worker lo ignora (ya es así).
+
+**Task 5**
+- Se normalizan UUID, hex de 16+ y corridas de **7+** dígitos (no 5): `131026` ≠ `132000` y los puertos siguen separando. Prueba `TestClass_MetaCodesSplit`.
+- `classKey` usa `a.Value.Resolve()`; un `slog.Group` entra entero como texto.
+- `hashMessage` se borra si queda sin uso.
+
+**Task 6**
+- Regla exacta de `isLocalDBError(msg, errText)`: (1) `errText` con marca MySQL (`Error 1040`, `Error 1205`, `Error 1213`, `invalid connection`) → true; (2) `errText` con `context deadline exceeded` o `context canceled` Y `msg` con prefijo en `localDBMessages` → true; (3) `msg` con prefijo en `localDBTimeoutMessages` (solo `"bucle de fondo: la pasada venció su plazo"`) → true; si no, false. Sin «bad connection» (también lo da SIESA).
+- `localDBMessages` añade `"flow_events insert batch"` y `"persist pending notification"`; quita `"bucle de fondo…"` (va en la otra lista), `"session error"` y `"ai agent summary"` (no comprobado que sean siempre de la base local: salen agrupados, que es el fallo seguro).
+- El texto de `error` se saca del atributo `error` o `err`, resuelto.
+- `LocalDBChanged` no llama a slog y no bloquea: solo cambia estado y lanza la goroutine de envío.
+- Si el bot se apaga con el disyuntor abierto no hay resumen (aceptado; se anota en CLAUDE.md).
+- `alertHandler` se declara fuera del `if` en `main.go`.
+
+**Task 7**
+- Guarda `if w.current == nil` → cuenta como perdida e intenta reabrir; prueba `TestWrite_SizeRollOpenFailureNoPanic`.
+- Se reabre con `rotateLocked(today)`.
+- `curSize` suma solo lo escrito de verdad. El renglón propio se arma con `json.Marshal`.
+- Línea a stderr: prueba `TestWrite_FirstFailureGoesToStderrOnce` con un `io.Writer` inyectable (`errOut`, por defecto `os.Stderr`).
+- `/health`: no se cambia la firma de `healthHandlerWith`; se añade una variable de paquete `logFileLost func() int64` en `cmd/server` (nil = sin dato) que `initLogger` rellena, leída FUERA del bloque cacheado.
+- `OnRecovered` en `main` NO emite otro `slog.Error` al archivo duplicado: usa `slog.Error` igualmente (Telegram lo necesita); el duplicado en el archivo se acepta.
+
+**Task 8**
+- CLAUDE.md, además: l.~419 (el estado de entrega no registra línea; con el disyuntor abierto 503 / «agent»), l.~576 (`/health` publica `log_file`).
