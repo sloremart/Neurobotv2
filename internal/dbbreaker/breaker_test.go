@@ -226,3 +226,88 @@ func TestBreaker_Report(t *testing.T) {
 		t.Fatal("Report(nil) es un éxito")
 	}
 }
+
+// Un listener que llama de vuelta al disyuntor no lo deja colgado.
+func TestBreaker_ListenerMayCallBack(t *testing.T) {
+	b := New(newClock().Now)
+	var got []bool
+	b.OnChange(func(open bool, _ time.Time) {
+		got = append(got, open)
+		if open {
+			b.Success()
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < FailuresToOpen; i++ {
+			b.Failure()
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("interbloqueo: el listener llamó a Success y Failure no volvió")
+	}
+	if fmt.Sprint(got) != "[true false]" || b.Open() {
+		t.Fatalf("avisos = %v, abierto = %v", got, b.Open())
+	}
+}
+
+// La cancelación del cliente no es «base caída», ni envuelta en un error de red.
+func TestIsDown_CancelledDialIsNotDown(t *testing.T) {
+	err := &net.OpError{Op: "dial", Err: context.Canceled}
+	if IsDown(err) {
+		t.Fatal("un dial cancelado por el cliente no cuenta como base caída")
+	}
+}
+
+// Sin tráfico nadie llama a Allow: la sonda es quien prueba la base y cierra el disyuntor.
+func TestRunProbe_ClosesWhenProbeSucceeds(t *testing.T) {
+	b, c := openBreaker(t)
+	c.Add(TrialEvery)
+	var calls int
+	var mu sync.Mutex
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.RunProbe(ctx, 5*time.Millisecond, func(context.Context) error {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		return nil
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for b.Open() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if b.Open() {
+		t.Fatal("la sonda buena debía cerrar el disyuntor")
+	}
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("sondas = %d: cerrado no se sondea", calls)
+	}
+}
+
+func TestRunProbe_FailedProbeKeepsOpenAndWaits(t *testing.T) {
+	b, c := openBreaker(t)
+	c.Add(TrialEvery)
+	var calls int
+	var mu sync.Mutex
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.RunProbe(ctx, 5*time.Millisecond, func(context.Context) error {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		return context.DeadlineExceeded
+	})
+	time.Sleep(60 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if !b.Open() || calls != 1 {
+		t.Fatalf("abierto = %v, sondas = %d: una sonda mala y a esperar los 15 s", b.Open(), calls)
+	}
+}

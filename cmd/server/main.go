@@ -526,6 +526,8 @@ func main() {
 	// Disyuntor de la base local: lo alimentan las escrituras del webhook de Néctar.
 	localDBBreaker := dbbreaker.New(nil)
 	webhookHandler.SetLocalDBBreaker(localDBBreaker)
+	// Sin tráfico nadie prueba la base: la sonda lo hace mientras el disyuntor esté abierto.
+	safeGo("local-db-probe", func() { localDBBreaker.RunProbe(ctx, 5*time.Second, inboxRepo.ProbeWrite) })
 	// Sin puente (vuelta a Bird), los avisos de Néctar se acusan y se descartan.
 	webhookHandler.SetNectarBridgeOn(nectarBridge != nil)
 	// Sin línea vieja no hay registro que leer ni escribir: todo es la principal (nil), sin SELECT en el

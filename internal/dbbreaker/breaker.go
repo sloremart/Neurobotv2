@@ -39,7 +39,7 @@ type change struct {
 	at   time.Time
 }
 
-// Breaker es seguro para uso concurrente. Un *Breaker nil se comporta como cerrado.
+// Breaker es seguro para uso concurrente. Un *Breaker nil se comporta como cerrado. Se crea con New.
 type Breaker struct {
 	now func() time.Time
 
@@ -51,9 +51,9 @@ type Breaker struct {
 	listeners []func(open bool, at time.Time)
 	pending   []change
 
-	isOpen atomic.Bool
+	delivering bool // hay una goroutine entregando los cambios pendientes
 
-	deliverMu sync.Mutex // serializa los avisos: salen en el orden en que cambió el estado
+	isOpen atomic.Bool
 }
 
 // New crea un disyuntor cerrado. now nil = time.Now.
@@ -158,25 +158,36 @@ func (b *Breaker) OnChange(fn func(open bool, at time.Time)) {
 	b.mu.Unlock()
 }
 
+// deliver entrega los cambios pendientes en orden. Solo una goroutine entrega a la vez; quien
+// llega mientras tanto (otra goroutine, o un listener que llama de vuelta al disyuntor) deja su
+// cambio en la cola y se va: lo entrega la que ya está en ello. Sin cambios no espera a nadie.
 func (b *Breaker) deliver() {
-	b.deliverMu.Lock()
-	defer b.deliverMu.Unlock()
 	b.mu.Lock()
-	changes, listeners := b.pending, b.listeners
-	b.pending = nil
-	b.mu.Unlock()
-	for _, c := range changes {
-		for _, fn := range listeners {
-			fn(c.open, c.at)
-		}
+	if b.delivering || len(b.pending) == 0 {
+		b.mu.Unlock()
+		return
 	}
+	b.delivering = true
+	for len(b.pending) > 0 {
+		changes, listeners := b.pending, b.listeners
+		b.pending = nil
+		b.mu.Unlock()
+		for _, c := range changes {
+			for _, fn := range listeners {
+				fn(c.open, c.at)
+			}
+		}
+		b.mu.Lock()
+	}
+	b.delivering = false
+	b.mu.Unlock()
 }
 
 // IsDown dice si un error de la base local significa «no responde»: plazo propio vencido,
 // conexión rota, red, o los códigos de saturación y bloqueo de MySQL. La cancelación del cliente
 // (context.Canceled) y los errores de datos no cuentan.
 func IsDown(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, driver.ErrBadConn) ||
@@ -193,4 +204,37 @@ func IsDown(err error) bool {
 	}
 	var ne net.Error
 	return errors.As(err, &ne)
+}
+
+// ProbeTimeout acota cada sonda de RunProbe.
+const ProbeTimeout = 3 * time.Second
+
+// RunProbe prueba la base mientras el disyuntor está abierto, para que cierre aunque no llegue
+// tráfico que lo pruebe (de noche el webhook puede pasar horas sin un aviso). Cada «every» mira
+// si toca prueba (Allow: la misma que tomaría una petición, así que no hay más de una cada
+// TrialEvery) y corre probe, que debe ser una ESCRITURA real: una lectura o un ping pasan con las
+// escrituras colgadas. Vuelve cuando ctx termina.
+func (b *Breaker) RunProbe(ctx context.Context, every time.Duration, probe func(ctx context.Context) error) {
+	if b == nil || probe == nil {
+		return
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if !b.Open() || !b.Allow() {
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
+		err := probe(pctx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		b.Report(err)
+	}
 }
