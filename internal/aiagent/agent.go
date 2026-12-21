@@ -273,6 +273,7 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 			return a.handOff(ctx, st, "patient_asked", outcomePerson, ""), nil
 		}
 	}
+	a.restartClockAfterSilence(st)
 	if a.capReached(st) {
 		observability.Emit(observability.TraceSession(sess.ID), "asistente", "cap_reached",
 			observability.EmitOpts{Phone: sess.PhoneNumber})
@@ -458,7 +459,12 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 	st.turns++
 	r := sm.NewResult(sm.StateAIAgent).
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
-		WithContext(sm.CtxAIAgentTurns, strconv.Itoa(st.turns))
+		WithContext(sm.CtxAIAgentTurns, strconv.Itoa(st.turns)).
+		WithContext(sm.CtxAIAgentLastTurnAt, a.now().Format(time.RFC3339))
+	if !st.startedAt.IsZero() {
+		// Se guarda en cada respuesta: restartClockAfterSilence pudo moverla.
+		r.WithContext(sm.CtxAIAgentStartedAt, st.startedAt.Format(time.RFC3339))
+	}
 	r.Messages = append(r.Messages, signed(text))
 	return r
 }
@@ -644,6 +650,20 @@ func (a *Agent) humanOwns(ctx context.Context, sess *session.Session) bool {
 		return false
 	}
 	return owns
+}
+
+// restartClockAfterSilence: el tope de minutos es para una conversación seguida. Si el paciente
+// vuelve tras un silencio más largo que ese tope desde la última respuesta del asistente, empieza otro
+// tramo y el reloj arranca de nuevo (el tope de turnos sigue contando toda la estancia). Una estancia
+// sin esa hora guardada (anterior a este cambio) se mide como siempre.
+func (a *Agent) restartClockAfterSilence(st *stay) {
+	last, err := time.Parse(time.RFC3339, st.sess.GetContext(sm.CtxAIAgentLastTurnAt))
+	if err != nil || a.cfg.MaxDuration <= 0 {
+		return
+	}
+	if now := a.now(); now.Sub(last) >= a.cfg.MaxDuration {
+		st.startedAt = now
+	}
 }
 
 func (a *Agent) capReached(st *stay) bool {

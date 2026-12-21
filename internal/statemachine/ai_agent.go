@@ -73,6 +73,9 @@ const (
 	CtxAIAgentStartedAt = session.CtxAIAgentStartedAt
 	// CtxAIAgentTurns cuenta los turnos del asistente, para su tope.
 	CtxAIAgentTurns = session.CtxAIAgentTurns
+	// CtxAIAgentLastTurnAt es la hora de la última respuesta del asistente: tras un silencio más
+	// largo que el tope de minutos, el reloj del tope arranca de nuevo.
+	CtxAIAgentLastTurnAt = session.CtxAIAgentLastTurnAt
 	// CtxAIAgentConvID es el id de la fila de ai_agent_conversations de esta entrada.
 	CtxAIAgentConvID = session.CtxAIAgentConvID
 	// CtxAIAgentOrderURL es la orden que el asistente puede releer en los motivos de orden.

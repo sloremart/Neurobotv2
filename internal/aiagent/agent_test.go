@@ -975,6 +975,49 @@ func TestTurn_CapsByTurnsAndMinutes(t *testing.T) {
 	})
 }
 
+// El tope de minutos es para una conversación seguida. Quien vuelve tras un silencio más largo que el
+// tope (contestó «Hola» a los 55 minutos, id 49 del 2026-12-21) empieza otro tramo: el asistente le
+// responde y el reloj arranca de nuevo. Sin silencio largo, el tope corta como siempre.
+func TestTurn_MinutesCapRestartsAfterLongSilence(t *testing.T) {
+	ago := func(d time.Duration) string { return time.Now().Add(-d).Format(time.RFC3339) }
+	t.Run("vuelve tras el silencio", func(t *testing.T) {
+		fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Hola, sigamos."}}}
+		a, _, _ := newTestAgent(fake)
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxAIAgentStartedAt, ago(55*time.Minute))
+		sess.SetContext(sm.CtxAIAgentLastTurnAt, ago(54*time.Minute))
+		r, err := a.Turn(context.Background(), sess, textMsg("Hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.Requests) != 1 || r.NextState != sm.StateAIAgent || hasEvent(r, "ai_agent_cap_reached") {
+			t.Fatalf("debía responder el asistente: peticiones %d, estado %s, eventos %v", len(fake.Requests), r.NextState, r.Events)
+		}
+		started, err := time.Parse(time.RFC3339, r.UpdateCtx[sm.CtxAIAgentStartedAt])
+		if err != nil || time.Since(started) > time.Minute {
+			t.Fatalf("el reloj no arrancó de nuevo: %q", r.UpdateCtx[sm.CtxAIAgentStartedAt])
+		}
+		if r.UpdateCtx[sm.CtxAIAgentLastTurnAt] == "" {
+			t.Fatal("falta la hora del último turno")
+		}
+	})
+	t.Run("conversación seguida", func(t *testing.T) {
+		fake := &llmtest.Fake{}
+		a, _, _ := newTestAgent(fake)
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxAIAgentStartedAt, ago(31*time.Minute))
+		sess.SetContext(sm.CtxAIAgentLastTurnAt, ago(5*time.Minute))
+		r, err := a.Turn(context.Background(), sess, textMsg("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHandOff(t, r, "max_reintentos")
+		if len(fake.Requests) != 0 {
+			t.Fatal("al tope no se llama al modelo")
+		}
+	})
+}
+
 func TestTurn_PassToPersonCarriesSummary(t *testing.T) {
 	long := strings.Repeat("é", 600)
 	fake := &llmtest.Fake{Responses: []llm.Response{toolCall("pasar_a_persona", `{"resumen":"`+long+`"}`)}}
