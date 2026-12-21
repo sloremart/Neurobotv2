@@ -85,9 +85,13 @@ func instructions(reason, step string) string {
 		b.WriteString("Tú no puedes ver ni leer fotos ni documentos. Si el paciente manda una foto o un documento nuevo ")
 		b.WriteString("de la orden (en la conversación aparece como «[el paciente envió una imagen]» o «[el paciente ")
 		b.WriteString("envió un documento]»), o acepta mandar una foto más clara, devuélvelo al bot con la opción del ")
-		b.WriteString("menú de retorno que pide de nuevo la foto de la orden y pon en mensaje una frase corta que le pida ")
-		b.WriteString("que la envíe otra vez para leerla; si el menú de retorno no trae esa opción, pásalo a una ")
-		b.WriteString("persona. Y no pidas «otra foto» si no vas a devolverlo con esa opción.\n")
+		b.WriteString("menú de retorno que pide de nuevo la foto de la orden y pon en mensaje una frase corta que le ")
+		b.WriteString("explique por qué debe enviarla otra vez (el bot se la pide enseguida y la lee); si el menú de ")
+		b.WriteString("retorno no trae esa opción, pásalo a una persona. Y no pidas «otra foto» si no vas a ")
+		b.WriteString("devolverlo con esa opción.\n")
+		if reason == sm.EscalationReasonCupsPossibleMisread {
+			b.WriteString("Ante una foto nueva no uses leer_orden: esa acción vuelve a leer la foto anterior.\n")
+		}
 	case slices.Contains(stuckReasons, reason):
 		b.WriteString("El paciente no supo contestar lo que el bot le pedía. Entiende qué quiere decir y ")
 		b.WriteString("devuélvelo al bot en el paso con la opción y el dato que corresponden.\n")
@@ -108,7 +112,7 @@ func instructions(reason, step string) string {
 	b.WriteString("- ver_menu_retorno: las opciones con que se puede devolver al bot en este paso.\n")
 	b.WriteString("- devolver_al_bot: cuando ya sabes qué opción (y qué dato) sigue; el bot continúa solo. ")
 	b.WriteString("En mensaje puedes poner una sola frase corta para el paciente, solo cuando necesita saber qué sigue ")
-	b.WriteString("(por ejemplo, «Envíame de nuevo la foto de tu orden para leerla»); no repitas lo que el bot va a preguntar.\n")
+	b.WriteString("(por ejemplo, por qué debe enviar de nuevo la foto de su orden); no repitas lo que el bot va a preguntar.\n")
 	b.WriteString("- pasar_a_persona: cuando el paciente lo pide, no puedes ayudar o hay riesgo de equivocarte; ")
 	b.WriteString("deja un resumen breve para la persona.\n")
 	b.WriteString("- terminar: cuando el paciente ya no necesita nada más.\n")

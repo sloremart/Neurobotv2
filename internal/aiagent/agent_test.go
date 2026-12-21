@@ -1554,6 +1554,11 @@ func TestTurn_ReturnToBotMessage(t *testing.T) {
 			if len(got) != 1 || got[0] != c.want || len(r.Messages) != 1 {
 				t.Fatalf("mensajes = %v (%d)", got, len(r.Messages))
 			}
+			// La frase queda en la transcripción: si el paso rechaza la devolución, el modelo sabe
+			// que ya se lo dijo al paciente.
+			if !strings.Contains(r.UpdateCtx[sm.CtxAIAgentTranscript], c.want) {
+				t.Fatalf("la frase no está en la transcripción: %s", r.UpdateCtx[sm.CtxAIAgentTranscript])
+			}
 		})
 	}
 }

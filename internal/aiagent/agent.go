@@ -367,10 +367,16 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					return a.handOff(ctx, st, "return_failed", outcomeError, "")
 				}
 				a.logAction(ctx, st, call.Name, "ok", args.Option, sinceMs(callStart))
-				r := a.returned(ctx, st, args.Option)
 				// La frase (si pasa el guard) sale en este turno, que tiene el candado del teléfono: la
-				// devolución encolada se aplica después y lo que el bot envíe llega tras ella.
-				if a.actionMessage(ctx, st, args.Message) {
+				// devolución encolada se aplica después y lo que el bot envíe llega tras ella. Entra a la
+				// transcripción antes de guardarla: si el paso rechaza la devolución, el modelo sabe que
+				// ya se lo dijo al paciente.
+				send := a.actionMessage(ctx, st, args.Message)
+				if send {
+					st.tr = st.tr.add(roleAssistant, strings.TrimSpace(args.Message))
+				}
+				r := a.returned(ctx, st, args.Option)
+				if send {
 					r.Messages = append(r.Messages, signed(args.Message))
 				}
 				return r
@@ -465,7 +471,7 @@ func (a *Agent) returned(_ context.Context, st *stay, option string) *sm.StateRe
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: option})
 	return sm.NewResult(sm.StateAIAgent).
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
-		WithEvent("ai_agent_return_requested", map[string]interface{}{"option": option, "step": st.step})
+		WithEvent(sm.EventAIAgentReturnRequested, map[string]interface{}{"option": option, "step": st.step})
 }
 
 // ReturnApplied cierra la bitácora como devuelta al bot: el worker aplicó la devolución

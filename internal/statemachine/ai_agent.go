@@ -64,6 +64,9 @@ const (
 	CtxAIAgentReason = session.CtxAIAgentReason
 	// CtxAIAgentStep es el paso del bot donde se quedó el paciente al entrar.
 	CtxAIAgentStep = session.CtxAIAgentStep
+	// EventAIAgentReturnRequested marca el turno en que el asistente pidió devolver al bot: la sesión
+	// sigue en AI_AGENT hasta que el worker aplica la devolución.
+	EventAIAgentReturnRequested = "ai_agent_return_requested"
 	// CtxAIAgentTranscript es la transcripción de la conversación con el asistente (JSON).
 	CtxAIAgentTranscript = session.CtxAIAgentTranscript
 	// CtxAIAgentStartedAt es la hora de entrada (RFC 3339), para el tope de minutos.
