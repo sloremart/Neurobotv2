@@ -118,7 +118,7 @@ func instructions(reason, step string) string {
 	b.WriteString("- terminar: cuando el paciente ya no necesita nada más.\n")
 	if reason == sm.EscalationReasonCupsPossibleMisread {
 		b.WriteString("- leer_orden: cuando la duda es el código de la orden; el bot lo vuelve a leer y él decide ")
-		b.WriteString("si sigue con ese código o pasa el caso a una persona. Tú no eliges códigos.\n")
+		b.WriteString("si sigue con ese código, le pide otra foto al paciente o pasa el caso a una persona. Tú no eliges códigos.\n")
 	}
 	b.WriteString("Si respondes solo con texto, ese texto le llega al paciente tal cual. El texto que escribas junto a una ")
 	b.WriteString("acción no le llega al paciente: lo que quieras decirle al pasar a una persona o al terminar va en mensaje.\n")

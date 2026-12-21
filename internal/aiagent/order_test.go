@@ -94,6 +94,84 @@ func assertOrderHandOff(t *testing.T, r *sm.StateResult, ports *fakePorts, sink 
 	}
 }
 
+// La salida que pide de nuevo la foto (la registra handlers en VALIDATE_OCR; este paquete no lo importa).
+var registerAskOrderAgain sync.Once
+
+func withAskOrderAgain() {
+	registerAskOrderAgain.Do(func() {
+		sm.RegisterStaticReturnMenu(sm.StateValidateOCR, sm.ReturnOption{
+			Label: "Pedir de nuevo la foto de la orden", Value: "pedir_orden",
+			Target: sm.StateUploadMedicalOrder, NoInput: true,
+		})
+	})
+}
+
+// Segunda lectura NO segura (ids 61 y 63 del 2026-12-21): en vez de pasar a una persona sin decir
+// nada, el asistente le explica y lo devuelve al bot a pedir otra foto. Solo la primera vez en el paso.
+func TestLeerOrden_NotConfidentAsksForAnotherPhoto(t *testing.T) {
+	withAskOrderAgain()
+	notConfident := OrderReading{Code: "883210", Confident: false, Model: "m-orden"}
+	t.Run("primera vez en el paso", func(t *testing.T) {
+		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
+		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":1,"_total":1}`)
+		r, ports, _ := leerOrden(t, so, notConfident, nil)
+		if len(ports.returns) != 1 || ports.returns[0].option != "pedir_orden" || ports.returns[0].values != nil {
+			t.Fatalf("devolución = %+v", ports.returns)
+		}
+		if r.NextState != sm.StateAIAgent || !hasEvent(r, sm.EventAIAgentReturnRequested) {
+			t.Fatalf("estado %s, eventos %v", r.NextState, r.Events)
+		}
+		got := assistantTexts(t, r)
+		if len(got) != 1 || got[0] != orderPhotoAgainText {
+			t.Fatalf("mensajes = %v", got)
+		}
+		if !strings.Contains(r.UpdateCtx[sm.CtxAIAgentTranscript], orderPhotoAgainText) {
+			t.Fatal("la frase no está en la transcripción")
+		}
+	})
+	t.Run("segunda vez en el paso", func(t *testing.T) {
+		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
+		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":2,"_total":2}`)
+		r, ports, sink := leerOrden(t, so, notConfident, nil)
+		assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_not_confident")
+	})
+	t.Run("otra causa sigue a una persona", func(t *testing.T) {
+		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
+		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":1,"_total":1}`)
+		r, ports, sink := leerOrden(t, so, OrderReading{}, errors.New("modelo caído"))
+		assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_read_failed")
+	})
+	t.Run("la devolución falla", func(t *testing.T) {
+		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
+		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":1,"_total":1}`)
+		fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReadOrder, `{}`)}}
+		a, ports, _ := newTestAgent(fake)
+		ports.orderReading, ports.returnErr = notConfident, errors.New("néctar caído")
+		r, err := a.Turn(context.Background(), so, textMsg("es la que tengo"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHandOff(t, r, sm.EscalationReasonCupsPossibleMisread)
+		if len(r.Messages) != 0 && len(assistantTexts(t, r)) != 0 {
+			t.Fatalf("sin devolución no sale la frase: %v", assistantTexts(t, r))
+		}
+	})
+	if why := guardReply(orderPhotoAgainText, nil); why != "" {
+		t.Fatalf("la frase fija no pasa el guard: %s", why)
+	}
+}
+
+// Un paso sin la salida que pide de nuevo la foto no la inventa: el caso va a una persona.
+func TestOrderPhotoAgainOption_OnlyWhereRegistered(t *testing.T) {
+	withAskOrderAgain()
+	if got := orderPhotoAgainOption(nil, sm.StateValidateOCR); got != "pedir_orden" {
+		t.Fatalf("VALIDATE_OCR = %q", got)
+	}
+	if got := orderPhotoAgainOption(nil, "PASO_SIN_MENU"); got != "" {
+		t.Fatalf("paso sin menú = %q", got)
+	}
+}
+
 // El ejemplo del dueño: OpenAI leyó un código que no existe; Claude lee con seguridad el candidato
 // de la duda que es ese procedimiento, y las reglas del catálogo lo aceptan: se decide.
 func TestLeerOrden_DecidesWhenAllHold(t *testing.T) {
@@ -154,9 +232,11 @@ func TestLeerOrden_SameFailingCodeHandsOff(t *testing.T) {
 	assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_not_candidate")
 }
 
+// La segunda vez en el paso que la lectura no sale segura, el caso va a una persona.
 func TestLeerOrden_NotConfidentHandsOff(t *testing.T) {
 	for _, reading := range []OrderReading{{Code: "883210"}, {Confident: true}} { // dudosa; segura sin código
 		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
+		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":2,"_total":2}`)
 		r, ports, sink := leerOrden(t, so, reading, nil)
 		assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_not_confident")
 	}
