@@ -75,6 +75,9 @@ func TestInstructions_SIAUAsksAtMostOneQuestionThenHandsOff(t *testing.T) {
 		"Si no se entiende qué pide, haz como mucho una pregunta corta",
 		"pásalo a una persona con un resumen",
 		"No resuelvas quejas",
+		// Quien solo quiere un asesor no pasa por la pregunta (4 de 9 SIAU el 2026-12-21).
+		"Si pide hablar con un asesor o con una persona, pásalo de una vez, sin preguntarle nada",
+		"dile que, si prefiere, lo pasas de una vez con una persona",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("falta %q", want)
