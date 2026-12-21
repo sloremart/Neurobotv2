@@ -1518,3 +1518,64 @@ func TestAlwaysHumanReasons_SpecialStudies(t *testing.T) {
 		}
 	}
 }
+
+// devolver_al_bot puede llevar «mensaje» (opcional): si pasa el guard sale firmado; si no pasa o no
+// viene, la devolución sigue igual sin él.
+func TestTurn_ReturnToBotMessage(t *testing.T) {
+	cases := []struct {
+		name, args, want string
+	}{
+		{"valido", `{"opcion":"bot_reanudar","mensaje":"Envíame de nuevo la foto de tu orden para leerla"}`, "Envíame de nuevo la foto de tu orden para leerla"},
+		{"bloqueado por el guard", `{"opcion":"bot_reanudar","mensaje":"El precio es bajo"}`, ""},
+		{"vacio", `{"opcion":"bot_reanudar","mensaje":""}`, ""},
+		{"sin mensaje", `{"opcion":"bot_reanudar"}`, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReturnToBot, c.args)}}
+			a, ports, _ := newTestAgent(fake)
+			r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("ya mandé la foto"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ports.returns) != 1 || ports.returns[0].option != sm.ReturnResume {
+				t.Fatalf("la devolución se pide igual: %#v", ports.returns)
+			}
+			if r.NextState != sm.StateAIAgent || !hasEvent(r, "ai_agent_return_requested") {
+				t.Fatalf("estado %s, eventos %v", r.NextState, r.Events)
+			}
+			got := assistantTexts(t, r)
+			if c.want == "" {
+				if len(r.Messages) != 0 {
+					t.Fatalf("sin mensaje válido no sale nada: %#v", r.Messages)
+				}
+				return
+			}
+			if len(got) != 1 || got[0] != c.want || len(r.Messages) != 1 {
+				t.Fatalf("mensajes = %v (%d)", got, len(r.Messages))
+			}
+		})
+	}
+}
+
+// devolver_al_bot declara «mensaje» como campo opcional.
+func TestTools_ReturnToBotDeclaresOptionalMessage(t *testing.T) {
+	for _, tool := range tools("max_reintentos") {
+		if tool.Name != actionReturnToBot {
+			continue
+		}
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
+		}
+		if err := json.Unmarshal(tool.Schema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := schema.Properties["mensaje"]; !ok {
+			t.Error("devolver_al_bot no declara mensaje")
+		}
+		if slices.Contains(schema.Required, "mensaje") {
+			t.Error("mensaje debe ser opcional")
+		}
+	}
+}

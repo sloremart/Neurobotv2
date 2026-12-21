@@ -367,7 +367,13 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					return a.handOff(ctx, st, "return_failed", outcomeError, "")
 				}
 				a.logAction(ctx, st, call.Name, "ok", args.Option, sinceMs(callStart))
-				return a.returned(ctx, st, args.Option)
+				r := a.returned(ctx, st, args.Option)
+				// La frase (si pasa el guard) sale en este turno, que tiene el candado del teléfono: la
+				// devolución encolada se aplica después y lo que el bot envíe llega tras ella.
+				if a.actionMessage(ctx, st, args.Message) {
+					r.Messages = append(r.Messages, signed(args.Message))
+				}
+				return r
 			case actionHandOff:
 				summary, message, err := parseHandOff(call.Args)
 				if err != nil {

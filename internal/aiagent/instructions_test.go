@@ -177,3 +177,13 @@ func TestInstructions_MedicalAndOffTopicGoToAPerson(t *testing.T) {
 		}
 	}
 }
+
+// devolver_al_bot puede llevar una frase corta para el paciente, solo cuando necesita saber qué sigue.
+func TestInstructions_ReturnMessageGuidance(t *testing.T) {
+	got := instructions("max_reintentos", "ASK_DOCUMENT")
+	for _, want := range []string{"devolver_al_bot", "mensaje", "una sola frase corta", "no repitas lo que el bot va a preguntar"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("falta %q", want)
+		}
+	}
+}

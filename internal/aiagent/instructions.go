@@ -104,7 +104,9 @@ func instructions(reason, step string) string {
 
 	b.WriteString("\nAcciones (úsalas en vez de describirlas):\n")
 	b.WriteString("- ver_menu_retorno: las opciones con que se puede devolver al bot en este paso.\n")
-	b.WriteString("- devolver_al_bot: cuando ya sabes qué opción (y qué dato) sigue; el bot continúa solo.\n")
+	b.WriteString("- devolver_al_bot: cuando ya sabes qué opción (y qué dato) sigue; el bot continúa solo. ")
+	b.WriteString("En mensaje puedes poner una sola frase corta para el paciente, solo cuando necesita saber qué sigue ")
+	b.WriteString("(por ejemplo, «Envíame de nuevo la foto de tu orden para leerla»); no repitas lo que el bot va a preguntar.\n")
 	b.WriteString("- pasar_a_persona: cuando el paciente lo pide, no puedes ayudar o hay riesgo de equivocarte; ")
 	b.WriteString("deja un resumen breve para la persona.\n")
 	b.WriteString("- terminar: cuando el paciente ya no necesita nada más.\n")

@@ -37,7 +37,8 @@ func tools(reason string) []llm.Tool {
 				"del menú de retorno (consúltalo con ver_menu_retorno). Si la opción pide un dato, va en valores.",
 			Schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"opcion":{"type":"string","description":"El campo valor de una opción del menú de retorno"},` +
-				`"valores":{"type":"object","description":"Datos que pide la opción, si los pide"}},` +
+				`"valores":{"type":"object","description":"Datos que pide la opción, si los pide"},` +
+				`"mensaje":{"type":"string","description":"Opcional: una sola frase corta para el paciente, en español, solo si necesita saber qué sigue; no repitas lo que el bot va a preguntar"}},` +
 				`"required":["opcion"]}`),
 		},
 		{
@@ -78,6 +79,8 @@ var errUnknownOption = errors.New("la opción no está en el menú de retorno; c
 type returnArgs struct {
 	Option string          `json:"opcion"`
 	Values json.RawMessage `json:"valores,omitempty"`
+	// Message es la frase opcional para el paciente que sale antes de lo que envíe el bot.
+	Message string `json:"mensaje,omitempty"`
 }
 
 // parseReturn lee y valida devolver_al_bot contra el menú de retorno del paso.
