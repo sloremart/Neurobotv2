@@ -53,6 +53,9 @@ type AlertHandler struct {
 	mu    *sync.Mutex
 	dedup map[string]dedupEntry
 
+	// down es el modo «base local caída» (down_mode.go), compartido también con los derivados.
+	down *downMode
+
 	// attrs and group collected via WithAttrs/WithGroup
 	attrs []slog.Attr
 	group string
@@ -67,15 +70,17 @@ func NewAlertHandler(inner slog.Handler, client *Client) *AlertHandler {
 		ch:     make(chan string, channelSize),
 		mu:     &sync.Mutex{},
 		dedup:  make(map[string]dedupEntry),
+		down:   &downMode{},
 	}
 }
 
 // Start reads from the alert channel and sends messages to Telegram.
 // Blocks until ctx is cancelled.
 func (h *AlertHandler) Start(ctx context.Context) {
-	// Periodic dedup map cleanup
-	ticker := time.NewTicker(10 * time.Minute)
+	// Cada minuto: recordatorio del modo «base local caída»; cada 10, limpieza del agrupado.
+	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	ticks := 0
 
 	for {
 		select {
@@ -91,8 +96,11 @@ func (h *AlertHandler) Start(ctx context.Context) {
 			}
 		case msg := <-h.ch:
 			_ = h.client.SendMessage(ctx, msg)
-		case <-ticker.C:
-			h.cleanupDedup()
+		case now := <-ticker.C:
+			h.maybeRemind(now)
+			if ticks++; ticks%10 == 0 {
+				h.cleanupDedup()
+			}
 		}
 	}
 }
@@ -110,6 +118,11 @@ func (h *AlertHandler) Handle(ctx context.Context, r slog.Record) error {
 
 	// Only alert on ERROR level
 	if r.Level < slog.LevelError {
+		return err
+	}
+
+	// Con la base local caída, sus errores no salen uno por uno: se cuentan para el resumen.
+	if isLocalDBError(r.Message, errorText(h.attrs, r)) && h.down.suppress(r.Message) {
 		return err
 	}
 
@@ -156,6 +169,7 @@ func (h *AlertHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		ch:     h.ch,
 		mu:     h.mu,
 		dedup:  h.dedup,
+		down:   h.down,
 		attrs:  append(slices.Clip(h.attrs), attrs...), // Clip: los hermanos no comparten el arreglo (H4)
 		group:  h.group,
 	}
@@ -169,6 +183,7 @@ func (h *AlertHandler) WithGroup(name string) slog.Handler {
 		ch:     h.ch,
 		mu:     h.mu,
 		dedup:  h.dedup,
+		down:   h.down,
 		attrs:  h.attrs,
 		group:  name,
 	}

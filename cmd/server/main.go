@@ -118,8 +118,9 @@ func main() {
 
 	// Telegram error alerts (optional — wraps slog handler)
 	tgClient := tg.NewClient(cfg.TelegramBotToken, cfg.TelegramChatID)
+	var alertHandler *tg.AlertHandler // nil sin Telegram
 	if tgClient != nil {
-		alertHandler := tg.NewAlertHandler(slog.Default().Handler(), tgClient)
+		alertHandler = tg.NewAlertHandler(slog.Default().Handler(), tgClient)
 		safeGo("telegram-alerts", func() { alertHandler.Start(ctx) })
 		slog.SetDefault(slog.New(alertHandler))
 		slog.Info("telegram error alerts enabled")
@@ -526,6 +527,10 @@ func main() {
 	// Disyuntor de la base local: lo alimentan las escrituras del webhook de Néctar.
 	localDBBreaker := dbbreaker.New(nil)
 	webhookHandler.SetLocalDBBreaker(localDBBreaker)
+	if alertHandler != nil {
+		// Un aviso al caer la base local y otro al volver, en vez de uno por cada error.
+		localDBBreaker.OnChange(alertHandler.LocalDBChanged)
+	}
 	// Sin tráfico nadie prueba la base: la sonda lo hace mientras el disyuntor esté abierto.
 	safeGo("local-db-probe", func() { localDBBreaker.RunProbe(ctx, 5*time.Second, inboxRepo.ProbeWrite) })
 	// Sin puente (vuelta a Bird), los avisos de Néctar se acusan y se descartan.
