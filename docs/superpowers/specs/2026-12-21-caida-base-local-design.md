@@ -89,8 +89,9 @@ Tras la firma, el puente apagado, el aviso inutilizable y el aviso de versión (
 - Si el disyuntor está abierto, se descarta. Si no, `recordNectarDelivery` corre en segundo plano
   con contexto propio de 8 s (el GET del contacto tiene tope de 5 s; un padre más corto haría que
   su vencimiento se tomara por «Néctar inalcanzable» y cortara los contactos de toda la línea 1 min)
-  y con un cupo de 8 a la vez; sin cupo, se descarta. Registrado para el apagado ordenado como los
-  demás trabajos de fondo del handler.
+  y con un cupo de 8 a la vez; sin cupo, se descarta. Es una goroutine suelta, como los demás
+  trabajos de fondo del handler (no hay registro de apagado en él): un apagado la corta, y lo que
+  se pierde es un estado de entrega.
 - Nunca responde distinto de 200. No pasa por `dispatchNectar`, la fila por conversación ni `MarkDone`.
 - Las filas de estado de entrega que ya estén en el WAL siguen saliendo por el replay como hoy.
 - Aceptado: tras un reinicio un estado repetido se cuenta otra vez (la memoria de vistos es del proceso).
