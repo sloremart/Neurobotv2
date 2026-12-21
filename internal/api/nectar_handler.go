@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -278,9 +279,18 @@ func (h *WebhookHandler) nectarContact(ctx context.Context, conversationID int64
 	line := nectar.LineMain
 	if h.nectarLines != nil {
 		// Lectura de la base local con plazo propio: colgada, no se come el del GET de abajo.
+		// Si la lectura falla (base local caída) no se pregunta: el GET volvería a leer la misma
+		// tabla para elegir la clave, vencería su plazo y el fallo se le cargaría a Néctar (línea
+		// inalcanzable 1 min para todos). El fallo no se cachea: el mensaje siguiente lo reintenta.
 		lctx, lcancel := context.WithTimeout(ctx, nectarLineLookupTimeout)
-		line = h.nectarLines.Line(lctx, conversationID)
+		l, lerr := h.nectarLines.Lookup(lctx, conversationID)
 		lcancel()
+		if lerr != nil {
+			slog.Warn("nectar: no se pudo leer la línea de la conversación; el mensaje sigue sin contacto",
+				"conversation_id", conversationID, "error", lerr)
+			return bird.NectarContact{}
+		}
+		line = l
 	}
 	if cache.unreachable(line, now) {
 		return bird.NectarContact{} // Néctar no contesta: ni se pregunta (ya quedó en la traza)
@@ -391,6 +401,12 @@ func (h *WebhookHandler) handleDeliveryNotice(w http.ResponseWriter, r *http.Req
 	base := context.WithoutCancel(r.Context())
 	job := func() {
 		defer func() { <-h.deliverySlots }()
+		// Fuera del hilo de la petición nadie recupera un pánico: tumbaría el proceso.
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("nectar: pánico al anotar un estado de entrega", "event_id", n.EventID, "panic", fmt.Sprint(rec))
+			}
+		}()
 		ctx, cancel := context.WithTimeout(base, nectarDeliveryTimeout)
 		defer cancel()
 		h.recordNectarDelivery(ctx, n)
@@ -725,10 +741,13 @@ func (h *WebhookHandler) handleOpenedByAgent(ctx context.Context, w http.Respons
 		if masked, merr := n.MaskedForInbox(); merr != nil {
 			slog.Error("nectar: no se pudo enmascarar el cuarto aviso para el WAL",
 				"event_id", n.EventID, "error", merr)
-		} else if _, ierr := h.inboxRepo.InsertIfNotExists(ctx, n.EventID, nectar.SessionKey(n.ConversationID),
-			string(masked), nectarInboxType, now); ierr != nil {
-			h.dbBreaker.Report(ierr)
-			slog.Error("nectar: inbox persist failed (cuarto aviso)", "event_id", n.EventID, "error", ierr)
+		} else {
+			_, ierr := h.inboxRepo.InsertIfNotExists(ctx, n.EventID, nectar.SessionKey(n.ConversationID),
+				string(masked), nectarInboxType, now)
+			h.dbBreaker.Report(ierr) // también el éxito: puede ser la prueba que cierra el disyuntor
+			if ierr != nil {
+				slog.Error("nectar: inbox persist failed (cuarto aviso)", "event_id", n.EventID, "error", ierr)
+			}
 		}
 	}
 

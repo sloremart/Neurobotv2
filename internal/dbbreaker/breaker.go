@@ -51,7 +51,8 @@ type Breaker struct {
 	listeners []func(open bool, at time.Time)
 	pending   []change
 
-	delivering bool // hay una goroutine entregando los cambios pendientes
+	failedTrials int  // pruebas fallidas seguidas: alargan la espera (trialWait)
+	delivering   bool // hay una goroutine entregando los cambios pendientes
 
 	isOpen atomic.Bool
 }
@@ -81,7 +82,7 @@ func (b *Breaker) Allow() bool {
 	case closed:
 		return true
 	case open:
-		if now.Sub(b.waitFrom) < TrialEvery {
+		if now.Sub(b.waitFrom) < b.trialWait() {
 			return false
 		}
 	case halfOpen:
@@ -94,6 +95,23 @@ func (b *Breaker) Allow() bool {
 	return true
 }
 
+// MaxTrialEvery es el techo de la espera entre pruebas cuando fallan seguidas.
+const MaxTrialEvery = 2 * time.Minute
+
+// trialWait es la espera antes de la próxima prueba: TrialEvery, el doble por cada prueba fallida
+// seguida, hasta MaxTrialEvery. Una prueba que vence deja su consulta viva en el servidor; en una
+// caída larga, probar cada 15 s las acumularía. Se llama con mu tomado.
+func (b *Breaker) trialWait() time.Duration {
+	w := TrialEvery
+	for i := 0; i < b.failedTrials && w < MaxTrialEvery; i++ {
+		w *= 2
+	}
+	if w > MaxTrialEvery {
+		w = MaxTrialEvery
+	}
+	return w
+}
+
 // Success anota que una escritura terminó bien: cierra en cualquier estado.
 func (b *Breaker) Success() {
 	if b == nil {
@@ -101,6 +119,7 @@ func (b *Breaker) Success() {
 	}
 	b.mu.Lock()
 	b.failures = 0
+	b.failedTrials = 0
 	if b.st != closed {
 		b.st = closed
 		b.isOpen.Store(false)
@@ -129,6 +148,7 @@ func (b *Breaker) Failure() {
 	case halfOpen:
 		b.st = open
 		b.waitFrom = now
+		b.failedTrials++
 	case open:
 		// Petición vieja que termina mal: no alarga la espera.
 	}

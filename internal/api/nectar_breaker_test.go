@@ -339,3 +339,61 @@ func TestNectarContact_ParentDeadlineDoesNotMarkLineUnreachable(t *testing.T) {
 		t.Fatal("la línea quedó marcada como inalcanzable por un plazo que venció en el llamador")
 	}
 }
+
+// Un cuarto aviso que escribe bien también es una prueba buena: cierra el disyuntor.
+func TestNotice_FourthNoticeTrialSuccessCloses(t *testing.T) {
+	h, b, clock := newBreakerHandler(newMemInbox(), &sinkRecorder{})
+	openDBBreaker(b)
+	clock.Add(dbbreaker.TrialEvery)
+
+	rec := postNotice(h, signedNotice(nectarTestSecret, openedBody))
+
+	if rec.Code != http.StatusOK || b.Open() {
+		t.Fatalf("código = %d, abierto = %v", rec.Code, b.Open())
+	}
+}
+
+// failingLineStore: la tabla de líneas no responde.
+type failingLineStore struct{}
+
+func (failingLineStore) LineOf(context.Context, int64) (nectar.Line, bool, error) {
+	return "", false, context.DeadlineExceeded
+}
+func (failingLineStore) Register(context.Context, int64, nectar.Line) error { return nil }
+
+// Si no se puede leer la línea de la conversación (base local caída), no se pregunta el contacto:
+// se preguntaría con la clave equivocada, y el fallo se le cargaría a Néctar.
+func TestNectarContact_LineLookupFailureSkipsTheQuestion(t *testing.T) {
+	fb := &fakenectar.Bridge{ContactValue: bird.NectarContact{Identifier: "573001112233"}}
+	h := newNectarContactHandler(newMemInbox(), &sinkRecorder{}, fb)
+	h.SetNectarLines(nectar.NewLineRegistry(failingLineStore{}))
+
+	c := h.nectarContact(context.Background(), 902)
+
+	if c.Identifier != "" || len(fb.ContactQuestions()) != 0 {
+		t.Fatalf("contacto = %+v, preguntas = %d: sin línea no se pregunta", c, len(fb.ContactQuestions()))
+	}
+	if h.nectarContacts.unreachable(nectar.LineMain, time.Now()) {
+		t.Fatal("la línea principal quedó marcada como inalcanzable por un fallo de la base local")
+	}
+	if _, cached := h.nectarContacts.get(902, time.Now()); cached {
+		t.Fatal("el fallo de la base local no se cachea: el siguiente mensaje vuelve a intentar")
+	}
+}
+
+// Un pánico en el trabajo de fondo no tumba el proceso y devuelve su cupo.
+func TestDeliveryStatus_PanicIsRecovered(t *testing.T) {
+	h, _, _ := newDeliveryHandler(newMemInbox())
+	h.SetDeliveryTracker(panicTracker{})
+
+	postNotice(h, signedNotice(nectarTestSecret, deliveryBody))
+
+	if len(h.deliverySlots) != 0 {
+		t.Fatal("el cupo no se devolvió tras el pánico")
+	}
+}
+
+type panicTracker struct{}
+
+func (panicTracker) RecordFailure(context.Context, string, string) error { panic("boom") }
+func (panicTracker) RecordSuccess(context.Context, string) error         { panic("boom") }

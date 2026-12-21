@@ -108,13 +108,13 @@ func TestBreaker_TrialFailureReopens(t *testing.T) {
 	if !b.Open() {
 		t.Fatal("la prueba mala reabre")
 	}
-	c.Add(14 * time.Second)
+	c.Add(29 * time.Second)
 	if b.Allow() {
-		t.Fatal("tras la prueba mala espera otros 15 s")
+		t.Fatal("tras la primera prueba mala espera el doble, 30 s")
 	}
 	c.Add(time.Second)
 	if !b.Allow() {
-		t.Fatal("a los 15 s de la prueba mala, otra prueba")
+		t.Fatal("a los 30 s de la prueba mala, otra prueba")
 	}
 }
 
@@ -309,5 +309,30 @@ func TestRunProbe_FailedProbeKeepsOpenAndWaits(t *testing.T) {
 	defer mu.Unlock()
 	if !b.Open() || calls != 1 {
 		t.Fatalf("abierto = %v, sondas = %d: una sonda mala y a esperar los 15 s", b.Open(), calls)
+	}
+}
+
+// Cada prueba fallida deja una consulta viva en el servidor: tras varias seguidas se espacian.
+func TestBreaker_FailedTrialsBackOff(t *testing.T) {
+	b, c := openBreaker(t)
+	for i, wait := range []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second, 120 * time.Second} {
+		c.Add(wait - time.Second)
+		if b.Allow() {
+			t.Fatalf("prueba %d: concedida 1 s antes de %s", i, wait)
+		}
+		c.Add(time.Second)
+		if !b.Allow() {
+			t.Fatalf("prueba %d: no concedida a los %s", i, wait)
+		}
+		b.Failure()
+	}
+	// Al cerrar y volver a abrir, la espera empieza otra vez en 15 s.
+	b.Success()
+	for i := 0; i < FailuresToOpen; i++ {
+		b.Failure()
+	}
+	c.Add(TrialEvery)
+	if !b.Allow() {
+		t.Fatal("tras cerrar, la espera vuelve a 15 s")
 	}
 }
