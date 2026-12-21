@@ -37,8 +37,32 @@ func TestInstructions_ReadOrderOnlyForOrderReasons(t *testing.T) {
 	if !strings.Contains(instructions("cups_posible_mala_lectura", "VALIDATE_OCR"), "leer_orden") {
 		t.Error("en las dudas de la orden se explica leer_orden")
 	}
-	if strings.Contains(instructions("max_reintentos", "ASK_DOCUMENT"), "leer_orden") {
-		t.Error("fuera de la orden no se menciona leer_orden")
+	for _, reason := range []string{"max_reintentos", "ocr_sin_codigo", "cups_no_validos"} {
+		if strings.Contains(instructions(reason, "ASK_DOCUMENT"), "leer_orden") {
+			t.Errorf("%s no menciona leer_orden", reason)
+		}
+	}
+}
+
+// En los motivos de la orden el asistente no ve fotos: una foto o un documento nuevo se devuelve al
+// bot con la opción que pide la foto de nuevo (o va a una persona si el menú no la trae).
+func TestInstructions_OrderReasonsNewPhoto(t *testing.T) {
+	for _, reason := range []string{"ocr_sin_codigo", "cups_no_validos", "cups_posible_mala_lectura"} {
+		got := instructions(reason, "VALIDATE_OCR")
+		for _, want := range []string{
+			"no puedes ver ni leer fotos ni documentos",
+			"[el paciente envió una imagen]",
+			"[el paciente envió un documento]",
+			"opción del menú de retorno que pide de nuevo la foto",
+			"no pidas «otra foto» si no vas a devolverlo con esa opción",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: falta %q", reason, want)
+			}
+		}
+	}
+	if strings.Contains(instructions("max_reintentos", "ASK_DOCUMENT"), "no puedes ver ni leer fotos") {
+		t.Error("la regla de la foto es de los motivos de la orden")
 	}
 }
 

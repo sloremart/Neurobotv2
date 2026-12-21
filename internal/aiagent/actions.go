@@ -27,8 +27,8 @@ const (
 	actionBlocked = "bloqueado"
 )
 
-// tools es el catálogo de acciones que se declara al modelo; leer_orden, solo en los motivos de la
-// orden.
+// tools es el catálogo de acciones que se declara al modelo; leer_orden, solo con la posible mala
+// lectura (con los demás motivos de la orden decideOrderCode siempre pasaría a una persona).
 func tools(reason string) []llm.Tool {
 	list := []llm.Tool{
 		{
@@ -59,7 +59,7 @@ func tools(reason string) []llm.Tool {
 			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
 		},
 	}
-	if slices.Contains(orderReasons, reason) {
+	if reason == sm.EscalationReasonCupsPossibleMisread {
 		list = append(list, llm.Tool{
 			Name: actionReadOrder,
 			Description: "Pide una segunda lectura del código de la orden médica. El bot decide con esa lectura: " +

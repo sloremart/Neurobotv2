@@ -399,7 +399,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 				}
 				return a.leaveToMenu(ctx, st, outcomeEnded, "assistant", farewell)
 			case actionReadOrder:
-				if !slices.Contains(orderReasons, st.reason) {
+				if st.reason != sm.EscalationReasonCupsPossibleMisread {
 					fail(call, errors.New("acción desconocida: usa solo las acciones declaradas"))
 					continue
 				}

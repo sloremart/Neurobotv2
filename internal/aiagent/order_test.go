@@ -198,16 +198,35 @@ func TestLeerOrden_DiagnosisMarkerHandsOff(t *testing.T) {
 	}
 }
 
-func TestLeerOrden_OtherReasonHandsOff(t *testing.T) {
+// Con otro motivo de la orden leer_orden no existe: es una acción desconocida (error para el modelo,
+// que puede seguir), no un pase a una persona sin haber leído nada.
+func TestLeerOrden_OtherReasonIsUnknownAction(t *testing.T) {
 	so := orderSession(t, sm.EscalationReasonOCRNoCode, misreadCode, lumbarName, "883210")
 	so.SetContext("escalation_note", "candidatos de la orden")
-	r, ports, sink := leerOrden(t, so, OrderReading{Code: "883210", Confident: true}, nil)
-	assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonOCRNoCode, "order_not_decidable")
-	if len(ports.orderReads) != 0 {
-		t.Fatal("en otro motivo no se lee la orden")
+	fake := &llmtest.Fake{Responses: []llm.Response{
+		toolCall(actionReadOrder, `{}`),
+		{Text: "¿Me confirmas qué estudio es?"},
+	}}
+	a, ports, _ := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), so, textMsg("es la que tengo en la mano"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if clears(r, "escalation_note") || r.UpdateCtx["escalation_note"] != "" {
-		t.Fatal("la nota con los candidatos se conserva tal cual")
+	if r.NextState != sm.StateAIAgent || hasEvent(r, "ai_agent_handed_to_person") {
+		t.Fatalf("no pasa a persona por pedir leer_orden: estado %s, eventos %v", r.NextState, r.Events)
+	}
+	if got := assistantTexts(t, r); len(got) != 1 {
+		t.Fatalf("el modelo siguió y respondió: %v", got)
+	}
+	if len(ports.orderReads) != 0 || len(ports.returns) != 0 {
+		t.Fatal("en otro motivo no se lee la orden ni se devuelve")
+	}
+	if len(fake.Requests) != 2 {
+		t.Fatalf("segunda llamada al modelo con el error de la acción: %d", len(fake.Requests))
+	}
+	last := fake.Requests[1].Messages[len(fake.Requests[1].Messages)-1]
+	if len(last.ToolResults) != 1 || !last.ToolResults[0].IsError || !strings.Contains(last.ToolResults[0].Content, "acción desconocida") {
+		t.Fatalf("resultado de la acción = %+v", last.ToolResults)
 	}
 }
 
@@ -250,8 +269,9 @@ func TestLeerOrden_OrderURLIsAStayKey(t *testing.T) {
 	}
 }
 
-// leer_orden solo se declara en los motivos de la orden.
-func TestTools_ReadOrderOnlyForOrderReasons(t *testing.T) {
+// leer_orden solo se declara con la posible mala lectura: con los demás motivos de la orden
+// (ocr_sin_codigo, cups_no_validos...) siempre pasaría a una persona sin leer nada.
+func TestTools_ReadOrderOnlyForMisread(t *testing.T) {
 	has := func(reason string) bool {
 		for _, tool := range tools(reason) {
 			if tool.Name == actionReadOrder {
@@ -260,11 +280,13 @@ func TestTools_ReadOrderOnlyForOrderReasons(t *testing.T) {
 		}
 		return false
 	}
-	if !has(sm.EscalationReasonCupsPossibleMisread) || !has(sm.EscalationReasonOCRNoCode) {
-		t.Fatal("en los motivos de la orden se declara leer_orden")
+	if !has(sm.EscalationReasonCupsPossibleMisread) {
+		t.Fatal("con la posible mala lectura se declara leer_orden")
 	}
-	if has(sm.EscalationReasonMaxRetries) {
-		t.Fatal("fuera de los motivos de la orden no se declara")
+	for _, reason := range []string{"ocr_sin_codigo", "cups_no_validos", sm.EscalationReasonMaxRetries} {
+		if has(reason) {
+			t.Fatalf("%s no declara leer_orden", reason)
+		}
 	}
 }
 
