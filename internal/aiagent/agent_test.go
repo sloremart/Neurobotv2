@@ -976,7 +976,7 @@ func TestTurn_CapsByTurnsAndMinutes(t *testing.T) {
 }
 
 // El tope de minutos es para una conversación seguida. Quien vuelve tras un silencio más largo que el
-// tope (contestó «Hola» a los 55 minutos, id 49 del 2026-12-21) empieza otro tramo: el asistente le
+// tope (contestó «Hola» a los 55 minutos) empieza otro tramo: el asistente le
 // responde y el reloj arranca de nuevo. Sin silencio largo, el tope corta como siempre.
 func TestTurn_MinutesCapRestartsAfterLongSilence(t *testing.T) {
 	ago := func(d time.Duration) string { return time.Now().Add(-d).Format(time.RFC3339) }

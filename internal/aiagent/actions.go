@@ -64,7 +64,7 @@ func tools(reason string) []llm.Tool {
 		list = append(list, llm.Tool{
 			Name: actionReadOrder,
 			Description: "Pide una segunda lectura del código de la orden médica. El bot decide con esa lectura: " +
-				"si el código queda seguro, devuelve al paciente al bot con él; si no, pasa el caso a una persona. " +
+				"si el código queda seguro, devuelve al paciente al bot con él; si no, le pide otra foto o pasa el caso a una persona. " +
 				"Úsala cuando la duda sea el código de la orden y el paciente ya no tenga nada más que aclarar.",
 			Schema: json.RawMessage(`{"type":"object","properties":{}}`),
 		})

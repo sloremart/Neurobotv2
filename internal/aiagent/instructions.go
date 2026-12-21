@@ -121,7 +121,7 @@ func instructions(reason, step string) string {
 		b.WriteString("si sigue con ese código, le pide otra foto al paciente o pasa el caso a una persona. Tú no eliges códigos.\n")
 	}
 	b.WriteString("Si respondes solo con texto, ese texto le llega al paciente tal cual. El texto que escribas junto a una ")
-	b.WriteString("acción no le llega al paciente: lo que quieras decirle al pasar a una persona o al terminar va en mensaje.\n")
+	b.WriteString("acción no le llega al paciente: lo que quieras decirle al devolverlo al bot, al pasar a una persona o al terminar va en mensaje.\n")
 	b.WriteString("En mensaje, al pasar a una persona, no prometas que una persona lo atiende ya ni cuándo (puede no ")
 	b.WriteString("haber nadie disponible en ese momento): di solo que pasas su caso al equipo.\n")
 	return b.String()

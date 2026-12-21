@@ -106,7 +106,7 @@ func withAskOrderAgain() {
 	})
 }
 
-// Segunda lectura NO segura (ids 61 y 63 del 2026-12-21): en vez de pasar a una persona sin decir
+// Segunda lectura NO segura: en vez de pasar a una persona sin decir
 // nada, el asistente le explica y lo devuelve al bot a pedir otra foto. Solo la primera vez en el paso.
 func TestLeerOrden_NotConfidentAsksForAnotherPhoto(t *testing.T) {
 	withAskOrderAgain()
