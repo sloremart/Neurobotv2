@@ -66,6 +66,21 @@ func TestInstructions_OrderReasonsNewPhoto(t *testing.T) {
 	}
 }
 
+// Al pasar a una persona el asistente no promete que alguien lo atiende ya: puede no haber asesores en
+// ese momento y el bot se lo dice enseguida (id 62 del 2026-12-21: «una persona del equipo te ayuda»
+// seguido del aviso de que no hay asesores).
+func TestInstructions_HandOffMessagePromisesNoOne(t *testing.T) {
+	for _, c := range stabilityCases {
+		got := instructions(c[0], c[1])
+		if !strings.Contains(got, "no prometas que una persona lo atiende ya ni cuándo") {
+			t.Errorf("%s: falta la regla de no prometer", c[0])
+		}
+		if strings.Contains(got, "una persona del equipo le ayuda con ese trámite") {
+			t.Errorf("%s: el ejemplo viejo promete una persona", c[0])
+		}
+	}
+}
+
 // En SIAU el asistente no se queda recogiendo el caso: como mucho una pregunta corta si no se
 // entiende qué pide, y luego a una persona con un resumen; nunca resuelve quejas. «Escucha y recoge
 // el caso con calma» hacía que los modelos siguieran preguntando (banco de la fase 0).
