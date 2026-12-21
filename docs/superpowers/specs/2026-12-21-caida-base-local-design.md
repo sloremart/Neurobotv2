@@ -229,3 +229,35 @@ Sin migraciones ni variables nuevas. `docker compose up -d db` (toma `max-connec
   el conteo; el detalle está en el log.
 - La lista `localDBMessages` hay que mantenerla: un error nuevo de base local que no esté sale a
   Telegram (agrupado), que es el fallo seguro.
+
+---
+
+## Decisiones tomadas durante la ejecución (mandan sobre lo de arriba)
+
+Salieron de refutar cada paso contra el código:
+
+- **Sonda sin tráfico.** El disyuntor solo se probaba con un aviso de Néctar: de noche quedaba abierto
+  horas con la base ya sana. `RunProbe` (cada 5 s, solo abierto, usa la misma prueba que tomaría una
+  petición) hace una escritura real, `InboxRepo.ProbeWrite`: la fila fija `dbbreaker-probe` de
+  `message_inbox`, en estado `done`.
+- **Pruebas espaciadas.** Cada prueba que vence deja su consulta viva en el servidor. Tras cada prueba
+  fallida la espera se duplica (15 s, 30 s, 60 s, techo 2 min) y vuelve a 15 s al cerrar.
+- **Listeners sin bloqueo.** `OnChange` entrega con una bandera, no con un segundo candado: un listener
+  puede volver a llamar al disyuntor.
+- **`context.Canceled` nunca es «base caída»**, aunque venga envuelto en un error de red.
+- **Cuarto aviso.** Su INSERT informa al disyuntor también cuando sale bien (puede ser la prueba).
+- **Contacto sin línea.** Si no se puede leer la línea de la conversación, no se pregunta el contacto:
+  el GET volvería a leer la misma tabla, vencería su plazo y marcaría a Néctar como inalcanzable. El
+  plazo vencido de quien llama tampoco marca la línea.
+- **Trabajo de entregas.** Recupera un pánico (fuera del hilo de la petición tumbaría el proceso).
+- **Clave de clase.** Números de 7+ dígitos (no 5+: `131026` y `132000` son causas distintas). Además se
+  normalizan horas, tramos numéricos de ruta (`/conversations/3124/`), `nectar:N` y «conversación N», y
+  la lista de claves de instancia creció a 29 (entre ellas `stack`, `key`, `attempt`, `callId`).
+- **Errores de base local.** Sin «bad connection» (también lo da SIESA). Lista de mensajes en
+  `internal/telegram/down_mode.go`.
+- **Log en archivo.** `Write` nunca devuelve error; con líneas perdidas reabre el archivo en cada línea.
+
+Pendiente conocido, sin corregir: un comando de agente (resuelta/devuelta) que el replay de arranque ya
+encoló puede encolarse otra vez con el reintento de Néctar; el segundo no hace nada porque la sesión ya
+no está escalada. Y un mensaje ya procesado cuyo cierre de fila falló puede volver a despacharse pasada
+la memoria del pool (5 min): ya pasaba con el barredor.
