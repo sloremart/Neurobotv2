@@ -491,3 +491,33 @@ func TestNectarReportsSyncer_OnlyWithBridge(t *testing.T) {
 		t.Fatal("con el puente apagado no arranca nada")
 	}
 }
+
+// Mientras el archivo de log no escribe, /health lo dice (sin cambiar el estado ni el código: el bot
+// atiende igual), y lo deja de decir en cuanto vuelve, sin esperar a la caché.
+func TestHealth_LogFileErrorWhileLinesAreLost(t *testing.T) {
+	localDB := sql.OpenDB(pingConnector{})
+	externalDB := sql.OpenDB(pingConnector{})
+	t.Cleanup(func() { _ = localDB.Close(); _ = externalDB.Close(); logFileLost = nil })
+	h := healthHandler(localDB, externalDB, "", false)
+	var lost int64
+	logFileLost = func() int64 { return lost }
+
+	get := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/health", nil))
+		return rec
+	}
+	if strings.Contains(get().Body.String(), "log_file") {
+		t.Fatal("archivo sano: no se publica log_file")
+	}
+	lost = 3
+	rec := get()
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"log_file":"error"`) ||
+		!strings.Contains(rec.Body.String(), `"status":"ok"`) {
+		t.Fatalf("con líneas perdidas: %d %s", rec.Code, rec.Body.String())
+	}
+	lost = 0
+	if strings.Contains(get().Body.String(), "log_file") {
+		t.Fatal("al volver el archivo, log_file desaparece")
+	}
+}

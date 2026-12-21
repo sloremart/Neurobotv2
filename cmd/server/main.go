@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -880,6 +881,10 @@ func main() {
 	}
 }
 
+// logFileLost dice cuántas líneas lleva sin poder escribir el archivo de log (nil sin archivo). Lo
+// fija initLogger y lo lee /health.
+var logFileLost func() int64
+
 func initLogger(level, logDir string, maxFileMB int) {
 	var logLevel slog.Level
 	switch level {
@@ -900,6 +905,12 @@ func initLogger(level, logDir string, maxFileMB int) {
 			log.Printf("WARN: could not init log file writer: %v (logging to stdout only)", err)
 		} else {
 			w = io.MultiWriter(os.Stdout, fw)
+			logFileLost = func() int64 { n, _ := fw.Lost(); return n }
+			// Al volver el archivo: un error con lo perdido (llega a Telegram y queda en el log).
+			fw.OnRecovered(func(lost int64, from, to time.Time, firstErr string) {
+				slog.Error("logging: líneas perdidas en el archivo", "lost", lost,
+					"from", from.Format(time.RFC3339), "to", to.Format(time.RFC3339), "error", firstErr)
+			})
 		}
 	}
 
@@ -1057,6 +1068,12 @@ func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy
 		health := cache.health
 		critical := cache.critical
 		cache.mu.Unlock()
+
+		// Fuera de la caché (es una lectura en memoria): el archivo de log que no escribe se ve ya.
+		if lost := logFileLost; lost != nil && lost() > 0 {
+			health = maps.Clone(health)
+			health["log_file"] = "error"
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		if critical {
