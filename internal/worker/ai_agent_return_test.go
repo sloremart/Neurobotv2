@@ -549,20 +549,20 @@ func TestAIAgentReturn_RejectionProcessFailureClearsReason(t *testing.T) {
 	}
 }
 
-// Reiniciar es de persona, pero el paciente sí puede ir al menú principal escribiendo «menú»: el motivo
-// del rechazo se lo dice al asistente, para que no pase a una persona algo que el bot resuelve.
-func TestAIAgentReturn_ResetRejectionPointsToMenuWord(t *testing.T) {
+// Reiniciar es de persona, pero terminar deja al paciente en el menú principal: el motivo del rechazo
+// se lo dice al asistente, para que no pase a una persona algo que el bot resuelve.
+func TestAIAgentReturn_ResetRejectionPointsToEnd(t *testing.T) {
 	f := aiAgentFixture(t, aiTestStep)
 	f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnReset, ""))
 	f.assertStillWithAssistant(t)
 	got := f.sess.GetContext(statemachine.CtxAIAgentReturnRejected)
-	if !strings.Contains(got, "dile que escriba «menú»") {
-		t.Fatalf("el rechazo de reiniciar no ofrece la salida por «menú»: %q", got)
+	if !strings.Contains(got, "menú principal, usa terminar") {
+		t.Fatalf("el rechazo de reiniciar no ofrece la salida al menú: %q", got)
 	}
 	// Cerrar no tiene esa salida.
 	f = aiAgentFixture(t, aiTestStep)
 	f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnClose, ""))
-	if strings.Contains(f.sess.GetContext(statemachine.CtxAIAgentReturnRejected), "«menú»") {
+	if strings.Contains(f.sess.GetContext(statemachine.CtxAIAgentReturnRejected), "menú principal") {
 		t.Fatal("cerrar no lleva al menú")
 	}
 }

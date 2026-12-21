@@ -215,47 +215,74 @@ func TestInstructions_OneQuestionPerMessage(t *testing.T) {
 	}
 }
 
-// Pedir asesor: la pregunta ofrece el pase directo (como en SIAU) y quien repite «asesor» pasa de una
-// vez; en producción la pregunta de más llevaba al paciente a repetirlo hasta el tope de escalaciones.
-func TestInstructions_PatientAskedOffersDirectHandOff(t *testing.T) {
+// Pedir asesor: la presentación fija ya dice «si prefieres hablar con una persona, escribe «asesor»» y
+// ese «asesor» pasa a persona sin llegar al modelo; el prompt no vuelve a ofrecer el pase (invitaría a
+// pases que, sin asesores, quedan frenados).
+func TestInstructions_PatientAskedDoesNotOfferHandOffAgain(t *testing.T) {
 	got := instructions("paciente_pidio_asesor", "UPLOAD_MEDICAL_ORDER")
-	for _, want := range []string{
-		"en esa misma pregunta dile que, si prefiere, lo pasas de una vez con una persona",
-		"Si vuelve a escribir «asesor» o dice que solo quiere una persona, pásalo de una vez, sin más preguntas",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("falta %q", want)
-		}
+	if strings.Contains(got, "si prefiere, lo pasas de una vez con una persona") {
+		t.Error("la oferta del pase directo es de SIAU; aquí ya la hace la presentación")
+	}
+	if !strings.Contains(PresentationText, "escribe «asesor»") {
+		t.Error("la presentación debe seguir ofreciendo la salida a una persona")
 	}
 }
 
-// Lo que el paciente quiere está en el menú principal y el paso no deja devolverlo allí: se le dice que
-// escriba «menú» (el asistente lo saca al menú principal) en vez de pasarlo a una persona.
-func TestInstructions_PatientAskedMenuWord(t *testing.T) {
+// Lo que el paciente quiere está en el menú principal y el paso no deja devolverlo allí: el asistente
+// termina (terminar deja al paciente en el menú principal) en vez de pasarlo a una persona. Fuera de
+// horario ese menú no ofrece citas: allí la regla no se da y el caso sigue yendo a una persona.
+func TestInstructions_PatientAskedEndsToMainMenu(t *testing.T) {
 	got := instructions("paciente_pidio_asesor", "UPLOAD_MEDICAL_ORDER")
 	for _, want := range []string{
 		"el menú de retorno de este paso no trae una opción para eso",
-		"dile en una frase que escriba «menú» para ir al menú principal",
+		"usa terminar y pon en mensaje una frase corta que le diga que lo dejas en el menú principal",
 		"no lo pases a una persona por eso",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("falta %q", want)
 		}
 	}
-	if strings.Contains(instructions("siau", "MAIN_MENU"), "escriba «menú»") {
-		t.Error("la salida por «menú» es del motivo de pedir asesor")
+	if strings.Contains(got, "escriba «menú»") {
+		t.Error("pedirle que escriba «menú» es un rodeo: terminar ya lo deja en el menú")
+	}
+	if strings.Contains(instructions("paciente_pidio_asesor", "OUT_OF_HOURS_MENU"), "lo dejas en el menú principal") {
+		t.Error("fuera de horario el menú no ofrece citas: la regla no aplica")
+	}
+	if strings.Contains(instructions("siau", "MAIN_MENU"), "lo dejas en el menú principal") {
+		t.Error("la salida al menú es del motivo de pedir asesor")
 	}
 }
 
-// Motivos de la orden: la frase para «ningún procedimiento» sin la palabra que el guard frena, y la
-// línea genérica (sin examen ni especialidad) va a una persona sin pedir otra foto.
-func TestInstructions_OrderReasonsWordingAndGenericLine(t *testing.T) {
+// Motivos de la orden: una frase que el guard deja pasar para decir que no hay nada que seguir. Si no se
+// leyó ningún procedimiento, «no logré identificar…»; si se leyeron pero no son de aquí (cups_no_validos),
+// otra frase, porque pedir otra foto daría lo mismo.
+func TestInstructions_OrderReasonsWording(t *testing.T) {
+	const unread = "di «no logré identificar los procedimientos de tu orden»"
+	const notHere = "di «lo que trae tu orden no lo puedo tramitar por aquí»"
+	for _, reason := range []string{"ocr_sin_codigo", "ocr_lecturas_fallidas"} {
+		got := instructions(reason, "VALIDATE_OCR")
+		if !strings.Contains(got, unread) || strings.Contains(got, notHere) {
+			t.Errorf("%s: frase equivocada", reason)
+		}
+	}
+	got := instructions("cups_no_validos", "VALIDATE_OCR")
+	if !strings.Contains(got, notHere) || strings.Contains(got, unread) {
+		t.Error("cups_no_validos: los códigos sí se leyeron; la frase no debe invitar a otra foto")
+	}
+	if strings.Contains(instructions("max_reintentos", "ASK_DOCUMENT"), "tu orden»") {
+		t.Error("las frases son de los motivos de la orden")
+	}
+}
+
+// Una línea genérica sin examen ni especialidad («Consulta Externa»): otra foto diría lo mismo; se
+// pregunta una sola vez qué examen o especialidad dice la orden y, si no se aclara, a una persona.
+func TestInstructions_OrderGenericLine(t *testing.T) {
 	for _, reason := range []string{"ocr_sin_codigo", "cups_no_validos", "cups_posible_mala_lectura"} {
 		got := instructions(reason, "VALIDATE_OCR")
 		for _, want := range []string{
-			"di «no logré identificar los procedimientos de tu orden»",
 			"una línea genérica, sin examen ni especialidad (por ejemplo «Consulta Externa»)",
-			"no pidas otra foto ni le preguntes qué más dice el papel: pásalo a una persona",
+			"no pidas otra foto: pregúntale una sola vez qué examen o qué especialidad dice su orden",
+			"si no lo sabe, pásalo a una persona con esa nota",
 		} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: falta %q", reason, want)
@@ -267,13 +294,19 @@ func TestInstructions_OrderReasonsWordingAndGenericLine(t *testing.T) {
 	}
 }
 
-// Paciente atascado en un dato: el formato se explica con palabras; un ejemplo de correo con dominio
-// lo frena el guard como enlace.
+// Paciente atascado en un dato: el formato se explica con palabras; un correo o un dominio de ejemplo
+// («gmail.com») lo frena el guard.
 func TestInstructions_StuckExplainsFormatWithoutExamples(t *testing.T) {
 	for _, reason := range []string{"max_reintentos", "ia_recuperacion_agotada"} {
 		got := instructions(reason, "REG_EMAIL")
-		if !strings.Contains(got, "explícaselo con palabras, sin escribir un correo de ejemplo") {
+		if !strings.Contains(got, "sin escribir un correo ni un dominio de ejemplo") {
 			t.Errorf("%s: falta la regla del formato sin ejemplos", reason)
 		}
+	}
+	if guardReply("Escríbelo con tu usuario, arroba y el dominio, por ejemplo gmail punto com.", transcript{}) != "" {
+		t.Error("la forma con palabras debe pasar el guard")
+	}
+	if guardReply("Por ejemplo usuario@gmail.com", transcript{}) == "" || guardReply("termina en gmail.com", transcript{}) == "" {
+		t.Error("el correo y el dominio de ejemplo los frena el guard")
 	}
 }

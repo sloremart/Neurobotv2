@@ -46,9 +46,9 @@ import (
 const (
 	aiReturnUnknownOptionProblem = "La opción no está en el menú de retorno de este paso; consúltalo con ver_menu_retorno."
 	aiReturnPersonOnlyProblem    = "Esa opción solo la puede elegir una persona; usa terminar o pasar_a_persona."
-	// Reiniciar es de persona, pero «menú» escrito por el paciente lo saca del asistente al menú principal.
+	// Reiniciar es de persona, pero terminar deja al paciente en el menú principal.
 	aiReturnResetProblem = "Esa opción solo la puede elegir una persona. Si el paciente quiere volver al menú principal, " +
-		"dile que escriba «menú»; si no, usa terminar o pasar_a_persona."
+		"usa terminar; si no, pasar_a_persona."
 	aiReturnEmptyOrderProblem = "No se escribió la descripción de la orden."
 	aiReturnOrderUnavailable  = "El servicio que lee la orden no está disponible; escribe los códigos CUPS o pasa a una persona."
 )

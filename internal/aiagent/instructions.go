@@ -71,17 +71,18 @@ func instructions(reason, step string) string {
 		b.WriteString("El paciente pidió ayuda. Entiende qué necesita; si es seguir con el bot, devuélvelo al paso ")
 		b.WriteString("con la opción que corresponde; si insiste en una persona o no puedes ayudar, pásalo a una persona.\n")
 		b.WriteString("Si pide un asesor sin decir para qué (por ejemplo, «quiero hablar con un asesor para más ")
-		b.WriteString("información»), pregúntale una sola vez qué necesita, y en esa misma pregunta dile que, si ")
-		b.WriteString("prefiere, lo pasas de una vez con una persona: si es algo que el bot hace (agendar, ")
+		b.WriteString("información»), pregúntale una sola vez qué necesita: si es algo que el bot hace (agendar, ")
 		b.WriteString("consultar o cancelar una cita, resultados), devuélvelo al bot con la opción que corresponde; ")
 		b.WriteString("si insiste en una persona o es otra cosa, pásalo a una persona. Si ya dijo para qué y es algo ")
 		b.WriteString("que el bot no hace, pásalo de una vez. En la pregunta di «sacar una cita», «ver o cambiar tus ")
 		b.WriteString("citas» o «resultados», nunca las palabras que el sistema no deja enviar.\n")
-		b.WriteString("Si vuelve a escribir «asesor» o dice que solo quiere una persona, pásalo de una vez, sin más preguntas.\n")
-		b.WriteString("Si lo que quiere lo hace el bot desde su menú principal (sacar una cita, ver o cambiar sus citas, ")
-		b.WriteString("resultados) y el menú de retorno de este paso no trae una opción para eso, o el bot rechaza la ")
-		b.WriteString("devolución, dile en una frase que escriba «menú» para ir al menú principal; no lo pases a una ")
-		b.WriteString("persona por eso.\n")
+		// Fuera de horario el menú no ofrece citas: allí el caso sigue yendo a una persona (cola del día siguiente).
+		if step != sm.StateOutOfHoursMenu {
+			b.WriteString("Si lo que quiere lo hace el bot desde su menú principal (sacar una cita, ver o cambiar sus citas, ")
+			b.WriteString("resultados) y el menú de retorno de este paso no trae una opción para eso, o el bot rechaza la ")
+			b.WriteString("devolución, usa terminar y pon en mensaje una frase corta que le diga que lo dejas en el menú ")
+			b.WriteString("principal para que elija; no lo pases a una persona por eso.\n")
+		}
 	case slices.Contains(orderReasons, reason):
 		b.WriteString("Hay una duda con la orden médica. Aclárala con el paciente (qué dice el papel, si puede ")
 		b.WriteString("mandar otra foto más clara) y devuélvelo al bot con la opción que corresponde; si la duda ")
@@ -97,11 +98,16 @@ func instructions(reason, step string) string {
 		b.WriteString("retorno no trae esa opción, pásalo a una persona. Y no pidas «otra foto» si no vas a ")
 		b.WriteString("devolverlo con esa opción.\n")
 		// La nota del bot dice «agendar»; repetirla la frena el guard y gasta otra llamada.
-		b.WriteString("Si de la orden no salió ningún procedimiento, di «no logré identificar los procedimientos de tu ")
-		b.WriteString("orden», sin las palabras que el sistema no deja enviar.\n")
+		switch reason {
+		case "ocr_sin_codigo", "ocr_lecturas_fallidas":
+			b.WriteString("Para decirle que de su orden no salió nada que seguir, di «no logré identificar los procedimientos de tu orden».\n")
+		case "cups_no_validos":
+			// Aquí los códigos sí se leyeron: otra foto daría lo mismo.
+			b.WriteString("Para decirle que de su orden no salió nada que seguir, di «lo que trae tu orden no lo puedo tramitar por aquí».\n")
+		}
 		b.WriteString("Si lo que no quedó claro es solo una línea genérica, sin examen ni especialidad (por ejemplo ")
-		b.WriteString("«Consulta Externa»), no pidas otra foto ni le preguntes qué más dice el papel: pásalo a una persona ")
-		b.WriteString("con esa nota.\n")
+		b.WriteString("«Consulta Externa»), no pidas otra foto: pregúntale una sola vez qué examen o qué especialidad dice su orden; ")
+		b.WriteString("si no lo sabe, pásalo a una persona con esa nota.\n")
 		if reason == sm.EscalationReasonCupsPossibleMisread {
 			b.WriteString("Ante una foto nueva no uses leer_orden: esa acción vuelve a leer la foto anterior.\n")
 		}
@@ -109,7 +115,7 @@ func instructions(reason, step string) string {
 		b.WriteString("El paciente no supo contestar lo que el bot le pedía. Entiende qué quiere decir y ")
 		b.WriteString("devuélvelo al bot en el paso con la opción y el dato que corresponden.\n")
 		b.WriteString("Si no sabe cómo escribir el dato (un correo, una fecha), explícaselo con palabras, sin escribir un ")
-		b.WriteString("correo de ejemplo: el sistema no deja enviar correos ni enlaces.\n")
+		b.WriteString("correo ni un dominio de ejemplo (di «gmail punto com»): el sistema no deja enviar correos ni enlaces.\n")
 	case reason == sm.EscalationReasonSIAU:
 		b.WriteString("Es una solicitud de atención al usuario (queja, reclamo, trámite o consulta). ")
 		b.WriteString("Si pide hablar con un asesor o con una persona, pásalo de una vez, sin preguntarle nada. ")
