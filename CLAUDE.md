@@ -843,19 +843,26 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Motivos: los de `AI_AGENT_REASONS`, nunca los «siempre humano» (`aiagent.alwaysHumanReasons`: SANITAS, cobertura, póliza, SOAT, liga,
   medicamentos, entidades, EMG, sueño, resultados, dato rechazado, bot desactivado, notificaciones y reprogramar) aunque se listen.
 - Topes: 2 entradas por paso (la 3.ª a persona), `AI_AGENT_MAX_ENTRIES` por sesión, `AI_AGENT_MAX_TURNS` turnos o `AI_AGENT_MAX_MINUTES` por
-  atención, el mensual y, por turno, 25 s y 4 acciones. Hablar con el asistente no suma al tope de 3 escalaciones; pasar a persona sí.
+  atención (los minutos son de conversación seguida: tras un silencio del paciente más largo que ese tope desde la última respuesta del
+  asistente, `ai_agent_last_turn_at`, el reloj arranca de nuevo; los turnos cuentan toda la atención), el mensual y, por turno, 25 s y 4 acciones. Hablar con el asistente no suma al tope de 3 escalaciones; pasar a persona sí.
 - Néctar (Plan 63, AÚN NO desplegado): el asistente habla solo si `GET …/state` trae `assistant_enabled=true` (ausente = false: con el Néctar de
   hoy queda apagado aunque `AI_AGENT_ENABLED=true`: al entrar, la escalación sigue como sin asistente; con una atención en curso
   (`aiagent.disabledExit`), si el paciente pidió una persona —`patient_asked_for_agent` o un motivo de `PatientRequestedReasons`— va a una
   persona con la escalación de siempre, y si no, sale al menú con un aviso sin firmar). Sus textos llevan `"author":"assistant"`; un 409
   `assistant_disabled` (`nectar.ErrAssistantDisabled`) = no salió: el worker no lo reenvía, guarda el turno sin mensajes y le da al asistente
   el aviso virtual (`__ai_disabled_entry__` en la entrada, `__ai_disabled__` después), que decide igual que con `/state` (bitácora `disabled`);
-  si el turno ya salía del asistente, reenvía ese texto sin firma. `/state` 404 o cualquier error = de una persona: el asistente calla.
+  si el turno ya salía del asistente, o es el de una devolución al bot ya pedida a mitad de la atención (evento `ai_agent_return_requested`),
+  reenvía ese texto sin firma y la devolución sigue. `/state` 404 o cualquier error = de una persona: el asistente calla.
 - Orden dudosa (`cups_posible_mala_lectura`, `leer_orden`): la foto de la orden va a Anthropic (autorizado por el dueño) SOLO mientras se
   atiende, nunca al log; decide el código el bot (regla del dueño 2026-12-15): con un solo procedimiento, la lectura segura de Claude vale si es uno
   de los candidatos de la duda (`ai_agent_order_candidates`, de VALIDATE_OCR), aunque difiera de OpenAI, pasa las reglas del catálogo de hoy
   (`internal/aiagent/orderrules`) y el nombre leído es el MISMO procedimiento que el de ese código (`CompareCupsNames` igual; por prefijo,
-  singular/plural, es duda); si no, persona.
+  singular/plural, es duda); si no, persona. Excepción: si la segunda lectura no sale segura (`order_not_confident`), la primera vez en el
+  paso el asistente se lo dice al paciente (`orderPhotoAgainText`) y lo devuelve al bot con la salida que pide de nuevo la foto
+  (`pedir_orden`); la segunda vez, persona. `leer_orden` solo existe con `cups_posible_mala_lectura`: en los demás motivos de orden el
+  asistente no ve fotos y, ante una foto nueva, devuelve al bot con `pedir_orden`.
+- `devolver_al_bot` acepta `mensaje` (opcional): una frase firmada que pasa el mismo guard y sale en ese turno, antes de lo que envíe el bot.
+- Al pasar a una persona el asistente no promete que alguien atiende ya (puede no haber asesores); en SIAU, si piden una persona, pasa de una vez.
 - Costo (`internal/llm/anthropic`, HTTP sin SDK, `anthropic-version: 2026-10-21`): el sistema va como bloques con `cache_control` efímero en el último (cachea herramientas +
   sistema, que dependen solo de motivo y paso: no meter nada variable ahí); sin marca en los mensajes (la transcripción se rehace cada turno).
   Sin `thinking` ni `temperature`/`top_p`: el modelo piensa adaptativo y los bloques de pensamiento (con firma) vuelven sin cambios en el
