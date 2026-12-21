@@ -205,3 +205,75 @@ func TestInstructions_ReturnMessageGuidance(t *testing.T) {
 		}
 	}
 }
+
+// Una sola pregunta por mensaje: dos preguntas juntas dejaban al paciente contestando solo una.
+func TestInstructions_OneQuestionPerMessage(t *testing.T) {
+	for _, c := range stabilityCases {
+		if !strings.Contains(instructions(c[0], c[1]), "Haz una sola pregunta por mensaje") {
+			t.Errorf("%v: falta la regla de una sola pregunta", c)
+		}
+	}
+}
+
+// Pedir asesor: la pregunta ofrece el pase directo (como en SIAU) y quien repite «asesor» pasa de una
+// vez; en producción la pregunta de más llevaba al paciente a repetirlo hasta el tope de escalaciones.
+func TestInstructions_PatientAskedOffersDirectHandOff(t *testing.T) {
+	got := instructions("paciente_pidio_asesor", "UPLOAD_MEDICAL_ORDER")
+	for _, want := range []string{
+		"en esa misma pregunta dile que, si prefiere, lo pasas de una vez con una persona",
+		"Si vuelve a escribir «asesor» o dice que solo quiere una persona, pásalo de una vez, sin más preguntas",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("falta %q", want)
+		}
+	}
+}
+
+// Lo que el paciente quiere está en el menú principal y el paso no deja devolverlo allí: se le dice que
+// escriba «menú» (el asistente lo saca al menú principal) en vez de pasarlo a una persona.
+func TestInstructions_PatientAskedMenuWord(t *testing.T) {
+	got := instructions("paciente_pidio_asesor", "UPLOAD_MEDICAL_ORDER")
+	for _, want := range []string{
+		"el menú de retorno de este paso no trae una opción para eso",
+		"dile en una frase que escriba «menú» para ir al menú principal",
+		"no lo pases a una persona por eso",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("falta %q", want)
+		}
+	}
+	if strings.Contains(instructions("siau", "MAIN_MENU"), "escriba «menú»") {
+		t.Error("la salida por «menú» es del motivo de pedir asesor")
+	}
+}
+
+// Motivos de la orden: la frase para «ningún procedimiento» sin la palabra que el guard frena, y la
+// línea genérica (sin examen ni especialidad) va a una persona sin pedir otra foto.
+func TestInstructions_OrderReasonsWordingAndGenericLine(t *testing.T) {
+	for _, reason := range []string{"ocr_sin_codigo", "cups_no_validos", "cups_posible_mala_lectura"} {
+		got := instructions(reason, "VALIDATE_OCR")
+		for _, want := range []string{
+			"di «no logré identificar los procedimientos de tu orden»",
+			"una línea genérica, sin examen ni especialidad (por ejemplo «Consulta Externa»)",
+			"no pidas otra foto ni le preguntes qué más dice el papel: pásalo a una persona",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: falta %q", reason, want)
+			}
+		}
+	}
+	if strings.Contains(instructions("max_reintentos", "ASK_DOCUMENT"), "línea genérica") {
+		t.Error("la regla de la línea genérica es de los motivos de la orden")
+	}
+}
+
+// Paciente atascado en un dato: el formato se explica con palabras; un ejemplo de correo con dominio
+// lo frena el guard como enlace.
+func TestInstructions_StuckExplainsFormatWithoutExamples(t *testing.T) {
+	for _, reason := range []string{"max_reintentos", "ia_recuperacion_agotada"} {
+		got := instructions(reason, "REG_EMAIL")
+		if !strings.Contains(got, "explícaselo con palabras, sin escribir un correo de ejemplo") {
+			t.Errorf("%s: falta la regla del formato sin ejemplos", reason)
+		}
+	}
+}
