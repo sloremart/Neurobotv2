@@ -23,6 +23,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/database"
+	"github.com/neuro-bot/neuro-bot/internal/dbbreaker"
 	"github.com/neuro-bot/neuro-bot/internal/ivr"
 	"github.com/neuro-bot/neuro-bot/internal/logging"
 	"github.com/neuro-bot/neuro-bot/internal/monitor"
@@ -522,6 +523,9 @@ func main() {
 	// través de él.
 	webhookHandler := api.NewWebhookHandler(birdClient, workerPool, notifyManager, cfg)
 	webhookHandler.SetInboxRepo(inboxRepo)
+	// Disyuntor de la base local: lo alimentan las escrituras del webhook de Néctar.
+	localDBBreaker := dbbreaker.New(nil)
+	webhookHandler.SetLocalDBBreaker(localDBBreaker)
 	// Sin puente (vuelta a Bird), los avisos de Néctar se acusan y se descartan.
 	webhookHandler.SetNectarBridgeOn(nectarBridge != nil)
 	// Sin línea vieja no hay registro que leer ni escribir: todo es la principal (nil), sin SELECT en el

@@ -20,6 +20,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/dbbreaker"
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
@@ -105,7 +106,21 @@ type WebhookHandler struct {
 	nectarLines *nectar.LineRegistry
 	// authLog acota los WARN de las firmas rechazadas: cualquiera puede provocarlos (A-09).
 	authLog *logSampler
+
+	// dbBreaker es el disyuntor de la base local (nil = sin disyuntor): lo alimentan las escrituras
+	// del webhook de Néctar y, abierto, el webhook deja de tocar MySQL.
+	dbBreaker *dbbreaker.Breaker
+	// nectarWriteTimeout acota el registro de línea y el WAL del webhook de Néctar (0 = nectarWriteDeadline).
+	nectarWriteTimeout time.Duration
+	// Avisos rechazados con el disyuntor abierto: se registra uno por minuto con la cuenta.
+	breakerWarnMu   sync.Mutex
+	breakerWarnAt   time.Time
+	breakerRejected int
+	breakerWarnNow  func() time.Time // nil = time.Now (las pruebas lo fijan)
 }
+
+// SetLocalDBBreaker conecta el disyuntor de la base local.
+func (h *WebhookHandler) SetLocalDBBreaker(b *dbbreaker.Breaker) { h.dbBreaker = b }
 
 // DeliveryTracker registra el resultado de ENTREGA de los envíos salientes (webhook outbound).
 // Es la base de la supresión de templates a números sin WhatsApp: cada envío se cobra aunque

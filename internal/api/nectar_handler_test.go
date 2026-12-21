@@ -69,11 +69,28 @@ type memInbox struct {
 	raw     map[string]string // id → raw_body (el cuerpo EXACTO que se persistió, p. ej. enmascarado)
 	done    []string
 	failing error
+	// onInsert, si está, decide el resultado del INSERT (recibe el contexto con que se llamó).
+	onInsert func(ctx context.Context) error
+	inserts  int
+	// failDone hace fallar MarkDone (la base lenta tras atender el aviso); doneCalls cuenta los intentos.
+	failDone  error
+	doneCalls int
+	// pendingErr hace fallar IsPending.
+	pendingErr error
 }
 
 func newMemInbox() *memInbox { return &memInbox{rows: map[string]string{}, raw: map[string]string{}} }
 
-func (m *memInbox) InsertIfNotExists(_ context.Context, id, _, rawBody, msgType string, _ time.Time) (bool, error) {
+func (m *memInbox) InsertIfNotExists(ctx context.Context, id, _, rawBody, msgType string, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	m.inserts++
+	hook := m.onInsert
+	m.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return false, err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.failing != nil {
@@ -90,8 +107,36 @@ func (m *memInbox) InsertIfNotExists(_ context.Context, id, _, rawBody, msgType 
 func (m *memInbox) MarkDone(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.doneCalls++
+	if m.failDone != nil {
+		return m.failDone
+	}
 	m.done = append(m.done, id)
 	return nil
+}
+
+// IsPending: la fila existe y nadie la cerró.
+func (m *memInbox) IsPending(_ context.Context, id string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pendingErr != nil {
+		return false, m.pendingErr
+	}
+	if _, ok := m.rows[id]; !ok {
+		return false, nil
+	}
+	for _, d := range m.done {
+		if d == id {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (m *memInbox) insertCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.inserts
 }
 
 func (m *memInbox) isDone(id string) bool {

@@ -421,11 +421,43 @@ func (h *WebhookHandler) noticeSecret(line nectar.Line) string {
 // registerNoticeLine deja registrada la línea de la conversación si aún no se conoce. Debe correr antes
 // de guardar el aviso en el WAL, y solo con la línea vieja armada (sin ella todo es main y no se escribe nada): el envío y el replay reparten por ese registro, y un aviso ya acusado
 // con 200 no se vuelve a pedir. Un fallo se devuelve: el llamador contesta 5xx para que Néctar reintente.
-func (h *WebhookHandler) registerNoticeLine(ctx context.Context, conversationID int64, line nectar.Line) error {
+//
+// wrote dice si llegó a tocar MySQL: solo entonces su resultado dice algo de la base (disyuntor).
+func (h *WebhookHandler) registerNoticeLine(ctx context.Context, conversationID int64, line nectar.Line) (wrote bool, err error) {
 	if h.nectarLines == nil || !h.cfg.NectarLegacyArmed || h.nectarLines.Known(conversationID) {
-		return nil
+		return false, nil
 	}
-	return h.nectarLines.Register(ctx, conversationID, line)
+	return true, h.nectarLines.Register(ctx, conversationID, line)
+}
+
+// nectarWriteDeadline es el plazo conjunto del registro de línea y el WAL de un aviso: fallan
+// antes de que Néctar corte (10 s) y sin heredar su cancelación.
+const nectarWriteDeadline = 3 * time.Second
+
+func (h *WebhookHandler) writeTimeout() time.Duration {
+	if h.nectarWriteTimeout > 0 {
+		return h.nectarWriteTimeout
+	}
+	return nectarWriteDeadline
+}
+
+// noteBreakerRejected cuenta un aviso rechazado por el disyuntor y deja un Warn como mucho por
+// minuto, con los rechazados desde el anterior.
+func (h *WebhookHandler) noteBreakerRejected() {
+	now := time.Now()
+	if h.breakerWarnNow != nil {
+		now = h.breakerWarnNow()
+	}
+	h.breakerWarnMu.Lock()
+	h.breakerRejected++
+	if !h.breakerWarnAt.IsZero() && now.Sub(h.breakerWarnAt) < time.Minute {
+		h.breakerWarnMu.Unlock()
+		return
+	}
+	n := h.breakerRejected
+	h.breakerRejected, h.breakerWarnAt = 0, now
+	h.breakerWarnMu.Unlock()
+	slog.Warn("nectar: aviso rechazado, la base local no responde", "rejected", n)
 }
 
 func (h *WebhookHandler) handleNectarNotice(w http.ResponseWriter, r *http.Request, line nectar.Line) {
@@ -496,9 +528,33 @@ func (h *WebhookHandler) handleNectarNotice(w http.ResponseWriter, r *http.Reque
 			})
 	}
 
+	// BASE LOCAL CAÍDA (disyuntor abierto): no se toca MySQL. El cuarto aviso recibe su respuesta
+	// de siempre, que no depende de la base; los demás, 503: Néctar reintenta solo y cada aviso
+	// rechazado así no deja una conexión colgada en el servidor.
+	if !h.dbBreaker.Allow() {
+		if n.Kind == nectar.KindConversationOpenedByAgent {
+			writeNectarReplyToAgent(w)
+			return
+		}
+		h.noteBreakerRejected()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"status":"retry","reason":"local_db_down"}`))
+		return
+	}
+
+	// Las escrituras del aviso (línea y WAL) corren con su propio plazo y sin la cancelación del
+	// cliente; su resultado alimenta el disyuntor.
+	wctx, cancelWrites := context.WithTimeout(context.WithoutCancel(r.Context()), h.writeTimeout())
+	defer cancelWrites()
+
 	// La línea de la conversación se registra ANTES de tocar el WAL (también el cuarto aviso): el envío
 	// y el replay reparten por ese registro. Si no se puede guardar, ni WAL ni 200: Néctar reintenta.
-	if rerr := h.registerNoticeLine(r.Context(), n.ConversationID, line); rerr != nil {
+	wrote, rerr := h.registerNoticeLine(wctx, n.ConversationID, line)
+	if wrote || rerr != nil {
+		h.dbBreaker.Report(rerr)
+	}
+	if rerr != nil {
 		slog.Error("nectar: no se pudo registrar la línea de la conversación",
 			"conversation_id", n.ConversationID, "line", string(line), "error", rerr)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -511,14 +567,15 @@ func (h *WebhookHandler) handleNectarNotice(w http.ResponseWriter, r *http.Reque
 	// request para saber con quién queda la conversación; por eso NUNCA pasa por dispatchNectar
 	// ni por el sink.
 	if n.Kind == nectar.KindConversationOpenedByAgent {
-		h.handleOpenedByAgent(context.WithoutCancel(r.Context()), w, n, time.Now())
+		h.handleOpenedByAgent(wctx, w, n, time.Now())
 		return
 	}
 
 	key := nectar.SessionKey(n.ConversationID)
 	now := time.Now()
 	if h.inboxRepo != nil {
-		inserted, ierr := h.inboxRepo.InsertIfNotExists(r.Context(), n.EventID, key, string(body), nectarInboxType, now)
+		inserted, ierr := h.inboxRepo.InsertIfNotExists(wctx, n.EventID, key, string(body), nectarInboxType, now)
+		h.dbBreaker.Report(ierr)
 		if ierr != nil {
 			slog.Error("nectar: inbox persist failed", "event_id", n.EventID, "error", ierr)
 			http.Error(w, "internal error", http.StatusInternalServerError)
@@ -573,6 +630,7 @@ func (h *WebhookHandler) handleOpenedByAgent(ctx context.Context, w http.Respons
 				"event_id", n.EventID, "error", merr)
 		} else if _, ierr := h.inboxRepo.InsertIfNotExists(ctx, n.EventID, nectar.SessionKey(n.ConversationID),
 			string(masked), nectarInboxType, now); ierr != nil {
+			h.dbBreaker.Report(ierr)
 			slog.Error("nectar: inbox persist failed (cuarto aviso)", "event_id", n.EventID, "error", ierr)
 		}
 	}
