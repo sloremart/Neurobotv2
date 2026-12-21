@@ -350,8 +350,9 @@ func TestHandleNectarNotice_DuplicateEventIsAcked(t *testing.T) {
 }
 
 // Tras un reinicio la memoria de event_id está vacía y Néctar reintenta lo que nunca recibió con
-// 200: el WAL es entonces la ÚNICA guarda contra contestarle dos veces al paciente. Un handler
-// NUEVO (sin nada visto) con la fila ya en el WAL acusa el aviso sin despacharlo.
+// 200. El replay de arranque ya encoló el mensaje de esa fila (corre antes de abrir el puerto): el
+// pool lo tiene en memoria, y esa es la guarda contra contestarle dos veces al paciente. Un handler
+// NUEVO con la fila pendiente y el aviso en vuelo lo acusa sin despacharlo.
 func TestHandleNectarNotice_WALDuplicateAfterRestartIsAcked(t *testing.T) {
 	inbox := newMemInbox()
 	if _, err := inbox.InsertIfNotExists(context.Background(), "e-restart", "nectar:1234",
@@ -361,6 +362,7 @@ func TestHandleNectarNotice_WALDuplicateAfterRestartIsAcked(t *testing.T) {
 
 	sink := &sinkRecorder{}
 	h := newNectarHandler(inbox, sink) // handler fresco: su memoria local no ha visto nada
+	h.SetNectarSink(inFlightSink{sinkRecorder: sink, ids: map[string]bool{"e-restart": true}})
 
 	if rec := postNotice(h, signedNotice(nectarTestSecret, inboundBody("e-restart"))); rec.Code != http.StatusOK {
 		t.Fatalf("el reintento de un aviso ya persistido → 200, got %d", rec.Code)

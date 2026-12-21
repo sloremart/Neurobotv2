@@ -94,6 +94,9 @@ type WebhookHandler struct {
 	// memoria local de event_id vistos.
 	nectarSink    nectarDispatcher
 	nectarSeenIDs nectarSeen
+	// nectarHandled: avisos que dispatchNectar ya atendió del todo por su cuenta (sin pasar por el
+	// pool). Si su MarkDone falló, un segundo despacho solo reintenta cerrar la fila.
+	nectarHandled nectarSeen
 	// nectarContacts: conversación → contacto (D2), para preguntarlo una vez por conversación.
 	nectarContacts nectarContactCache
 	nectarOrder    nectarConvOrder

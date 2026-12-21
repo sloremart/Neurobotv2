@@ -90,6 +90,14 @@ func (s *nectarSeen) claim(id string, now time.Time) bool {
 	return true
 }
 
+// has dice si el event_id está anotado y sigue dentro de la ventana (no lo anota).
+func (s *nectarSeen) has(id string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.ids[id]
+	return ok && now.Sub(at) <= nectarSeenTTL
+}
+
 // nectarContactTTL es cuánto se recuerda el contacto de una conversación: la ventana de servicio.
 // Pasado ese tiempo se vuelve a preguntar (el contacto de una conversación no cambia, pero la
 // caché no debe crecer sin fin).
@@ -394,6 +402,32 @@ func (h *WebhookHandler) handleDeliveryNotice(w http.ResponseWriter, r *http.Req
 	go job()
 }
 
+// pendingChecker es la parte del WAL que dice si la fila de un aviso sigue sin procesar. Opcional:
+// con un WAL que no la tiene, el reintento de un aviso guardado se acusa sin despachar.
+type pendingChecker interface {
+	IsPending(ctx context.Context, id string) (bool, error)
+}
+
+// nectarPendingCheckTimeout acota la consulta de si una fila sigue pendiente.
+const nectarPendingCheckTimeout = 2 * time.Second
+
+// noticeStillPending dice si la fila del aviso sigue pendiente. Ante la duda (sin consulta o con
+// error), false: la fila la recoge el barredor, como siempre.
+func (h *WebhookHandler) noticeStillPending(ctx context.Context, eventID string) bool {
+	pc, ok := h.inboxRepo.(pendingChecker)
+	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nectarPendingCheckTimeout)
+	defer cancel()
+	pending, err := pc.IsPending(ctx, eventID)
+	if err != nil {
+		slog.Warn("nectar: no se pudo consultar si el aviso sigue pendiente", "event_id", eventID, "error", err)
+		return false
+	}
+	return pending
+}
+
 // SetNectarSink sustituye el destino de los avisos (por defecto, el pool de workers). Existe
 // para que las pruebas cuenten lo que llegó a la cola sin arrancar workers.
 func (h *WebhookHandler) SetNectarSink(sink nectarDispatcher) {
@@ -625,6 +659,7 @@ func (h *WebhookHandler) handleNectarNotice(w http.ResponseWriter, r *http.Reque
 
 	key := nectar.SessionKey(n.ConversationID)
 	now := time.Now()
+	claimed := false // el reintento de una fila pendiente ya reclamó el event_id
 	if h.inboxRepo != nil {
 		inserted, ierr := h.inboxRepo.InsertIfNotExists(wctx, n.EventID, key, string(body), nectarInboxType, now)
 		h.dbBreaker.Report(ierr)
@@ -634,12 +669,22 @@ func (h *WebhookHandler) handleNectarNotice(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if !inserted {
-			slog.Info("nectar: aviso duplicado (reintento), ya procesado", "event_id", n.EventID, "kind", n.Kind)
-			w.WriteHeader(http.StatusOK)
-			return
+			// REINTENTO de un aviso que ya está en el WAL. Si su fila sigue pendiente y nadie lo
+			// tiene (ni el pool ni un despacho de este proceso), es un aviso que se guardó pero
+			// nunca se despachó —el INSERT terminó tarde y su petición dio 500—: se despacha ya,
+			// sin esperar al barredor. En cualquier otro caso se acusa y nada más.
+			pending := h.noticeStillPending(r.Context(), n.EventID)
+			dispatch := pending && !h.nectarNoticeInFlight(n.EventID) && h.nectarSeenIDs.claim(n.EventID, now)
+			slog.Info("nectar: aviso duplicado (reintento)", "event_id", n.EventID, "kind", n.Kind,
+				"pending", pending, "dispatched", dispatch)
+			if !dispatch {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			claimed = true
 		}
 	}
-	if !h.nectarSeenIDs.claim(n.EventID, now) {
+	if !claimed && !h.nectarSeenIDs.claim(n.EventID, now) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -725,7 +770,6 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 		sink = h.nectarSink
 	}
 	key := nectar.SessionKey(n.ConversationID)
-	slog.Info("nectar: aviso", "kind", n.Kind, "event_id", n.EventID, "conversation_id", n.ConversationID)
 
 	// En fila por conversación, en orden de llegada: contacto → whitelist → enrutado → cola de un
 	// aviso terminan antes de que empiece el siguiente de la misma conversación (nectarConvOrder).
@@ -733,6 +777,20 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 	// que llegó antes y espera su GET …/state.
 	done := h.nectarOrder.enter(n.ConversationID)
 	defer done()
+
+	// DESPACHO IDEMPOTENTE. Aquí llegan el camino HTTP, el reintento de una fila pendiente, el
+	// barredor y el replay de arranque, y dentro de la fila van de uno en uno: si mientras este
+	// esperaba otro despacho del mismo aviso ya lo dejó en el pool, o ya lo atendió del todo, no
+	// se repite (contacto, lista blanca y enrutado podrían reenviar botones pagados).
+	if h.nectarNoticeInFlight(n.EventID) {
+		return // el pool lo tiene en memoria: él cierra la fila
+	}
+	now := time.Now()
+	if h.nectarHandled.has(n.EventID, now) {
+		h.markNoticeDone(ctx, n.EventID) // atendido antes; solo faltó cerrar la fila
+		return
+	}
+	slog.Info("nectar: aviso", "kind", n.Kind, "event_id", n.EventID, "conversation_id", n.ConversationID)
 
 	switch n.Kind {
 	case nectar.KindInboundMessage:
@@ -818,11 +876,22 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 		slog.Warn("nectar: kind desconocido, acusado e ignorado", "kind", n.Kind, "event_id", n.EventID)
 	}
 	// Los avisos sin mensaje ni comando no pasan por el worker, que es quien cierra filas del WAL:
-	// se cierran aquí o el replay de arranque los volvería a despachar en cada reinicio.
-	if h.inboxRepo != nil {
-		if err := h.inboxRepo.MarkDone(ctx, n.EventID); err != nil {
-			slog.Warn("nectar: mark done failed", "event_id", n.EventID, "error", err)
-		}
+	// se cierran aquí o el replay de arranque los volvería a despachar en cada reinicio. Quedan
+	// anotados como atendidos: si el cierre falla, el despacho siguiente solo reintenta cerrar.
+	// Lo que se encola al pool (los return de arriba) NO se anota: si el pool lo suelta, el
+	// barredor debe poder retomarlo. Un comando que el replay de arranque encoló no figura en vuelo
+	// y su reintento puede encolarlo otra vez: el worker ignora el repetido.
+	h.nectarHandled.claim(n.EventID, now)
+	h.markNoticeDone(ctx, n.EventID)
+}
+
+// markNoticeDone cierra la fila del WAL de un aviso que no pasa por el worker.
+func (h *WebhookHandler) markNoticeDone(ctx context.Context, eventID string) {
+	if h.inboxRepo == nil {
+		return
+	}
+	if err := h.inboxRepo.MarkDone(ctx, eventID); err != nil {
+		slog.Warn("nectar: mark done failed", "event_id", eventID, "error", err)
 	}
 }
 
