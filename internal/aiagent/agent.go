@@ -475,9 +475,14 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 func (a *Agent) returned(_ context.Context, st *stay, option string) *sm.StateResult {
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "return_requested",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: option})
-	return sm.NewResult(sm.StateAIAgent).
+	r := sm.NewResult(sm.StateAIAgent).
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
 		WithEvent(sm.EventAIAgentReturnRequested, map[string]interface{}{"option": option, "step": st.step})
+	if !st.startedAt.IsZero() {
+		// restartClockAfterSilence pudo moverla: si el paso rechaza la devolución, el tramo sigue.
+		r.WithContext(sm.CtxAIAgentStartedAt, st.startedAt.Format(time.RFC3339))
+	}
+	return r
 }
 
 // ReturnApplied cierra la bitácora como devuelta al bot: el worker aplicó la devolución

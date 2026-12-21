@@ -1001,6 +1001,22 @@ func TestTurn_MinutesCapRestartsAfterLongSilence(t *testing.T) {
 			t.Fatal("falta la hora del último turno")
 		}
 	})
+	t.Run("vuelve y el turno acaba en devolución", func(t *testing.T) {
+		// Si el paso rechaza la devolución, el tramo nuevo no se pierde: la hora queda guardada.
+		fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReturnToBot, `{"opcion":"bot_reanudar"}`)}}
+		a, _, _ := newTestAgent(fake)
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxAIAgentStartedAt, ago(55*time.Minute))
+		sess.SetContext(sm.CtxAIAgentLastTurnAt, ago(54*time.Minute))
+		r, err := a.Turn(context.Background(), sess, textMsg("Hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, err := time.Parse(time.RFC3339, r.UpdateCtx[sm.CtxAIAgentStartedAt])
+		if err != nil || time.Since(started) > time.Minute {
+			t.Fatalf("el reloj no quedó guardado: %q", r.UpdateCtx[sm.CtxAIAgentStartedAt])
+		}
+	})
 	t.Run("conversación seguida", func(t *testing.T) {
 		fake := &llmtest.Fake{}
 		a, _, _ := newTestAgent(fake)

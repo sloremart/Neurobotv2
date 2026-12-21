@@ -234,6 +234,23 @@ func TestSend_AssistantDisabledOnReturnPhraseResendsPlain(t *testing.T) {
 	}
 }
 
+// La misma frase en el turno de ENTRADA (la sesión aún no estaba en AI_AGENT): con el asistente
+// apagado no sale la presentación sin firma; el caso sigue la escalación a una persona, como sin asistente.
+func TestSend_AssistantDisabledOnEntryWithReturnGoesToPerson(t *testing.T) {
+	n := &nectarMessages{disabled: true}
+	pool, sess, _, processed := aiAgentSendFixture(t, n)
+	sess.CurrentState = statemachine.StateEscalateToAgent
+	result := (&statemachine.StateResult{
+		NextState: statemachine.StateAIAgent,
+		Messages: []statemachine.OutboundMessage{
+			&statemachine.TextMessage{Text: "Soy el asistente virtual.", Author: statemachine.AuthorAssistant},
+			&statemachine.TextMessage{Text: "Necesito otra foto.", Author: statemachine.AuthorAssistant},
+		},
+	}).WithEvent(statemachine.EventAIAgentReturnRequested, nil)
+	pool.sendAndSave(context.Background(), sess, sess.PhoneNumber, result)
+	assertDisabledTurn(t, n, *processed, statemachine.AIAgentDisabledEntryText)
+}
+
 // 404 al texto firmado con el turno quedándose en el asistente: una persona tomó la conversación en
 // Néctar. Nada más sale, la estancia se guarda y el asistente recibe el aviso de toma (sin él la sesión
 // quedaría en AI_AGENT mientras atiende una persona, porque Néctar ya no le manda al bot los mensajes).

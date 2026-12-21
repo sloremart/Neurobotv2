@@ -31,7 +31,10 @@ import (
 func (p *MessageWorkerPool) assistantDisabled(sess *session.Session, result *statemachine.StateResult) (marker string, leave bool) {
 	slog.Warn("nectar: asistente apagado (409 assistant_disabled), el texto firmado no salió",
 		"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber), "next_state", result.NextState)
-	if result.NextState != statemachine.StateAIAgent || returnRequested(result) {
+	// La frase de una devolución solo vale a mitad de la estancia: en el turno de entrada el caso
+	// sigue la escalación a una persona, como sin asistente (y no sale la presentación sin firma).
+	if result.NextState != statemachine.StateAIAgent ||
+		(returnRequested(result) && sess.CurrentState == statemachine.StateAIAgent) {
 		return "", false
 	}
 	result.Messages = nil
