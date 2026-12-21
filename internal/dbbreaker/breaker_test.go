@@ -304,7 +304,19 @@ func TestRunProbe_FailedProbeKeepsOpenAndWaits(t *testing.T) {
 		mu.Unlock()
 		return context.DeadlineExceeded
 	})
-	time.Sleep(60 * time.Millisecond)
+	// Espera a la primera sonda (con la máquina cargada puede tardar) y luego da tiempo a que,
+	// si hubiera una segunda de más, se vea.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := calls
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(40 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	if !b.Open() || calls != 1 {
