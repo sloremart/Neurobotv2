@@ -1,3 +1,5 @@
+// Package telegram envía a Telegram las alertas del bot: cada slog.Error (AlertHandler) y los
+// avisos de monitoreo.
 package telegram
 
 import (
@@ -118,7 +120,7 @@ func (h *AlertHandler) Handle(ctx context.Context, r slog.Record) error {
 
 	// Dedup check: sobre la alerta sin la hora, para que el mismo error repetido segundos después
 	// no vuelva a salir. Otro mensaje u otros detalles dan otro hash y sí salen.
-	hash := h.hashMessage(body)
+	hash := h.classKey(r)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	entry := h.dedup[hash]
@@ -373,8 +375,52 @@ func escapeHTML(s string) string {
 	return s
 }
 
-func (h *AlertHandler) hashMessage(msg string) string {
-	sum := sha256.Sum256([]byte(msg))
+// instanceAttrKeys son los atributos que identifican UN caso (o lo cuentan) y no la causa: no
+// entran en la clave del agrupado. Con ellos, una sola causa daba una alerta por aviso.
+var instanceAttrKeys = map[string]bool{
+	"event_id": true, "conversation_id": true, "session_id": true, "session": true, "id": true,
+	"call_id": true, "message_id": true, "appointment_id": true, "trace_id": true, "phone": true,
+	"duration_ms": true, "waited": true, "attempts": true, "count": true,
+}
+
+var (
+	classUUIDRe   = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	classHexRe    = regexp.MustCompile(`\b[0-9a-fA-F]{16,}\b`)
+	classDigitsRe = regexp.MustCompile(`\d{7,}`)
+)
+
+// normalizeForClass quita de un valor lo que cambia de un caso a otro (UUID, hashes, números
+// largos). Los códigos cortos —un error de MySQL, un estado HTTP, un código de Meta, un puerto—
+// se conservan: separan causas.
+func normalizeForClass(v string) string {
+	v = classUUIDRe.ReplaceAllString(v, "#")
+	v = classHexRe.ReplaceAllString(v, "#")
+	return classDigitsRe.ReplaceAllString(v, "#")
+}
+
+// classKey es la clave del agrupado: el mensaje y los atributos que dicen QUÉ falló, sin los que
+// dicen a quién le tocó. Dos errores de la misma clase en la ventana salen como una alerta (la
+// del primer caso, entera) más el conteo.
+func (h *AlertHandler) classKey(r slog.Record) string {
+	var b strings.Builder
+	b.WriteString(r.Message)
+	add := func(a slog.Attr) {
+		if instanceAttrKeys[a.Key] {
+			return
+		}
+		b.WriteByte(0)
+		b.WriteString(a.Key)
+		b.WriteByte('=')
+		b.WriteString(normalizeForClass(a.Value.Resolve().String()))
+	}
+	for _, a := range h.attrs {
+		add(a)
+	}
+	r.Attrs(func(a slog.Attr) bool {
+		add(a)
+		return true
+	})
+	sum := sha256.Sum256([]byte(b.String()))
 	return fmt.Sprintf("%x", sum[:8])
 }
 
