@@ -1583,7 +1583,7 @@ func TestHandleNectarNotice_DeliveryStatusAckedNotDispatched(t *testing.T) {
 	if m, c := sink.counts(); m+c != 0 {
 		t.Fatal("no se despacha al worker")
 	}
-	if !inbox.isDone("e-deliv") {
-		t.Fatal("su fila del WAL se cierra")
+	if inbox.insertCount() != 0 {
+		t.Fatal("el estado de entrega no pasa por el WAL")
 	}
 }

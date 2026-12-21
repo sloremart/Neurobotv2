@@ -106,6 +106,9 @@ const nectarContactTimeout = 5 * time.Second
 // en cada fila del replay de arranque, que corre antes de abrir el puerto.
 const nectarContactFailTTL = time.Minute
 
+// nectarLineLookupTimeout acota la lectura de la línea de una conversación (base local) al pedir su contacto.
+const nectarLineLookupTimeout = 2 * time.Second
+
 // nectarConvOrder pone en fila, por conversación, el despacho de los avisos: cada uno espera a
 // que termine el anterior de SU conversación, en el orden en que llegaron. Hace falta desde que el
 // despacho de un mensaje puede esperar al GET …/state: sin la fila, dos avisos seguidos se
@@ -266,12 +269,16 @@ func (h *WebhookHandler) nectarContact(ctx context.Context, conversationID int64
 	// siempre y sin leer la BD.
 	line := nectar.LineMain
 	if h.nectarLines != nil {
-		line = h.nectarLines.Line(ctx, conversationID)
+		// Lectura de la base local con plazo propio: colgada, no se come el del GET de abajo.
+		lctx, lcancel := context.WithTimeout(ctx, nectarLineLookupTimeout)
+		line = h.nectarLines.Line(lctx, conversationID)
+		lcancel()
 	}
 	if cache.unreachable(line, now) {
 		return bird.NectarContact{} // Néctar no contesta: ni se pregunta (ya quedó en la traza)
 	}
 	key := nectar.SessionKey(conversationID)
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, nectarContactTimeout)
 	defer cancel()
 	c, ok, err := h.birdClient.NectarContact(ctx, key)
@@ -283,7 +290,9 @@ func (h *WebhookHandler) nectarContact(ctx context.Context, conversationID int64
 			"conversation_id", conversationID, "error", err)
 		observability.Emit(observability.TraceSession(key), "nectar", "contacto_no_disponible", observability.EmitOpts{})
 		cache.put(conversationID, nectarContactEntry{at: now, failed: true})
-		if isNectarUnreachable(err) {
+		// Si lo que venció fue el plazo de quien llama, no dice nada de Néctar: marcar la línea
+		// dejaría sin contacto a todos sus mensajes durante nectarContactFailTTL.
+		if isNectarUnreachable(err) && parent.Err() == nil {
 			cache.markUnreachable(line, now)
 		}
 		return bird.NectarContact{}
@@ -347,6 +356,42 @@ func (h *WebhookHandler) recordNectarDelivery(ctx context.Context, n nectar.Noti
 	if contact := h.nectarContact(ctx, n.ConversationID); contact.Identifier != "" {
 		h.recordDeliveryStatus(ctx, "nectar:"+string(d.MessageID), "+"+contact.Identifier, d.Status)
 	}
+}
+
+const (
+	// nectarDeliveryTimeout acota el trabajo de fondo de un estado de entrega. Mayor que
+	// nectarContactTimeout a propósito: el GET del contacto debe poder vencer por su propio plazo.
+	nectarDeliveryTimeout = 8 * time.Second
+	// nectarDeliverySlots es cuántos estados de entrega se procesan a la vez; sin cupo se descartan.
+	nectarDeliverySlots = 8
+)
+
+// handleDeliveryNotice acusa un estado de entrega con 200 y lo procesa en segundo plano. El acuse
+// lleva Content-Length: 0 para que Néctar lea el fin del cuerpo y suelte su carril sin esperar.
+// Con la base local caída o sin cupo se descarta: solo alimenta el contador de entregas.
+func (h *WebhookHandler) handleDeliveryNotice(w http.ResponseWriter, r *http.Request, n nectar.Notice) {
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusOK)
+	if !h.nectarSeenIDs.claim(n.EventID, time.Now()) || h.dbBreaker.Open() {
+		return
+	}
+	select {
+	case h.deliverySlots <- struct{}{}:
+	default:
+		return
+	}
+	base := context.WithoutCancel(r.Context())
+	job := func() {
+		defer func() { <-h.deliverySlots }()
+		ctx, cancel := context.WithTimeout(base, nectarDeliveryTimeout)
+		defer cancel()
+		h.recordNectarDelivery(ctx, n)
+	}
+	if h.deliveryRun != nil {
+		h.deliveryRun(job)
+		return
+	}
+	go job()
 }
 
 // SetNectarSink sustituye el destino de los avisos (por defecto, el pool de workers). Existe
@@ -526,6 +571,13 @@ func (h *WebhookHandler) handleNectarNotice(w http.ResponseWriter, r *http.Reque
 			"protocolo", "version_desconocida", observability.EmitOpts{
 				Attrs: map[string]interface{}{"protocol": n.Protocol, "soportada": nectar.ProtocolMax},
 			})
+	}
+
+	// ESTADO DE ENTREGA: se acusa siempre y no pasa por el registro de línea ni por el WAL. Son la
+	// mitad de los avisos y perder uno solo retrasa el contador de entregas; no merecen un 500.
+	if n.Kind == nectar.KindDeliveryStatus {
+		h.handleDeliveryNotice(w, r, n)
+		return
 	}
 
 	// BASE LOCAL CAÍDA (disyuntor abierto): no se toca MySQL. El cuarto aviso recibe su respuesta

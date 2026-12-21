@@ -117,6 +117,11 @@ type WebhookHandler struct {
 	breakerWarnAt   time.Time
 	breakerRejected int
 	breakerWarnNow  func() time.Time // nil = time.Now (las pruebas lo fijan)
+
+	// deliverySlots limita los estados de entrega de Néctar que se procesan a la vez en segundo
+	// plano; deliveryRun lanza ese trabajo (nil = goroutine; las pruebas lo corren en línea).
+	deliverySlots chan struct{}
+	deliveryRun   func(job func())
 }
 
 // SetLocalDBBreaker conecta el disyuntor de la base local.
@@ -168,6 +173,7 @@ func NewWebhookHandler(birdClient *bird.Client, workerPool *worker.MessageWorker
 		cfg:           cfg,
 		startedAt:     time.Now(),
 		authLog:       newAuthLogSampler(),
+		deliverySlots: make(chan struct{}, nectarDeliverySlots),
 	}
 }
 

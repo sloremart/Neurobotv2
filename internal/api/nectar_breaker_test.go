@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/dbbreaker"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
+	"github.com/neuro-bot/neuro-bot/internal/testutil/fakenectar"
 )
 
 // breakerClock es un reloj que las pruebas adelantan a mano.
@@ -247,5 +250,92 @@ func TestNotice_BreakerRejectedWarnsOncePerMinute(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "rejected=5") {
 		t.Fatalf("el segundo aviso debía contar los 5 rechazados desde el anterior:\n%s", buf.String())
+	}
+}
+
+const deliveryBody = `{"event_id":"e-dl","kind":"estado_de_entrega","conversation_id":77,` +
+	`"occurred_at":"2026-12-21T14:20:00Z","delivery":{"message_id":5,"idempotency_key":"k","status":"read"}}`
+
+// newDeliveryHandler: contacto ya en caché (no pregunta a Néctar) y el trabajo de fondo en línea.
+func newDeliveryHandler(inbox *memInbox) (*WebhookHandler, *mockDeliveryTracker, *dbbreaker.Breaker) {
+	h, b, _ := newBreakerHandler(inbox, &sinkRecorder{})
+	tracker := &mockDeliveryTracker{}
+	h.SetDeliveryTracker(tracker)
+	h.deliveryRun = func(job func()) { job() }
+	h.nectarContacts.put(77, nectarContactEntry{contact: bird.NectarContact{Identifier: "573001112233"}, at: time.Now()})
+	return h, tracker, b
+}
+
+func TestDeliveryStatus_NeverTouchesWAL(t *testing.T) {
+	inbox := newMemInbox()
+	inbox.failing = errors.New("base caída")
+	h, _, _ := newDeliveryHandler(inbox)
+
+	rec := postNotice(h, signedNotice(nectarTestSecret, deliveryBody))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("código = %d: un estado de entrega nunca da error", rec.Code)
+	}
+	if cl := rec.Header().Get("Content-Length"); cl != "0" {
+		t.Fatalf("Content-Length = %q, quería 0 (Néctar suelta su carril al leer el fin del cuerpo)", cl)
+	}
+	if inbox.insertCount() != 0 || inbox.doneCalls != 0 {
+		t.Fatalf("WAL tocado: inserts=%d done=%d", inbox.insertCount(), inbox.doneCalls)
+	}
+}
+
+func TestDeliveryStatus_RecordedInBackground(t *testing.T) {
+	h, tracker, _ := newDeliveryHandler(newMemInbox())
+	postNotice(h, signedNotice(nectarTestSecret, deliveryBody))
+	if len(tracker.successes) != 1 {
+		t.Fatalf("entregas anotadas = %d, quería 1", len(tracker.successes))
+	}
+}
+
+func TestDeliveryStatus_DuplicateEventIgnored(t *testing.T) {
+	h, _, _ := newDeliveryHandler(newMemInbox())
+	runs := 0
+	h.deliveryRun = func(job func()) { runs++; job() }
+	for i := 0; i < 2; i++ {
+		if rec := postNotice(h, signedNotice(nectarTestSecret, deliveryBody)); rec.Code != http.StatusOK {
+			t.Fatalf("código = %d", rec.Code)
+		}
+	}
+	if runs != 1 {
+		t.Fatalf("trabajos lanzados = %d: el reintento del mismo aviso no se procesa otra vez", runs)
+	}
+}
+
+func TestDeliveryStatus_BreakerOpenIsDroppedWith200(t *testing.T) {
+	h, tracker, b := newDeliveryHandler(newMemInbox())
+	openDBBreaker(b)
+	rec := postNotice(h, signedNotice(nectarTestSecret, deliveryBody))
+	if rec.Code != http.StatusOK || len(tracker.successes) != 0 {
+		t.Fatalf("código = %d, anotadas = %d: con la base caída se acusa y se descarta", rec.Code, len(tracker.successes))
+	}
+}
+
+func TestDeliveryStatus_NoSlotIsDropped(t *testing.T) {
+	h, tracker, _ := newDeliveryHandler(newMemInbox())
+	for i := 0; i < cap(h.deliverySlots); i++ {
+		h.deliverySlots <- struct{}{}
+	}
+	rec := postNotice(h, signedNotice(nectarTestSecret, deliveryBody))
+	if rec.Code != http.StatusOK || len(tracker.successes) != 0 {
+		t.Fatalf("código = %d, anotadas = %d: sin cupo se descarta", rec.Code, len(tracker.successes))
+	}
+}
+
+// El plazo vencido del llamador no es «Néctar inalcanzable»: no puede cortar los contactos de toda la línea.
+func TestNectarContact_ParentDeadlineDoesNotMarkLineUnreachable(t *testing.T) {
+	fb := &fakenectar.Bridge{ContactErr: context.DeadlineExceeded}
+	h := newNectarContactHandler(newMemInbox(), &sinkRecorder{}, fb)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+
+	h.nectarContact(ctx, 901)
+
+	if h.nectarContacts.unreachable(nectar.LineMain, time.Now()) {
+		t.Fatal("la línea quedó marcada como inalcanzable por un plazo que venció en el llamador")
 	}
 }
