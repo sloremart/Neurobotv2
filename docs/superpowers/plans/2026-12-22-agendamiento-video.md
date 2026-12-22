@@ -47,6 +47,7 @@
 {"891901-12", 1, "VIDEOTELEMETRIA", "", 12, "codigo"},
 {"891901-12", 12, "VIDEOTELEMETRIA", "", 12, "codigo"},
 {"891901", 12, "VIDEOTELEMETRIA", "", 12, "cantidad"},
+{"891901", 1, "MONITORIZACION ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO 12 HORAS", "", 12, "nombre"}, // nombre real en SIESA
 {"891901", 1, "VIDEOTELEMETRIA DE 6 HORAS", "", 6, "nombre"},
 {"891901", 1, "Monitoreo EEG 24h", "", 24, "nombre"},
 {"891901", 1, "VIDEOTELEMETRIA 12 (DOCE) HORAS", "", 12, "nombre"},
@@ -184,14 +185,14 @@
   - `HasFutureForCup(…, "891901-12")` es cierto con un `891901-6` futuro; `890274` sigue exacto.
 - [ ] **Step 2:** FAIL. **Step 3:** tres familias: EEG, video y el resto junto. Representante de video `891901-4`; sus elegibles, las tres duraciones. **Step 4:** PASS. **Step 5:** commit `fix(espera): EEG y video avisan cada uno con su capacidad`.
 
-### Task 11: Tope MRC, preparación y textos
+### Task 11: Tope MRC y preparación
 
-**Files:** Modify `appointment_service.go:192-213`, `slots.go:820,885,2306`, `scheduler/tasks.go:738`, `notifications/confirmation.go:189,221`, `appointments.go:969,1056`; Tests junto a cada uno
+**Files:** Modify `appointment_service.go:192-213`, `slots.go:820,885`, `scheduler/tasks.go:738`, `notifications/confirmation.go:189`; Tests junto a cada uno
 
-**Interfaces — Consumes:** `CatalogCode`, `VideoHours`. **Produces:** `func VideoArrivalText(cupsCode string) string` en `internal/services`: vacío si no es video; cada sitio conserva su texto de hoy cuando viene vacío.
+**Interfaces — Consumes:** `CatalogCode`, `VideoHours`.
 
-- [ ] **Step 1: Pruebas:** `MRCGroupDemands` con `891901-12`×1 → 12 (regresión: `891509`×8 → 8); preparación y dirección de una cita `891901-12` salen de la fila base en los sitios citados; en los cuatro textos, un video no dice «30 minutos antes» y una RM sí, con su frase actual letra por letra; confirmación de un video y una consulta el mismo día → las dos frases.
-- [ ] **Step 2:** FAIL. **Step 3:** implementar. Texto provisional: «Para la videotelemetría, preséntate a las 5:30 a. m. con tu documento y orden médica. El estudio dura <N> horas.» **El definitivo lo da el área (pregunta 3).** **Step 4:** PASS. **Step 5:** commit `feat(video): tope MRC, preparación y hora de llegada`.
+- [ ] **Step 1: Pruebas:** `MRCGroupDemands` con `891901-12`×1 → 12 (regresión: `891509`×8 → 8); la preparación y la dirección de una cita `891901-12` salen de la fila base en los sitios citados. Regresión: «30 minutos antes» sigue igual para todos.
+- [ ] **Step 2:** FAIL. **Step 3:** implementar. **Step 4:** PASS. **Step 5:** commit `feat(video): tope MRC y preparación`.
 
 ### Task 12: Cierre
 
@@ -200,4 +201,4 @@
 - [ ] Recorrido en local: foto con 12 h → cupos → cita → cancelar → aviso a la espera; orden sin horas → asesor; casilla apagada a mitad → asesor.
 - [ ] Revisión independiente de toda la rama; commit final. Sin push.
 
-**Antes de encender en producción:** lista «Encendido y vuelta atrás» de la spec y las tres preguntas abiertas respondidas.
+**Antes de encender en producción:** lista «Encendido y vuelta atrás» de la spec. Las preguntas al área ya están respondidas (22-dic).

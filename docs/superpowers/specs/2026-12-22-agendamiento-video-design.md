@@ -53,7 +53,7 @@ termina el sábado a las 6:00.
 - Un número de horas que habla de otra cosa (ayuno, sueño, dormir, privación, vigilia, «cada», «antes») **no cuenta**; un rango («12 A 24
   HORAS») es conflicto. Sin esto, «ayuno 6 horas» sería un video de 6 h.
 - Prompt del OCR: excepción para `891901`: el número tras el guion o las horas del estudio van a `observations` («12 HORAS»), nunca a la
-  cantidad. Así se distingue una orden que dice horas de una que trae cantidad 12, que es la pregunta abierta 1.
+  cantidad: el paciente vería «Cantidad: 12» en «¿Es correcto?». Si la orden trae cantidad 12, esa ya vale como horas.
 - Se lee en VALIDATE_OCR antes de que el nombre leído se cambie por el del catálogo (`medical_order.go:1141`).
 - Evento `agendar/video_hours_read` con motivo `video_codigo`, `video_cantidad`, `video_nombre`, `video_observaciones`, `video_conflicto` o
   `video_ninguna` y las horas. Sin PII. Lo que escribe un asesor (sin nombre) no lo emite. Al analizar vale el **primero** de cada
@@ -105,10 +105,10 @@ termina el sábado a las 6:00.
 
 ### G. Tope MRC
 - SIESA cuenta un `891901-12` como 12. En los dos candados el bot pediría 1 y en la lista de espera ya pide 12. Se iguala a 12 en
-  `MRCGroupDemands`, solo para video.
+  `MRCGroupDemands`, solo para video (confirmado por el área).
 
 ### H. Textos
-- «Preséntate 30 minutos antes» daría las 5:00 a. m. Para video: hora de llegada propia y duración. El texto lo confirma el área.
+- Sin cambios: «30 minutos antes» vale también para video (confirmado por el área). La duración ya va en el nombre del estudio.
 
 ## Encendido y vuelta atrás
 
@@ -123,11 +123,11 @@ termina el sábado a las 6:00.
 | Riesgo | Mitigación |
 |---|---|
 | Pocas órdenes traen horas | La entrega 1 lo mide antes de construir el resto |
-| Una cantidad que no son horas se toma como duración | El paciente la ve antes de seguir; pregunta abierta 1 |
+| Una cantidad que no son horas se toma como duración | El área confirmó que siempre son horas; el paciente la ve antes de seguir |
 | Sin SIESA local no se prueba la grabación | Restaurar la réplica antes de esa tarea; sin ella no se despliega la entrega 2 |
 
-## Preguntas abiertas (bloquean encender, no la entrega 1)
+## Respuestas del área (22-dic)
 
-1. En una orden de `891901`, ¿la cantidad son siempre las horas o puede ser número de estudios?
-2. Tope MRC: ¿un video de 12 h cuenta 1 o 12?
-3. ¿A qué hora debe llegar el paciente de video y qué se le dice?
+1. En un `891901` la cantidad son siempre las horas: cantidad 12 = `891901-12`, en un solo espacio.
+2. Tope MRC: un video de 12 h cuenta 12.
+3. Llegada: 30 minutos antes, como los demás estudios; ya está así en la preparación. El texto del bot no cambia.
