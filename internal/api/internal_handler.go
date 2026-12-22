@@ -2552,15 +2552,21 @@ func (h *InternalHandler) HandleWaitingListCheck(w http.ResponseWriter, r *http.
 	}
 	var results []cupsInfo
 	totalNotified := 0
-	for _, code := range cupsCodes {
-		entries, err := h.waitingListRepo.GetWaitingByCups(ctx, code, 100)
-		if err != nil {
+	// Una fila por corrida: un CUPS, o todos los videos en espera, que se reparten los mismos equipos.
+	for _, run := range services.WaitingRuns(cupsCodes) {
+		info := cupsInfo{CupsCode: strings.Join(run, ",")}
+		readErr := false
+		for _, code := range run {
+			entries, err := h.waitingListRepo.GetWaitingByCups(ctx, code, 100)
+			readErr = readErr || err != nil
+			info.Waiting += len(entries)
+		}
+		if readErr {
 			continue
 		}
-		info := cupsInfo{CupsCode: code, Waiting: len(entries)}
-		if !req.DryRun && len(entries) > 0 && h.notifyManager != nil {
+		if !req.DryRun && info.Waiting > 0 && h.notifyManager != nil {
 			var configErr error
-			info.Notified, configErr = h.notifyManager.CheckWaitingListForCupsInRun(ctx, code)
+			info.Notified, configErr = h.notifyManager.CheckWaitingListForCupsInRun(ctx, run...)
 			totalNotified += info.Notified
 			if configErr != nil {
 				// Configuración de Néctar: el próximo CUP fallaría igual (el error ya quedó registrado).

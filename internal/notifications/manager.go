@@ -177,6 +177,8 @@ type EventLogger interface {
 // SlotSearcher checks slot availability (used by Cambio 13 real-time WL check).
 type SlotSearcher interface {
 	GetAvailableSlots(ctx context.Context, query services.SlotQuery) ([]services.AvailableSlot, error)
+	// VideoFreeUnits es cuántos videos caben en esos cupos con los equipos que quedan libres.
+	VideoFreeUnits(ctx context.Context, slots []services.AvailableSlot) (int, error)
 }
 
 // PatientReader lee la ficha del paciente en SIESA. La usa la lista de espera para el teléfono de

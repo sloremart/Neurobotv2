@@ -1863,7 +1863,15 @@ func TestSelfReschedule_CreateSessionError(t *testing.T) {
 // === Cambio 13: CheckWaitingListForCups tests ===
 
 type mockSlotSearcher struct {
-	getSlotsFn func(ctx context.Context, query services.SlotQuery) ([]services.AvailableSlot, error)
+	getSlotsFn   func(ctx context.Context, query services.SlotQuery) ([]services.AvailableSlot, error)
+	videoUnitsFn func(slots []services.AvailableSlot) (int, error)
+}
+
+func (m *mockSlotSearcher) VideoFreeUnits(_ context.Context, slots []services.AvailableSlot) (int, error) {
+	if m.videoUnitsFn != nil {
+		return m.videoUnitsFn(slots)
+	}
+	return len(slots), nil
 }
 
 func (m *mockSlotSearcher) GetAvailableSlots(ctx context.Context, query services.SlotQuery) ([]services.AvailableSlot, error) {

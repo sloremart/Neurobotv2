@@ -1274,3 +1274,37 @@ func TestVideoDayFull(t *testing.T) {
 		t.Error("sin servicio: debía fallar")
 	}
 }
+
+// La capacidad de video es, por día, lo que haya menos: cupos o equipos.
+func TestVideoFreeUnits(t *testing.T) {
+	src := &fakeVideoBookings{bookings: append(videosOn("2027-03-01", 5), videosOn("2027-03-02", 7)...)}
+	svc := videoSlotService(src)
+	var slots []AvailableSlot
+	for day, n := range map[string]int{"2027-03-01": 6, "2027-03-02": 3, "2027-03-05": 2} {
+		for range n {
+			slots = append(slots, AvailableSlot{Date: day})
+		}
+	}
+	got, err := svc.VideoFreeUnits(context.Background(), slots)
+	if err != nil || got != 1+0+2 {
+		t.Fatalf("got %d, err=%v; want 3", got, err)
+	}
+	if want := [][2]string{{"2027-02-26", "2027-03-05"}}; fmt.Sprint(src.ranges) != fmt.Sprint(want) {
+		t.Errorf("una sola lectura del rango: %v", src.ranges)
+	}
+	if got, err := videoSlotService(nil).VideoFreeUnits(context.Background(), nil); got != 0 || err != nil {
+		t.Errorf("sin cupos no hay qué leer: %d %v", got, err)
+	}
+	if _, err := videoSlotService(nil).VideoFreeUnits(context.Background(), slots); err == nil {
+		t.Error("sin fuente debía fallar")
+	}
+}
+
+// Los videos en espera compiten por los mismos equipos: van juntos en una corrida; los demás, como siempre.
+func TestWaitingRuns(t *testing.T) {
+	got := WaitingRuns([]string{"890274", "891901-12", "883101", "891901-6", "891402"})
+	want := [][]string{{"890274"}, {"891901-12", "891901-6"}, {"883101"}, {"891402"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}

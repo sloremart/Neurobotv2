@@ -335,6 +335,7 @@ func isSubset(a, b map[string]bool) bool {
 //   - duplicate=true  → los CUPS nuevos ya están cubiertos por una entrada activa → NO crear (avisar).
 //   - supersedeIDs    → entradas activas cuyos CUPS son subconjunto de la nueva (la orden trae los
 //     mismos + al menos un CUPS nuevo en la misma cita) → se expiran y se crea la nueva (renovar).
+//     Un video de otra duración también reemplaza al que esperaba.
 //
 // Entradas viejas sin procedures_json (datos previos) caen al conjunto {cups_code}.
 func waitingListDedup(ctx context.Context, wlRepo WaitingListCreator, patientID string, newSet map[string]bool) (duplicate bool, supersedeIDs []string) {
@@ -353,11 +354,23 @@ func waitingListDedup(ctx context.Context, wlRepo WaitingListCreator, patientID 
 		if isSubset(newSet, exSet) { // la nueva no aporta CUPS → ya está cubierta
 			return true, nil
 		}
-		if isSubset(exSet, newSet) { // la existente ⊂ la nueva → la nueva la supersede
+		// La existente ⊂ la nueva → la nueva la supersede. También un video de otra duración: un
+		// paciente espera un solo video, el de su última orden.
+		if isSubset(exSet, newSet) || hasVideo(exSet) && hasVideo(newSet) {
 			supersedeIDs = append(supersedeIDs, e.ID)
 		}
 	}
 	return false, supersedeIDs
+}
+
+// hasVideo dice si entre esos CUPS hay una videotelemetría (que siempre va sola en su cita).
+func hasVideo(cups map[string]bool) bool {
+	for c := range cups {
+		if services.IsVideo(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // procedureGroupContextKeys son las claves que pertenecen a UN grupo de procedimientos y no pueden

@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -69,4 +70,54 @@ func (s *SlotService) VideoDayFull(ctx context.Context, day time.Time, excludeAp
 		return false, err
 	}
 	return VideosConnected(bookings, day, excludeApptID) >= VideoEquipment, nil
+}
+
+// VideoFreeUnits dice cuántos videos caben en esos cupos: por día, lo que haya menos, cupos o equipos libres.
+func (s *SlotService) VideoFreeUnits(ctx context.Context, slots []AvailableSlot) (int, error) {
+	if len(slots) == 0 {
+		return 0, nil
+	}
+	perDay := map[time.Time]int{}
+	var first, last time.Time
+	for _, slot := range slots {
+		day, err := time.Parse("2006-01-02", slot.Date)
+		if err != nil {
+			return 0, fmt.Errorf("fecha del cupo: %w", err)
+		}
+		if first.IsZero() || day.Before(first) {
+			first = day
+		}
+		if day.After(last) {
+			last = day
+		}
+		perDay[day]++
+	}
+	bookings, err := s.videoBookingsFor(ctx, first, last)
+	if err != nil {
+		return 0, err
+	}
+	units := 0
+	for day, free := range perDay {
+		units += min(free, max(0, VideoEquipment-VideosConnected(bookings, day, "")))
+	}
+	return units, nil
+}
+
+// WaitingRuns reparte los CUPS en espera en las corridas de la lista de espera: los videos de cualquier duración
+// juntos, porque compiten por los mismos equipos, y cada uno de los demás solo.
+func WaitingRuns(codes []string) [][]string {
+	var runs [][]string
+	video := -1
+	for _, c := range codes {
+		switch {
+		case !IsVideo(c):
+			runs = append(runs, []string{c})
+		case video < 0:
+			video = len(runs)
+			runs = append(runs, []string{c})
+		default:
+			runs[video] = append(runs[video], c)
+		}
+	}
+	return runs
 }

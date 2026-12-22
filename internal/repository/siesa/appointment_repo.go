@@ -1361,15 +1361,25 @@ func (r *AppointmentRepo) DeleteBatch(ctx context.Context, ids []string) error {
 // Consultas auxiliares
 // ────────────────────────────────────────────────────────────────────────────
 
+// futureCupMatch es la comparación con la que HasFutureForCup busca el CUPS: exacta, salvo la videotelemetría,
+// donde cualquier duración cuenta como la misma cita.
+func futureCupMatch(cupCode string) (op, value string) {
+	if utils.BaseCupCode(cupCode) == videoCup {
+		return "LIKE", videoCup + "%"
+	}
+	return "=", cupCode
+}
+
 func (r *AppointmentRepo) HasFutureForCup(ctx context.Context, patientID, cupCode string) (bool, error) {
+	op, cup := futureCupMatch(cupCode)
 	var exists int
 	err := r.db.QueryRowContext(ctx, `
 	SELECT TOP 1 1
 	FROM citas c WITH (NOLOCK)
 	JOIN citas_procedimientos cp WITH (NOLOCK) ON cp.id_cita = c.id
-	WHERE c.autoid = @p1 AND cp.id_procedimiento = @p2
+	WHERE c.autoid = @p1 AND cp.id_procedimiento `+op+` @p2
 	  AND c.fecha >= CAST(GETDATE() AS DATE) AND c.estado != 'C'`,
-		patientID, cupCode).Scan(&exists)
+		patientID, cup).Scan(&exists)
 	if err == nil {
 		return true, nil
 	}
@@ -1381,9 +1391,9 @@ func (r *AppointmentRepo) HasFutureForCup(ctx context.Context, patientID, cupCod
 	SELECT TOP 1 1
 	FROM citas c WITH (NOLOCK)
 	JOIN citas_procedimientos_asuntos cpa WITH (NOLOCK) ON cpa.IdCita = c.id
-	WHERE c.autoid = @p1 AND cpa.CodProcedimiento = @p2
+	WHERE c.autoid = @p1 AND cpa.CodProcedimiento `+op+` @p2
 	  AND c.fecha >= CAST(GETDATE() AS DATE) AND c.estado != 'C'`,
-		patientID, cupCode).Scan(&exists)
+		patientID, cup).Scan(&exists)
 	if err == nil {
 		return true, nil
 	}

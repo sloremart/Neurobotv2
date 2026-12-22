@@ -182,3 +182,19 @@ func TestCreateAppointment_VideoNotStorable_Escalates(t *testing.T) {
 		t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
 	}
 }
+
+// Un paciente tiene una sola espera de video: la misma duración ya está cubierta y otra reemplaza a la vieja.
+func TestWaitingListDedup_Video(t *testing.T) {
+	repo := &testutil.MockWaitingListCreator{
+		GetActiveByPatientFn: func(context.Context, string) ([]domain.WaitingListEntry, error) {
+			return []domain.WaitingListEntry{{ID: "vieja", CupsCode: "891901-12"}, {ID: "eeg", CupsCode: "891402"}}, nil
+		},
+	}
+	if dup, _ := waitingListDedup(context.Background(), repo, "PAT001", map[string]bool{"891901-12": true}); !dup {
+		t.Error("la misma duración es duplicada")
+	}
+	dup, superseded := waitingListDedup(context.Background(), repo, "PAT001", map[string]bool{"891901-6": true})
+	if dup || !slices.Equal(superseded, []string{"vieja"}) {
+		t.Errorf("otra duración reemplaza: dup=%v %v", dup, superseded)
+	}
+}

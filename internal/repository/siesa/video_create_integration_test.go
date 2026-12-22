@@ -71,4 +71,9 @@ func TestCreateVideoAppointment(t *testing.T) {
 	if !found {
 		t.Errorf("la cita creada no está entre los videos del día: %+v", bookings)
 	}
+
+	// Y como cita futura para una espera de otra duración (lista de espera).
+	if future, err := repo.HasFutureForCup(ctx, "5", "891901-6"); err != nil || !future {
+		t.Errorf("HasFutureForCup(891901-6): %v %v", future, err)
+	}
 }

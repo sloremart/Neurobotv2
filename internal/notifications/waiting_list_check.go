@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -42,21 +43,30 @@ func (m *NotificationManager) CheckWaitingListForCups(ctx context.Context, cupsC
 // corrida: además devuelve el error de CONFIGURACIÓN de Néctar (bird.IsProactiveConfigError) en el
 // que se detuvo, para que la corrida no siga con el próximo CUP (otra apertura que no puede entregar).
 // nil en cualquier otro caso.
-func (m *NotificationManager) CheckWaitingListForCupsInRun(ctx context.Context, cupsCode string) (int, error) {
-	if m.wlChecker == nil || m.slotSearcher == nil || m.apptChecker == nil {
+//
+// Recibe una corrida de services.WaitingRuns: un CUPS, o los videos en espera de cualquier duración, que se
+// reparten los mismos equipos en una sola fila FIFO.
+func (m *NotificationManager) CheckWaitingListForCupsInRun(ctx context.Context, run ...string) (int, error) {
+	if len(run) == 0 || m.wlChecker == nil || m.slotSearcher == nil || m.apptChecker == nil {
 		return 0, nil
 	}
 	if m.cfg == nil || m.cfg.BirdTemplateWaitingListProjectID == "" {
 		return 0, nil
 	}
 
+	cupsCode := strings.Join(run, ",") // para el log
+	video := services.IsVideo(run[0])
+	rep := run[0]
+	if video {
+		rep = videoRepresentative() // la corrida puede empezar por uno que el bot no agenda
+	}
 	// Capacidad = total de slots-unidad libres para este CUP (cota para no sobre-notificar).
-	capSlots, err := m.slotSearcher.GetAvailableSlots(ctx, services.SlotQuery{CupsCode: cupsCode, Espacios: 1, MaxSlots: 500})
+	capSlots, err := m.slotSearcher.GetAvailableSlots(ctx, services.SlotQuery{CupsCode: rep, Espacios: 1, MaxSlots: 500})
 	if err != nil {
 		slog.Error("wl_check: capacity query", "cups_code", cupsCode, "error", err)
 		return 0, nil
 	}
-	remaining := len(capSlots)
+	remaining := m.waitingCapacity(ctx, capSlots, video)
 	if remaining == 0 {
 		slog.Info("wl_check: no slots available", "cups_code", cupsCode)
 		return 0, nil
@@ -65,7 +75,12 @@ func (m *NotificationManager) CheckWaitingListForCupsInRun(ctx context.Context, 
 	// Se traen MÁS entradas que la capacidad: con FIFO-con-skip, algunas no caben (requieren más
 	// slots que los disponibles) y hay que mirar más abajo en la fila para encontrar las que sí.
 	// El loop corta al agotar la capacidad.
-	entries, err := m.wlChecker.GetWaitingByCups(ctx, cupsCode, 200)
+	var entries []domain.WaitingListEntry
+	if len(run) == 1 {
+		entries, err = m.wlChecker.GetWaitingByCups(ctx, run[0], 200)
+	} else {
+		entries, err = m.wlChecker.GetWaitingByCupsIn(ctx, run, 200)
+	}
 	if err != nil {
 		slog.Error("wl_check: get waiting entries", "cups_code", cupsCode, "error", err)
 		return 0, nil
@@ -104,42 +119,74 @@ func (m *NotificationManager) CheckWaitingListForSlot(ctx context.Context, codMe
 		return 0
 	}
 
-	// Conjunto elegible = CUPS del médico en esos asuntos. Se resuelve por asunto para poder tomar un
-	// cup representativo por asunto y acotar la capacidad con pocas consultas (≤ nº de asuntos).
-	var eligible, reps []string
+	// Conjunto elegible = CUPS del médico en esos asuntos, resuelto por asunto. El EEG y el video comparten
+	// médico y asunto pero no la franja ni los equipos, así que cada familia corre con su propia capacidad: medida
+	// con un solo CUPS, un video sin cupos dejaba sin aviso al EEG. Todo lo demás va junto, con un CUPS
+	// representativo por asunto para acotar la capacidad con pocas consultas.
+	var eeg, video, rest waitingFamily
 	for _, a := range asuntos {
 		cs, cerr := m.cupsResolver.FindCupsForDoctorAndAsuntos(ctx, codMedi, []int{a})
 		if cerr != nil {
 			slog.Error("wl_slot: eligible cups", "cod_medi", codMedi, "asunto", a, "error", cerr)
 			continue
 		}
-		if len(cs) == 0 {
-			continue
+		restRep := ""
+		for _, c := range cs {
+			switch {
+			case services.IsEEG(c):
+				eeg.eligible, eeg.reps = append(eeg.eligible, c), append(eeg.reps, c)
+			case services.IsVideo(c):
+				// El catálogo trae la fila base; los que esperan llevan sus horas en el código.
+				if !video.video {
+					video.video, video.reps = true, []string{videoRepresentative()}
+					for _, h := range services.BookableVideoHours() {
+						video.eligible = append(video.eligible, services.VideoCode(h))
+					}
+				}
+			default:
+				rest.eligible = append(rest.eligible, c)
+				if restRep == "" {
+					restRep = c
+					rest.reps = append(rest.reps, c)
+				}
+			}
 		}
-		eligible = append(eligible, cs...)
-		reps = append(reps, cs[0])
 	}
-	if len(eligible) == 0 {
+	if len(eeg.eligible)+len(video.eligible)+len(rest.eligible) == 0 {
 		slog.Info("wl_slot: sin cups elegibles", "cod_medi", codMedi, "asuntos", asuntos)
 		return 0
 	}
 
-	entries, err := m.wlChecker.GetWaitingByCupsIn(ctx, eligible, 200)
-	if err != nil {
-		slog.Error("wl_slot: get waiting by cups", "cod_medi", codMedi, "error", err)
-		return 0
+	notified := 0
+	checked := false
+	for _, f := range []waitingFamily{eeg, video, rest} {
+		if len(f.eligible) == 0 {
+			continue
+		}
+		entries, err := m.wlChecker.GetWaitingByCupsIn(ctx, f.eligible, 200)
+		if err != nil {
+			slog.Error("wl_slot: get waiting by cups", "cod_medi", codMedi, "error", err)
+			continue
+		}
+		remaining := m.freeSlotCapacity(ctx, codMedi, f)
+		if remaining == 0 {
+			slog.Info("wl_slot: sin capacidad libre", "cod_medi", codMedi, "agenda_id", agendaID, "cups", f.reps)
+			continue
+		}
+		checked = true
+		n, configErr := m.notifyWaitingEntries(ctx, entries, remaining, WLTriggerSlotRelease)
+		notified += n
+		if n > 0 {
+			slog.Info("wl_slot: notifications sent",
+				"cod_medi", codMedi, "agenda_id", agendaID, "eligible_cups", len(f.eligible), "notified", n)
+		}
+		if configErr != nil {
+			// Configuración de Néctar: la familia siguiente fallaría igual. El error ya quedó registrado.
+			break
+		}
 	}
-	remaining := m.freeSlotCapacity(ctx, codMedi, reps)
-	if remaining == 0 {
-		slog.Info("wl_slot: sin capacidad libre", "cod_medi", codMedi, "agenda_id", agendaID)
+	if !checked {
 		return 0
-	}
-
-	// Un error de configuración de Néctar ya detuvo esta corrida y dejó su único error.
-	notified, _ := m.notifyWaitingEntries(ctx, entries, remaining, WLTriggerSlotRelease)
-	if notified > 0 {
-		slog.Info("wl_slot: notifications sent",
-			"cod_medi", codMedi, "agenda_id", agendaID, "eligible_cups", len(eligible), "notified", notified)
 	}
 	// KPI recuperación de cupos: registrar el disparo por liberación (incluye los que notificaron 0,
 	// p.ej. lista vacía) para tener el denominador "liberaciones que dispararon chequeo". Terminal
@@ -151,25 +198,54 @@ func (m *NotificationManager) CheckWaitingListForSlot(ctx context.Context, codMe
 	return notified
 }
 
+// waitingFamily son los CUPS en espera que se reparten una misma capacidad y los CUPS con los que se mide.
+type waitingFamily struct {
+	eligible, reps []string
+	video          bool
+}
+
+// videoRepresentative es el código con el que se mide la capacidad de video: cualquiera de los que agenda el
+// bot sirve, porque todos usan los mismos cupos; el código a secas no tiene ninguno.
+func videoRepresentative() string {
+	return services.VideoCode(services.BookableVideoHours()[0])
+}
+
+// waitingCapacity es cuántos avisos aguantan esos cupos: uno por cupo y, si son de video, sin pasar de los
+// equipos libres. Sin poder contarlos, ninguno.
+func (m *NotificationManager) waitingCapacity(ctx context.Context, slots []services.AvailableSlot, video bool) int {
+	if !video {
+		return len(slots)
+	}
+	units, err := m.slotSearcher.VideoFreeUnits(ctx, slots)
+	if err != nil {
+		slog.Error("wl_check: video capacity", "error", err)
+		return 0
+	}
+	return units
+}
+
 // freeSlotCapacity cuenta los slots-unidad libres del médico codMedi a través de los CUPS
-// representativos (uno por asunto), deduplicando por (agenda, día, hora). Es la cota para no
+// representativos de la familia, deduplicando por (agenda, día, hora). Es la cota para no
 // sobre-notificar; reutiliza GetAvailableSlots (sin query nueva). Bounded por el nº de asuntos.
-func (m *NotificationManager) freeSlotCapacity(ctx context.Context, codMedi int, repCups []string) int {
+func (m *NotificationManager) freeSlotCapacity(ctx context.Context, codMedi int, f waitingFamily) int {
 	codStr := strconv.Itoa(codMedi)
 	seen := make(map[string]bool)
-	for _, cup := range repCups {
+	var free []services.AvailableSlot
+	for _, cup := range f.reps {
 		slots, err := m.slotSearcher.GetAvailableSlots(ctx, services.SlotQuery{CupsCode: cup, Espacios: 1, MaxSlots: 500})
 		if err != nil {
 			continue
 		}
 		for _, s := range slots {
-			if s.DoctorSiesaCode != codStr {
+			key := strconv.Itoa(s.AgendaID) + "|" + s.Date + "|" + s.TimeSlot
+			if s.DoctorSiesaCode != codStr || seen[key] {
 				continue
 			}
-			seen[strconv.Itoa(s.AgendaID)+"|"+s.Date+"|"+s.TimeSlot] = true
+			seen[key] = true
+			free = append(free, s)
 		}
 	}
-	return len(seen)
+	return m.waitingCapacity(ctx, free, f.video)
 }
 
 // entryQueryKey identifica una consulta de slots por los campos de la entrada que la determinan

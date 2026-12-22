@@ -179,3 +179,18 @@ func TestVideoStorage(t *testing.T) {
 		}
 	}
 }
+
+// Un video futuro de cualquier duración cuenta como cita ya existente; los demás CUPS siguen exactos.
+func TestFutureCupMatch(t *testing.T) {
+	for code, want := range map[string][2]string{
+		"891901-12": {"LIKE", "891901%"},
+		"891901":    {"LIKE", "891901%"},
+		"890274":    {"=", "890274"},
+		"891402":    {"=", "891402"},
+		"891509-8":  {"=", "891509-8"},
+	} {
+		if op, value := futureCupMatch(code); op != want[0] || value != want[1] {
+			t.Errorf("%s: got %s %s, want %v", code, op, value, want)
+		}
+	}
+}

@@ -1,0 +1,184 @@
+package notifications
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/nectar"
+	"github.com/neuro-bot/neuro-bot/internal/observability"
+	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/testutil/fakenectar"
+)
+
+// El EEG y el video comparten médico (24) y asunto (14) pero no la franja ni los equipos: un cupo liberado mide
+// la capacidad de cada uno por separado, para que el video no deje sin aviso al EEG ni al revés.
+
+// waitingClinic es la oferta y la espera de una agenda del médico 24.
+type waitingClinic struct {
+	catalog    []string       // CUPS del médico en el asunto 14
+	slots      map[string]int // cupos libres por código base
+	videoUnits int            // equipos de video libres
+	videoErr   error
+	waiting    []domain.WaitingListEntry // en FIFO
+	notified   []string
+	pools      [][]string // CUPS pedidos en cada corrida
+}
+
+func (c *waitingClinic) manager(client *bird.Client) *NotificationManager {
+	mgr := NewNotificationManager(client, nil, &config.Config{BirdTemplateWaitingListProjectID: "proj-wl"})
+	in := func(codes []string) []domain.WaitingListEntry {
+		c.pools = append(c.pools, codes)
+		var out []domain.WaitingListEntry
+		for _, e := range c.waiting {
+			if slices.Contains(codes, e.CupsCode) {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	mgr.SetWaitingListCheckDeps(
+		&mockSlotSearcher{
+			getSlotsFn: func(_ context.Context, q services.SlotQuery) ([]services.AvailableSlot, error) {
+				// Como el servicio: un video sin duración, o que el bot no agenda, no tiene cupos.
+				if services.IsVideo(q.CupsCode) && !slices.Contains(services.BookableVideoHours(), services.VideoCodeHours(q.CupsCode)) {
+					return nil, nil
+				}
+				var out []services.AvailableSlot
+				for i := range c.slots[services.CatalogCode(q.CupsCode)] {
+					out = append(out, services.AvailableSlot{
+						DoctorSiesaCode: "24", AgendaID: 7, Date: "2027-03-01",
+						TimeSlot: fmt.Sprintf("%s-%d", services.CatalogCode(q.CupsCode), i),
+					})
+				}
+				return out, nil
+			},
+			videoUnitsFn: func(slots []services.AvailableSlot) (int, error) { return min(len(slots), c.videoUnits), c.videoErr },
+		},
+		&mockFutureApptChecker{},
+		&mockWLChecker{
+			getWaitingFn: func(_ context.Context, code string, _ int) ([]domain.WaitingListEntry, error) {
+				return in([]string{code}), nil
+			},
+			getWaitingInFn: func(_ context.Context, codes []string, _ int) ([]domain.WaitingListEntry, error) {
+				return in(codes), nil
+			},
+			markNotifiedFn: func(_ context.Context, id string) (bool, error) {
+				c.notified = append(c.notified, id)
+				return true, nil
+			},
+		},
+		&mockAgendaResolver{fn: func(context.Context, int) ([]int, error) { return []int{14}, nil }},
+		&mockCupsResolver{fn: func(context.Context, int, []int) ([]string, error) { return c.catalog, nil }},
+	)
+	return mgr
+}
+
+func waitingFor(id, code string) domain.WaitingListEntry {
+	return domain.WaitingListEntry{
+		ID: id, PatientID: "P-" + id, CupsCode: code, CupsName: "ESTUDIO", Espacios: 1,
+		PhoneNumber: "+5730055500" + fmt.Sprintf("%02d", len(id)*10+int(id[len(id)-1]%10)),
+	}
+}
+
+// Review Focus 3.
+func TestCheckWaitingListForSlot_EEGAndVideoFamilies(t *testing.T) {
+	waiting := []domain.WaitingListEntry{waitingFor("video1", "891901-12"), waitingFor("eeg2", "891402")}
+	for _, catalog := range [][]string{{"891402", "891901"}, {"891901", "891402"}} {
+		for name, c := range map[string]struct {
+			clinic waitingClinic
+			want   []string
+		}{
+			"cupo de EEG":              {waitingClinic{slots: map[string]int{"891402": 1}, videoUnits: 6}, []string{"eeg2"}},
+			"cupo de video":            {waitingClinic{slots: map[string]int{"891901": 1}, videoUnits: 1}, []string{"video1"}},
+			"los dos":                  {waitingClinic{slots: map[string]int{"891402": 1, "891901": 1}, videoUnits: 1}, []string{"eeg2", "video1"}},
+			"sin equipos":              {waitingClinic{slots: map[string]int{"891402": 1, "891901": 6}}, []string{"eeg2"}},
+			"no se sabe si hay equipo": {waitingClinic{slots: map[string]int{"891402": 1, "891901": 6}, videoUnits: 6, videoErr: errors.New("SIESA caída")}, []string{"eeg2"}},
+		} {
+			t.Run(fmt.Sprintf("%s/%v", name, catalog), func(t *testing.T) {
+				clinic := c.clinic
+				clinic.catalog, clinic.waiting = catalog, waiting
+				n := clinic.manager(wlTestBird(t)).CheckWaitingListForSlot(context.Background(), 24, 7)
+				slices.Sort(clinic.notified)
+				if n != len(c.want) || !slices.Equal(clinic.notified, c.want) {
+					t.Fatalf("avisó a %v (%d), want %v", clinic.notified, n, c.want)
+				}
+			})
+		}
+	}
+}
+
+// Un equipo libre y seis cupos no son seis avisos: uno, al más antiguo de cualquier duración.
+func TestWaitingList_OneFreeEquipmentOneNotice(t *testing.T) {
+	newClinic := func() *waitingClinic {
+		c := &waitingClinic{catalog: []string{"891402", "891901"}, slots: map[string]int{"891901": 6}, videoUnits: 1}
+		for i, code := range []string{"891901-6", "891901-12", "891901-6", "891901-12", "891901-12", "891901-6"} {
+			c.waiting = append(c.waiting, waitingFor(fmt.Sprintf("v%d", i+1), code))
+		}
+		return c
+	}
+	t.Run("cupo liberado", func(t *testing.T) {
+		c := newClinic()
+		if n := c.manager(wlTestBird(t)).CheckWaitingListForSlot(context.Background(), 24, 7); n != 1 || !slices.Equal(c.notified, []string{"v1"}) {
+			t.Fatalf("avisó a %v (%d)", c.notified, n)
+		}
+	})
+	t.Run("tarea diaria", func(t *testing.T) {
+		c := newClinic()
+		n, err := c.manager(wlTestBird(t)).CheckWaitingListForCupsInRun(context.Background(), "891901-12", "891901-6")
+		if err != nil || n != 1 || !slices.Equal(c.notified, []string{"v1"}) {
+			t.Fatalf("avisó a %v (%d, %v)", c.notified, n, err)
+		}
+		if want := [][]string{{"891901-12", "891901-6"}}; fmt.Sprint(c.pools) != fmt.Sprint(want) {
+			t.Fatalf("una sola fila FIFO: %v", c.pools)
+		}
+	})
+}
+
+// Lo demás del médico sigue en una sola corrida FIFO con la capacidad de todos.
+func TestCheckWaitingListForSlot_RestIsOneRun(t *testing.T) {
+	c := &waitingClinic{
+		catalog: []string{"883101", "883221", "883141"}, slots: map[string]int{"883101": 1},
+		waiting: []domain.WaitingListEntry{waitingFor("rm1", "883221"), waitingFor("rm2", "883101")},
+	}
+	c.slots["883221"] = 1
+	c.manager(wlTestBird(t)).CheckWaitingListForSlot(context.Background(), 24, 7)
+	if want := [][]string{{"883101", "883221", "883141"}}; fmt.Sprint(c.pools) != fmt.Sprint(want) || !slices.Equal(c.notified, []string{"rm1"}) {
+		t.Fatalf("corridas %v, avisó a %v", c.pools, c.notified)
+	}
+}
+
+// Un error de configuración de Néctar fallaría igual en la familia siguiente: no se intenta.
+func TestCheckWaitingListForSlot_ConfigErrorStopsFamilies(t *testing.T) {
+	bridge := &fakenectar.Bridge{OpenErr: nectar.ErrUnauthorized}
+	client := wlTestBird(t)
+	client.SetNectar(bridge)
+	c := &waitingClinic{
+		catalog: []string{"891402", "891901"}, slots: map[string]int{"891402": 1, "891901": 1}, videoUnits: 1,
+		waiting: []domain.WaitingListEntry{waitingFor("video1", "891901-12"), waitingFor("eeg2", "891402")},
+	}
+	c.manager(client).CheckWaitingListForSlot(context.Background(), 24, 7)
+	if got := bridge.Opens(); len(got) != 1 || len(c.pools) != 1 {
+		t.Fatalf("aperturas %v, corridas %v", got, c.pools)
+	}
+}
+
+// El KPI de cupos recuperados cuenta liberaciones: un evento por cupo, con la suma de las familias.
+func TestCheckWaitingListForSlot_OneSlotReleasedEvent(t *testing.T) {
+	sink := &observability.CaptureSink{}
+	stop := observability.StartCapture(sink)
+	c := &waitingClinic{
+		catalog: []string{"891402", "891901"}, slots: map[string]int{"891402": 1, "891901": 1}, videoUnits: 1,
+		waiting: []domain.WaitingListEntry{waitingFor("video1", "891901-12"), waitingFor("eeg2", "891402")},
+	}
+	n := c.manager(wlTestBird(t)).CheckWaitingListForSlot(context.Background(), 24, 7)
+	stop()
+	if released := sink.CountStep("lista_espera", "slot_released"); n != 2 || released != 1 {
+		t.Fatalf("avisos %d, eventos slot_released %d; want 2 y 1", n, released)
+	}
+}
