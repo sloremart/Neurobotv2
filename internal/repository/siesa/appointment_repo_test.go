@@ -160,3 +160,22 @@ func TestPrimeraVezControlFor(t *testing.T) {
 		}
 	}
 }
+
+// Un video se graba con su variante 891901-N o no se graba: nunca con el código a secas, que pierde las horas.
+func TestVideoStorage(t *testing.T) {
+	if code, qty, err := videoStorage("891901-12", true, nil); code != "891901-12" || qty != 1 || err != nil {
+		t.Errorf("con variante: %q %d %v", code, qty, err)
+	}
+	if _, _, err := videoStorage("891901-12", false, nil); !errors.Is(err, domain.ErrVideoNotStorable) {
+		t.Errorf("sin variante: %v", err)
+	}
+	cause := errors.New("timeout")
+	if _, _, err := videoStorage("891901-12", false, cause); !errors.Is(err, domain.ErrVideoNotStorable) || !errors.Is(err, cause) {
+		t.Errorf("consulta fallida: %v", err)
+	}
+	for _, code := range []string{"891901", "891901-1", "891901-8"} {
+		if _, _, err := videoStorage(code, true, nil); !errors.Is(err, domain.ErrVideoNotStorable) {
+			t.Errorf("%s no dice las horas: %v", code, err)
+		}
+	}
+}

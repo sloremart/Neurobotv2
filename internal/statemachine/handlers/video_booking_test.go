@@ -172,3 +172,13 @@ func TestCreateAppointment_VideoNilSlotService_Escalates(t *testing.T) {
 		t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
 	}
 }
+
+// Review Focus 6: si SIESA no tiene la variante con horas, un asesor; no «intenta más tarde».
+func TestCreateAppointment_VideoNotStorable_Escalates(t *testing.T) {
+	// Como lo devuelve el repo: envuelto, y aquí con un plazo vencido por causa.
+	clinic := &videoClinic{createErr: errors.Join(domain.ErrVideoNotStorable, context.DeadlineExceeded)}
+	res := clinic.book(context.Background(), t, videoBookingSess("891901-12"), clinic)
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+		t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
+	}
+}

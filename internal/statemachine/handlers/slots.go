@@ -2141,7 +2141,7 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 		} else {
 			apptID, err = create()
 		}
-		if errors.Is(err, errVideoCapacity) {
+		if errors.Is(err, errVideoCapacity) || errors.Is(err, domain.ErrVideoNotStorable) {
 			slog.Error("create_appointment_video_not_saved", "session_id", sess.ID, "cups_code", videoCode, "error", err)
 			return specialStudyEscalation(sess, videoCode, "create_appointment", changesExistingBooking(sess)), nil
 		}

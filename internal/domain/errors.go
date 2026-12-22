@@ -12,3 +12,7 @@ import "errors"
 // El handler de agendamiento lo trata como "slot tomado": avisa al paciente y re-busca horarios
 // frescos, en vez de devolver un error genérico de callejón sin salida.
 var ErrSlotTaken = errors.New("slot_taken")
+
+// ErrVideoNotStorable indica que SIESA no tiene (o no se pudo comprobar) la variante 891901-N de una
+// videotelemetría. No se graba con el código a secas, que perdería la duración: la agenda un asesor.
+var ErrVideoNotStorable = errors.New("video sin variante en SIESA")
