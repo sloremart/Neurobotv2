@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
 	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
@@ -89,7 +90,7 @@ func IsVideo(code string) bool {
 }
 
 // videoDurations son las duraciones en horas con código propio en SIESA (891901-4 … 891901-72).
-var videoDurations = map[int]bool{4: true, 6: true, 12: true, 24: true, 48: true, 72: true}
+var videoDurations = domain.VideoDurations
 
 var (
 	// writtenHours: «12 HORAS», «24H», «6-12 HRS», «12 A 24 HORAS», «12 (DOCE) HORAS». El grupo 1 es el

@@ -9,6 +9,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 var _ repository.ScheduleRepository = (*ScheduleRepo)(nil)
@@ -178,6 +179,63 @@ func (r *ScheduleRepo) FindAvailableSlots(ctx context.Context, asuntoID int, aft
 		slots = append(slots, s)
 	}
 	return slots, rows.Err()
+}
+
+// videoDoctor es el cod_medi con el que SIESA agenda las videotelemetrías (y los EEG).
+const videoDoctor = 24
+
+// FindVideoBookings devuelve las videotelemetrías no canceladas entre dos fechas civiles, las dos incluidas:
+// una por cita, con su duración. Es la cuenta de equipos ocupados: sin caché y sin topes.
+func (r *ScheduleRepo) FindVideoBookings(ctx context.Context, from, to time.Time) ([]domain.VideoBooking, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT CAST(c.id AS VARCHAR(20)), CAST(c.fecha AS DATE), RTRIM(cp.id_procedimiento), ISNULL(CAST(cp.Cantidad AS INT), 0)
+FROM citas c WITH (NOLOCK)
+JOIN citas_procedimientos cp WITH (NOLOCK) ON cp.id_cita = c.id
+WHERE c.cod_medi = @p1
+  AND c.fecha >= CAST(@p2 AS DATE) AND c.fecha < CAST(@p3 AS DATE)
+  AND ISNULL(c.estado, '') <> 'C'
+  AND cp.id_procedimiento LIKE '891901%'
+ORDER BY c.id`,
+		videoDoctor, from.Format("2006-01-02"), to.AddDate(0, 0, 1).Format("2006-01-02"))
+	if err != nil {
+		return nil, fmt.Errorf("find video bookings: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var bookings []domain.VideoBooking
+	for rows.Next() {
+		var b domain.VideoBooking
+		var code string
+		var qty int
+		if err := rows.Scan(&b.AppointmentID, &b.Date, &code, &qty); err != nil {
+			return nil, fmt.Errorf("find video bookings: %w", err)
+		}
+		b.Hours = videoBookedHours(code, qty)
+		bookings = addVideoBooking(bookings, b)
+	}
+	return bookings, rows.Err()
+}
+
+// videoBookedHours es la duración de un video ya agendado: las horas del código, si no la cantidad y, si
+// ninguna es una duración, 24 (mejor contar un equipo de más que de menos).
+func videoBookedHours(code string, qty int) int {
+	if n := utils.CupQuantity(code); domain.VideoDurations[n] {
+		return n
+	}
+	if domain.VideoDurations[qty] {
+		return qty
+	}
+	return 24
+}
+
+// addVideoBooking suma b a la lista, que llega ordenada por cita: dos filas de la misma cita son un solo
+// equipo, el tiempo de la más larga.
+func addVideoBooking(bookings []domain.VideoBooking, b domain.VideoBooking) []domain.VideoBooking {
+	if last := len(bookings) - 1; last >= 0 && bookings[last].AppointmentID == b.AppointmentID {
+		bookings[last].Hours = max(bookings[last].Hours, b.Hours)
+		return bookings
+	}
+	return append(bookings, b)
 }
 
 // FindByScheduleID busca una agenda en programacion_medico por ID y tipo de procedimiento.
