@@ -389,7 +389,10 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 
 		var results []llm.ToolResult
 		fail := func(call llm.ToolCall, err error) {
-			invalid++
+			var fixable notUsableError
+			if !errors.As(err, &fixable) {
+				invalid++
+			}
 			a.logAction(ctx, st, call.Name, "invalid", "", 0)
 			results = append(results, llm.ToolResult{CallID: call.ID, Content: err.Error(), IsError: true})
 		}
@@ -614,12 +617,18 @@ func (a *Agent) handOff(ctx context.Context, st *stay, cause, outcome, summary s
 	if st.reason == sm.EscalationReasonPatientAsked || st.patientAsked {
 		r.WithContext(sm.CtxPatientAskedForAgent, "1")
 	}
-	if summary != "" {
+	note := summary
+	prev := strings.TrimSpace(st.sess.GetContext("escalation_note"))
+	switch answers := patientAnswers(st.tr); {
+	case summary != "" && prev != "":
+		note = "Resumen del asistente: " + summary
+	case summary == "" && answers != "":
+		// Sin resumen del modelo (un corte, «asesor», leer_orden), lo contestado no se pierde.
+		note = "Lo que contestó al asistente: " + answers
+	}
+	if note != "" {
 		// La nota del paso (p. ej. los candidatos de una orden dudosa) se conserva delante.
-		if prev := strings.TrimSpace(st.sess.GetContext("escalation_note")); prev != "" {
-			summary = prev + "\nResumen del asistente: " + summary
-		}
-		r.WithContext("escalation_note", summary)
+		r.WithContext("escalation_note", strings.TrimSpace(prev+"\n"+note))
 	}
 	return r
 }

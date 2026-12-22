@@ -14,6 +14,8 @@ const (
 	maxTranscriptRunes   = 1000
 	// maxNoteRunes es el tope de la nota de la duda de la orden que ve el asistente.
 	maxNoteRunes = 600
+	// maxAnswerPairs son las respuestas del paciente que viajan a la persona sin resumen del modelo.
+	maxAnswerPairs = 3
 )
 
 // Quién dijo cada cosa en la transcripción.
@@ -69,6 +71,22 @@ func (t transcript) add(role, text string) transcript {
 		out = out[len(out)-maxTranscriptEntries:]
 	}
 	return out
+}
+
+// patientAnswers son las últimas preguntas del asistente con lo que contestó el paciente, en una línea para
+// la persona; "" si no hubo ninguna.
+func patientAnswers(t transcript) string {
+	var pairs []string
+	for i := 1; i < len(t); i++ {
+		if t[i].Role == rolePatient && t[i-1].Role == roleAssistant {
+			pairs = append(pairs, oneLine(t[i-1].Text)+" «"+oneLine(t[i].Text)+"»")
+		}
+	}
+	text := strings.Join(pairs[max(0, len(pairs)-maxAnswerPairs):], "; ")
+	if r := []rune(text); len(r) > maxSummaryRunes {
+		text = string(r[len(r)-maxSummaryRunes:]) // lo último contestado es lo que importa
+	}
+	return text
 }
 
 // encode es la transcripción como se guarda en la sesión.

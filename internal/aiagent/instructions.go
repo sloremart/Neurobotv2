@@ -167,13 +167,15 @@ func instructions(reason, step string) string {
 	}
 
 	b.WriteString("\nAcciones (úsalas en vez de describirlas):\n")
-	b.WriteString("- ver_menu_retorno: las opciones con que se puede devolver al bot en este paso.\n")
+	b.WriteString("- ver_menu_retorno: las opciones con que se puede devolver al bot en este paso; no le ofrezcas ")
+	b.WriteString("al paciente nada que no esté ahí.\n")
 	b.WriteString("- devolver_al_bot: cuando ya sabes qué opción (y qué dato) sigue; el bot continúa solo. ")
 	b.WriteString("En mensaje puedes poner una sola frase corta para el paciente, solo cuando necesita saber qué sigue ")
 	b.WriteString("(por ejemplo, por qué debe enviar de nuevo la foto de su orden); no repitas lo que el bot va a preguntar.\n")
 	b.WriteString("- pasar_a_persona: cuando el paciente lo pide, no puedes ayudar o hay riesgo de equivocarte; ")
-	b.WriteString("deja un resumen breve para la persona.\n")
-	b.WriteString("- terminar: cuando el paciente ya no necesita nada más.\n")
+	b.WriteString("deja un resumen breve para la persona, con lo que el paciente ya contestó (por ejemplo, con o sin ")
+	b.WriteString("contraste, primera vez o control).\n")
+	b.WriteString("- terminar: cuando el paciente ya no necesita nada más o quiere volver al menú principal (lo deja ahí).\n")
 	if reason == sm.EscalationReasonCupsPossibleMisread {
 		b.WriteString("- leer_orden: cuando la duda es el código de la orden; el bot lo vuelve a leer y él decide ")
 		b.WriteString("si sigue con ese código, le pide otra foto al paciente o pasa el caso a una persona. Tú no eliges códigos.\n")

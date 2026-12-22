@@ -94,9 +94,29 @@ type InputField struct {
 func (m *Machine) InputDescriptor(sess *session.Session, step string) InputDescriptor {
 	d := InputDescriptor{Step: step, Options: descriptorOptions(sess, step)}
 
-	in, offers := returnInputFor(step)
+	in, _ := returnInputFor(step)
+	field, offers := ReturnInputField(sess, step)
 	if !offers {
 		return d
+	}
+	if field.Help == "" {
+		field.Help = m.defaultHelp(step)
+	}
+	d.Fields = []InputField{field}
+	d.ResumesAt = in.Target
+	// Un campo único requerido ES un mínimo de uno: el bot rechaza el vacío.
+	if in.Required {
+		d.MinFields = 1
+	}
+	return d
+}
+
+// ReturnInputField es el campo que el paso ofrece para escribir el dato; ok=false si no ofrece ninguno. Sin
+// ayuda registrada sale vacía: la de por omisión depende de la máquina (InputDescriptor la completa).
+func ReturnInputField(sess *session.Session, step string) (InputField, bool) {
+	in, offers := returnInputFor(step)
+	if !offers {
+		return InputField{}, false
 	}
 	field := InputField{
 		Key: InputFieldKey, Label: in.Label, Kind: in.Kind, Help: in.Help,
@@ -118,16 +138,7 @@ func (m *Machine) InputDescriptor(sess *session.Session, step string) InputDescr
 	if field.Label == "" {
 		field.Label = defaultReturnInputLabel
 	}
-	if field.Help == "" {
-		field.Help = m.defaultHelp(step)
-	}
-	d.Fields = []InputField{field}
-	d.ResumesAt = in.Target
-	// Un campo único requerido ES un mínimo de uno: el bot rechaza el vacío.
-	if in.Required {
-		d.MinFields = 1
-	}
-	return d
+	return field, true
 }
 
 // descriptorOptions son los botones del paso en la forma del descriptor: las salidas del paso y
