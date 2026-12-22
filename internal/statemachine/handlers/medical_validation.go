@@ -24,7 +24,7 @@ func RegisterMedicalValidationHandlers(m *sm.Machine, gfrSvc *services.GFRServic
 	// CHECK_SPECIAL_CUPS es automático y escala de forma determinista con el mismo CUPS: la salida
 	// que reanuda lleva los CUPS que el agente escribió (C6), y si el agente ya gestionó este
 	// procedimiento, el bot sigue con el siguiente grupo (P1-5).
-	sm.RegisterReturnInput(sm.StateCheckSpecialCups, agentCupsReplaceOrderInput())
+	sm.RegisterReturnInput(sm.StateCheckSpecialCups, agentCupsReplaceOrderInput(procRepo))
 	sm.RegisterResumeLabel(sm.StateCheckSpecialCups, agentCupsResumeLabel)
 	sm.RegisterReturnMenu(sm.StateCheckSpecialCups, nextProcedureOption)
 	// Queda una cita por agendar con estos CUPS.

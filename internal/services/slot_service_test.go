@@ -1115,3 +1115,20 @@ func TestGetAvailableSlots_EEGWithSedation_NoSlots(t *testing.T) {
 		t.Fatalf("got %d slots, err=%v, buscó=%v; want 0, nil, false", len(slots), err, called)
 	}
 }
+
+// Sin quien cuente los equipos ocupados no se ofrece ningún cupo de video, aunque la casilla esté marcada.
+func TestSlots_VideoWithoutCapacitySource(t *testing.T) {
+	sched := &mockScheduleRepo{
+		findAvailableSlotsFn: func(_ context.Context, _ int, _ string, _ []int) ([]domain.AvailableSlotRow, error) {
+			return dayRows("12345", "Dr. Video", "2026-03-16", 1, 5, 5*60+30, 6*60), nil
+		},
+	}
+	svc := NewSlotService(eegProcRepo(true), sched)
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true})
+	})
+	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891901-12", MaxSlots: 10})
+	if err != nil || len(slots) != 0 {
+		t.Fatalf("got %d cupos, err=%v; want 0, nil", len(slots), err)
+	}
+}

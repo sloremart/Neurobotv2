@@ -56,7 +56,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 		sm.StateAskMedicalOrder, sm.StateUploadMedicalOrder, sm.StateValidateOCR,
 		sm.StateOCRFailed, sm.StateConfirmOCRResult, sm.StateAskManualCups,
 	} {
-		sm.RegisterReturnInput(step, agentCupsReturnInput())
+		sm.RegisterReturnInput(step, agentCupsReturnInput(procedureRepo))
 		sm.RegisterResumeLabel(step, agentCupsResumeLabel)
 		// Sin los CUPS leídos de la orden el flujo no sigue: queda esperando el retorno del agente.
 		sm.RegisterResolveGuard(step, sm.ResolveGuardPendingReturn)
@@ -102,7 +102,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	m.Register(sm.StateUploadEmgOrder, uploadEmgOrderHandler(ocrSvc, birdClient, cfg))
 	// Los CUPS escritos aquí son los de la orden de EMG: en Néctar el comando de CUPS los suma a
 	// los dependientes de la 1ª orden (emg_dep_cups_json) si los hay, como el handler con la foto (C5).
-	emgCups := agentCupsReturnInput()
+	emgCups := agentCupsReturnInput(procedureRepo)
 	emgCups.Label = "CUPS de la orden de electromiografía (si ya se leyeron dependientes de la 1ª orden, se suman)"
 	sm.RegisterReturnInput(sm.StateUploadEmgOrder, emgCups)
 	sm.RegisterResumeLabel(sm.StateUploadEmgOrder, agentCupsResumeLabel)
@@ -122,7 +122,7 @@ const agentCupsPattern = `^\s*[^\s:]+(:(100|[1-9][0-9]?))?(\s+[^\s:]+(:(100|[1-9
 // agentCupsReturnInput es el campo de CUPS que el agente de Néctar llena en los pasos de la orden.
 // Validate lee con services.ParseAgentCups, la MISMA gramática del comando `/bot cups`, para que
 // un dato que el campo acepta nunca sea uno que el comando rechaza.
-func agentCupsReturnInput() sm.ReturnInput {
+func agentCupsReturnInput(procRepo repository.ProcedureRepository) sm.ReturnInput {
 	return sm.ReturnInput{
 		Kind:     sm.InputKindText,
 		Label:    "CUPS leídos de la orden (código[:cantidad], separados por espacio)",
@@ -140,17 +140,26 @@ func agentCupsReturnInput() sm.ReturnInput {
 			if problem := services.AgentCupsQuantityProblem(cups); problem != "" {
 				return sm.Reject(problem)
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), agentCupsLookupTimeout)
+			defer cancel()
+			if problem := services.AgentVideoHoursProblem(ctx, procRepo, cups); problem != "" {
+				return sm.Reject(problem)
+			}
 			return sm.InputRejection{}
 		},
 	}
 }
 
+// agentCupsLookupTimeout acota la lectura del catálogo (con caché) al validar el campo de CUPS del asesor,
+// que no recibe ctx.
+const agentCupsLookupTimeout = 5 * time.Second
+
 // agentCupsReplaceOrderInput es el campo de CUPS de los pasos donde la orden ya está agrupada
 // (SEARCH_SLOTS, CHECK_SPECIAL_CUPS): lo escrito vuelve a VALIDATE_OCR y REEMPLAZA la orden entera,
 // así que se borra todo lo que pertenecía a sus grupos (procedureGroupContextKeys) y el agente lo
 // lee en la ayuda del campo.
-func agentCupsReplaceOrderInput() sm.ReturnInput {
-	in := agentCupsReturnInput()
+func agentCupsReplaceOrderInput(procRepo repository.ProcedureRepository) sm.ReturnInput {
+	in := agentCupsReturnInput(procRepo)
 	in.Help = "Lo escrito reemplaza la orden completa, procedimientos pendientes incluidos."
 	in.Clear = slices.Clone(procedureGroupContextKeys)
 	return in
@@ -1154,6 +1163,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					cup.Code = code
 				}
 				cup.Name = proc.Name
+				if services.IsVideo(cup.Code) {
+					cup.Name = services.VideoName(proc.Name, services.VideoCodeHours(cup.Code))
+				}
 			}
 			valid = append(valid, cup)
 		}
@@ -1636,6 +1648,9 @@ func askManualCupsHandler(procedureRepo repository.ProcedureRepository) sm.State
 				WithText("No pudimos buscar procedimientos en este momento. Por favor intenta de nuevo.").
 				WithEvent("procedure_search_error", map[string]interface{}{"error": err.Error()}), nil
 		}
+
+		// La duración de un video la dice la orden, no el paciente: sus filas con horas no se ofrecen.
+		procs = slices.DeleteFunc(procs, func(p domain.Procedure) bool { return services.VideoCodeHours(p.Code) > 0 })
 
 		if len(procs) == 0 {
 			return sm.NewResult(sess.CurrentState).

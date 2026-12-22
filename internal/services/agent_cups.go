@@ -1,9 +1,13 @@
 package services
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/neuro-bot/neuro-bot/internal/repository"
 )
 
 // MaxCupsQuantity es la cantidad máxima de un CUPS que el bot agenda solo. La cantidad la extrae
@@ -25,6 +29,30 @@ func AgentCupsQuantityProblem(cups []CUPSEntry) string {
 	for _, c := range cups {
 		if c.Quantity > MaxCupsQuantity {
 			return fmt.Sprintf("La cantidad máxima por CUPS es %d (%s tiene %d).", MaxCupsQuantity, c.Code, c.Quantity)
+		}
+	}
+	return ""
+}
+
+// AgentVideoHoursProblem es el motivo cuando el asesor escribe un video que el bot no podría agendar: sin una
+// duración que exista, o de varios días. Solo con la casilla del video encendida ("" si no, o sin catálogo):
+// apagada, todo video vuelve al asesor como siempre. La comparten el comando `/bot cups` y el campo de Néctar.
+func AgentVideoHoursProblem(ctx context.Context, repo repository.ProcedureRepository, cups []CUPSEntry) string {
+	if repo == nil {
+		return ""
+	}
+	for _, c := range cups {
+		if !IsVideo(c.Code) {
+			continue
+		}
+		if !SpecialStudyBookable(ctx, repo, VideoCode(BookableVideoHours()[0])) {
+			return ""
+		}
+		switch hours, _ := VideoHours(c); {
+		case hours == 0:
+			return fmt.Sprintf("Escribe %s con sus horas: por ejemplo %s para 12 horas.", SpecialBase(c.Code), VideoCode(12))
+		case !slices.Contains(BookableVideoHours(), hours):
+			return fmt.Sprintf("Videotelemetría de %d horas, coordínala tú: el bot solo agenda 4, 6 y 12 h.", hours)
 		}
 	}
 	return ""

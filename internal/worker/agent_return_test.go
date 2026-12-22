@@ -11,12 +11,14 @@ import (
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	"github.com/neuro-bot/neuro-bot/internal/statemachine"
 	"github.com/neuro-bot/neuro-bot/internal/statemachine/handlers"
+	"github.com/neuro-bot/neuro-bot/internal/testutil"
 )
 
 // Retorno del agente desde Néctar: el token que eligió (o el dato que escribió) se traduce
@@ -1278,5 +1280,24 @@ func TestHandleAgentCups_PersistsWrittenCups(t *testing.T) {
 	})
 	if !strings.Contains(saved, "883141") {
 		t.Fatalf("ocr_cups_json debe guardarse en la BD, guardado = %q", saved)
+	}
+}
+
+// El comando de CUPS del asesor rechaza un video sin horas si el bot los agenda (casilla marcada), igual que
+// el campo de Néctar; con la casilla apagada entra como siempre.
+func TestHandleAgentCups_VideoHours(t *testing.T) {
+	for name, marked := range map[string]bool{"marcada": true, "apagada": false} {
+		t.Run(name, func(t *testing.T) {
+			pool, _, _, sess, _, _ := returnSession(t, statemachine.StateCheckSpecialCups)
+			pool.SetProcedureRepo(&testutil.MockProcedureRepo{
+				FindByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+					return &domain.Procedure{Code: code, IsActive: true, BotSchedules: marked}, nil
+				},
+			})
+			problem := pool.handleAgentCups(context.Background(), sess, AgentCommand{Phone: sess.PhoneNumber, Data: "891901"})
+			if marked != strings.Contains(problem, "891901-12") || marked == (sess.GetContext("ocr_cups_json") != "") {
+				t.Fatalf("motivo %q, orden %q", problem, sess.GetContext("ocr_cups_json"))
+			}
+		})
 	}
 }

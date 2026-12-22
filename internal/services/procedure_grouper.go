@@ -306,6 +306,7 @@ func GroupByServiceFromDB(ctx context.Context, cups []CUPSEntry, procRepo reposi
 			// Un video ocupa un solo cupo, dure lo que dure.
 			if IsVideo(c.Code) {
 				ec.RequiredSpaces = 1
+				ec.Name = VideoName(proc.Name, VideoCodeHours(c.Code))
 			}
 		}
 		enriched = append(enriched, ec)

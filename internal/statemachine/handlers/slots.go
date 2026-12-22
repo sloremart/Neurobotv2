@@ -497,7 +497,7 @@ func RegisterSlotHandlers(
 	// SEARCH_SLOTS es automático y escala de forma determinista: devolverlo tal cual lo re-ejecuta y
 	// vuelve a escalar (P1-5). La salida que reanuda lleva los CUPS que el agente escribió (C6), y
 	// si el agente ya gestionó este procedimiento, el bot sigue con el siguiente grupo.
-	sm.RegisterReturnInput(sm.StateSearchSlots, agentCupsReplaceOrderInput())
+	sm.RegisterReturnInput(sm.StateSearchSlots, agentCupsReplaceOrderInput(procRepo))
 	sm.RegisterResumeLabel(sm.StateSearchSlots, agentCupsResumeLabel)
 	sm.RegisterReturnMenu(sm.StateSearchSlots, nextProcedureOption)
 	// Queda una cita por agendar: el candado de Resolver espera la cita.

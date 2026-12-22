@@ -115,24 +115,25 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 	if len(groupCups) == 0 {
 		groupCups = []string{query.CupsCode}
 	}
+	// Las horas de un video solo están en su código: se guardan antes de buscar con la fila base.
+	orderedCups := groupCups
 	// Un EEG o un video busca con su fila base (asunto y médicos), aunque llegue con «-1», «PED» o sus
 	// horas (p. ej. la reprogramación de una cita de asesor): la fila con sufijo se ignora.
 	query.CupsCode = CatalogCode(query.CupsCode)
 	groupCups = catalogCodes(groupCups)
 
-	// Estudios especiales (EEG, sueño, video): el bot solo agenda el EEG con la casilla agenda_bot
-	// encendida; los demás y el EEG apagado dan cero cupos (la lista de espera sigue esperando).
+	// Estudios especiales (EEG, sueño, video): el bot solo agenda el EEG y el video de 4, 6 o 12 horas
+	// con la casilla agenda_bot encendida; los demás dan cero cupos (la lista de espera sigue esperando).
 	// Con un especial agendable hace falta la lista de festivos para no ofrecer un cupo en festivo.
 	var holidays *config.BusinessHours
 	hasSpecial := false
+	hasVideo := false
 	for _, c := range groupCups {
-		if IsSpecialStudy(c) {
-			hasSpecial = true
-			break
-		}
+		hasSpecial = hasSpecial || IsSpecialStudy(c)
+		hasVideo = hasVideo || IsVideo(c)
 	}
 	if hasSpecial {
-		if code, blocked := SpecialStudyBlocked(ctx, s.procedureRepo, groupCups); blocked {
+		if code, blocked := SpecialStudyBlocked(ctx, s.procedureRepo, orderedCups); blocked {
 			slog.Info("special_study_not_bookable_no_slots", "cups_code", code)
 			return nil, nil
 		}
@@ -152,6 +153,11 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 			return nil, nil
 		}
 		holidays = &hours
+		// Sin saber cuántos equipos hay ocupados no se ofrece ningún video.
+		if hasVideo {
+			slog.Warn("video_no_capacity_source", "cups_code", query.CupsCode)
+			return nil, nil
+		}
 	}
 
 	// 1. Resolve the SIESA subject for this CUPS. Sedation (patient-declared) overrides.

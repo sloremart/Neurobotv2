@@ -194,3 +194,45 @@ func TestCatalogCode(t *testing.T) {
 		}
 	}
 }
+
+// Un video es agendable con 4, 6 o 12 horas y la casilla en su fila BASE activa; nada más cuenta.
+func TestSpecialStudyBookable_Video(t *testing.T) {
+	ctx := context.Background()
+	on := &domain.Procedure{IsActive: true, BotSchedules: true}
+	marked := &mockProcRepo{procs: map[string]*domain.Procedure{"891901": on}}
+	for code, want := range map[string]bool{
+		"891901-4": true, "891901-6": true, "891901-12": true,
+		"891901-24": false, "891901-48": false, "891901-72": false,
+		"891901": false, "891901-1": false, "891901PED": false, "891901-8": false,
+	} {
+		if got := SpecialStudyBookable(ctx, marked, code); got != want {
+			t.Errorf("%s: got %v, want %v", code, got, want)
+		}
+	}
+	for name, base := range map[string]*domain.Procedure{
+		"sin casilla": {IsActive: true}, "inactiva": {BotSchedules: true},
+	} {
+		repo := &mockProcRepo{procs: map[string]*domain.Procedure{"891901": base, "891901-12": on}}
+		if SpecialStudyBookable(ctx, repo, "891901-12") {
+			t.Errorf("base %s: no debía ser agendable aunque la fila con horas esté marcada", name)
+		}
+	}
+}
+
+func TestVideoName(t *testing.T) {
+	const base = "MONITORIZACIÓN ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO"
+	for in, want := range map[string]string{
+		base:                      base + " (12 horas)",
+		base + " (12 horas)":      base + " (12 horas)",
+		base + " 12 HORAS":        base + " (12 horas)",
+		base + " 6 (SEIS) HORAS ": base + " (12 horas)",
+	} {
+		if got := VideoName(in, 12); got != want {
+			t.Errorf("VideoName(%q, 12) = %q, want %q", in, got, want)
+		}
+	}
+	// Sin duración el nombre no puede decir una: al revalidar se leería como la de la orden.
+	if got := VideoName(base+" 12 HORAS", 0); got != base {
+		t.Errorf("sin horas: %q", got)
+	}
+}

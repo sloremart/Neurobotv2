@@ -452,6 +452,9 @@ func main() {
 	workerPool.SetTracker(tracker)
 	workerPool.SetAgentActivityChecker(escalationRepo) // acuse durante escalación (§8.1 #6)
 	workerPool.SetOCRService(ocrSvc)
+	if repos != nil {
+		workerPool.SetProcedureRepo(repos.Procedure)
+	}
 	workerPool.SetInboxRepo(inboxRepo)
 	workerPool.SetBotEnabled(cfg.BotEnabled)
 	// El horario EN PALABRAS: lo nombra el aviso de cola vencida (Néctar devuelve el caso que

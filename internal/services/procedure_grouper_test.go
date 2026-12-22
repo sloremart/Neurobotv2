@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -1510,7 +1509,7 @@ func TestGroup_VideoIgnoresOwnRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(groups) != 1 || groups[0].Espacios != 1 || groups[0].Cups[0].Code != "891901-12" ||
-		!strings.HasPrefix(groups[0].Cups[0].Name, "VIDEOTELEMETRIA") {
+		groups[0].Cups[0].Name != "VIDEOTELEMETRIA (12 horas)" {
 		t.Fatalf("grupo del video: %+v", groups)
 	}
 }

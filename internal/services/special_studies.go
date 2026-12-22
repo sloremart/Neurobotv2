@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,10 +56,14 @@ func catalogCodes(codes []string) []string {
 	return out
 }
 
-// SpecialStudyBookable indica si el bot puede agendar el código: agenda un especial solo si es EEG y su fila BASE del catálogo
-// está activa con agenda_bot. Nunca lee la fila con sufijo; error o fila ausente = no.
+// BookableVideoHours son las duraciones de video que agenda el bot; las de varios días van con un asesor.
+func BookableVideoHours() []int { return []int{4, 6, 12} }
+
+// SpecialStudyBookable indica si el bot puede agendar el código: agenda un especial solo si es un EEG, o un video de
+// BookableVideoHours, y su fila BASE del catálogo está activa con agenda_bot. Nunca lee la fila con sufijo; error o fila
+// ausente = no.
 func SpecialStudyBookable(ctx context.Context, repo repository.ProcedureRepository, code string) bool {
-	if !IsEEG(code) {
+	if !IsEEG(code) && !slices.Contains(BookableVideoHours(), VideoCodeHours(code)) {
 		return false
 	}
 	p, err := repo.FindByCode(ctx, SpecialBase(code))
@@ -191,4 +197,17 @@ func NormalizeVideoEntries(cups []CUPSEntry) []CUPSEntry {
 		out = append(out, c)
 	}
 	return out
+}
+
+// nameHours: las horas que un nombre ya dice («12 HORAS», «(12 horas)»).
+var nameHours = regexp.MustCompile(`(?i)\s*\(?\b\d{1,2}\s*(?:\([a-z]+\)\s*)?(?:horas?|hrs?|hs|h)\b\)?`)
+
+// VideoName es el nombre del video que ve el paciente: el del catálogo con las horas de SU orden. Las que
+// traiga el catálogo se quitan siempre (con hours 0 no queda ninguna): al revalidar se leerían como las de la orden.
+func VideoName(name string, hours int) string {
+	name = strings.TrimSpace(nameHours.ReplaceAllString(name, ""))
+	if hours == 0 {
+		return name
+	}
+	return fmt.Sprintf("%s (%d horas)", name, hours)
 }

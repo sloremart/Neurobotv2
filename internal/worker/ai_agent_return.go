@@ -190,7 +190,7 @@ func (p *MessageWorkerPool) resolveAIAgentCups(ctx context.Context, sess *sessio
 ) (AgentCommand, map[string]string, string) {
 	update := map[string]string{}
 	if command == statemachine.ReturnCommandCups {
-		_, cupsJSON, mergeEmg, _, problem := agentCupsInput(sess, cmd.Data, step)
+		_, cupsJSON, mergeEmg, _, problem := p.agentCupsInput(ctx, sess, cmd.Data, step)
 		if problem != "" {
 			return cmd, nil, problem
 		}

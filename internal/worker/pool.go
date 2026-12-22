@@ -17,6 +17,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/nectarreports"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
+	"github.com/neuro-bot/neuro-bot/internal/repository"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	"github.com/neuro-bot/neuro-bot/internal/statemachine"
@@ -276,7 +277,8 @@ type MessageWorkerPool struct {
 	machine         MessageProcessor
 	tracker         *tracking.EventTracker
 	ocrService      OCRAnalyzer
-	inboxRepo       InboxMarker // WAL crash recovery (optional)
+	procedureRepo   repository.ProcedureRepository // casilla del video al leer /bot cups (opcional)
+	inboxRepo       InboxMarker                    // WAL crash recovery (optional)
 	notifyResponder NotificationResponder
 	// businessHoursText devuelve el horario de atención EN PALABRAS. Se pregunta en cada uso
 	// (puede cambiar sin redespliegue); nil = el aviso sale sin nombrarlo. Ver queue_expired.go.
@@ -331,6 +333,11 @@ func (p *MessageWorkerPool) SetTracker(t *tracking.EventTracker) {
 // SetOCRService sets the OCR service for /bot orden command processing.
 func (p *MessageWorkerPool) SetOCRService(svc OCRAnalyzer) {
 	p.ocrService = svc
+}
+
+// SetProcedureRepo inyecta el catálogo con el que se revisa un video escrito por el asesor.
+func (p *MessageWorkerPool) SetProcedureRepo(repo repository.ProcedureRepository) {
+	p.procedureRepo = repo
 }
 
 // SetInboxRepo sets the inbox repo for WAL crash recovery.
@@ -1719,7 +1726,7 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 	}
 
 	// En Néctar, desde UPLOAD_EMG_ORDER lo escrito se suma a los dependientes de la EMG.
-	cups, cupsJSON, mergeEmg, note, problem := agentCupsInput(sess, cmd.Data,
+	cups, cupsJSON, mergeEmg, note, problem := p.agentCupsInput(ctx, sess, cmd.Data,
 		sess.GetContext("pre_escalation_state"))
 	if problem != "" {
 		_, _ = p.birdClient.SendInternalText(sess.PhoneNumber, sess.ConversationID, note)
@@ -1797,12 +1804,12 @@ func (p *MessageWorkerPool) handleAgentCups(ctx context.Context, sess *session.S
 // agentCupsInput lee los CUPS ESCRITOS (comando cups del asesor, o el campo de CUPS del menú de
 // retornos) para validarlos en VALIDATE_OCR: los CUPS (para el resumen), su JSON para
 // ocr_cups_json y si se sumaron a los dependientes de la EMG. Sin códigos, o con una cantidad fuera
-// de rango, devuelve la nota interna para el asesor y el motivo del rechazo. No toca la sesión.
+// de rango o un video sin sus horas, devuelve la nota interna para el asesor y el motivo del rechazo. No toca la sesión.
 //
 // En Néctar, desde UPLOAD_EMG_ORDER (step) lo escrito es la orden de EMG: se SUMA a los
 // dependientes de la 1ª orden, como hace el handler con la foto (C5). En Bird, y fuera de ese paso,
 // lo escrito reemplaza, como siempre.
-func agentCupsInput(sess *session.Session, data, step string) (cups []services.CUPSEntry, cupsJSON string,
+func (p *MessageWorkerPool) agentCupsInput(ctx context.Context, sess *session.Session, data, step string) (cups []services.CUPSEntry, cupsJSON string,
 	mergeEmg bool, note, problem string,
 ) {
 	// Cada token: "883141" o "883141:2". La gramática vive en services.ParseAgentCups, que
@@ -1814,6 +1821,9 @@ func agentCupsInput(sess *session.Session, data, step string) (cups []services.C
 	}
 	// Mismo tope que el campo de CUPS de Néctar: se le rechaza a quien lo escribió.
 	if problem = services.AgentCupsQuantityProblem(cups); problem != "" {
+		return nil, "", false, problem, problem
+	}
+	if problem = services.AgentVideoHoursProblem(ctx, p.procedureRepo, cups); problem != "" {
 		return nil, "", false, problem, problem
 	}
 	depCupsJSON := sess.GetContext("emg_dep_cups_json")
