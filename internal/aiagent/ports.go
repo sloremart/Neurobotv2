@@ -77,7 +77,10 @@ type Store interface {
 	AddMessage(ctx context.Context, id int64, role, text string) error
 	LogAction(ctx context.Context, id int64, name, result, detail string, ms int) error
 	Finish(ctx context.Context, id int64, outcome, cause, summary string) error
-	TryReserveMonth(ctx context.Context, limit int) (bool, error)
+	// TryReserveMonth reserva un cupo del mes y devuelve los gastados con este (0 sin tope); ok=false = lleno.
+	TryReserveMonth(ctx context.Context, limit int) (used int, ok bool, err error)
+	// MonthUsed son los cupos gastados en el mes, sin reservar.
+	MonthUsed(ctx context.Context) (int, error)
 }
 
 // Desenlaces de una conversación (ai_agent_conversations.outcome, migración 055).

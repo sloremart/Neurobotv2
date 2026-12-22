@@ -45,7 +45,8 @@ func (takeoverStore) AddOrderUsage(context.Context, int64, string, llm.Usage) er
 func (takeoverStore) AddMessage(context.Context, int64, string, string) error             { return nil }
 func (takeoverStore) LogAction(context.Context, int64, string, string, string, int) error { return nil }
 func (takeoverStore) Finish(context.Context, int64, string, string, string) error         { return nil }
-func (takeoverStore) TryReserveMonth(context.Context, int) (bool, error)                  { return true, nil }
+func (takeoverStore) TryReserveMonth(context.Context, int) (int, bool, error)             { return 0, true, nil }
+func (takeoverStore) MonthUsed(context.Context) (int, error)                              { return 0, nil }
 
 // Una persona toma la conversación del asistente: la sesión queda REALMENTE escalada (estado,
 // escalated_at, paso de origen), así que la devolución de Néctar (conversacion_devuelta) la retoma

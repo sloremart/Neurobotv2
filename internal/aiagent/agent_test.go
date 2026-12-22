@@ -110,6 +110,8 @@ type orderUsage struct {
 type fakeStore struct {
 	mu       sync.Mutex
 	full     bool
+	used     int // cupo gastado del mes
+	usedErr  error
 	reserved int
 	started  int
 	// noID hace que Start devuelva 0 (la bitácora no abrió).
@@ -184,15 +186,18 @@ func (s *fakeStore) AddMessage(_ context.Context, _ int64, role, text string) er
 	return nil
 }
 
-func (s *fakeStore) TryReserveMonth(context.Context, int) (bool, error) {
+func (s *fakeStore) TryReserveMonth(context.Context, int) (int, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.full {
-		return false, nil
+		return 0, false, nil
 	}
 	s.reserved++
-	return true, nil
+	s.used++
+	return s.used, true, nil
 }
+
+func (s *fakeStore) MonthUsed(context.Context) (int, error) { return s.used, s.usedErr }
 
 // ── ayudas ───────────────────────────────────────────────────────────────────────────────────
 

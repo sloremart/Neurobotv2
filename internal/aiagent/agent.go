@@ -145,9 +145,43 @@ func (a *Agent) Admits(_ context.Context, sess *session.Session, e sm.AIAgentEnt
 
 // Offerable es Admits y, además, el asistente encendido en Néctar para la entidad (GET …/state; un
 // error o un 404 cuentan como apagado). Lo usan los puntos donde el bot OFRECE el asistente: sin el
-// interruptor de Néctar, el paciente ve exactamente lo de hoy.
+// interruptor de Néctar o con el cupo del mes lleno, el paciente ve exactamente lo de hoy.
 func (a *Agent) Offerable(ctx context.Context, sess *session.Session, e sm.AIAgentEntry) bool {
-	return a.Admits(ctx, sess, e) && a.enabled(ctx, sess)
+	return a.Admits(ctx, sess, e) && !a.monthFull(ctx) && a.enabled(ctx, sess)
+}
+
+// monthFull dice si el cupo del mes está lleno, sin reservar. Sin lectura, no: la reserva de Enter decide.
+func (a *Agent) monthFull(ctx context.Context) bool {
+	if a.cfg.MonthlyLimit <= 0 {
+		return false
+	}
+	used, err := a.store.MonthUsed(ctx)
+	if err != nil {
+		slog.Warn("ai agent: monthly usage check failed", "error", err)
+		return false
+	}
+	return used >= a.cfg.MonthlyLimit
+}
+
+// monthlyWarnPercent es el consumo del cupo mensual con que se avisa antes de agotarlo.
+const monthlyWarnPercent = 80
+
+// warnMonthlyLimit avisa (ERROR = Telegram) al llegar al 80 % del cupo y al agotarlo. used sale del
+// contador de la base, que da cada número a una sola reserva: cada aviso sale una vez al mes aunque el bot
+// se reinicie. Si el tope cambia a mitad de mes, los avisos son los del tope nuevo.
+func (a *Agent) warnMonthlyLimit(used int) {
+	limit := a.cfg.MonthlyLimit
+	if limit <= 0 {
+		return
+	}
+	switch used {
+	case limit:
+		slog.Error("asistente virtual: cupo mensual agotado; las conversaciones nuevas van directo a una persona hasta el mes siguiente",
+			"used", used, "limit", limit, "action_required", "subir AI_AGENT_MONTHLY_LIMIT si debe seguir atendiendo")
+	case (limit*monthlyWarnPercent + 99) / 100:
+		slog.Error("asistente virtual: va en el 80 % del cupo mensual", "used", used, "limit", limit,
+			"action_required", "revisar AI_AGENT_MONTHLY_LIMIT antes de que se agote")
+	}
 }
 
 // Enter toma la conversación en lugar del asesor: reserva el cupo del mes, abre la bitácora, suma la
@@ -158,12 +192,14 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 	if !a.enabled(ctx, sess) {
 		return a.handOff(ctx, st, "disabled", "", ""), nil
 	}
-	if ok, err := a.store.TryReserveMonth(ctx, a.cfg.MonthlyLimit); err != nil || !ok {
+	used, ok, err := a.store.TryReserveMonth(ctx, a.cfg.MonthlyLimit)
+	if err != nil || !ok {
 		if err != nil {
 			slog.Warn("ai agent: monthly reservation failed", "session_id", sess.ID, "error", err)
 		}
 		return a.handOff(ctx, st, "month_full", "", ""), nil
 	}
+	a.warnMonthlyLimit(used)
 	convID, err := a.store.Start(ctx, sess.ID, conversationIDOf(sess), st.reason, st.step, a.cfg.ModelFor(st.reason))
 	if err != nil {
 		slog.Warn("ai agent: store start failed", "session_id", sess.ID, "error", err)

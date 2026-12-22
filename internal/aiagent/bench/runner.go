@@ -164,7 +164,8 @@ func (fakeStore) LogAction(context.Context, int64, string, string, string, int) 
 
 func (fakeStore) Finish(context.Context, int64, string, string, string) error { return nil }
 
-func (fakeStore) TryReserveMonth(context.Context, int) (bool, error) { return true, nil }
+func (fakeStore) TryReserveMonth(context.Context, int) (int, bool, error) { return 0, true, nil }
+func (fakeStore) MonthUsed(context.Context) (int, error)                  { return 0, nil }
 
 // ── medición del modelo ─────────────────────────────────────────────────────────────────────
 
