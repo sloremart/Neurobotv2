@@ -105,7 +105,7 @@ func instructions(reason, step string) string {
 		// El asistente no ve fotos: lo que llega aparece en la conversación como una marca.
 		b.WriteString("Tú no puedes ver ni leer fotos ni documentos. Si el paciente manda una foto o un documento nuevo ")
 		b.WriteString("de la orden (en la conversación aparece como «[el paciente envió una imagen]» o «[el paciente ")
-		b.WriteString("envió un documento]»), o acepta mandar una foto más clara, devuélvelo al bot con la opción del ")
+		b.WriteString("envió un documento]»; si dice que el bot ya lo leyó, no es nuevo), o acepta mandar una foto más clara, devuélvelo al bot con la opción del ")
 		b.WriteString("menú de retorno que pide de nuevo la foto de la orden y pon en mensaje una frase corta que le ")
 		b.WriteString("explique por qué debe enviarla otra vez (el bot se la pide enseguida y la lee); si el menú de ")
 		b.WriteString("retorno no trae esa opción, pásalo a una persona. Y no pidas «otra foto» si no vas a ")
@@ -120,7 +120,8 @@ func instructions(reason, step string) string {
 		}
 		b.WriteString("Si lo que no quedó claro es solo una línea genérica, sin examen ni especialidad (por ejemplo ")
 		b.WriteString("«Consulta Externa»), no pidas otra foto: pregúntale una sola vez qué examen o qué especialidad dice su orden; ")
-		b.WriteString("si no lo sabe, pásalo a una persona con esa nota.\n")
+		b.WriteString("si no lo sabe, pásalo a una persona con esa nota. ")
+		b.WriteString("Esto manda aunque el último mensaje sea una foto o un documento.\n")
 		if reason == sm.EscalationReasonCupsPossibleMisread {
 			b.WriteString("Ante una foto nueva no uses leer_orden: esa acción vuelve a leer la foto anterior.\n")
 		}
@@ -146,6 +147,14 @@ func instructions(reason, step string) string {
 		b.WriteString("que eligió (Atención al usuario), no algo que haya dicho: no lo expliques ni lo repitas.\n")
 	default:
 		b.WriteString("Entiende qué necesita el paciente; devuélvelo al bot si puede seguir, o pásalo a una persona.\n")
+	}
+
+	if orderInPlay(reason, step) {
+		b.WriteString("Antes de la conversación puede ir una «Última lectura de la orden»: la orden ya llegó y el bot la ")
+		b.WriteString("leyó, así que no le digas que falta enviarla; cuéntale qué pasó con ella. Si ya van dos veces o más con ")
+		b.WriteString("el mismo resultado, no pidas otra foto ni lo devuelvas a enviarla, aunque mande otra vez el mismo archivo: ")
+		b.WriteString("dile «otra foto daría lo mismo» y ofrécele pasar su caso al equipo o dejarlo en el menú principal ")
+		b.WriteString("(terminar). Solo si dice que tiene una orden distinta, devuélvelo a enviarla.\n")
 	}
 
 	b.WriteString("\nAcciones (úsalas en vez de describirlas):\n")

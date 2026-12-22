@@ -106,6 +106,8 @@ const (
 	// lo conserva cuando no había asesores, para la estancia siguiente.
 	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
 	CtxAIAgentPriorHandoff = session.CtxAIAgentPriorHandoff
+	// CtxOrderReading es la última lectura de la orden que no sirvió (order_reading.go).
+	CtxOrderReading = session.CtxOrderReading
 )
 
 // AIAgentReturnRejectedText es el texto del mensaje virtual con que el worker le entrega al

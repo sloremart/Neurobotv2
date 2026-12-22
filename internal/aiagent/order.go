@@ -97,7 +97,8 @@ func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 // askOrderPhotoAgain: la segunda lectura no salió segura, así que otra foto puede resolverlo. La
 // primera vez que pasa en el paso, el asistente se lo explica al paciente y lo devuelve al bot con la
 // salida que pide de nuevo la foto (la que leerá como una orden nueva). Devuelve nil —y el caso va a
-// una persona, como antes— si ya pasó una vez en este paso, si el paso no tiene esa salida o si la
+// una persona, como antes— si ya pasó una vez en este paso, si la orden ya se leyó dos veces con el mismo
+// resultado, si el paso no tiene esa salida o si la
 // devolución falla.
 func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResult {
 	stays, _ := sm.AIAgentEntryCount(st.sess, st.step)
@@ -105,7 +106,8 @@ func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResul
 		stays++ // la entrada de este turno aún no está en la sesión
 	}
 	option := orderPhotoAgainOption(st.sess, st.step)
-	if stays > 1 || option == "" {
+	last, _ := sm.LastOrderReading(st.sess)
+	if stays > 1 || last.Times > 1 || option == "" {
 		return nil
 	}
 	if err := a.ports.ReturnToBot(ctx, st.sess, option, nil); err != nil {

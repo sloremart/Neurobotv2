@@ -1,0 +1,91 @@
+package aiagent
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/llm"
+	"github.com/neuro-bot/neuro-bot/internal/llm/llmtest"
+	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+)
+
+// El paciente dice «ya la envié» en el paso de subir la orden (caso 225): el modelo sabe que llegó, que
+// se leyó y con qué resultado, sin códigos.
+func TestEnter_LastOrderReadingReachesTheModel(t *testing.T) {
+	enter := func(reason, step, reading string) string {
+		fake := &llmtest.Fake{Responses: []llm.Response{{Text: "ok"}}}
+		a, _, _ := newTestAgent(fake)
+		sess := &session.Session{ID: "s", PhoneNumber: "nectar:42"}
+		sess.SetContext(sm.CtxOrderReading, reading)
+		if _, err := a.Enter(context.Background(), sess, sm.AIAgentEntry{Reason: reason, Step: step}, textMsg("se envió bien")); err != nil {
+			t.Fatal(err)
+		}
+		return fake.Requests[0].Messages[0].Text
+	}
+	got := enter("max_reintentos", sm.StateUploadMedicalOrder, `{"r":"no_agendable","n":2}`)
+	if !strings.Contains(got, "ya llegó y el bot la leyó 2 veces seguidas con el mismo resultado: no trae ningún procedimiento") {
+		t.Errorf("falta la última lectura:\n%s", got)
+	}
+	if got = enter("cups_no_validos", "VALIDATE_OCR", `{"r":"solo_diagnostico","n":1}`); !strings.Contains(got, "la leyó una vez: trae solo códigos que no son de procedimientos") {
+		t.Errorf("primera lectura:\n%s", got)
+	}
+	if got = enter("max_reintentos", "ASK_DOCUMENT", `{"r":"no_agendable","n":2}`); strings.Contains(got, "Última lectura") {
+		t.Error("en un paso ajeno a la orden la lectura no viene al caso")
+	}
+}
+
+// El archivo que trajo al asistente es el que el bot acaba de leer (caso 277): no es una foto nueva y el
+// modelo no debe devolverlo a pedir la misma.
+func TestEnter_FileJustReadIsNotNew(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{{Text: "ok"}, {Text: "ok"}}}
+	a, _, _ := newTestAgent(fake)
+	sess := &session.Session{ID: "s", PhoneNumber: "nectar:42"}
+	doc := bird.InboundMessage{ID: "m", Phone: "nectar:42", MessageType: "document", DocumentURL: "https://example.test/orden.pdf"}
+	r, err := a.Enter(context.Background(), sess, sm.AIAgentEntry{Reason: "ocr_sin_codigo", Step: "VALIDATE_OCR"}, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.Requests[0].Messages[0].Text; !strings.Contains(got, "[el paciente envió un documento] (el bot ya lo leyó)") {
+		t.Fatalf("el documento ya leído debe ir marcado:\n%s", got)
+	}
+	for k, v := range r.UpdateCtx {
+		sess.SetContext(k, v)
+	}
+	sess.CurrentState = sm.StateAIAgent
+	if _, err := a.Turn(context.Background(), sess, doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.Requests[1].Messages[0].Text; strings.Count(got, "[el paciente envió un documento]") != 2 || strings.Count(got, "ya lo leyó") != 1 {
+		t.Fatalf("uno enviado durante la conversación sí es nuevo:\n%s", got)
+	}
+}
+
+// Con dos lecturas iguales no se pide otra foto, y la regla de la línea genérica manda sobre la del
+// documento nuevo.
+func TestInstructions_NoMorePhotosAfterSameReading(t *testing.T) {
+	for _, c := range [][2]string{
+		{"ocr_sin_codigo", "VALIDATE_OCR"},
+		{"cups_no_validos", "VALIDATE_OCR"},
+		{"max_reintentos", sm.StateUploadMedicalOrder},
+		{"paciente_pidio_asesor", sm.StateUploadMedicalOrder},
+	} {
+		got := instructions(c[0], c[1])
+		for _, want := range []string{"Última lectura de la orden", "no le digas que falta enviarla", "dos veces o más con el mismo resultado, no pidas otra foto", "«otra foto daría lo mismo»"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%v: falta %q", c, want)
+			}
+		}
+	}
+	if strings.Contains(instructions("max_reintentos", "ASK_DOCUMENT"), "Última lectura de la orden") {
+		t.Error("la regla es de la orden")
+	}
+	if !strings.Contains(instructions("ocr_sin_codigo", "VALIDATE_OCR"), "Esto manda aunque el último mensaje sea una foto o un documento") {
+		t.Error("la línea genérica manda sobre la foto nueva")
+	}
+	if why := guardReply("Ya leímos tu orden dos veces y otra foto daría lo mismo. ¿Quieres que pase tu caso al equipo?", nil); why != "" {
+		t.Errorf("la frase pedida debe pasar el guard: %s", why)
+	}
+}
