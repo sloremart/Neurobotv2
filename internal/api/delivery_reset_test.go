@@ -185,6 +185,7 @@ func TestNectarDeliveryStatus_CountsOnlyTheNumber(t *testing.T) {
 			h := newNectarContactHandler(inbox, sink, fb)
 			tracker := &mockDeliveryTracker{}
 			h.SetDeliveryTracker(tracker)
+			h.deliveryRun = func(job func()) { job() } // en línea: la prueba lee el resultado al volver
 
 			ids := []string{"e-1"}
 			if tc.sentTwice {
@@ -193,8 +194,8 @@ func TestNectarDeliveryStatus_CountsOnlyTheNumber(t *testing.T) {
 			for _, id := range ids {
 				postNotice(h, signedNotice(nectarTestSecret, `{"event_id":"`+id+`","kind":"estado_de_entrega","conversation_id":1,`+
 					`"occurred_at":"2026-12-14T15:00:00Z","delivery":{"message_id":5,"idempotency_key":"k",`+tc.delivery+`}}`))
-				if !inbox.isDone(id) {
-					t.Errorf("la fila %s del WAL se cierra", id)
+				if inbox.insertCount() != 0 {
+					t.Errorf("el estado de entrega %s no pasa por el WAL", id)
 				}
 			}
 

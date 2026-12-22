@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 )
@@ -181,4 +182,31 @@ func (r *InboxRepo) Count(ctx context.Context, status string) (int64, error) {
 	err := r.db.QueryRowContext(ctx,
 		`SELECT COUNT(1) FROM message_inbox WHERE status = ?`, status).Scan(&count)
 	return count, err
+}
+
+// IsPending dice si la fila del aviso sigue sin procesar. Sin fila, false.
+func (r *InboxRepo) IsPending(ctx context.Context, id string) (bool, error) {
+	var status string
+	err := r.db.QueryRowContext(ctx, `SELECT status FROM message_inbox WHERE id = ?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return status == "pending", nil
+}
+
+// probeRowID es la fila fija de la sonda del disyuntor: nace 'done', así que ni el replay ni el
+// barredor la despachan.
+const probeRowID = "dbbreaker-probe"
+
+// ProbeWrite hace una escritura real y barata (una fila fija) para saber si la base local ya
+// acepta escrituras: un ping o una lectura pasan aunque estén colgadas.
+func (r *InboxRepo) ProbeWrite(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx,
+		`INSERT INTO message_inbox (id, phone, raw_body, msg_type, status, received_at, processed_at)
+		 VALUES (?, '', '', 'probe', 'done', NOW(), NOW())
+		 ON DUPLICATE KEY UPDATE processed_at = NOW(), attempts = attempts + 1`, probeRowID)
+	return err
 }

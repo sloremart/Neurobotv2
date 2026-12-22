@@ -832,7 +832,7 @@ El bot soporta dos perfiles de carga, intercambiables sin cambiar codigo:
 | Queue buffer (`WORKER_QUEUE_SIZE`) | 100 | 500 |
 | BD local conns (open/idle) | 25/10 | 50/25 |
 | BD externa SIESA conns (open/idle) | 10/5 | 50/25 |
-| MySQL local max_connections | 50 | 200 |
+| MySQL local max_connections | 150 | 200 |
 | Bot RAM (límite) | 1024M | 1024M (sube a 4 CPU) |
 | DB local RAM (límite) | 1024M | 2048M (buffer 1G) |
 | Capacidad estimada | ~200 chats/h | ~1000 chats/h |
