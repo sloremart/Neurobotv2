@@ -1045,7 +1045,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				}
 				// Medición: ¿las órdenes de video traen la duración? Se lee aquí porque más abajo el nombre de la
 				// orden pasa a ser el del catálogo; por eso, si se revalida, vale el primer evento de la sesión.
-				// Sin nombre es lo que escribió un asesor, no una orden leída.
+				// Sin nombre son los CUPS escritos por un asesor (/bot cups o su campo), no una orden leída.
 				if services.IsVideo(cup.Code) && strings.TrimSpace(cup.Name) != "" {
 					hours, hoursSource := services.VideoHours(cup)
 					observability.Emit(trace, "agendar", "video_hours_read", observability.EmitOpts{

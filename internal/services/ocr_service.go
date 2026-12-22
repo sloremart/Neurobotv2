@@ -263,7 +263,7 @@ DIAGNÓSTICOS NO SON PROCEDIMIENTOS:
 1) PRIORIDAD ABSOLUTA: CÓDIGO EN LA ORDEN
    - Si en la fila del procedimiento existe un número de 4 a 6 dígitos, ese ES el cups_code.
    - Si el código tiene cualquier sufijo tras un guion (ej: "891509-16", "891509-1", "891509-4"), usa SOLO los dígitos del código base: "891509". El número del sufijo indica cantidad; captúrala usando (#N) o la regla 2, nunca en cups_code.
-     Excepción 891901 (videotelemetría): el número tras el guion es la DURACIÓN en horas, no una cantidad. Escríbela en observations (ej: "891901-12" → "12 HORAS") y deja quantity como lo diga la orden (1 si no lo dice).
+     En 891901 (videotelemetría) ese número son las horas del estudio y va en quantity: "891901-12" → quantity=12. Si el sufijo es -1 (pediátrica), quantity=1.
    - Copia la descripción tal cual de la orden en cups_name.
    - VERIFICACIÓN CRÍTICA DE DÍGITOS: Los códigos CUPS son identificadores únicos donde cada dígito importa. Dígitos que suelen confundirse: 0/6, 3/8, 1/7, 2/4, 5/6. Verifica cada dígito individualmente.
      TABLA DE ESPECIALIDADES 890xxx — usa esta tabla para verificar que el código que leíste corresponde a la especialidad descrita en la orden:
