@@ -71,6 +71,31 @@ func TestSpecialStudyBlocked(t *testing.T) {
 	}
 }
 
+type findByCodeFunc func(context.Context, string) (*domain.Procedure, error)
+
+func (f findByCodeFunc) FindByCode(ctx context.Context, code string) (*domain.Procedure, error) {
+	return f(ctx, code)
+}
+
+// La preparación y la dirección de una cita con sufijo salen de la fila base solo si el bot agenda ese estudio;
+// con la casilla apagada, del código tal cual, como siempre (la preparación es un mensaje que se cobra).
+func TestPrepRow_BaseOnlyWithCheckbox(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		repo := findByCodeFunc(func(_ context.Context, code string) (*domain.Procedure, error) {
+			if code == "891901" || code == "891402" || code == "883101" {
+				return &domain.Procedure{Code: code, Preparation: "prep", BotSchedules: on}, nil
+			}
+			return nil, nil
+		})
+		for code, want := range map[string]bool{"891901-12": on, "891402-1": on, "891901": true, "883101": true} {
+			p, err := PrepRow(context.Background(), repo, code)
+			if err != nil || (p != nil) != want {
+				t.Errorf("casilla %v, %s: %+v %v", on, code, p, err)
+			}
+		}
+	}
+}
+
 // La duración de un video sale de lo que dice la orden y nunca se supone: horas de ayuno o de sueño no
 // cuentan, y dos duraciones distintas o un rango son un conflicto.
 func TestVideoHours(t *testing.T) {
@@ -89,7 +114,7 @@ func TestVideoHours(t *testing.T) {
 		{"891901", 1, "VIDEOTELEMETRIA DE 6 HORAS", "", 6, "nombre"},
 		{"891901", 1, "Monitoreo EEG 24h", "", 24, "nombre"},
 		{"891901", 1, "VIDEOTELEMETRIA 12 (DOCE) HORAS", "", 12, "nombre"},
-		{"891901", 1, "VIDEOTELEMETRIA", "POR 12 HRS", 12, "observaciones"},
+		{"891901", 1, "VIDEOTELEMETRIA", "POR 12 HRS", 0, "observaciones"},
 		{"891901", 12, "VIDEOTELEMETRIA 12 HORAS", "", 12, "cantidad"},
 		{"891901", 12, "VIDEOTELEMETRIA", "AYUNO 8 HORAS", 12, "cantidad"},
 		{"891901", 1, "VIDEOTELEMETRIA 12 HORAS", "AYUNO 6 HORAS", 12, "nombre"},
@@ -109,8 +134,18 @@ func TestVideoHours(t *testing.T) {
 		{"891901", 1, "VIDEOTELEMETRIA (12) HORAS", "", 12, "nombre"},
 		{"891901", 1, "VIDEOTELEMETRIA 12-HORAS", "", 12, "nombre"},
 		{"891901", 1, "VIDEOTELEMETRIA X 12 HRAS", "", 12, "nombre"},
-		{"891901", 1, "VIDEOTELEMETRIA", "DURACIÓN: 12 HORAS", 12, "observaciones"},
-		{"891901", 1, "VIDEOTELEMETRIA", "AMB, 12 HORAS", 12, "observaciones"},
+		{"891901", 1, "VIDEOTELEMETRIA", "DURACIÓN: 12 HORAS", 0, "observaciones"},
+		{"891901", 1, "VIDEOTELEMETRIA", "AMB, 12 HORAS", 0, "observaciones"},
+		// Las observaciones nunca bastan solas (ahí van medicamentos y síntomas), pero sí contradicen.
+		{"891901", 1, "VIDEOTELEMETRIA", "LEVETIRACETAM 500 MG, 12 H", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA", "AYUNO. 4 HORAS", 0, "ninguna"},
+		{"891901", 12, "VIDEOTELEMETRIA", "POR 24 HORAS", 0, "conflicto"},
+		{"891901", 1, "VIDEOTELEMETRIA, 12 HORAS", "", 12, "nombre"},
+		{"891901", 1, "VIDEOTELEMETRIA. EN AYUNAS, 6 HORAS", "", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA POR CRISIS NOCTURNAS DE 4 HORAS DE EVOLUCION", "", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA CLOBAZAM 10 MG 12 H", "", 0, "ninguna"},
+		{"891901", 1, "6 HORAS DIURNAS Y 6 HORAS NOCTURNAS VIDEOTELEMETRIA", "", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA 2,4 HORAS", "", 0, "ninguna"},
 		{"891901", 1, "PREVIO AYUNO, VIDEOTELEMETRIA 12 HORAS", "", 12, "nombre"},
 		{"891901", 1, "VIDEOTELEMETRIA 12 HORAS\nAYUNO\n6 HORAS EN AYUNAS", "", 12, "nombre"},
 		// Horas de otra cosa: nunca una duración.

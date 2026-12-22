@@ -491,7 +491,7 @@ func handlerButtonPayloads() map[string][]string {
 		sm.StateNoAppointments:          {"no_appt_menu", "no_appt_end"},
 		sm.StateAppointmentAction:       {"appt_confirm", "appt_cancel", "appt_reschedule", "appt_preparation", "appt_back", "appt_menu"},
 		sm.StateConfirmAppointment:      {"confirm_yes", "confirm_no"},
-		sm.StateCancelAppointment:       {"cancel_yes", "cancel_no"},
+		sm.StateCancelAppointment:       {"cancel_yes", "cancel_no", "cancel_reschedule"},
 		sm.StateConfirmRescheduleNotif:  {"reschedule_yes", "reschedule_no"},
 		sm.StateConfirmCancelNotif:      {"cancel_yes", "cancel_no"},
 		sm.StateNotifRescheduleFallback: {"confirm", "cancel"},

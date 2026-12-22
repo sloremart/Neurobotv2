@@ -65,3 +65,15 @@ func TestOutOfHoursOrderText_PublishedAndClosed(t *testing.T) {
 		t.Errorf("cerrado toda la semana: %q", got)
 	}
 }
+
+// Con el centro ya abierto, la orden enviada en el menú fuera de horario sigue al interceptor que empieza a
+// agendar; sin saber el horario, o cerrado, el acuse de siempre.
+func TestImageOutOfHoursMenu_WhenOpenPassesThrough(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		m := &Machine{}
+		m.SetOpenNow(func() bool { return open })
+		if _, handled := imageOutOfContextInterceptor(m)(context.Background(), newSess(StateOutOfHoursMenu), typedMsg("image")); handled == open {
+			t.Errorf("abierto %v: atendida %v", open, handled)
+		}
+	}
+}

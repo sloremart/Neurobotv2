@@ -41,7 +41,11 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	if ocrSvc != nil {
 		cupsReader = ocrSvc
 	}
-	m.Register(sm.StateValidateOCR, validateOCRHandler(procedureRepo, cupsReader, medRepo))
+	var medications medicationFinder // un *MedicationPendingRepo nil no debe pasar por presente
+	if medRepo != nil {
+		medications = medRepo
+	}
+	m.Register(sm.StateValidateOCR, validateOCRHandler(procedureRepo, cupsReader, medications))
 	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(procedureRepo, birdClient, cfg))
 	m.Register(sm.StateOCRFailed, ocrFailedHandler(birdClient, cfg))
 	m.Register(sm.StateAskManualCups, askManualCupsHandler(procedureRepo))
@@ -150,7 +154,7 @@ func agentCupsReturnInput(procRepo repository.ProcedureRepository) sm.ReturnInpu
 	}
 }
 
-// agentCupsLookupTimeout acota la lectura del catálogo (con caché) al validar el campo de CUPS del asesor,
+// agentCupsLookupTimeout acota la lectura del catálogo al validar el campo de CUPS del asesor,
 // que no recibe ctx.
 const agentCupsLookupTimeout = 5 * time.Second
 
@@ -915,8 +919,46 @@ func isMedicationApplicationProcedure(name string) bool {
 	return false
 }
 
+// medicationFinder busca el medicamento autorizado de un paciente (local.MedicationPendingRepo).
+type medicationFinder interface {
+	FindByDocument(ctx context.Context, document string) (*local.MedicationPendingRecord, error)
+}
+
+// medicationRedirectResult lleva la orden al flujo de medicamentos.
+func medicationRedirectResult() *sm.StateResult {
+	return sm.NewResult(sm.StateMedicationCheckExcel).
+		WithText("🔄 Detectamos que tu orden corresponde a la *aplicación de un medicamento*. " +
+			"Vamos a continuar por el proceso de medicamentos para recopilar la información necesaria.")
+}
+
+// orderNamesPatientMedication dice si algún nombre leído en la orden trae una palabra propia del medicamento que el
+// paciente tiene en el listado (principio activo o marca). Sin listado, sin registro o con error, no.
+func orderNamesPatientMedication(ctx context.Context, sess *session.Session, medRepo medicationFinder, readNames []string) bool {
+	if medRepo == nil || len(readNames) == 0 {
+		return false
+	}
+	rec, err := medRepo.FindByDocument(ctx, sess.GetContext("patient_doc"))
+	if err != nil || rec == nil {
+		return false
+	}
+	order := " " + strings.Join(strings.Fields(services.FoldText(strings.Join(readNames, " "))), " ") + " "
+	for _, word := range strings.Fields(services.FoldText(rec.Medicamento + " " + rec.NombreComercial)) {
+		if len(word) >= 5 && !medicationCommonWords[word] && strings.Contains(order, " "+word+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// medicationCommonWords son palabras de presentación, que no identifican un medicamento.
+var medicationCommonWords = map[string]bool{
+	"SOLUCION": true, "INYECTABLE": true, "POLVO": true, "AMPOLLA": true, "AMPOLLAS": true, "JERINGA": true,
+	"PRELLENADA": true, "UNIDADES": true, "UNIDAD": true, "FRASCO": true, "ACIDO": true, "SODICO": true,
+	"SODICA": true, "SODIO": true, "DOSIS": true, "LIOFILIZADO": true, "CONCENTRADO": true, "INFUSION": true,
+}
+
 // VALIDATE_OCR (automático) — muestra resultados del OCR con verificación de documento
-func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader CupsCodeReader, medRepo *local.MedicationPendingRepo) sm.StateHandler {
+func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader CupsCodeReader, medRepo medicationFinder) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, _ bird.InboundMessage) (res *sm.StateResult, _ error) {
 		// La URL de la orden es solo de ESTA validación (cups_resolve.go): se borra en toda salida.
 		// Las correcciones y las asignaciones por nombre se anotan, o se borran, una vez validada la lista.
@@ -974,6 +1016,11 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				WithEscalationText("No pudimos procesar los datos de tu orden.", "Te voy a comunicar con un agente para que pueda ayudarte.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRInvalidJSON).
 				WithEvent("ocr_parse_error", map[string]interface{}{"error": err.Error()}), nil
+		}
+
+		readNames := make([]string, 0, len(cups)) // los de la orden: más abajo pasan a ser los del catálogo
+		for _, c := range cups {
+			readNames = append(readNames, c.Name)
 		}
 
 		// Validar CUPS contra la BD — filtrar inactivos, enriquecer nombres.
@@ -1229,6 +1276,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		overOneStudy := "un EEG"
 		distinctSpecials := map[string]bool{}
 		countedQuantity := map[string]int{}
+		// Dos duraciones de video son dos estudios solo si el bot agenda videos; si no, el video va igual al
+		// asesor y el resto de la orden sigue.
+		videoOn := services.SpecialStudyBookable(ctx, procedureRepo, services.VideoCode(services.BookableVideoHours()[0]))
 		for _, cup := range cups {
 			if !services.IsSpecialStudy(cup.Code) {
 				continue
@@ -1236,7 +1286,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			specialCodes = append(specialCodes, cup.Code)
 			base := services.SpecialBase(cup.Code)
 			distinct := base
-			if services.VideoCodeHours(cup.Code) > 0 {
+			if videoOn && services.VideoCodeHours(cup.Code) > 0 {
 				distinct = cup.Code
 			}
 			distinctSpecials[distinct] = true
@@ -1277,6 +1327,15 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					"La orden trae %s con cantidad mayor que 1: %s. Verifica en la orden si son dos estudios o un error de lectura.",
 					overOneStudy, strings.Join(overOne, ", "))).
 				WithEvent("eeg_quantity_over_one", map[string]interface{}{"cups": overOne}), nil
+		}
+
+		// Un medicamento rara vez trae un CUPS que el bot reconozca: antes de rendirse, si no quedó nada que
+		// agendar y la orden nombra el medicamento que este paciente tiene en el listado, sigue por ese flujo.
+		if len(cups) == 0 && orderNamesPatientMedication(ctx, sess, medRepo, readNames) {
+			observability.Emit(trace, "agendar", "medication_order_redirected",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "medicamento_sin_codigo"})
+			return medicationRedirectResult().
+				WithEvent("medication_order_redirected", map[string]interface{}{"reason": "medicamento_sin_codigo"}), nil
 		}
 
 		// Procedimientos sin código con candidatos que no se pudieron asignar: un agente los lee de la
@@ -1321,9 +1380,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							Reason: "orden_es_aplicacion_medicamento",
 							Attrs:  map[string]interface{}{"cups_code": cup.Code, "cups_name": cup.Name},
 						})
-					return sm.NewResult(sm.StateMedicationCheckExcel).
-						WithText("🔄 Detectamos que tu orden corresponde a la *aplicación de un medicamento*. "+
-							"Vamos a continuar por el proceso de medicamentos para recopilar la información necesaria.").
+					return medicationRedirectResult().
 						WithEvent("medication_order_redirected", map[string]interface{}{
 							"cups_code": cup.Code,
 							"cups_name": cup.Name,

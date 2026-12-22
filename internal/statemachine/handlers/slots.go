@@ -291,7 +291,7 @@ func waitingCups(sess *session.Session) (cupsCode string, espacios int) {
 		return services.CatalogCode(cupsCode), 1
 	}
 	espacios, _ = strconv.Atoi(sess.GetContext("espacios"))
-	if espacios == 0 {
+	if espacios == 0 || services.IsVideo(cupsCode) { // un video es un cupo, ocupe los que ocupe la cita vieja
 		espacios = 1
 	}
 	return cupsCode, espacios

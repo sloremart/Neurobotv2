@@ -24,6 +24,10 @@ type sleepCapacity interface {
 // mutex para poder dejar de esperar con el plazo del turno.
 var videoBookingLock = make(chan struct{}, 1)
 
+// videoLockWait es lo más que un paciente espera a que termine otra grabación: deja plazo del turno para volver
+// a buscar horarios.
+const videoLockWait = 20 * time.Second
+
 // errCapacityUnknown: no se pudo saber si queda lugar; el estudio no se graba y va al asesor.
 var errCapacityUnknown = errors.New("no se pudo contar los lugares del estudio")
 
@@ -47,8 +51,12 @@ func bookSleep(ctx context.Context, capacity sleepCapacity, code string, night t
 // de la transacción de la cita: dentro podría interbloquear con SIESA. Lleno, o sin turno para grabar dentro del
 // plazo, es domain.ErrSlotTaken: el paciente vuelve a buscar.
 func bookIfFree(ctx context.Context, full func() (bool, error), create func() (string, error)) (string, error) {
+	wait := time.NewTimer(videoLockWait)
+	defer wait.Stop()
 	select {
 	case videoBookingLock <- struct{}{}:
+	case <-wait.C:
+		return "", domain.ErrSlotTaken
 	case <-ctx.Done():
 		return "", domain.ErrSlotTaken
 	}

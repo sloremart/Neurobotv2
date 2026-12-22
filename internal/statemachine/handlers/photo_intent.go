@@ -25,7 +25,8 @@ func PhotoIntentInterceptor() sm.Interceptor {
 			return nil, false
 		}
 		// MENÚ principal o menú de fallback (tras un handoff fallido): una foto = intención de agendar.
-		if sess.CurrentState != sm.StateMainMenu && sess.CurrentState != sm.StateFallbackMenu {
+		// El menú fuera de horario solo llega aquí con el centro ya abierto (ImageOutOfContextInterceptor).
+		if sess.CurrentState != sm.StateMainMenu && sess.CurrentState != sm.StateFallbackMenu && sess.CurrentState != sm.StateOutOfHoursMenu {
 			return nil, false
 		}
 

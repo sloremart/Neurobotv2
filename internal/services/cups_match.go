@@ -41,6 +41,16 @@ func hasSpecificWord(words []string) bool {
 // accentFolder quita tildes y diéresis (el texto ya va en mayúsculas).
 var accentFolder = strings.NewReplacer("Á", "A", "É", "E", "Í", "I", "Ó", "O", "Ú", "U", "Ü", "U", "Ñ", "N")
 
+// FoldText deja un texto en mayúsculas, sin tildes y con los signos como espacios, para comparar palabras.
+func FoldText(text string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return ' '
+	}, accentFolder.Replace(strings.ToUpper(text)))
+}
+
 // dottedLetters son letras sueltas con punto que forman una sigla («P.A.», «M.D.», «O.D.»): sin unirlas
 // quedarían letras sueltas.
 var dottedLetters = regexp.MustCompile(`\b([A-Z])\.\s?([A-Z])\b\.?`)

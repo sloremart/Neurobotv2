@@ -69,6 +69,9 @@ func RegisterGreetingHandlers(m *sm.Machine, cfg *config.Config, locationRepo Lo
 	m.Register(sm.StateShowHelp, showHelpHandler(cfg))
 }
 
+// OpenNow dice si el centro está abierto ahora (main lo cablea en la máquina, Machine.SetOpenNow).
+func OpenNow(cfg *config.Config) bool { return businessHoursOpen(cfg) }
+
 // EL HORARIO SALE DEL PROVEEDOR (cfg.Hours()): el de siempre (L-V 7:00-17:59, Sáb 7:00-11:59,
 // config.DefaultBusinessHours) o, con NECTAR_SCHEDULE_ENABLED, el último que Néctar publicó, con
 // sus festivos. Todas las decisiones de abajo —atender, el gate de la escalación, la cola del
@@ -275,6 +278,11 @@ func outOfHoursMenuHandler(cfg *config.Config, locationRepo LocationReader) sm.S
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		result, selected := sm.ValidateButtonResponse(sess, msg, outOfHoursOptionIDs(cfg)...)
 		if result != nil {
+			// El centro ya abrió desde que vio este menú: saludo y menú completo, sin gastar reintentos.
+			if businessHoursOpen(cfg) {
+				sess.RetryCount = 0
+				return sm.NewResult(sm.StateCheckBusinessHours).WithEvent("ooh_menu_now_open", nil), nil
+			}
 			if result.NextState == sm.StateEscalateToAgent {
 				return result, nil
 			}
