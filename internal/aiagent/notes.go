@@ -27,8 +27,8 @@ func orderInPlay(reason, step string) bool {
 }
 
 // sessionNotes son las notas internas que van antes de la conversación, en el mensaje al modelo (nunca
-// en el prompt de sistema, que se cachea por motivo y paso): el pase que nadie tomó y la última lectura
-// de la orden.
+// en el prompt de sistema, que se cachea por motivo y paso): el pase que nadie tomó, la última lectura
+// de la orden y si ya pasó por medicamentos.
 func sessionNotes(sess *session.Session, reason, step string, now time.Time) string {
 	notes := priorHandoffNote(sess, now)
 	if o, ok := sm.LastOrderReading(sess); ok && orderInPlay(reason, step) && orderReadingTexts[o.Result] != "" {
@@ -37,6 +37,12 @@ func sessionNotes(sess *session.Session, reason, step string, now time.Time) str
 			times = fmt.Sprintf("%d veces seguidas con el mismo resultado", o.Times)
 		}
 		notes += fmt.Sprintf("Última lectura de la orden: ya llegó y el bot la leyó %s: %s.\n\n", times, orderReadingTexts[o.Result])
+	}
+	switch sess.GetContext(sm.CtxMedicationResult) {
+	case sm.MedicationNotListed:
+		notes += "Medicamentos: el paciente ya pasó por la opción de medicamentos y el suyo no está en el listado.\n\n"
+	case sm.MedicationNotAuthorized:
+		notes += "Medicamentos: el paciente ya pasó por la opción de medicamentos y el suyo no tiene autorización vigente.\n\n"
 	}
 	return notes
 }

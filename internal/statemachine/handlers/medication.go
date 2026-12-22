@@ -171,6 +171,7 @@ func medicationWithoutAuthorization(sess *session.Session, rec *local.Medication
 	}
 	r := sm.NewResult(sm.StateMainMenu).
 		WithClearCtx("medication_flow").
+		WithContext(sm.CtxMedicationResult, sm.MedicationNotAuthorized).
 		WithEvent("medication_sin_autorizacion", map[string]interface{}{
 			"doc":         utils.MaskDocument(sess.GetContext("patient_doc")),
 			"medicamento": rec.Medicamento,
@@ -197,6 +198,7 @@ func backToMenuNoRecord(sess *session.Session) *sm.StateResult {
 	}
 	r := sm.NewResult(sm.StateMainMenu).
 		WithClearCtx("medication_flow").
+		WithContext(sm.CtxMedicationResult, sm.MedicationNotListed).
 		WithEvent("medication_not_in_list", map[string]interface{}{"doc": utils.MaskDocument(sess.GetContext("patient_doc"))})
 	r.Messages = append(r.Messages, list)
 	return r

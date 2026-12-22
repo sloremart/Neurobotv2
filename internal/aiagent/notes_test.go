@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/llm"
@@ -87,5 +88,40 @@ func TestInstructions_NoMorePhotosAfterSameReading(t *testing.T) {
 	}
 	if why := guardReply("Ya leímos tu orden dos veces y otra foto daría lo mismo. ¿Quieres que pase tu caso al equipo?", nil); why != "" {
 		t.Errorf("la frase pedida debe pasar el guard: %s", why)
+	}
+}
+
+// Aplicarse un medicamento va por la opción de medicamentos (casos 264 y 266: se le pedía la orden, que
+// volvía a salir sin procedimientos válidos).
+func TestInstructions_MedicationGoesToItsOption(t *testing.T) {
+	for _, c := range stabilityCases {
+		got := instructions(c[0], c[1])
+		for _, want := range []string{"no le pidas la orden ni otra foto", "opción de medicamentos", "elija «Aplicar medicamentos»", "no lo mandes de nuevo: pásalo a una persona"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%v: falta %q", c, want)
+			}
+		}
+	}
+	if strings.Contains(instructions("paciente_pidio_asesor", sm.StateOutOfHoursMenu), "Aplicar medicamentos") {
+		t.Error("fuera de horario ese menú no trae medicamentos")
+	}
+	if why := guardReply("Eso va por la opción de medicamentos. Te dejo en el menú principal para que elijas «Aplicar medicamentos».", nil); why != "" {
+		t.Errorf("la frase debe pasar el guard: %s", why)
+	}
+}
+
+// Quien ya pasó por medicamentos y no está en el listado (caso 278) no vuelve: el modelo lo sabe.
+func TestSessionNotes_MedicationAlreadyTried(t *testing.T) {
+	sess := &session.Session{}
+	if got := sessionNotes(sess, "ocr_sin_codigo", "VALIDATE_OCR", time.Now()); got != "" {
+		t.Fatalf("sin nada que contar, sin notas: %q", got)
+	}
+	for result, want := range map[string]string{
+		sm.MedicationNotListed: "no está en el listado", sm.MedicationNotAuthorized: "no tiene autorización vigente",
+	} {
+		sess.SetContext(sm.CtxMedicationResult, result)
+		if got := sessionNotes(sess, "ocr_sin_codigo", "VALIDATE_OCR", time.Now()); !strings.Contains(got, "ya pasó por la opción de medicamentos") || !strings.Contains(got, want) {
+			t.Errorf("%s: %q", result, got)
+		}
 	}
 }

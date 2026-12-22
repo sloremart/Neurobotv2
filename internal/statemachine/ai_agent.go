@@ -106,6 +106,11 @@ const (
 	// lo conserva cuando no había asesores, para la estancia siguiente.
 	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
 	CtxAIAgentPriorHandoff = session.CtxAIAgentPriorHandoff
+	// CtxMedicationResult es por qué el paciente no pudo seguir por la opción de medicamentos en esta
+	// sesión (MedicationNotListed o MedicationNotAuthorized).
+	CtxMedicationResult     = "medication_result"
+	MedicationNotListed     = "no_en_listado"
+	MedicationNotAuthorized = "sin_autorizacion"
 	// CtxOrderReading es la última lectura de la orden que no sirvió (order_reading.go).
 	CtxOrderReading = session.CtxOrderReading
 )
