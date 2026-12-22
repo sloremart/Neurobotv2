@@ -64,12 +64,18 @@ const (
 	CtxAIAgentReason = session.CtxAIAgentReason
 	// CtxAIAgentStep es el paso del bot donde se quedó el paciente al entrar.
 	CtxAIAgentStep = session.CtxAIAgentStep
+	// EventAIAgentReturnRequested marca el turno en que el asistente pidió devolver al bot: la sesión
+	// sigue en AI_AGENT hasta que el worker aplica la devolución.
+	EventAIAgentReturnRequested = "ai_agent_return_requested"
 	// CtxAIAgentTranscript es la transcripción de la conversación con el asistente (JSON).
 	CtxAIAgentTranscript = session.CtxAIAgentTranscript
 	// CtxAIAgentStartedAt es la hora de entrada (RFC 3339), para el tope de minutos.
 	CtxAIAgentStartedAt = session.CtxAIAgentStartedAt
 	// CtxAIAgentTurns cuenta los turnos del asistente, para su tope.
 	CtxAIAgentTurns = session.CtxAIAgentTurns
+	// CtxAIAgentLastTurnAt es la hora de la última respuesta del asistente: tras un silencio más
+	// largo que el tope de minutos, el reloj del tope arranca de nuevo.
+	CtxAIAgentLastTurnAt = session.CtxAIAgentLastTurnAt
 	// CtxAIAgentConvID es el id de la fila de ai_agent_conversations de esta entrada.
 	CtxAIAgentConvID = session.CtxAIAgentConvID
 	// CtxAIAgentOrderURL es la orden que el asistente puede releer en los motivos de orden.

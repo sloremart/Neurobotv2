@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,6 +24,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/database"
+	"github.com/neuro-bot/neuro-bot/internal/dbbreaker"
 	"github.com/neuro-bot/neuro-bot/internal/ivr"
 	"github.com/neuro-bot/neuro-bot/internal/logging"
 	"github.com/neuro-bot/neuro-bot/internal/monitor"
@@ -117,8 +119,9 @@ func main() {
 
 	// Telegram error alerts (optional — wraps slog handler)
 	tgClient := tg.NewClient(cfg.TelegramBotToken, cfg.TelegramChatID)
+	var alertHandler *tg.AlertHandler // nil sin Telegram
 	if tgClient != nil {
-		alertHandler := tg.NewAlertHandler(slog.Default().Handler(), tgClient)
+		alertHandler = tg.NewAlertHandler(slog.Default().Handler(), tgClient)
 		safeGo("telegram-alerts", func() { alertHandler.Start(ctx) })
 		slog.SetDefault(slog.New(alertHandler))
 		slog.Info("telegram error alerts enabled")
@@ -528,6 +531,15 @@ func main() {
 	// través de él.
 	webhookHandler := api.NewWebhookHandler(birdClient, workerPool, notifyManager, cfg)
 	webhookHandler.SetInboxRepo(inboxRepo)
+	// Disyuntor de la base local: lo alimentan las escrituras del webhook de Néctar.
+	localDBBreaker := dbbreaker.New(nil)
+	webhookHandler.SetLocalDBBreaker(localDBBreaker)
+	if alertHandler != nil {
+		// Un aviso al caer la base local y otro al volver, en vez de uno por cada error.
+		localDBBreaker.OnChange(alertHandler.LocalDBChanged)
+	}
+	// Sin tráfico nadie prueba la base: la sonda lo hace mientras el disyuntor esté abierto.
+	safeGo("local-db-probe", func() { localDBBreaker.RunProbe(ctx, 5*time.Second, inboxRepo.ProbeWrite) })
 	// Sin puente (vuelta a Bird), los avisos de Néctar se acusan y se descartan.
 	webhookHandler.SetNectarBridgeOn(nectarBridge != nil)
 	// Sin línea vieja no hay registro que leer ni escribir: todo es la principal (nil), sin SELECT en el
@@ -875,6 +887,10 @@ func main() {
 	}
 }
 
+// logFileLost dice cuántas líneas lleva sin poder escribir el archivo de log (nil sin archivo). Lo
+// fija initLogger y lo lee /health.
+var logFileLost func() int64
+
 func initLogger(level, logDir string, maxFileMB int) {
 	var logLevel slog.Level
 	switch level {
@@ -895,6 +911,12 @@ func initLogger(level, logDir string, maxFileMB int) {
 			log.Printf("WARN: could not init log file writer: %v (logging to stdout only)", err)
 		} else {
 			w = io.MultiWriter(os.Stdout, fw)
+			logFileLost = fw.LostCount
+			// Al volver el archivo: un error con lo perdido (llega a Telegram y queda en el log).
+			fw.OnRecovered(func(lost int64, from, to time.Time, firstErr string) {
+				slog.Error("logging: líneas perdidas en el archivo", "lost", lost,
+					"from", from.Format(time.RFC3339), "to", to.Format(time.RFC3339), "error", firstErr)
+			})
 		}
 	}
 
@@ -1052,6 +1074,12 @@ func healthHandlerWith(localDB, externalDB *sql.DB, nectarBaseURL string, legacy
 		health := cache.health
 		critical := cache.critical
 		cache.mu.Unlock()
+
+		// Fuera de la caché (es una lectura en memoria): el archivo de log que no escribe se ve ya.
+		if lost := logFileLost; lost != nil && lost() > 0 {
+			health = maps.Clone(health)
+			health["log_file"] = "error"
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		if critical {

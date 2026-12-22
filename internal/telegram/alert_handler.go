@@ -1,3 +1,5 @@
+// Package telegram envía a Telegram las alertas del bot: cada slog.Error (AlertHandler) y los
+// avisos de monitoreo.
 package telegram
 
 import (
@@ -51,6 +53,9 @@ type AlertHandler struct {
 	mu    *sync.Mutex
 	dedup map[string]dedupEntry
 
+	// down es el modo «base local caída» (down_mode.go), compartido también con los derivados.
+	down *downMode
+
 	// attrs and group collected via WithAttrs/WithGroup
 	attrs []slog.Attr
 	group string
@@ -65,15 +70,17 @@ func NewAlertHandler(inner slog.Handler, client *Client) *AlertHandler {
 		ch:     make(chan string, channelSize),
 		mu:     &sync.Mutex{},
 		dedup:  make(map[string]dedupEntry),
+		down:   &downMode{},
 	}
 }
 
 // Start reads from the alert channel and sends messages to Telegram.
 // Blocks until ctx is cancelled.
 func (h *AlertHandler) Start(ctx context.Context) {
-	// Periodic dedup map cleanup
-	ticker := time.NewTicker(10 * time.Minute)
+	// Cada minuto: recordatorio del modo «base local caída»; cada 10, limpieza del agrupado.
+	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	ticks := 0
 
 	for {
 		select {
@@ -89,8 +96,11 @@ func (h *AlertHandler) Start(ctx context.Context) {
 			}
 		case msg := <-h.ch:
 			_ = h.client.SendMessage(ctx, msg)
-		case <-ticker.C:
-			h.cleanupDedup()
+		case now := <-ticker.C:
+			h.maybeRemind(now)
+			if ticks++; ticks%10 == 0 {
+				h.cleanupDedup()
+			}
 		}
 	}
 }
@@ -111,6 +121,17 @@ func (h *AlertHandler) Handle(ctx context.Context, r slog.Record) error {
 		return err
 	}
 
+	// Con la base local caída, sus errores no salen uno por uno: se cuentan para el resumen.
+	if loop := attrText(h.attrs, r, "loop"); isLocalDBError(r.Message, errorText(h.attrs, r), loop) {
+		key := r.Message
+		if loop != "" {
+			key += " [" + loop + "]"
+		}
+		if h.down.suppress(key) {
+			return err
+		}
+	}
+
 	body := h.formatBody(r)
 	if body == "" {
 		return err
@@ -118,7 +139,7 @@ func (h *AlertHandler) Handle(ctx context.Context, r slog.Record) error {
 
 	// Dedup check: sobre la alerta sin la hora, para que el mismo error repetido segundos después
 	// no vuelva a salir. Otro mensaje u otros detalles dan otro hash y sí salen.
-	hash := h.hashMessage(body)
+	hash := h.classKey(r)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	entry := h.dedup[hash]
@@ -154,6 +175,7 @@ func (h *AlertHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		ch:     h.ch,
 		mu:     h.mu,
 		dedup:  h.dedup,
+		down:   h.down,
 		attrs:  append(slices.Clip(h.attrs), attrs...), // Clip: los hermanos no comparten el arreglo (H4)
 		group:  h.group,
 	}
@@ -167,6 +189,7 @@ func (h *AlertHandler) WithGroup(name string) slog.Handler {
 		ch:     h.ch,
 		mu:     h.mu,
 		dedup:  h.dedup,
+		down:   h.down,
 		attrs:  h.attrs,
 		group:  name,
 	}
@@ -373,8 +396,65 @@ func escapeHTML(s string) string {
 	return s
 }
 
-func (h *AlertHandler) hashMessage(msg string) string {
-	sum := sha256.Sum256([]byte(msg))
+// instanceAttrKeys son los atributos que identifican UN caso (o lo cuentan) y no la causa: no
+// entran en la clave del agrupado. Con ellos, una sola causa daba una alerta por aviso.
+var instanceAttrKeys = map[string]bool{
+	"event_id": true, "conversation_id": true, "session_id": true, "session": true, "id": true,
+	"call_id": true, "message_id": true, "appointment_id": true, "trace_id": true, "phone": true,
+	"duration_ms": true, "waited": true, "attempts": true, "count": true,
+	"callId": true, "commandId": true, "msg_conv_id": true, "conv_id": true, "agenda_id": true,
+	"dest_agenda_id": true, "entry_id": true, "patient_id": true, "recording_id": true,
+	"appointment_ids": true, "ids": true, "attempt": true, "queue_size": true, "key": true,
+	"lost":  true, // líneas de log perdidas: otra cuenta, la misma causa
+	"stack": true, // cada traza trae otra goroutine y otras direcciones
+}
+
+var (
+	classUUIDRe   = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	classHexRe    = regexp.MustCompile(`\b[0-9a-fA-F]{16,}\b`)
+	classDigitsRe = regexp.MustCompile(`\d{7,}`)
+	// Ids cortos que solo se reconocen por lo que los rodea: un tramo de ruta («/conversations/3124/»),
+	// la clave de sesión («nectar:3124») y «conversación 3124». Un estado HTTP o un puerto no casan.
+	classPathIDRe  = regexp.MustCompile(`/\d+\b`)
+	classNamedIDRe = regexp.MustCompile(`(?i)\b(nectar:|conversaci[oó]n |conversation )\d+`)
+	classTimeRe    = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[0-9.:Z+-]*`)
+)
+
+// normalizeForClass quita de un valor lo que cambia de un caso a otro (UUID, hashes, números
+// largos). Los códigos cortos —un error de MySQL, un estado HTTP, un código de Meta, un puerto—
+// se conservan: separan causas.
+func normalizeForClass(v string) string {
+	v = classUUIDRe.ReplaceAllString(v, "#")
+	v = classTimeRe.ReplaceAllString(v, "#")
+	v = classPathIDRe.ReplaceAllString(v, "/#")
+	v = classNamedIDRe.ReplaceAllString(v, "${1}#")
+	v = classHexRe.ReplaceAllString(v, "#")
+	return classDigitsRe.ReplaceAllString(v, "#")
+}
+
+// classKey es la clave del agrupado: el mensaje y los atributos que dicen QUÉ falló, sin los que
+// dicen a quién le tocó. Dos errores de la misma clase en la ventana salen como una alerta (la
+// del primer caso, entera) más el conteo.
+func (h *AlertHandler) classKey(r slog.Record) string {
+	var b strings.Builder
+	b.WriteString(r.Message)
+	add := func(a slog.Attr) {
+		if instanceAttrKeys[a.Key] {
+			return
+		}
+		b.WriteByte(0)
+		b.WriteString(a.Key)
+		b.WriteByte('=')
+		b.WriteString(normalizeForClass(a.Value.Resolve().String()))
+	}
+	for _, a := range h.attrs {
+		add(a)
+	}
+	r.Attrs(func(a slog.Attr) bool {
+		add(a)
+		return true
+	})
+	sum := sha256.Sum256([]byte(b.String()))
 	return fmt.Sprintf("%x", sum[:8])
 }
 

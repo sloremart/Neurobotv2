@@ -975,6 +975,65 @@ func TestTurn_CapsByTurnsAndMinutes(t *testing.T) {
 	})
 }
 
+// El tope de minutos es para una conversación seguida. Quien vuelve tras un silencio más largo que el
+// tope (contestó «Hola» a los 55 minutos) empieza otro tramo: el asistente le
+// responde y el reloj arranca de nuevo. Sin silencio largo, el tope corta como siempre.
+func TestTurn_MinutesCapRestartsAfterLongSilence(t *testing.T) {
+	ago := func(d time.Duration) string { return time.Now().Add(-d).Format(time.RFC3339) }
+	t.Run("vuelve tras el silencio", func(t *testing.T) {
+		fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Hola, sigamos."}}}
+		a, _, _ := newTestAgent(fake)
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxAIAgentStartedAt, ago(55*time.Minute))
+		sess.SetContext(sm.CtxAIAgentLastTurnAt, ago(54*time.Minute))
+		r, err := a.Turn(context.Background(), sess, textMsg("Hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.Requests) != 1 || r.NextState != sm.StateAIAgent || hasEvent(r, "ai_agent_cap_reached") {
+			t.Fatalf("debía responder el asistente: peticiones %d, estado %s, eventos %v", len(fake.Requests), r.NextState, r.Events)
+		}
+		started, err := time.Parse(time.RFC3339, r.UpdateCtx[sm.CtxAIAgentStartedAt])
+		if err != nil || time.Since(started) > time.Minute {
+			t.Fatalf("el reloj no arrancó de nuevo: %q", r.UpdateCtx[sm.CtxAIAgentStartedAt])
+		}
+		if r.UpdateCtx[sm.CtxAIAgentLastTurnAt] == "" {
+			t.Fatal("falta la hora del último turno")
+		}
+	})
+	t.Run("vuelve y el turno acaba en devolución", func(t *testing.T) {
+		// Si el paso rechaza la devolución, el tramo nuevo no se pierde: la hora queda guardada.
+		fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReturnToBot, `{"opcion":"bot_reanudar"}`)}}
+		a, _, _ := newTestAgent(fake)
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxAIAgentStartedAt, ago(55*time.Minute))
+		sess.SetContext(sm.CtxAIAgentLastTurnAt, ago(54*time.Minute))
+		r, err := a.Turn(context.Background(), sess, textMsg("Hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, err := time.Parse(time.RFC3339, r.UpdateCtx[sm.CtxAIAgentStartedAt])
+		if err != nil || time.Since(started) > time.Minute {
+			t.Fatalf("el reloj no quedó guardado: %q", r.UpdateCtx[sm.CtxAIAgentStartedAt])
+		}
+	})
+	t.Run("conversación seguida", func(t *testing.T) {
+		fake := &llmtest.Fake{}
+		a, _, _ := newTestAgent(fake)
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxAIAgentStartedAt, ago(31*time.Minute))
+		sess.SetContext(sm.CtxAIAgentLastTurnAt, ago(5*time.Minute))
+		r, err := a.Turn(context.Background(), sess, textMsg("hola"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertHandOff(t, r, "max_reintentos")
+		if len(fake.Requests) != 0 {
+			t.Fatal("al tope no se llama al modelo")
+		}
+	})
+}
+
 func TestTurn_PassToPersonCarriesSummary(t *testing.T) {
 	long := strings.Repeat("é", 600)
 	fake := &llmtest.Fake{Responses: []llm.Response{toolCall("pasar_a_persona", `{"resumen":"`+long+`"}`)}}
@@ -1515,6 +1574,72 @@ func TestAlwaysHumanReasons_SpecialStudies(t *testing.T) {
 	for _, r := range []string{sm.EscalationReasonSpecialStudiesMultiple, sm.EscalationReasonEEGQuantity} {
 		if !slices.Contains(alwaysHumanReasons, r) {
 			t.Errorf("%q debe estar en alwaysHumanReasons", r)
+		}
+	}
+}
+
+// devolver_al_bot puede llevar «mensaje» (opcional): si pasa el guard sale firmado; si no pasa o no
+// viene, la devolución sigue igual sin él.
+func TestTurn_ReturnToBotMessage(t *testing.T) {
+	cases := []struct {
+		name, args, want string
+	}{
+		{"valido", `{"opcion":"bot_reanudar","mensaje":"Envíame de nuevo la foto de tu orden para leerla"}`, "Envíame de nuevo la foto de tu orden para leerla"},
+		{"bloqueado por el guard", `{"opcion":"bot_reanudar","mensaje":"El precio es bajo"}`, ""},
+		{"vacio", `{"opcion":"bot_reanudar","mensaje":""}`, ""},
+		{"sin mensaje", `{"opcion":"bot_reanudar"}`, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReturnToBot, c.args)}}
+			a, ports, _ := newTestAgent(fake)
+			r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("ya mandé la foto"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ports.returns) != 1 || ports.returns[0].option != sm.ReturnResume {
+				t.Fatalf("la devolución se pide igual: %#v", ports.returns)
+			}
+			if r.NextState != sm.StateAIAgent || !hasEvent(r, "ai_agent_return_requested") {
+				t.Fatalf("estado %s, eventos %v", r.NextState, r.Events)
+			}
+			got := assistantTexts(t, r)
+			if c.want == "" {
+				if len(r.Messages) != 0 {
+					t.Fatalf("sin mensaje válido no sale nada: %#v", r.Messages)
+				}
+				return
+			}
+			if len(got) != 1 || got[0] != c.want || len(r.Messages) != 1 {
+				t.Fatalf("mensajes = %v (%d)", got, len(r.Messages))
+			}
+			// La frase queda en la transcripción: si el paso rechaza la devolución, el modelo sabe
+			// que ya se lo dijo al paciente.
+			if !strings.Contains(r.UpdateCtx[sm.CtxAIAgentTranscript], c.want) {
+				t.Fatalf("la frase no está en la transcripción: %s", r.UpdateCtx[sm.CtxAIAgentTranscript])
+			}
+		})
+	}
+}
+
+// devolver_al_bot declara «mensaje» como campo opcional.
+func TestTools_ReturnToBotDeclaresOptionalMessage(t *testing.T) {
+	for _, tool := range tools("max_reintentos") {
+		if tool.Name != actionReturnToBot {
+			continue
+		}
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
+		}
+		if err := json.Unmarshal(tool.Schema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := schema.Properties["mensaje"]; !ok {
+			t.Error("devolver_al_bot no declara mensaje")
+		}
+		if slices.Contains(schema.Required, "mensaje") {
+			t.Error("mensaje debe ser opcional")
 		}
 	}
 }

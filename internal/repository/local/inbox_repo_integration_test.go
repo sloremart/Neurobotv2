@@ -186,3 +186,47 @@ func TestInboxRepo_FindPendingRespectsLimit(t *testing.T) {
 		t.Errorf("FindPending devolvió %d filas con limit=2", len(rows))
 	}
 }
+
+// TestInboxRepo_IsPending: pendiente hasta MarkDone; sin fila, false.
+func TestInboxRepo_IsPending(t *testing.T) {
+	db := openLocalTestDB(t)
+	defer db.Close()
+	repo := NewInboxRepo(db)
+	ctx := context.Background()
+	id := fmt.Sprintf("itest-pending-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM message_inbox WHERE id = ?", id) })
+
+	if p, err := repo.IsPending(ctx, id); err != nil || p {
+		t.Fatalf("sin fila: pending=%v err=%v", p, err)
+	}
+	if _, err := repo.InsertIfNotExists(ctx, id, "+57300", `{}`, "text", time.Now()); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if p, err := repo.IsPending(ctx, id); err != nil || !p {
+		t.Fatalf("recién insertada: pending=%v err=%v", p, err)
+	}
+	if err := repo.MarkDone(ctx, id); err != nil {
+		t.Fatalf("mark done: %v", err)
+	}
+	if p, err := repo.IsPending(ctx, id); err != nil || p {
+		t.Fatalf("cerrada: pending=%v err=%v", p, err)
+	}
+}
+
+// TestInboxRepo_ProbeWrite: la sonda escribe una fila fija que nunca queda pendiente.
+func TestInboxRepo_ProbeWrite(t *testing.T) {
+	db := openLocalTestDB(t)
+	defer db.Close()
+	repo := NewInboxRepo(db)
+	ctx := context.Background()
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DELETE FROM message_inbox WHERE id = ?", probeRowID) })
+
+	for i := 0; i < 2; i++ {
+		if err := repo.ProbeWrite(ctx); err != nil {
+			t.Fatalf("sonda %d: %v", i, err)
+		}
+	}
+	if p, err := repo.IsPending(ctx, probeRowID); err != nil || p {
+		t.Fatalf("la fila de la sonda no puede quedar pendiente: pending=%v err=%v", p, err)
+	}
+}

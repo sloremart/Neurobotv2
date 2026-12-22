@@ -273,6 +273,7 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 			return a.handOff(ctx, st, "patient_asked", outcomePerson, ""), nil
 		}
 	}
+	a.restartClockAfterSilence(st)
 	if a.capReached(st) {
 		observability.Emit(observability.TraceSession(sess.ID), "asistente", "cap_reached",
 			observability.EmitOpts{Phone: sess.PhoneNumber})
@@ -367,7 +368,19 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					return a.handOff(ctx, st, "return_failed", outcomeError, "")
 				}
 				a.logAction(ctx, st, call.Name, "ok", args.Option, sinceMs(callStart))
-				return a.returned(ctx, st, args.Option)
+				// La frase (si pasa el guard) sale en este turno, que tiene el candado del teléfono: la
+				// devolución encolada se aplica después y lo que el bot envíe llega tras ella. Entra a la
+				// transcripción antes de guardarla: si el paso rechaza la devolución, el modelo sabe que
+				// ya se lo dijo al paciente.
+				send := a.actionMessage(ctx, st, args.Message)
+				if send {
+					st.tr = st.tr.add(roleAssistant, strings.TrimSpace(args.Message))
+				}
+				r := a.returned(ctx, st, args.Option)
+				if send {
+					r.Messages = append(r.Messages, signed(args.Message))
+				}
+				return r
 			case actionHandOff:
 				summary, message, err := parseHandOff(call.Args)
 				if err != nil {
@@ -399,12 +412,18 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 				}
 				return a.leaveToMenu(ctx, st, outcomeEnded, "assistant", farewell)
 			case actionReadOrder:
-				if !slices.Contains(orderReasons, st.reason) {
+				if st.reason != sm.EscalationReasonCupsPossibleMisread {
 					fail(call, errors.New("acción desconocida: usa solo las acciones declaradas"))
 					continue
 				}
 				if err := parseEmpty(call.Args); err != nil {
 					fail(call, err)
+					continue
+				}
+				// Sin candidatos no hay entre qué elegir: en vez de cortar a una persona, el modelo sigue con lo
+				// que contestó el paciente.
+				if len(orderCandidates(st.sess)) == 0 {
+					fail(call, errors.New("leer_orden no sirve en este caso: usa lo que contestó el paciente con devolver_al_bot, pregúntale lo que falte o pásalo a una persona"))
 					continue
 				}
 				return a.readOrder(ctx, st)
@@ -446,7 +465,12 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 	st.turns++
 	r := sm.NewResult(sm.StateAIAgent).
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
-		WithContext(sm.CtxAIAgentTurns, strconv.Itoa(st.turns))
+		WithContext(sm.CtxAIAgentTurns, strconv.Itoa(st.turns)).
+		WithContext(sm.CtxAIAgentLastTurnAt, a.now().Format(time.RFC3339))
+	if !st.startedAt.IsZero() {
+		// Se guarda en cada respuesta: restartClockAfterSilence pudo moverla.
+		r.WithContext(sm.CtxAIAgentStartedAt, st.startedAt.Format(time.RFC3339))
+	}
 	r.Messages = append(r.Messages, signed(text))
 	return r
 }
@@ -457,9 +481,14 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 func (a *Agent) returned(_ context.Context, st *stay, option string) *sm.StateResult {
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "return_requested",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: option})
-	return sm.NewResult(sm.StateAIAgent).
+	r := sm.NewResult(sm.StateAIAgent).
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
-		WithEvent("ai_agent_return_requested", map[string]interface{}{"option": option, "step": st.step})
+		WithEvent(sm.EventAIAgentReturnRequested, map[string]interface{}{"option": option, "step": st.step})
+	if !st.startedAt.IsZero() {
+		// restartClockAfterSilence pudo moverla: si el paso rechaza la devolución, el tramo sigue.
+		r.WithContext(sm.CtxAIAgentStartedAt, st.startedAt.Format(time.RFC3339))
+	}
+	return r
 }
 
 // ReturnApplied cierra la bitácora como devuelta al bot: el worker aplicó la devolución
@@ -632,6 +661,20 @@ func (a *Agent) humanOwns(ctx context.Context, sess *session.Session) bool {
 		return false
 	}
 	return owns
+}
+
+// restartClockAfterSilence: el tope de minutos es para una conversación seguida. Si el paciente
+// vuelve tras un silencio más largo que ese tope desde la última respuesta del asistente, empieza otro
+// tramo y el reloj arranca de nuevo (el tope de turnos sigue contando toda la estancia). Una estancia
+// sin esa hora guardada (anterior a este cambio) se mide como siempre.
+func (a *Agent) restartClockAfterSilence(st *stay) {
+	last, err := time.Parse(time.RFC3339, st.sess.GetContext(sm.CtxAIAgentLastTurnAt))
+	if err != nil || a.cfg.MaxDuration <= 0 {
+		return
+	}
+	if now := a.now(); now.Sub(last) >= a.cfg.MaxDuration {
+		st.startedAt = now
+	}
 }
 
 func (a *Agent) capReached(st *stay) bool {

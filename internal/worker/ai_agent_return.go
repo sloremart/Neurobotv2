@@ -46,8 +46,11 @@ import (
 const (
 	aiReturnUnknownOptionProblem = "La opción no está en el menú de retorno de este paso; consúltalo con ver_menu_retorno."
 	aiReturnPersonOnlyProblem    = "Esa opción solo la puede elegir una persona; usa terminar o pasar_a_persona."
-	aiReturnEmptyOrderProblem    = "No se escribió la descripción de la orden."
-	aiReturnOrderUnavailable     = "El servicio que lee la orden no está disponible; escribe los códigos CUPS o pasa a una persona."
+	// Reiniciar es de persona, pero terminar deja al paciente en el menú principal.
+	aiReturnResetProblem = "Esa opción solo la puede elegir una persona. Si el paciente quiere volver al menú principal, " +
+		"usa terminar; si no, pasar_a_persona."
+	aiReturnEmptyOrderProblem = "No se escribió la descripción de la orden."
+	aiReturnOrderUnavailable  = "El servicio que lee la orden no está disponible; escribe los códigos CUPS o pasa a una persona."
 )
 
 // AIAgentReturnHook es lo que el worker avisa al asistente virtual con IA: su devolución al bot se
@@ -143,7 +146,10 @@ func (p *MessageWorkerPool) resolveAIAgentReturn(ctx context.Context, sess *sess
 	if !ok {
 		return cmd, nil, aiReturnUnknownOptionProblem
 	}
-	if opt.Close || opt.Reset {
+	if opt.Reset {
+		return cmd, nil, aiReturnResetProblem
+	}
+	if opt.Close {
 		return cmd, nil, aiReturnPersonOnlyProblem
 	}
 	// Una opción que no lleva dato manda sobre lo escrito, como con un asesor.
