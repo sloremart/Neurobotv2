@@ -1152,12 +1152,12 @@ func (f *fakeVideoBookings) FindVideoBookings(_ context.Context, from, to time.T
 // daysFromToday es la fecha civil de dentro de n días.
 func daysFromToday(n int) string { return time.Now().AddDate(0, 0, n).Format("2006-01-02") }
 
-// videosOn son n videos de 12 horas que empiezan ese día, con ids «<día>-<i>».
+// videosOn son n videos de 12 horas que empiezan ese día a las 5:00, con ids «<día>-<i>».
 func videosOn(day string, n int) []domain.VideoBooking {
 	date, _ := time.Parse("2006-01-02", day)
 	var out []domain.VideoBooking
 	for i := range n {
-		out = append(out, domain.VideoBooking{AppointmentID: fmt.Sprintf("%s-%d", day, i), Date: date, Hours: 12})
+		out = append(out, domain.VideoBooking{AppointmentID: fmt.Sprintf("%s-%d", day, i), Date: date, Start: date.Add(5 * time.Hour), Hours: 12})
 	}
 	return out
 }
@@ -1244,7 +1244,7 @@ func TestVideoBookings_RangesRead(t *testing.T) {
 	}
 	offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12"})
 	day, _ := time.Parse("2006-01-02", "2027-03-04")
-	if _, err := svc.VideoDayFull(context.Background(), day, ""); err != nil {
+	if _, err := svc.VideoDayFull(context.Background(), "891901-12", day, ""); err != nil {
 		t.Fatal(err)
 	}
 	want := [][2]string{{daysFromToday(-3), daysFromToday(90)}, {"2027-03-01", "2027-03-04"}}
@@ -1254,25 +1254,133 @@ func TestVideoBookings_RangesRead(t *testing.T) {
 }
 
 func TestVideoDayFull(t *testing.T) {
-	day, _ := time.Parse("2006-01-02", "2027-03-04")
+	date := daysFromToday(4)
+	day, _ := time.Parse("2006-01-02", date)
 	ctx := context.Background()
-	svc := videoSlotService(&fakeVideoBookings{bookings: videosOn("2027-03-04", 6)})
-	if full, err := svc.VideoDayFull(ctx, day, ""); err != nil || !full {
+	svc := videoSlotService(&fakeVideoBookings{bookings: videosOn(date, 6)})
+	if full, err := svc.VideoDayFull(ctx, "891901-12", day, ""); err != nil || !full {
 		t.Errorf("con 6: full=%v err=%v", full, err)
 	}
-	if full, err := svc.VideoDayFull(ctx, day, "2027-03-04-2"); err != nil || full {
+	if full, err := svc.VideoDayFull(ctx, "891901-12", day, date+"-2"); err != nil || full {
 		t.Errorf("sin la cita que se mueve: full=%v err=%v", full, err)
 	}
 	// Sin poder contar no se dice que hay equipo.
-	if _, err := videoSlotService(&fakeVideoBookings{err: errors.New("SIESA caída")}).VideoDayFull(ctx, day, ""); err == nil {
+	if _, err := videoSlotService(&fakeVideoBookings{err: errors.New("SIESA caída")}).VideoDayFull(ctx, "891901-12", day, ""); err == nil {
 		t.Error("error de lectura: debía fallar")
 	}
-	if _, err := videoSlotService(nil).VideoDayFull(ctx, day, ""); err == nil {
+	if _, err := videoSlotService(nil).VideoDayFull(ctx, "891901-12", day, ""); err == nil {
 		t.Error("sin fuente: debía fallar")
 	}
 	var none *SlotService
-	if _, err := none.VideoDayFull(ctx, day, ""); err == nil {
+	if _, err := none.VideoDayFull(ctx, "891901-12", day, ""); err == nil {
 		t.Error("sin servicio: debía fallar")
+	}
+}
+
+// weekdayFrom es el primer día de la semana wd a partir de dentro de n días.
+func weekdayFrom(n int, wd time.Weekday) time.Time {
+	d := civilDay(time.Now().AddDate(0, 0, n))
+	return d.AddDate(0, 0, int(wd-d.Weekday()+7)%7)
+}
+
+// Un video de 24 h ocupa un equipo el día que empieza y la mañana en que termina, y una cama esa noche.
+func TestVideoDayFull_DayLong(t *testing.T) {
+	ctx := context.Background()
+	mon, fri := weekdayFrom(10, time.Monday), weekdayFrom(10, time.Friday)
+	on := func(d time.Time) string { return d.Format("2006-01-02") }
+	next, sat, prev := mon.AddDate(0, 0, 1), fri.AddDate(0, 0, 1), mon.AddDate(0, 0, -1)
+	mine := videoAt(on(mon)+" 05:30", 24)
+	for name, c := range map[string]struct {
+		day     time.Time
+		videos  []domain.VideoBooking
+		sleep   []domain.SleepBooking
+		holiday time.Time
+		exclude string
+		want    bool
+	}{
+		"libre":                       {day: mon},
+		"seis ese día":                {day: mon, videos: videosOn(on(mon), 6), want: true},
+		"cinco ese día":               {day: mon, videos: videosOn(on(mon), 5)},
+		"seis el día en que sale":     {day: mon, videos: videosOn(on(next), 6), want: true},
+		"cinco el día en que sale":    {day: mon, videos: videosOn(on(next), 5)},
+		"viernes":                     {day: fri},
+		"viernes con sábado lleno":    {day: fri, videos: videosOn(on(sat), 6), want: true},
+		"sábado":                      {day: sat, want: true},
+		"domingo":                     {day: prev, want: true},
+		"festivo":                     {day: mon, holiday: mon, want: true},
+		"víspera de festivo":          {day: mon, holiday: next, want: true},
+		"viernes y sábado festivo":    {day: fri, holiday: sat, want: true},
+		"noche con ocho":              {day: mon, sleep: sleepOn(on(mon), 8, 0), want: true},
+		"noche con siete":             {day: mon, sleep: sleepOn(on(mon), 7, 0)},
+		"siete y otro video de noche": {day: mon, sleep: sleepOn(on(mon), 7, 0), videos: []domain.VideoBooking{videoAt(on(mon)+" 17:00", 12)}, want: true},
+		"la noche siguiente llena":    {day: mon, sleep: sleepOn(on(next), 8, 0)},
+		"se mueve en su propio día": {
+			day: mon, sleep: sleepOn(on(mon), 7, 0), videos: append(videosOn(on(mon), 5), mine), exclude: mine.AppointmentID,
+		},
+		"se mueve al día siguiente": {day: next, videos: append(videosOn(on(next), 5), mine), exclude: mine.AppointmentID},
+		"y otra no puede":           {day: next, videos: append(videosOn(on(next), 5), mine), want: true},
+	} {
+		svc := sleepSlotService(&fakeSleepBookings{bookings: c.sleep}, &fakeVideoBookings{bookings: c.videos})
+		svc.SetHolidaySource(func() config.BusinessHours {
+			return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2020-01-01": true, on(c.holiday): true})
+		})
+		if got, err := svc.VideoDayFull(ctx, "891901-24", c.day, c.exclude); err != nil || got != c.want {
+			t.Errorf("%s: got %v %v, want %v", name, got, err, c.want)
+		}
+	}
+	// Las lecturas llegan al día en que sale; un video corto no lee las camas.
+	sleep, videos := &fakeSleepBookings{}, &fakeVideoBookings{}
+	svc := sleepSlotService(sleep, videos)
+	for _, code := range []string{"891901-24", "891901-12"} {
+		if _, err := svc.VideoDayFull(ctx, code, mon, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	from := on(mon.AddDate(0, 0, -videoLookbackDays))
+	if want := [][2]string{{from, on(next)}, {from, on(mon)}}; fmt.Sprint(videos.ranges) != fmt.Sprint(want) {
+		t.Errorf("videos: %v, want %v", videos.ranges, want)
+	}
+	if want := [][2]string{{on(mon), on(next)}}; fmt.Sprint(sleep.ranges) != fmt.Sprint(want) {
+		t.Errorf("camas: %v, want %v", sleep.ranges, want)
+	}
+	// Sin poder contar, o sin festivos, no se dice que cabe.
+	noHolidays := sleepSlotService(&fakeSleepBookings{}, &fakeVideoBookings{})
+	noHolidays.SetHolidaySource(nil)
+	for name, s := range map[string]*SlotService{
+		"error de camas":      sleepSlotService(&fakeSleepBookings{err: errors.New("SIESA caída")}, &fakeVideoBookings{}),
+		"sin fuente de camas": sleepSlotService(nil, &fakeVideoBookings{}),
+		"error de videos":     sleepSlotService(&fakeSleepBookings{}, &fakeVideoBookings{err: errors.New("SIESA caída")}),
+		"sin festivos":        noHolidays,
+	} {
+		if _, err := s.VideoDayFull(ctx, "891901-24", mon, ""); err == nil {
+			t.Errorf("%s: debía fallar", name)
+		}
+	}
+	var none *SlotService
+	if _, err := none.VideoDayFull(ctx, "891901-24", mon, ""); err == nil {
+		t.Error("sin servicio: debía fallar")
+	}
+}
+
+// La lista pudo mostrarse antes de la medianoche: el video de hoy ya no se graba.
+func TestVideoDayFull_NeverToday(t *testing.T) {
+	svc := sleepSlotService(&fakeSleepBookings{}, &fakeVideoBookings{})
+	for _, code := range []string{"891901-12", "891901-24"} {
+		if full, err := svc.VideoDayFull(context.Background(), code, time.Now(), ""); err != nil || !full {
+			t.Errorf("%s: got %v %v", code, full, err)
+		}
+	}
+}
+
+// El video de 24 h que agenda el bot ocupa una cama: la noche con siete pacientes queda llena.
+func TestSleepNightFull_CountsDayLongVideo(t *testing.T) {
+	night := daysFromToday(2)
+	for hours, want := range map[int]bool{12: false, 24: true} {
+		svc := sleepSlotService(&fakeSleepBookings{bookings: sleepOn(night, 7, 0)},
+			&fakeVideoBookings{bookings: []domain.VideoBooking{videoAt(night+" 05:30", hours)}})
+		if got, err := svc.SleepNightFull(context.Background(), "891704", time.Now().AddDate(0, 0, 2), ""); err != nil || got != want {
+			t.Errorf("video de %d h: got %v %v, want %v", hours, got, err, want)
+		}
 	}
 }
 

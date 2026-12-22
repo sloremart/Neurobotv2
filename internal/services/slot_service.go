@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/config"
-	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
 )
 
@@ -157,11 +156,15 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 	var holidays *config.BusinessHours
 	hasSpecial := false
 	hasVideo := false
+	videoHours := 0
 	hasSleep := false
 	for _, c := range groupCups {
 		hasSleep = hasSleep || IsSleepStudy(c)
 		hasSpecial = hasSpecial || IsSpecialStudy(c)
 		hasVideo = hasVideo || IsVideo(c)
+	}
+	for _, c := range orderedCups {
+		videoHours = max(videoHours, VideoCodeHours(c))
 	}
 	if hasSpecial {
 		if code, blocked := SpecialStudyBlocked(ctx, s.procedureRepo, orderedCups); blocked {
@@ -242,11 +245,11 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 		return nil, nil
 	}
 
-	// Sin saber cuántos equipos hay ocupados no se ofrece ningún video.
-	var videoBookings []domain.VideoBooking
+	// Sin saber cuántos equipos hay ocupados (y camas, si es de 24 horas) no se ofrece ningún video.
+	var videosTaken *occupancy
 	today := time.Now()
 	if hasVideo {
-		videoBookings, err = s.videoBookingsFor(ctx, today, today.AddDate(0, 0, slotSearchDays))
+		videosTaken, err = s.videoOccupancyFor(ctx, videoHours, today, today.AddDate(0, 0, slotSearchDays))
 		if err != nil {
 			slog.Warn("video_capacity_unknown_no_slots", "cups_code", query.CupsCode, "error", err)
 			return nil, nil
@@ -254,7 +257,7 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 	}
 
 	// Sin saber cuántas camas y cuántos CPAP hay ocupados no se ofrece ninguna noche.
-	var nights *sleepNights
+	var nights *occupancy
 	if hasSleep {
 		nights, err = s.sleepNightsFor(ctx, today, today.AddDate(0, 0, slotSearchDays))
 		if err != nil {
@@ -397,10 +400,8 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 			continue
 		}
 
-		// Video: nunca el mismo día (a la 1:00 a. m. se ofrecería el de ese amanecer) ni con todos los
-		// equipos ocupados.
-		if hasVideo && (date <= today.Format("2006-01-02") ||
-			VideosConnected(videoBookings, dt, query.ExcludeApptID) >= VideoEquipment) {
+		// Video: nunca el mismo día (a la 1:00 a. m. se ofrecería el de ese amanecer) ni un día en que no cabe.
+		if hasVideo && (date <= today.Format("2006-01-02") || !videosTaken.videoFits(videoHours, dt, query.ExcludeApptID)) {
 			continue
 		}
 

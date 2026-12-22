@@ -27,7 +27,7 @@ type videoClinic struct {
 	day       time.Time
 }
 
-func (c *videoClinic) VideoDayFull(_ context.Context, day time.Time, exclude string) (bool, error) {
+func (c *videoClinic) VideoDayFull(_ context.Context, _ string, day time.Time, exclude string) (bool, error) {
 	c.mu.Lock()
 	n := c.used + len(c.created)
 	c.day = day

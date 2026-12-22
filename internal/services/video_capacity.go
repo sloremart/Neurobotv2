@@ -45,8 +45,12 @@ type VideoBookingSource interface {
 	FindVideoBookings(ctx context.Context, from, to time.Time) ([]domain.VideoBooking, error)
 }
 
-// errNoVideoSource: no hay quién diga cuántos equipos están ocupados.
-var errNoVideoSource = errors.New("sin lectura de los videos agendados")
+var (
+	// errNoVideoSource: no hay quién diga cuántos equipos están ocupados.
+	errNoVideoSource = errors.New("sin lectura de los videos agendados")
+	// errNoHolidays: un video de 24 horas no puede empezar ni terminar en festivo, y no se sabe cuáles son.
+	errNoHolidays = errors.New("sin lista de festivos")
+)
 
 // SetVideoBookingSource fija la lectura de los videos agendados. Sin ella no se ofrece ni se graba ninguno.
 func (s *SlotService) SetVideoBookingSource(src VideoBookingSource) {
@@ -62,14 +66,56 @@ func (s *SlotService) videoBookingsFor(ctx context.Context, from, to time.Time) 
 	return s.videoSource.FindVideoBookings(ctx, from.AddDate(0, 0, -videoLookbackDays), to)
 }
 
-// VideoDayFull dice si ese día ya tiene todos los equipos ocupados, sin contar excludeApptID (la cita que se
-// mueve). Con error no se sabe: quien graba no debe seguir.
-func (s *SlotService) VideoDayFull(ctx context.Context, day time.Time, excludeApptID string) (bool, error) {
-	bookings, err := s.videoBookingsFor(ctx, day, day)
+// videoFits dice si un video de esas horas puede empezar ese día sin contar excludeApptID (la cita que se mueve):
+// tiene que quedar un equipo. El de 24 horas lo ocupa hasta la mañana siguiente, cuando llegan los de ese día, y su
+// paciente duerme en una cama: empieza de lunes a viernes, y no sale en festivo. Es la misma regla al buscar, al
+// grabar y al repartir la lista de espera.
+func (n *occupancy) videoFits(hours int, day time.Time, excludeApptID string) bool {
+	if VideosConnected(n.videos, day, excludeApptID) >= VideoEquipment {
+		return false
+	}
+	if hours < 24 {
+		return true
+	}
+	out := day.AddDate(0, 0, 1)
+	return day.Weekday() != time.Saturday && day.Weekday() != time.Sunday &&
+		n.holidays != nil && !n.holidays.IsHoliday(day) && !n.holidays.IsHoliday(out) &&
+		VideosConnected(n.videos, out, excludeApptID) < VideoEquipment &&
+		n.placesFree(day, false, excludeApptID) > 0
+}
+
+// videoOccupancyFor lee lo que limita a un video de esas horas que empiece entre dos días: los equipos y, si es de
+// 24 horas, también las camas y los festivos, hasta la mañana en que termina el último.
+func (s *SlotService) videoOccupancyFor(ctx context.Context, hours int, from, to time.Time) (*occupancy, error) {
+	if hours < 24 {
+		videos, err := s.videoBookingsFor(ctx, from, to)
+		return &occupancy{videos: videos}, err
+	}
+	if s == nil || s.holidaySource == nil {
+		return nil, errNoHolidays
+	}
+	holidays := s.holidaySource()
+	if !holidays.HasHolidays() {
+		return nil, errNoHolidays
+	}
+	taken, err := s.sleepNightsFor(ctx, from, to.AddDate(0, 0, 1))
+	if err != nil {
+		return nil, err
+	}
+	taken.holidays = &holidays
+	return taken, nil
+}
+
+// VideoDayFull dice si ese día ya no recibe otro video de la duración de code, sin contar excludeApptID (la cita que
+// se mueve). Hoy y los días pasados cuentan como llenos, como en SleepNightFull. Con error no se sabe: quien graba no
+// debe seguir.
+func (s *SlotService) VideoDayFull(ctx context.Context, code string, day time.Time, excludeApptID string) (bool, error) {
+	hours := VideoCodeHours(code)
+	taken, err := s.videoOccupancyFor(ctx, hours, day, day)
 	if err != nil {
 		return false, err
 	}
-	return VideosConnected(bookings, day, excludeApptID) >= VideoEquipment, nil
+	return !civilDay(day).After(civilDay(time.Now())) || !taken.videoFits(hours, day, excludeApptID), nil
 }
 
 // VideoFreeUnits dice cuántos videos caben en esos cupos: por día, lo que haya menos, cupos o equipos libres.

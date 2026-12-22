@@ -220,7 +220,7 @@ type sleepClinic struct {
 	created    []domain.CreateAppointmentInput
 }
 
-func (c *sleepClinic) VideoDayFull(context.Context, time.Time, string) (bool, error) {
+func (c *sleepClinic) VideoDayFull(context.Context, string, time.Time, string) (bool, error) {
 	return false, errors.New("una noche de sueño no cuenta equipos de video")
 }
 
