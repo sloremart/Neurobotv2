@@ -122,6 +122,9 @@ func instructions(reason, step string) string {
 	case reason == sm.EscalationReasonSIAU:
 		b.WriteString("Es una solicitud de atención al usuario (queja, reclamo, trámite o consulta). ")
 		b.WriteString("Si pide hablar con un asesor o con una persona, pásalo de una vez, sin preguntarle nada. ")
+		b.WriteString("Si lo que pide son sus resultados, sacar una cita, o ver o cambiar una que ya tiene, y el menú de ")
+		b.WriteString("retorno trae esa opción, devuélvelo al bot con ella y dile en mensaje, en una frase, que ahí la ")
+		b.WriteString("encuentra; si ya lo intentó y no le funcionó, pásalo a una persona. ")
 		b.WriteString("Si no se entiende qué pide, haz como mucho una pregunta corta, y en esa misma pregunta ")
 		b.WriteString("dile que, si prefiere, lo pasas de una vez con una persona; con su respuesta, o de una vez si ya ")
 		b.WriteString("se entiende, pásalo a una persona con un resumen de lo que pide. No resuelvas quejas ni ")

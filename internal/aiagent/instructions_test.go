@@ -4,6 +4,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
 func TestInstructions_SafetyRules(t *testing.T) {
@@ -320,5 +322,17 @@ func TestInstructions_StuckConfirmsClosestOption(t *testing.T) {
 	}
 	if !strings.Contains(got, "sin contar tus dudas ni tu razonamiento") {
 		t.Error("falta pedir solo el mensaje para el paciente")
+	}
+}
+
+// En Atención al usuario, lo que el bot resuelve desde el menú (resultados, citas) no necesita una persona
+// (22-dic-2026: dos pases por los resultados de un examen que el bot entrega solo).
+func TestInstructions_SIAUReturnsResultsAndAppointments(t *testing.T) {
+	const want = "Si lo que pide son sus resultados, sacar una cita, o ver o cambiar una que ya tiene, y el menú de retorno trae esa opción, devuélvelo al bot con ella"
+	if got := instructions(sm.EscalationReasonSIAU, "MAIN_MENU"); !strings.Contains(got, want) {
+		t.Error("falta devolver al bot lo que el menú ya resuelve")
+	}
+	if strings.Contains(instructions("max_reintentos", "ASK_DOCUMENT"), "Si lo que pide son sus resultados") {
+		t.Error("la regla es de Atención al usuario")
 	}
 }
