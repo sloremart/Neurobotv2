@@ -1,6 +1,6 @@
 # Agendamiento de polisomnografía y CPAP por el bot (fase 3): diseño
 
-**Fecha:** 2026-12-22 · **Estado:** por refutar. **Base:** `docs/sueno-eeg/`, la fase 1 (EEG, en producción) y la fase 2 (video,
+**Fecha:** 2026-12-22 · **Estado:** por aprobar; refutado contra el código el 22-dic (2 críticos y 9 importantes, incorporados). **Base:** `docs/sueno-eeg/`, la fase 1 (EEG, en producción) y la fase 2 (video,
 `2026-12-22-agendamiento-video-design.md`), cuya capacidad, candado, grabación y lista de espera se reutilizan. Se construye **sobre la rama
 de la fase 2**.
 
@@ -22,6 +22,7 @@ de la fase 2**.
 ## No objetivos
 
 - `891804` (no se presta, ya resuelto en la fase 1). Dos estudios especiales en una orden → asesor (igual que hoy).
+- Avisar al siguiente en cuanto vence una oferta de lista de espera (6 h): lo recoge la tarea del día siguiente, como hoy.
 - Los cupos «adicionales» que abre el personal (9.ª cama): el bot nunca pasa de 8.
 - El valor del tope MRC (57 al mes, compartido por los dos estudios).
 
@@ -33,44 +34,52 @@ minutos antes y preparación del catálogo (22-dic, como los demás).
 
 ## Diseño
 
-### A. Código y casilla
+### A. Código, nombre y casilla
 - `891704`, `891703` y sus variantes (`-1`, `PED`) se tratan y graban con el código base, como el EEG. Agendable = fila base activa con
-  `agenda_bot`, sin sedación. Cada código tiene su propia casilla.
-- Cantidad mayor que 1 → asesor, como el EEG.
+  `agenda_bot`, sin sedación. Cada código tiene su casilla. Cantidad mayor que 1 → asesor.
+- **Los dos códigos difieren en un dígito y son estudios distintos.** Si el nombre leído dice TITULACION, CPAP, BPAP o PRESION POSITIVA y el
+  código es `891704`, o el código es `891703` y el nombre no dice ninguna → asesor (`cups_posible_mala_lectura`). Sin nombre (lo escribió
+  un asesor) no se mira.
+- Contrato que no cubre el estudio → **asesor**, no la oferta de particular: la Policía tiene un contrato propio de sueño (el 10) y el del
+  paciente puede no traerlo.
 
 ### B. Cupos
-- Franja `[18, 22)` por minuto de inicio (la historia: 18:15 a 19:10 y diez citas a las 21:00). Suma todas las agendas del médico.
-- Festivos: el filtro de la fase 1, por la fecha de la noche. Nunca el mismo día: hay preparación y el recordatorio ya no saldría.
-- Un cupo siempre.
+- Franja `[18, 22)`. Suma todas las agendas del médico. Festivos por la fecha de la noche. Nunca el mismo día, tampoco al grabar (lista vista a las
+  23:50 y confirmada a las 00:10). Un cupo siempre.
+- **Una opción por noche**: los cupos van cada 5 minutos y la lista mostraría cinco veces la misma. «Ver más» y «Ninguno me sirve» excluyen la
+  noche entera, no la hora. Lo mismo para el video, que tiene el mismo problema.
 
 ### C. Capacidad de la noche
-- **Camas libres** = 8 − citas de sueño de esa noche − videos de 24 h o más conectados esa noche. **CPAP** = además, 2 − CPAP de esa noche.
-- Un video ocupa la noche del día D si empieza en D o antes y termina después de D: inicio + horas/24 > D. No es la cuenta de equipos de
-  la fase 2, que incluye la mañana en que termina.
-- La lectura de la fase 2 se amplía a los tres códigos y devuelve también el código. Una sola función responde «cuántos lugares quedan ese día
-  para este estudio», y la usan la búsqueda, la comprobación al grabar y la lista de espera.
-- Al reprogramar se descuenta la cita que se mueve.
+- Una cama = una cita no cancelada del médico 25 esa noche, traiga el código que traiga. Lectura propia (la de video es del médico 24), con una
+  marca de CPAP que se conserva si la cita trae varias filas.
+- **Camas libres** = 8 − citas de sueño − videos que siguen conectados esa noche (inicio + horas/24 > noche; de la lectura de video, desde dos días
+  antes). **CPAP** = el menor entre camas libres y 2 − CPAP de esa noche.
+- La usan la búsqueda, la comprobación al grabar y la lista de espera. Sin caché. Sin fuente o con error, cero cupos. Al reprogramar se descuenta
+  la cita que se mueve.
 
 ### D. Al grabar
-- El mismo candado y la misma segunda comprobación de la fase 2, para los tres estudios.
-- `primera_vez_control = 1` para el asunto 13: SIESA graba 1 en 702 de 764 citas.
-- Código base sin sufijo ni variante: no aplica la regla «sin variante → asesor».
+- El candado y la segunda comprobación de la fase 2. `primera_vez_control = 1` para el asunto 13 (SIESA: 702 de 764).
 
 ### E. Lista de espera
-- Sueño es otra familia, con dos cupos propios: CPAP y polisomnografía comparten camas pero no el límite. Una cama libre y ningún CPAP
-  disponible avisa solo a polisomnografía.
-- Se respeta el orden de llegada entre los dos; cada aviso descuenta una cama y, si es CPAP, también un CPAP.
+- El aviso por cupo liberado mide la capacidad con el primer código **agendable**: con una sola casilla marcada, el representante de hoy podría ser el
+  apagado y no avisar nunca.
+- La tarea diaria corre los dos códigos en **una** fila por orden de llegada, con dos contadores: camas y CPAP. Hoy corre código por código y
+  con una cama avisaría a dos personas.
+- La tarea diaria corre también sábado y domingo, solo para sueño, que atiende los 7 días.
+- **La espera de sueño dura 90 días**, no 30: la agenda está casi llena dos meses. El texto dice los días que son.
+- Una cita del personal con `-1` o `PED` cuenta como cita ya existente.
 
 ### F. Tope MRC
-- Sin cambios: el grupo `polisomnografia` ya cuenta estos códigos. El paciente MRC con el mes lleno ve los meses que tengan cupo o queda en
-  lista de espera, como en cualquier otro estudio.
+- Sin cambios: el grupo `polisomnografia` (57 al mes) ya cuenta estos códigos. Con el mes lleno se ofrecen los siguientes o la lista de espera.
 
 ## Encendido y vuelta atrás
 
 1. Antes de desplegar: las casillas de `891704` y `891703` **desmarcadas**. Hoy no hacen nada.
-2. El cliente llena médico 25, asunto 13 y preparación en las filas base.
-3. Marcar primero `891703` (menos volumen), validar una cita real en SIESA y cancelarla; después `891704`.
-4. Desmarcar devuelve todo al asesor.
+2. El cliente llena médico 25, asunto 13 y preparación en las filas base. Sin médico no hay cupos y el paciente cae en lista de espera, no
+   en un asesor: llenarlo **antes** de marcar.
+3. Comprobar por contrato el servicio 14 y el precio de los dos códigos.
+4. Marcar primero `891703` (menos volumen), validar una cita real en SIESA y cancelarla; después `891704`.
+5. Desmarcar devuelve las órdenes nuevas al asesor; las esperas quedan en pausa.
 
 ## Riesgos
 
@@ -79,8 +88,10 @@ minutos antes y preparación del catálogo (22-dic, como los demás).
 | Un asesor y el bot toman la última cama a la vez | Segunda comprobación al grabar; queda el mismo segundo de margen que en video |
 | El personal ya puso 9 en una noche | El bot la ve llena; no la toca |
 | La agenda tiene más cupos que camas útiles esa noche | Manda la cuenta de camas, no los cupos |
+| Quien agenda después de las 7:00 para la noche siguiente no recibe recordatorio | Ya pasa con todos los estudios; se acepta |
 | Muchos avisos por una sola cama | La capacidad del aviso es el número de camas, no de cupos |
 
-## Pregunta para el área (no bloquea)
+## Preguntas para el área (no bloquean)
 
 1. ¿Un video de 24 h también quita una cama? Se diseña que sí (es lo prudente); si no, solo los de 48 y 72 h.
+2. ¿Qué es el cupo de las 5:00 p. m. del médico 24? Un video de 12 h que empieza ahí pasa la noche y no se cuenta como cama.
