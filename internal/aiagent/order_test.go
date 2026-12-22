@@ -228,6 +228,20 @@ func TestLeerOrden_NoCandidatesLetsTheModelChoose(t *testing.T) {
 	}
 }
 
+// Rechazar leer_orden sin candidatos no es un error del modelo (el prompt se la ofrece): no gasta el tope de
+// acciones inválidas del turno.
+func TestLeerOrden_NoCandidatesIsNotAnInvalidAction(t *testing.T) {
+	so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName)
+	fake := &llmtest.Fake{Responses: []llm.Response{
+		toolCall(actionReadOrder, `{}`), toolCall(actionReadOrder, `{}`), {Text: "¿Es primera vez o control?"},
+	}}
+	a, _, _ := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), so, textMsg("es control"))
+	if err != nil || r.NextState == sm.StateEscalateToAgent {
+		t.Fatalf("no debía cortar a una persona: %+v %v", r, err)
+	}
+}
+
 // Un candidato que solo se parece por prefijo (singular/plural: unilateral frente a bilateral) no es
 // el mismo procedimiento: VALIDATE_OCR tampoco lo corrige. Persona.
 func TestLeerOrden_PrefixOnlyCandidateHandsOff(t *testing.T) {

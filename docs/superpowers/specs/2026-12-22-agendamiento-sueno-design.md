@@ -55,7 +55,7 @@ minutos antes y preparación del catálogo (22-dic, como los demás).
 ### C. Capacidad de la noche
 - Una cama = una cita no cancelada del médico 25 esa noche, traiga el código que traiga. Lectura propia (la de video es del médico 24), con una
   marca de CPAP que se conserva si la cita trae varias filas.
-- **Camas libres** = 8 − citas de sueño − videos conectados esa noche: los que en algún momento entre las 18:00 y las 6:00 siguen en curso, por su
+- **Camas libres** = 8 − citas de sueño − videos conectados esa noche: los que empezaron ese día o antes y siguen en curso después de las 18:00, por su
   hora real de inicio y su duración (de la lectura de video, desde tres días antes). Así cuentan los de 24 h o más y el de 12 h de las 17:00, y
   no el de 12 h de las 5:30. **CPAP** = el menor entre camas libres y 2 − CPAP de esa noche.
 - La usan la búsqueda, la comprobación al grabar y la lista de espera. Sin caché. Sin fuente o con error, cero cupos. Al reprogramar se descuenta

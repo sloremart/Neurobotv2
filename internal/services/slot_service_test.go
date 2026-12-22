@@ -1396,6 +1396,29 @@ func TestSlots_SleepNightCapacity(t *testing.T) {
 	assertTimes(t, "con un video de 48 h", offeredTimes(t, svc, SlotQuery{CupsCode: "891704"}), full+" 18:00", noCPAP+" 18:00")
 }
 
+// Buscar (90 días de videos) y grabar (solo hasta esa noche) cuentan las mismas camas: el video que llega a la mañana
+// siguiente no ocupa la de esta noche.
+func TestSleep_SearchAndBookingAgree(t *testing.T) {
+	night, next := daysFromToday(2), daysFromToday(3)
+	for name, c := range map[string]struct {
+		video string
+		hours int
+		free  bool
+	}{
+		"de la mañana siguiente": {next + " 05:30", 12, true},
+		"de esa tarde":           {night + " 17:00", 12, false},
+		"de varios días":         {night + " 05:30", 48, false},
+	} {
+		svc := sleepSlotService(&fakeSleepBookings{bookings: sleepOn(night, 7, 0)},
+			&fakeVideoBookings{bookings: []domain.VideoBooking{videoAt(c.video, c.hours)}}, night+" 18:00")
+		slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891704"})
+		full, fullErr := svc.SleepNightFull(context.Background(), "891704", time.Now().AddDate(0, 0, 2), "")
+		if err != nil || fullErr != nil || (len(slots) == 1) != c.free || full == c.free {
+			t.Errorf("%s: ofrecidos %d, llena %v (%v %v)", name, len(slots), full, err, fullErr)
+		}
+	}
+}
+
 // Las camas son las del médico 25: un cupo de otro, aunque el catálogo lo traiga, no es una cama.
 func TestSlots_SleepOnlyBedsDoctor(t *testing.T) {
 	svc := videoSlotService(&fakeVideoBookings{}, daysFromToday(2)+" 18:00") // cupos del médico 24

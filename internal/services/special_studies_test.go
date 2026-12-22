@@ -363,7 +363,12 @@ func TestSleepNameConflict(t *testing.T) {
 		{"891703", "TITULACION DE DISPOSITIVO", "", false},
 		{"891703", "POLISOMNOGRAFIA CON CPAP", "", false},
 		{"891703", "POLISOMNOGRAFIA", "", true},
-		{"891704", "", "titulación CPAP", false},
+		{"891704", "", "titulación CPAP", true},
+		{"891704", "", "", false},
+		{"891704", "POLISOMNOGRAFIA CON PRESION AÉREA POSITIVA", "", true},
+		{"891704", "POLISOMNOGRAFIA PRESIÓN CONTINUA", "", true},
+		{"891704", "POLISOMNOGRAFIA PRESION-POSITIVA", "", true},
+		{"891704", "POLISOMNOGRAFIA CON C PAP", "", true},
 		{"891703", " ", "", false},
 		{"891402", "ELECTROENCEFALOGRAMA CPAP", "", false},
 	} {

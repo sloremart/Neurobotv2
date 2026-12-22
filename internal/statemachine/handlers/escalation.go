@@ -1195,6 +1195,7 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 		actions = "- Preguntale si desea cancelar y responde por el:\n" +
 			"  /bot resume CANCEL_APPOINTMENT cancel_yes — Si, cancelar cita\n" +
 			"  /bot resume CANCEL_APPOINTMENT cancel_no — No, mantener cita\n" +
+			"  /bot resume CANCEL_APPOINTMENT cancel_reschedule — Reprogramarla en vez de cancelar\n" +
 			"  /bot resume CANCEL_APPOINTMENT — Mostrar confirmacion de nuevo\n" +
 			"  /bot resume LIST_APPOINTMENTS — Volver a lista"
 

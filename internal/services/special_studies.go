@@ -57,24 +57,24 @@ func IsCPAP(code string) bool {
 // PositivePressureWords son las formas de nombrar la presión positiva en una orden (sin tildes, en mayúsculas).
 func PositivePressureWords() []string { return []string{"PRESION POSITIVA", "CPAP", "BPAP"} }
 
-// mentionsCPAP dice si un texto de la orden habla de la titulación de CPAP.
+// mentionsCPAP dice si un texto de la orden habla de la titulación de CPAP, también con la sigla separada («C-PAP»).
 func mentionsCPAP(text string) bool {
-	folded := strings.NewReplacer("-", "", ".", "").Replace(accentFolder.Replace(strings.ToUpper(text)))
-	folded = strings.Join(strings.Fields(folded), " ")
-	return slices.ContainsFunc(append(PositivePressureWords(), "TITULACION", "BIPAP"), func(w string) bool {
-		return strings.Contains(folded, w)
-	})
+	words := strings.Fields(FoldText(text))
+	spaced, joined := strings.Join(words, " "), strings.Join(words, "")
+	return slices.ContainsFunc(append(PositivePressureWords(), "TITULACION", "PRESION AEREA", "PRESION CONTINUA"), func(w string) bool {
+		return strings.Contains(spaced, w)
+	}) || slices.ContainsFunc([]string{"CPAP", "BPAP", "BIPAP"}, func(w string) bool { return strings.Contains(joined, w) })
 }
 
 // SleepNameConflict dice si lo leído no va con el código de un estudio de sueño: la polisomnografía y la
-// titulación de CPAP difieren en un dígito. En la polisomnografía se miran también las observaciones. Sin
-// nombre (lo escribió un asesor) no hay con qué comparar.
+// titulación de CPAP difieren en un dígito. En la polisomnografía se miran también las observaciones. Sin nombre ni
+// observaciones (lo escribió un asesor) no hay con qué comparar.
 func SleepNameConflict(code, readName, observations string) bool {
 	switch {
-	case !IsSleepStudy(code) || strings.TrimSpace(readName) == "":
+	case !IsSleepStudy(code):
 		return false
 	case IsCPAP(code):
-		return !mentionsCPAP(readName)
+		return strings.TrimSpace(readName) != "" && !mentionsCPAP(readName)
 	}
 	return mentionsCPAP(readName) || mentionsCPAP(observations)
 }

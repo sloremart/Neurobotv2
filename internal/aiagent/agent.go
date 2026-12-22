@@ -423,7 +423,9 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 				// Sin candidatos no hay entre qué elegir: en vez de cortar a una persona, el modelo sigue con lo
 				// que contestó el paciente.
 				if len(orderCandidates(st.sess)) == 0 {
-					fail(call, errors.New("leer_orden no sirve en este caso: usa lo que contestó el paciente con devolver_al_bot, pregúntale lo que falte o pásalo a una persona"))
+					// No suma a las inválidas: el prompt se la ofrece y el modelo no sabe si hay candidatos.
+					a.logAction(ctx, st, call.Name, "order_no_candidates", "", 0)
+					results = append(results, llm.ToolResult{CallID: call.ID, IsError: true, Content: "leer_orden no sirve en este caso: usa lo que contestó el paciente con devolver_al_bot, pregúntale lo que falte o pásalo a una persona"})
 					continue
 				}
 				return a.readOrder(ctx, st)

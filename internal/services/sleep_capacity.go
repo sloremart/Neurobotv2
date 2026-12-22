@@ -59,8 +59,8 @@ func SleepPlacesFree(sleep []domain.SleepBooking, videos []domain.VideoBooking, 
 	return max(0, beds)
 }
 
-// videoSpendsNight dice si el video sigue conectado en algún momento entre las 18:00 de ese día y las 6:00 del
-// siguiente.
+// videoSpendsNight dice si el video empezó ese día o antes y sigue conectado después de las 18:00. El que llega a la
+// mañana siguiente no ocupa la cama de esta noche.
 func videoSpendsNight(v domain.VideoBooking, day time.Time) bool {
 	start := v.Start
 	if start.IsZero() {
@@ -69,7 +69,7 @@ func videoSpendsNight(v domain.VideoBooking, day time.Time) bool {
 	// Hora de pared, como day: SIESA no guarda zona.
 	start = civilDay(start).Add(time.Duration(start.Hour())*time.Hour + time.Duration(start.Minute())*time.Minute)
 	end := start.Add(time.Duration(v.Hours) * time.Hour)
-	return start.Before(day.Add(30*time.Hour)) && end.After(day.Add(18*time.Hour))
+	return start.Before(day.AddDate(0, 0, 1)) && end.After(day.Add(18*time.Hour))
 }
 
 // SleepBookingSource lee las citas de sueño entre dos fechas civiles, las dos incluidas (SIESA).

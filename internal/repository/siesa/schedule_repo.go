@@ -227,7 +227,7 @@ ORDER BY c.id`,
 
 // videoStart es la fecha y hora de inicio de un video: la de su primer cupo y, si no tiene, la de la cita con su
 // meridiano, como en sleepStudyCountsQuery (SIESA guarda citas.hora en 12 h, a veces sin meridiano). Sin hora
-// legible, domain.VideoUnknownStartHour: mejor contar una cama de más que de menos.
+// legible o sin saber si es a. m. o p. m., domain.VideoUnknownStartHour: mejor contar una cama de más que de menos.
 func videoStart(date time.Time, slot sql.NullTime, clock, meridiem string) time.Time {
 	if slot.Valid {
 		return slot.Time
@@ -242,6 +242,8 @@ func videoStart(date time.Time, slot sql.NullTime, clock, meridiem string) time.
 		h += 12
 	case strings.HasPrefix(mer, "a") && h == 12:
 		h = 0
+	case mer == "" && h < 12: // «05:00» sin a. m. ni p. m.: puede ser el de las 5 de la tarde
+		return date.Add(domain.VideoUnknownStartHour * time.Hour)
 	}
 	m, err := strconv.Atoi(strings.TrimSpace(minute))
 	if err != nil || m < 0 || m > 59 {

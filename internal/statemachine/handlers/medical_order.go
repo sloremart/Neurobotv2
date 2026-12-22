@@ -931,9 +931,11 @@ func medicationRedirectResult() *sm.StateResult {
 			"Vamos a continuar por el proceso de medicamentos para recopilar la información necesaria.")
 }
 
-// orderNamesPatientMedication dice si algún nombre leído en la orden trae una palabra propia del medicamento que el
-// paciente tiene en el listado (principio activo o marca). Sin listado, sin registro o con error, no.
-func orderNamesPatientMedication(ctx context.Context, sess *session.Session, medRepo medicationFinder, readNames []string) bool {
+// orderNamesPatientMedication dice si la orden es solo del medicamento que el paciente tiene en el listado: cada
+// línea leída trae una palabra propia de él (principio activo o marca), salvo los diagnósticos que la lectura tomó
+// por procedimientos. Con cualquier otra línea no: ese otro estudio se perdería. Sin listado, sin registro o con
+// error, tampoco.
+func orderNamesPatientMedication(ctx context.Context, sess *session.Session, medRepo medicationFinder, readNames, diagnoses []string) bool {
 	if medRepo == nil || len(readNames) == 0 {
 		return false
 	}
@@ -941,13 +943,21 @@ func orderNamesPatientMedication(ctx context.Context, sess *session.Session, med
 	if err != nil || rec == nil {
 		return false
 	}
-	order := " " + strings.Join(strings.Fields(services.FoldText(strings.Join(readNames, " "))), " ") + " "
+	var own []string
 	for _, word := range strings.Fields(services.FoldText(rec.Medicamento + " " + rec.NombreComercial)) {
-		if len(word) >= 5 && !medicationCommonWords[word] && strings.Contains(order, " "+word+" ") {
-			return true
+		if len(word) >= 5 && !medicationCommonWords[word] {
+			own = append(own, word)
 		}
 	}
-	return false
+	named := false
+	for _, name := range readNames {
+		if slices.ContainsFunc(strings.Fields(services.FoldText(name)), func(w string) bool { return slices.Contains(own, w) }) {
+			named = true
+		} else if !slices.Contains(diagnoses, strings.TrimSpace(name)) {
+			return false
+		}
+	}
+	return named
 }
 
 // medicationCommonWords son palabras de presentación, que no identifican un medicamento.
@@ -955,6 +965,8 @@ var medicationCommonWords = map[string]bool{
 	"SOLUCION": true, "INYECTABLE": true, "POLVO": true, "AMPOLLA": true, "AMPOLLAS": true, "JERINGA": true,
 	"PRELLENADA": true, "UNIDADES": true, "UNIDAD": true, "FRASCO": true, "ACIDO": true, "SODICO": true,
 	"SODICA": true, "SODIO": true, "DOSIS": true, "LIOFILIZADO": true, "CONCENTRADO": true, "INFUSION": true,
+	"TOXINA": true, "FACTOR": true, "HUMANA": true, "HUMANO": true, "CLORURO": true, "SULFATO": true,
+	"TABLETA": true, "TABLETAS": true, "CAPSULA": true, "SUSPENSION": true,
 }
 
 // VALIDATE_OCR (automático) — muestra resultados del OCR con verificación de documento
@@ -1035,19 +1047,20 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// Sin código: asignación por nombre (cups_name_assign.go). Nunca llega a la cobertura un CUPS sin
 		// código. Con candidatos pero sin asignación segura es duda para un agente; sin ningún candidato
 		// se descarta como siempre (como el paso 4 de H5) y queda anotado en CtxOCRUnreadNames.
-		var unreadNotes, discardNotes, dxCodes []string
+		var unreadNotes, discardNotes, dxCodes, dxNames []string
 		var freshAssigned []cupsCorrection
 		withCode := make([]services.CUPSEntry, 0, len(cups))
 		for _, cup := range cups {
 			// Un código con forma de diagnóstico CIE-10 (M518) salió de la impresión diagnóstica, no de
 			// la tabla de procedimientos (orden 683): se quita y el procedimiento va por su nombre, como
 			// una orden sin código. Si el catálogo tiene ese código tal cual, se respeta.
+			fromDiagnosis := false
 			if utils.IsDiagnosisCode(cup.Code) {
 				if proc, _, exists := findActiveProcedure(ctx, procedureRepo, strings.TrimSpace(cup.Code)); proc == nil && !exists {
 					// Sin el código: un diagnóstico es dato de salud, no va a la traza.
 					observability.Emit(trace, "agendar", "cups_codigo_diagnostico", observability.EmitOpts{Phone: sess.PhoneNumber})
 					dxCodes = append(dxCodes, strings.TrimSpace(cup.Code))
-					cup.Code = ""
+					cup.Code, fromDiagnosis = "", true
 				}
 			}
 			if strings.TrimSpace(cup.Code) != "" {
@@ -1069,6 +1082,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				if len(r.Candidates) == 0 {
 					skipped = append(skipped, name)
 					discardNotes = append(discardNotes, cupsNameDoubtNote(name, nil))
+					if fromDiagnosis {
+						dxNames = append(dxNames, name)
+					}
 				} else {
 					unreadNotes = append(unreadNotes, cupsNameDoubtNote(name, r.Candidates))
 				}
@@ -1330,8 +1346,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		}
 
 		// Un medicamento rara vez trae un CUPS que el bot reconozca: antes de rendirse, si no quedó nada que
-		// agendar y la orden nombra el medicamento que este paciente tiene en el listado, sigue por ese flujo.
-		if len(cups) == 0 && orderNamesPatientMedication(ctx, sess, medRepo, readNames) {
+		// agendar y la orden es solo del medicamento que este paciente tiene en el listado, sigue por ese flujo.
+		if len(cups) == 0 && orderNamesPatientMedication(ctx, sess, medRepo, readNames, dxNames) {
 			observability.Emit(trace, "agendar", "medication_order_redirected",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "medicamento_sin_codigo"})
 			return medicationRedirectResult().

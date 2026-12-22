@@ -106,6 +106,12 @@ func TestValidateOCR_MedicationWithoutCode(t *testing.T) {
 		"sin código, no está":         {fakeMedications{}, uncoded, false},
 		"falla la lectura":            {fakeMedications{err: errors.New("bd")}, uncoded, false},
 		"está, pero la orden es otra": {fakeMedications{rec: toxin}, []services.CUPSEntry{{Name: "RESONANCIA TIPO ESPECIAL", Quantity: 1}}, false},
+		"con una resonancia en duda": {fakeMedications{rec: toxin}, append([]services.CUPSEntry{
+			{Code: "883232", Name: "RM SACROILIACAS CON CONTRASTE", Quantity: 1},
+		}, uncoded...), false},
+		"con otro código omitido":   {fakeMedications{rec: toxin}, append([]services.CUPSEntry{{Code: "999999", Name: "OTRO EXAMEN", Quantity: 1}}, uncoded...), false},
+		"con su diagnóstico":        {fakeMedications{rec: toxin}, append([]services.CUPSEntry{{Code: "G243", Name: "TORTICOLIS ESPASMODICA", Quantity: 1}}, uncoded...), true},
+		"solo una palabra genérica": {fakeMedications{rec: toxin}, []services.CUPSEntry{{Name: "ANTICUERPOS ANTI TOXINA TETANICA", Quantity: 1}}, false},
 		"con otro estudio agendable": {fakeMedications{rec: toxin}, append([]services.CUPSEntry{
 			{Code: "883232", Name: "RESONANCIA MAGNETICA DE ARTICULACIONES SACROILIACAS SIMPLE", Quantity: 1},
 		}, uncoded...), false},

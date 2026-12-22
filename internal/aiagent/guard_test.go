@@ -142,6 +142,10 @@ func TestGuard_RejectsFirstPersonReasoning(t *testing.T) {
 		"Prefieres esperar a una persona o seguir por aquí?",
 		"Si no estás seguro, dime qué dice tu carné.",
 		"Te hago una pregunta: ¿eres cotizante o beneficiario?",
+		"No estoy seguro de haberte entendido. ¿Quieres ver tus resultados?",
+		"No estoy segura de entenderte, ¿me lo cuentas de otra forma?",
+		"Para seguir debo preguntarte algo: ¿eres cotizante?",
+		"Para ese trámite debo pasar tu caso al equipo.",
 	} {
 		if why := guardReply(text, nil); why != "" {
 			t.Errorf("%q no debía frenarse: %s", text, why)
