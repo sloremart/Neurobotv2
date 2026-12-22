@@ -15,7 +15,7 @@ de la fase 2**.
 
 1. Con la casilla marcada en `891704` o `891703`, el bot agenda ese estudio en la agenda de la noche: un cupo por cita, código base,
    `Cantidad = 1`.
-2. Nunca más de 8 pacientes por noche, ni más de 2 CPAP, y una cama menos por cada video largo conectado esa noche.
+2. Nunca más de 8 pacientes por noche, ni más de 2 CPAP, y una cama menos por cada video conectado esa noche.
 3. Sin cama, lista de espera; al liberarse una, aviso.
 4. Con las casillas apagadas, todo sigue como hoy. EEG y video no cambian.
 
@@ -55,8 +55,9 @@ minutos antes y preparación del catálogo (22-dic, como los demás).
 ### C. Capacidad de la noche
 - Una cama = una cita no cancelada del médico 25 esa noche, traiga el código que traiga. Lectura propia (la de video es del médico 24), con una
   marca de CPAP que se conserva si la cita trae varias filas.
-- **Camas libres** = 8 − citas de sueño − videos que siguen conectados esa noche (inicio + horas/24 > noche; de la lectura de video, desde dos días
-  antes). **CPAP** = el menor entre camas libres y 2 − CPAP de esa noche.
+- **Camas libres** = 8 − citas de sueño − videos conectados esa noche: los que en algún momento entre las 18:00 y las 6:00 siguen en curso, por su
+  hora real de inicio y su duración (de la lectura de video, desde tres días antes). Así cuentan los de 24 h o más y el de 12 h de las 17:00, y
+  no el de 12 h de las 5:30. **CPAP** = el menor entre camas libres y 2 − CPAP de esa noche.
 - La usan la búsqueda, la comprobación al grabar y la lista de espera. Sin caché. Sin fuente o con error, cero cupos. Al reprogramar se descuenta
   la cita que se mueve.
 
@@ -93,7 +94,8 @@ minutos antes y preparación del catálogo (22-dic, como los demás).
 | Quien agenda después de las 7:00 para la noche siguiente no recibe recordatorio | Ya pasa con todos los estudios; se acepta |
 | Muchos avisos por una sola cama | La capacidad del aviso es el número de camas, no de cupos |
 
-## Preguntas para el área (no bloquean)
+## Respuestas del área (22-dic)
 
-1. ¿Un video de 24 h también quita una cama? Se diseña que sí (es lo prudente); si no, solo los de 48 y 72 h.
-2. ¿Qué es el cupo de las 5:00 p. m. del médico 24? Un video de 12 h que empieza ahí pasa la noche y no se cuenta como cama.
+1. Un video de 24 h **sí** quita una cama.
+2. El cupo de las 5:00 p. m. del médico 24 es para videos de 12 h: el paciente está conectado **toda la noche**, así que también quita una cama. El
+   bot sigue sin ofrecer ese cupo.

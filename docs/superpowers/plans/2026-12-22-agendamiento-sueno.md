@@ -48,15 +48,16 @@
 
 ### Task 2: Lugares libres por noche
 
-**Files:** Create `internal/services/sleep_capacity.go` y su prueba; Modify `internal/domain/video.go`, `internal/repository/siesa/schedule_repo.go`; Test `sleep_bookings_integration_test.go` (tag `integration`)
+**Files:** Create `internal/services/sleep_capacity.go` y su prueba; Modify `internal/domain/video.go` y `FindVideoBookings` en `internal/repository/siesa/schedule_repo.go` (hora de inicio); Test `sleep_bookings_integration_test.go` (tag `integration`)
 
 **Interfaces — Produces:**
+- `domain.VideoBooking.Start time.Time`: fecha y hora de inicio, del primer cupo de la cita y, si no hay, de `citas.hora` con su meridiano (misma regla que `sleepStudyCountsQuery`). Sin hora legible, 17:00 (cuenta como noche). `Date` y la cuenta de equipos no cambian.
 - `domain.SleepBooking{AppointmentID string; Date time.Time; CPAP bool}`
 - `func (r *ScheduleRepo) FindSleepBookings(ctx context.Context, from, to time.Time) ([]domain.SleepBooking, error)` — médico 25, `ISNULL(estado,'') <> 'C'`, `LEFT JOIN citas_procedimientos`; una fila por cita, CPAP si alguna de sus filas es `891703%`.
 - `const SleepBeds = 8`, `const SleepCPAP = 2`; `func SleepPlacesFree(sleep []domain.SleepBooking, videos []domain.VideoBooking, night time.Time, cpap bool, excludeApptID string) int` (nunca negativo).
 
-- [ ] **Step 1: Prueba** `TestSleepPlacesFree`: vacía → 8 y CPAP 2; 6 con 2 CPAP → 2 y CPAP 0; 7 y un video de 48 h de ayer → 0; video de 24 h de esa mañana resta 1, el de ayer no; 12 h no resta; 9 citas → 0; 7 con 0 CPAP → CPAP 1; excluir la propia suma 1.
-- [ ] **Step 2:** FAIL. **Step 3:** implementar; `go vet -tags integration ./internal/repository/siesa/`. **Step 4:** PASS. **Step 5:** commit `feat(sueño): contar camas y CPAP por noche`.
+- [ ] **Step 1: Prueba** `TestSleepPlacesFree`: vacía → 8 y CPAP 2; 6 con 2 CPAP → 2 y CPAP 0; 7 y un video de 48 h de ayer a las 5:30 → 0; video de 24 h de esa mañana resta 1, el de ayer a las 5:30 no; **12 h a las 17:00 resta 1**, 12 h a las 5:30 no; 12 h a las 17:00 de ayer no; 24 h de ayer a las 17:00 no resta hoy; 72 h resta sus tres noches; sin hora legible resta; 9 citas → 0; 7 con 0 CPAP → CPAP 1; excluir la propia suma 1.
+- [ ] **Step 2:** FAIL. **Step 3:** implementar: un video ocupa la noche D si `[inicio, inicio + horas)` se cruza con `[D 18:00, D+1 06:00)`; lectura desde D−3. `go vet -tags integration ./internal/repository/siesa/`. **Step 4:** PASS. **Step 5:** commit `feat(sueño): contar camas y CPAP por noche`.
 
 ### Task 3: Buscar noches
 
