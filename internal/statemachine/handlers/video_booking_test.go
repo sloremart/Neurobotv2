@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -41,7 +42,7 @@ func (c *videoClinic) VideoDayFull(_ context.Context, _ string, day time.Time, e
 
 func (c *videoClinic) book(ctx context.Context, t *testing.T, sess *session.Session, capacity videoCapacity) *sm.StateResult {
 	t.Helper()
-	repo, _ := specialCatalog("891901", "891402")
+	repo, _ := specialCatalog("891901", "891402", "891704")
 	repo.FindSubjectTypeForCupsFn = func(_ context.Context, code string) (int, error) {
 		if code == "891901" || code == "891402" {
 			return 14, nil
@@ -144,6 +145,75 @@ func TestCreateAppointment_VideoTwoSessionsOneEquipment(t *testing.T) {
 	slices.Sort(states)
 	if len(clinic.created) != 1 || !slices.Equal(states, []string{sm.StateBookingFailed, sm.StateBookingSuccess}) {
 		t.Fatalf("%d citas, %v", len(clinic.created), states)
+	}
+}
+
+// oneBedLab es un día con siete pacientes de sueño: queda una cama. Los videos grabados cuentan como en SIESA.
+type oneBedLab struct {
+	*videoClinic
+	day time.Time
+}
+
+func (l oneBedLab) FindSleepBookings(context.Context, time.Time, time.Time) ([]domain.SleepBooking, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := services.SleepBeds - 1
+	for _, in := range l.created {
+		if services.IsSleepStudy(in.Procedures[0].CupCode) {
+			n++
+		}
+	}
+	time.Sleep(20 * time.Millisecond) // da tiempo a que la otra sesión lea lo mismo si no hay candado
+	return slices.Repeat([]domain.SleepBooking{{Date: l.day}}, n), nil
+}
+
+func (l oneBedLab) FindVideoBookings(context.Context, time.Time, time.Time) ([]domain.VideoBooking, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []domain.VideoBooking
+	for _, in := range l.created {
+		if hours := services.VideoCodeHours(in.Procedures[0].CupCode); hours > 0 {
+			out = append(out, domain.VideoBooking{Date: in.Date, Start: in.Date.Add(5 * time.Hour), Hours: hours})
+		}
+	}
+	return out, nil
+}
+
+// La última cama de la noche la quieren a la vez dos videos de 24 h, o uno y un paciente de sueño: solo entra uno. El
+// de 12 h no la necesita.
+func TestCreateAppointment_DayLongVideoLastBed(t *testing.T) {
+	day := time.Now().AddDate(0, 0, 7)
+	for day.Weekday() != time.Wednesday {
+		day = day.AddDate(0, 0, 1)
+	}
+	date := day.Format("2006-01-02")
+	day, _ = time.Parse("2006-01-02", date)
+	for second, saved := range map[string]int{"891901-24": 1, "891704": 1, "891901-12": 2} {
+		lab := oneBedLab{videoClinic: &videoClinic{}, day: day}
+		svc := services.NewSlotService(nil, nil)
+		svc.SetHolidaySource(func() config.BusinessHours {
+			return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2020-01-01": true})
+		})
+		svc.SetSleepBookingSource(lab)
+		svc.SetVideoBookingSource(lab)
+		var wg sync.WaitGroup
+		for _, code := range []string{"891901-24", second} {
+			sess := videoBookingSess(code)
+			slots := sampleSlots()
+			slots[0].Date, slots[0].TimeSlot = date, strings.ReplaceAll(date, "-", "")+"0530"
+			sess.Context["available_slots_json"] = slotsJSON(slots)
+			sess.Context["selected_slot_id"] = slotKey(&slots[0])
+			wg.Go(func() { lab.book(context.Background(), t, sess, svc) })
+		}
+		wg.Wait()
+		if len(lab.created) != saved {
+			t.Errorf("24 h y %s: %d citas, want %d", second, len(lab.created), saved)
+		}
+		for _, in := range lab.created {
+			if p := in.Procedures[0]; p.Quantity != 1 || in.Espacios != 1 {
+				t.Errorf("cita: %+v", in)
+			}
+		}
 	}
 }
 

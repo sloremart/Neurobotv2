@@ -35,7 +35,7 @@ func AgentCupsQuantityProblem(cups []CUPSEntry) string {
 }
 
 // AgentVideoHoursProblem es el motivo cuando el asesor escribe un video que el bot no podría agendar: sin una
-// duración que exista, o de varios días. Solo con la casilla del video encendida ("" si no, o sin catálogo):
+// duración que exista, o de 48 o 72 horas. Solo con la casilla del video encendida ("" si no, o sin catálogo):
 // apagada, todo video vuelve al asesor como siempre. La comparten el comando `/bot cups` y el campo de Néctar.
 func AgentVideoHoursProblem(ctx context.Context, repo repository.ProcedureRepository, cups []CUPSEntry) string {
 	if repo == nil {
@@ -52,7 +52,7 @@ func AgentVideoHoursProblem(ctx context.Context, repo repository.ProcedureReposi
 		case hours == 0:
 			return fmt.Sprintf("Escribe %s con sus horas: por ejemplo %s para 12 horas.", SpecialBase(c.Code), VideoCode(12))
 		case !slices.Contains(BookableVideoHours(), hours):
-			return fmt.Sprintf("Videotelemetría de %d horas, coordínala tú: el bot solo agenda 4, 6 y 12 h.", hours)
+			return fmt.Sprintf("Videotelemetría de %d horas, coordínala tú: el bot solo agenda 4, 6, 12 y 24 h.", hours)
 		}
 	}
 	return ""

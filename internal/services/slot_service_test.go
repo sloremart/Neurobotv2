@@ -1362,6 +1362,60 @@ func TestVideoDayFull_DayLong(t *testing.T) {
 	}
 }
 
+// Un video de 24 h se ofrece solo los días que le sirven, y son los mismos que se dejan grabar.
+func TestSlots_VideoDayLong(t *testing.T) {
+	// Tres semanas de lunes a domingo, cada una con una casuística; la segunda y la tercera, a la semana.
+	mon := weekdayFrom(8, time.Monday)
+	on := func(d int) string { return mon.AddDate(0, 0, d).Format("2006-01-02") }
+	var free []string
+	for d := range 21 {
+		free = append(free, on(d)+" 05:30")
+	}
+	videos := slices.Concat(videosOn(on(1), 6), []domain.VideoBooking{videoAt(on(3)+" 05:30", 24)}, videosOn(on(4), 4))
+	sleep := slices.Concat(sleepOn(on(9), 8, 0), sleepOn(on(10), 7, 0))
+	svc := videoSlotService(&fakeVideoBookings{bookings: videos}, free...)
+	svc.SetSleepBookingSource(&fakeSleepBookings{bookings: sleep})
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{on(8): true, on(19): true})
+	})
+	var want []string
+	// Semana 1: el martes está lleno (ni lunes ni martes); el viernes tiene cuatro y el que sale: cabe uno.
+	// Semana 2: martes festivo (ni lunes ni martes), miércoles con la noche llena, jueves con una cama.
+	// Semana 3: sábado festivo, así que el viernes no.
+	for _, d := range []int{2, 3, 4, 10, 11, 14, 15, 16, 17} {
+		want = append(want, on(d)+" 05:30")
+	}
+	got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-24", GroupCups: []string{"891901-24"}, Espacios: 3})
+	assertTimes(t, "24 h", got, want...)
+	for d := range 21 {
+		full, err := svc.VideoDayFull(context.Background(), "891901-24", mon.AddDate(0, 0, d), "")
+		if offered := slices.Contains(got, on(d)+" 05:30"); err != nil || full == offered {
+			t.Errorf("%s: ofrecido %v, lleno %v (%v)", on(d), offered, full, err)
+		}
+	}
+	// Al mover la cita del jueves, el viernes tiene un equipo más; y la suya, su propio lugar.
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-24", ExcludeApptID: "v-" + on(3) + " 05:30"}); !slices.Contains(got, on(3)+" 05:30") {
+		t.Errorf("reprogramar en su día: %v", got)
+	}
+	// Uno corto no mira la cama ni el día siguiente.
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12"}); len(got) != 21-1-2 {
+		t.Errorf("12 h: %v", got)
+	}
+}
+
+// Sin saber cuántas camas hay no se ofrece ningún video de 24 h; los cortos siguen.
+func TestSlots_VideoDayLongWithoutBeds(t *testing.T) {
+	day := weekdayFrom(2, time.Wednesday).Format("2006-01-02") + " 05:30"
+	for name, sleep := range map[string]SleepBookingSource{"error": &fakeSleepBookings{err: errors.New("SIESA caída")}, "sin fuente": nil} {
+		svc := videoSlotService(&fakeVideoBookings{}, day)
+		if sleep != nil {
+			svc.SetSleepBookingSource(sleep)
+		}
+		assertTimes(t, name+" 24 h", offeredTimes(t, svc, SlotQuery{CupsCode: "891901-24"}))
+		assertTimes(t, name+" 12 h", offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12"}), day)
+	}
+}
+
 // La lista pudo mostrarse antes de la medianoche: el video de hoy ya no se graba.
 func TestVideoDayFull_NeverToday(t *testing.T) {
 	svc := sleepSlotService(&fakeSleepBookings{}, &fakeVideoBookings{})

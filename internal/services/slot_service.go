@@ -151,7 +151,7 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 	groupCups = catalogCodes(groupCups)
 
 	// Estudios especiales (EEG, sueño, video): el bot solo agenda los que tienen la casilla
-	// agenda_bot encendida, y el video solo de 4, 6 o 12 horas; los demás dan cero cupos (la lista de espera sigue esperando).
+	// agenda_bot encendida, y el video solo de 4, 6, 12 o 24 horas; los demás dan cero cupos (la lista de espera sigue esperando).
 	// Con un especial agendable hace falta la lista de festivos para no ofrecer un cupo en festivo.
 	var holidays *config.BusinessHours
 	hasSpecial := false
