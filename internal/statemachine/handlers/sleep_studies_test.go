@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -455,5 +456,49 @@ func TestCreateAppointment_SleepTonightOrNoService(t *testing.T) {
 				t.Fatalf("got %s con %d citas, want %s", res.NextState, saved, c.want)
 			}
 		})
+	}
+}
+
+// La espera de un estudio de sueño dura 90 días, lo dice el texto, y se guarda con el código base en un cupo; la de
+// una resonancia, 30 y como siempre. En la inscripción automática y en la que acepta el paciente.
+func TestWaitingListEntry_Sleep(t *testing.T) {
+	paths := map[string]func(*session.Session, WaitingListCreator) (*sm.StateResult, error){
+		"automática": func(s *session.Session, r WaitingListCreator) (*sm.StateResult, error) {
+			return autoAddToWaitingList(context.Background(), s, r, "ESTUDIO")
+		},
+		"aceptada": func(s *session.Session, r WaitingListCreator) (*sm.StateResult, error) {
+			return offerWaitingListHandler(r)(context.Background(), s, postbackM("wl_yes"))
+		},
+	}
+	for code, want := range map[string]struct {
+		cup            string
+		days, espacios int
+	}{"891704-1": {"891704", 90, 1}, "891703PED": {"891703", 90, 1}, "883101": {"883101", 30, 3}} {
+		for path, run := range paths {
+			t.Run(code+" "+path, func(t *testing.T) {
+				var got *domain.WaitingListEntry
+				repo := &testutil.MockWaitingListCreator{CreateFn: func(_ context.Context, e *domain.WaitingListEntry) error {
+					got = e
+					return nil
+				}}
+				sess := specialSess(sm.StateOfferWaitingList, code)
+				sess.Context["patient_id"] = "PAT001"
+				sess.Context["total_procedures"] = "1"
+				sess.Context["espacios"] = "3"
+				res, err := run(sess, repo)
+				if err != nil || got == nil {
+					t.Fatalf("sin entrada: %v", err)
+				}
+				if got.CupsCode != want.cup || got.Espacios != want.espacios || !citaCupsSet(got.ProceduresJSON)[want.cup] {
+					t.Errorf("entrada: %s, %d cupos, %s", got.CupsCode, got.Espacios, got.ProceduresJSON)
+				}
+				if left := time.Until(got.ExpiresAt); left < time.Duration(want.days*24-2)*time.Hour || left > time.Duration(want.days*24+2)*time.Hour {
+					t.Errorf("vence en %s, want %d días", left, want.days)
+				}
+				if text := resultText(res); !strings.Contains(text, fmt.Sprintf("válida por %d días", want.days)) {
+					t.Errorf("texto: %s", text)
+				}
+			})
+		}
 	}
 }

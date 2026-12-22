@@ -411,7 +411,7 @@ func (r *WaitingListRepo) ExpireStaleNotified(ctx context.Context, hours int) (i
 	return res.RowsAffected()
 }
 
-// ExpireOld expira entradas en espera vencidas: por su propio expires_at (30 días al crearse) o, como
+// ExpireOld expira entradas en espera vencidas: por su propio expires_at (services.WaitingListDays al crearse) o, como
 // cota dura, más antiguas que `days` días desde su creación. #13 (auditoría): antes el parámetro `days`
 // se ignoraba (la firma mentía); ahora se aplica.
 func (r *WaitingListRepo) ExpireOld(ctx context.Context, days int) (int64, error) {

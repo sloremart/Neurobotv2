@@ -188,6 +188,10 @@ func TestFutureCupMatch(t *testing.T) {
 		"890274":    {"=", "890274"},
 		"891402":    {"=", "891402"},
 		"891509-8":  {"=", "891509-8"},
+		// La cita de un asesor con «-1» o «PED» es el mismo estudio de sueño.
+		"891704":    {"LIKE", "891704%"},
+		"891703":    {"LIKE", "891703%"},
+		"891704PED": {"LIKE", "891704%"},
 	} {
 		if op, value := futureCupMatch(code); op != want[0] || value != want[1] {
 			t.Errorf("%s: got %s %s, want %v", code, op, value, want)

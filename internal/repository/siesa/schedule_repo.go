@@ -272,11 +272,12 @@ func addVideoBooking(bookings []domain.VideoBooking, b domain.VideoBooking) []do
 	return append(bookings, b)
 }
 
-// sleepDoctor es el cod_medi con el que SIESA agenda las camas de sueño, y cpapCup el código base de la titulación
-// de CPAP.
+// sleepDoctor es el cod_medi con el que SIESA agenda las camas de sueño; polysomnographyCup y cpapCup son los códigos
+// base de la polisomnografía y de la titulación de CPAP.
 const (
-	sleepDoctor = 25
-	cpapCup     = "891703"
+	sleepDoctor        = 25
+	polysomnographyCup = "891704"
+	cpapCup            = "891703"
 )
 
 // FindSleepBookings devuelve las citas no canceladas del médico de las camas entre dos fechas civiles, las dos

@@ -269,11 +269,32 @@ func citaProceduresJSON(sess *session.Session) string {
 		}
 	}
 
+	// Un estudio de sueño se espera como se graba: código base, una vez, un cupo.
+	for i, c := range group.Cups {
+		if services.IsSleepStudy(c.Code) {
+			group.Cups[i].Code, group.Cups[i].Quantity, group.Espacios = services.CatalogCode(c.Code), 1, 1
+		}
+	}
+
 	b, err := json.Marshal([]services.CUPSGroup{group})
 	if err != nil {
 		return raw
 	}
 	return string(b)
+}
+
+// waitingCups es el CUPS y los cupos con los que se guarda la espera de la cita actual: los de la sesión y, en un
+// estudio de sueño, el código base y un cupo (la cita de un asesor con «-1» o «PED» que se reprograma).
+func waitingCups(sess *session.Session) (cupsCode string, espacios int) {
+	cupsCode = sess.GetContext("cups_code")
+	if services.IsSleepStudy(cupsCode) {
+		return services.CatalogCode(cupsCode), 1
+	}
+	espacios, _ = strconv.Atoi(sess.GetContext("espacios"))
+	if espacios == 0 {
+		espacios = 1
+	}
+	return cupsCode, espacios
 }
 
 // citaCupsSet devuelve el conjunto de códigos CUPS de un procedures_json de UNA cita (1 grupo),
@@ -1398,7 +1419,7 @@ func waitingListPhone(sess *session.Session) string {
 // autoAddToWaitingList adds the patient to the waiting list without asking (cancellation flow).
 func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo WaitingListCreator, cupsName string) (*sm.StateResult, error) {
 	patientID := sess.GetContext("patient_id")
-	cupsCode := sess.GetContext("cups_code")
+	cupsCode, espacios := waitingCups(sess)
 
 	// Deduplicación por CONJUNTO de CUPS de la cita (no solo el primario).
 	newSet := citaCupsSet(citaProceduresJSON(sess))
@@ -1430,10 +1451,6 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 	}
 
 	age, _ := strconv.Atoi(sess.GetContext("patient_age"))
-	espacios, _ := strconv.Atoi(sess.GetContext("espacios"))
-	if espacios == 0 {
-		espacios = 1
-	}
 
 	entry := &domain.WaitingListEntry{
 		ID:             uuid.New().String(),
@@ -1453,7 +1470,7 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 		ProceduresJSON: citaProceduresJSON(sess),
 		ProcedureType:  sess.GetContext("procedure_type"),
 		Status:         "waiting",
-		ExpiresAt:      time.Now().AddDate(0, 0, 30),
+		ExpiresAt:      time.Now().AddDate(0, 0, services.WaitingListDays(cupsCode)),
 	}
 
 	entry.PreferredDoctorDoc = sess.GetContext("preferred_doctor_doc")
@@ -1476,7 +1493,7 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 	autoMsg := "No hay horarios disponibles para *" + cupsName + "*.\n\n" +
 		"Te hemos inscrito automáticamente en la *lista de espera*.\n" +
 		"Te avisaremos por WhatsApp cuando haya disponibilidad.\n\n" +
-		"La inscripción es válida por 30 días."
+		fmt.Sprintf("La inscripción es válida por %d días.", services.WaitingListDays(cupsCode))
 
 	if next := advanceToNextProcedure(sess); next != nil {
 		next.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: autoMsg}}, next.Messages...)
@@ -1539,7 +1556,7 @@ func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 		switch selected {
 		case "wl_yes":
 			patientID := sess.GetContext("patient_id")
-			cupsCode := sess.GetContext("cups_code")
+			cupsCode, espacios := waitingCups(sess)
 			cupsName := sess.GetContext("cups_name")
 
 			// Deduplicación por CONJUNTO de CUPS de la cita (mismos → no crear; superset → renovar).
@@ -1573,10 +1590,6 @@ func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 
 			// Crear entry desde session context
 			age, _ := strconv.Atoi(sess.GetContext("patient_age"))
-			espacios, _ := strconv.Atoi(sess.GetContext("espacios"))
-			if espacios == 0 {
-				espacios = 1
-			}
 
 			entry := &domain.WaitingListEntry{
 				ID:             uuid.New().String(),
@@ -1596,7 +1609,7 @@ func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 				ProceduresJSON: citaProceduresJSON(sess),
 				ProcedureType:  sess.GetContext("procedure_type"),
 				Status:         "waiting",
-				ExpiresAt:      time.Now().AddDate(0, 0, 30),
+				ExpiresAt:      time.Now().AddDate(0, 0, services.WaitingListDays(cupsCode)),
 			}
 
 			// GFR data (si aplica)
@@ -1645,7 +1658,7 @@ func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 
 			wlMsg := "Te hemos inscrito en la *lista de espera*.\n\n" +
 				"Te enviaremos un mensaje de WhatsApp cuando haya disponibilidad para *" + cupsName + "*.\n\n" +
-				"La inscripción es válida por 30 días."
+				fmt.Sprintf("La inscripción es válida por %d días.", services.WaitingListDays(cupsCode))
 
 			if next := advanceToNextProcedure(sess); next != nil {
 				next.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: wlMsg}}, next.Messages...)

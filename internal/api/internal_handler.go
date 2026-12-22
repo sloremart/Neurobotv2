@@ -2552,7 +2552,8 @@ func (h *InternalHandler) HandleWaitingListCheck(w http.ResponseWriter, r *http.
 	}
 	var results []cupsInfo
 	totalNotified := 0
-	// Una fila por corrida: un CUPS, o todos los videos en espera, que se reparten los mismos equipos.
+	// Una fila por corrida: un CUPS, o todos los videos en espera, que se reparten los mismos equipos, o los
+	// dos estudios de sueño, que se reparten las camas.
 	for _, run := range services.WaitingRuns(cupsCodes) {
 		info := cupsInfo{CupsCode: strings.Join(run, ",")}
 		readErr := false

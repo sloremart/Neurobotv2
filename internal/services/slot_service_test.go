@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -1450,6 +1451,55 @@ func TestSleepNightFull(t *testing.T) {
 	} {
 		if _, err := s.SleepNightFull(ctx, "891704", night, ""); err == nil {
 			t.Errorf("%s: debía fallar", name)
+		}
+	}
+}
+
+// Los lugares de sueño para la lista de espera: por noche, lo que haya menos entre cupos, camas y CPAP.
+func TestSleepFreeUnits(t *testing.T) {
+	a, b, c := daysFromToday(2), daysFromToday(3), daysFromToday(4)
+	var free []string
+	for _, day := range []string{a, b, c} {
+		for i := range 6 {
+			free = append(free, fmt.Sprintf("%s 18:%02d", day, 5*i))
+		}
+	}
+	free = append(free, daysFromToday(5)+" 18:00") // un solo cupo y ocho camas
+	for name, tc := range map[string]struct {
+		marked     []string
+		beds, cpap int
+	}{
+		"las dos casillas":     {[]string{"891704", "891703"}, 1 + 1 + 3 + 1, 1 + 0 + 1 + 1},
+		"solo polisomnografía": {[]string{"891704"}, 1 + 1 + 3 + 1, 0},
+		"solo CPAP":            {[]string{"891703"}, 1 + 3 + 1, 1 + 1 + 1},
+		"ninguna":              {nil, 0, 0},
+	} {
+		// Pacientes por noche: 7 con un CPAP, 7 con dos y 5 con uno.
+		sleep := &fakeSleepBookings{bookings: slices.Concat(sleepOn(a, 7, 1), sleepOn(b, 7, 2), sleepOn(c, 5, 1))}
+		svc := sleepSlotService(sleep, &fakeVideoBookings{}, free...)
+		svc.procedureRepo = &mockProcedureRepo{findByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+			return &domain.Procedure{Code: code, IsActive: true, BotSchedules: slices.Contains(tc.marked, code)}, nil
+		}}
+		beds, cpap, err := svc.SleepFreeUnits(context.Background())
+		if err != nil || beds != tc.beds || cpap != tc.cpap {
+			t.Errorf("%s: got %d camas y %d CPAP (%v), want %d y %d", name, beds, cpap, err, tc.beds, tc.cpap)
+		}
+	}
+}
+
+// Los dos estudios de sueño comparten camas: van juntos en una corrida.
+func TestWaitingRuns_Sleep(t *testing.T) {
+	got := WaitingRuns([]string{"891703", "891901-12", "883101", "891704", "891901-6", "891704-1"})
+	want := [][]string{{"891703", "891704", "891704-1"}, {"891901-12", "891901-6"}, {"883101"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestWaitingListDays(t *testing.T) {
+	for code, want := range map[string]int{"891704": 90, "891703-1": 90, "883101": 30, "891402": 30, "891901-12": 30} {
+		if got := WaitingListDays(code); got != want {
+			t.Errorf("%s: got %d, want %d", code, got, want)
 		}
 	}
 }

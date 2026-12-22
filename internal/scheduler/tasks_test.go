@@ -1032,7 +1032,9 @@ func TestCleanup_WaitingListError_Logged(t *testing.T) {
 	}
 }
 
-func TestCleanup_WaitingListExpireDays30(t *testing.T) {
+// La cota dura es la espera más larga (90 días, la de sueño): una de 45 días sigue viva. Las demás vencen a los 30 por
+// su propio expires_at.
+func TestCleanup_WaitingListExpireDays90(t *testing.T) {
 	var daysPassed int
 	wlRepo := &mockWaitingListRepo{
 		ExpireOldFn: func(ctx context.Context, days int) (int64, error) {
@@ -1046,8 +1048,12 @@ func TestCleanup_WaitingListExpireDays30(t *testing.T) {
 	}
 
 	tasks.cleanup(context.Background())
-	if daysPassed != 30 {
-		t.Errorf("expected ExpireOld called with 30 days, got %d", daysPassed)
+	if daysPassed != 90 {
+		t.Errorf("expected ExpireOld called with 90 days, got %d", daysPassed)
+	}
+	daysPassed = 0
+	if err := tasks.checkWaitingList(context.Background()); err != nil || daysPassed != 90 {
+		t.Errorf("tarea diaria: ExpireOld con %d días (%v), want 90", daysPassed, err)
 	}
 }
 

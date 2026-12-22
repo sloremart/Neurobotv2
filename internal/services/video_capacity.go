@@ -104,19 +104,26 @@ func (s *SlotService) VideoFreeUnits(ctx context.Context, slots []AvailableSlot)
 }
 
 // WaitingRuns reparte los CUPS en espera en las corridas de la lista de espera: los videos de cualquier duración
-// juntos, porque compiten por los mismos equipos, y cada uno de los demás solo.
+// juntos, porque compiten por los mismos equipos; los dos estudios de sueño también, por las mismas camas, y cada uno
+// de los demás solo.
 func WaitingRuns(codes []string) [][]string {
 	var runs [][]string
-	video := -1
+	video, sleep := -1, -1
+	join := func(run *int, code string) {
+		if *run < 0 {
+			*run = len(runs)
+			runs = append(runs, nil)
+		}
+		runs[*run] = append(runs[*run], code)
+	}
 	for _, c := range codes {
 		switch {
-		case !IsVideo(c):
-			runs = append(runs, []string{c})
-		case video < 0:
-			video = len(runs)
-			runs = append(runs, []string{c})
+		case IsVideo(c):
+			join(&video, c)
+		case IsSleepStudy(c):
+			join(&sleep, c)
 		default:
-			runs[video] = append(runs[video], c)
+			runs = append(runs, []string{c})
 		}
 	}
 	return runs

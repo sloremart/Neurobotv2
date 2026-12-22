@@ -41,6 +41,9 @@ func IsEEG(code string) bool {
 // cpapBase es la titulación de CPAP; el otro estudio de sueño, 891704, es la polisomnografía.
 const cpapBase = "891703"
 
+// SleepStudyCodes son los códigos base de los dos estudios de sueño.
+func SleepStudyCodes() []string { return []string{"891704", cpapBase} }
+
 // IsSleepStudy indica si el código es una polisomnografía o una titulación de CPAP.
 func IsSleepStudy(code string) bool {
 	return sleepBases[SpecialBase(code)]

@@ -179,6 +179,8 @@ type SlotSearcher interface {
 	GetAvailableSlots(ctx context.Context, query services.SlotQuery) ([]services.AvailableSlot, error)
 	// VideoFreeUnits es cuántos videos caben en esos cupos con los equipos que quedan libres.
 	VideoFreeUnits(ctx context.Context, slots []services.AvailableSlot) (int, error)
+	// SleepFreeUnits es cuántos pacientes de sueño caben en las noches con cupo y cuántos de ellos con CPAP.
+	SleepFreeUnits(ctx context.Context) (beds, cpap int, err error)
 }
 
 // PatientReader lee la ficha del paciente en SIESA. La usa la lista de espera para el teléfono de

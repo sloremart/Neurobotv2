@@ -1867,6 +1867,11 @@ type mockSlotSearcher struct {
 	videoUnitsFn func(slots []services.AvailableSlot) (int, error)
 }
 
+// SleepFreeUnits: sin camas; la espera de sueño se prueba con el servicio real (sleepLab).
+func (m *mockSlotSearcher) SleepFreeUnits(context.Context) (beds, cpap int, err error) {
+	return 0, 0, nil
+}
+
 func (m *mockSlotSearcher) VideoFreeUnits(_ context.Context, slots []services.AvailableSlot) (int, error) {
 	if m.videoUnitsFn != nil {
 		return m.videoUnitsFn(slots)

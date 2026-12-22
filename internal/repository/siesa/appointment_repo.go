@@ -1362,10 +1362,15 @@ func (r *AppointmentRepo) DeleteBatch(ctx context.Context, ids []string) error {
 // ────────────────────────────────────────────────────────────────────────────
 
 // futureCupMatch es la comparación con la que HasFutureForCup busca el CUPS: exacta, salvo la videotelemetría,
-// donde cualquier duración cuenta como la misma cita.
+// donde cualquier duración cuenta como la misma cita, y los estudios de sueño, que SIESA también graba con «-1» o «PED».
 func futureCupMatch(cupCode string) (op, value string) {
 	if utils.BaseCupCode(cupCode) == videoCup {
 		return "LIKE", videoCup + "%"
+	}
+	for _, base := range []string{polysomnographyCup, cpapCup} {
+		if strings.HasPrefix(cupCode, base) {
+			return "LIKE", base + "%"
+		}
 	}
 	return "=", cupCode
 }
