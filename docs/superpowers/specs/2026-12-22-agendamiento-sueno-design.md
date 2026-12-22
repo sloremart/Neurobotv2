@@ -23,6 +23,7 @@ de la fase 2**.
 
 - `891804` (no se presta, ya resuelto en la fase 1). Dos estudios especiales en una orden → asesor (igual que hoy).
 - Avisar al siguiente en cuanto vence una oferta de lista de espera (6 h): lo recoge la tarea del día siguiente, como hoy.
+- Tarea diaria de espera en fin de semana: el cupo que se libera por el bot avisa los 7 días; lo demás lo recoge la del lunes.
 - Los cupos «adicionales» que abre el personal (9.ª cama): el bot nunca pasa de 8.
 - El valor del tope MRC (57 al mes, compartido por los dos estudios).
 
@@ -39,7 +40,8 @@ minutos antes y preparación del catálogo (22-dic, como los demás).
   `agenda_bot`, sin sedación. Cada código tiene su casilla. Cantidad mayor que 1 → asesor.
 - **Los dos códigos difieren en un dígito y son estudios distintos.** Si el nombre leído dice TITULACION, CPAP, BPAP o PRESION POSITIVA y el
   código es `891704`, o el código es `891703` y el nombre no dice ninguna → asesor (`cups_posible_mala_lectura`). Sin nombre (lo escribió
-  un asesor) no se mira.
+  un asesor), o si el nombre ya es el del catálogo (revalidación), no se mira. Para `891704` se miran también las observaciones; BIPAP cuenta.
+- Las reglas nuevas (nombre y cantidad) rigen **solo con la casilla marcada**: apagada, la orden sigue como hoy y solo el sueño va al asesor.
 - Contrato que no cubre el estudio → **asesor**, no la oferta de particular: la Policía tiene un contrato propio de sueño (el 10) y el del
   paciente puede no traerlo.
 
@@ -47,7 +49,8 @@ minutos antes y preparación del catálogo (22-dic, como los demás).
 - Franja `[18, 22)`. Suma todas las agendas del médico. Festivos por la fecha de la noche. Nunca el mismo día, tampoco al grabar (lista vista a las
   23:50 y confirmada a las 00:10). Un cupo siempre.
 - **Una opción por noche**: los cupos van cada 5 minutos y la lista mostraría cinco veces la misma. «Ver más» y «Ninguno me sirve» excluyen la
-  noche entera, no la hora. Lo mismo para el video, que tiene el mismo problema.
+  noche entera, no la hora. (El video tiene el mismo problema; queda para después, porque es comodidad.)
+- Solo cuentan los cupos del médico 25, el de las camas: si el catálogo trae otro médico, no hay cupos.
 
 ### C. Capacidad de la noche
 - Una cama = una cita no cancelada del médico 25 esa noche, traiga el código que traiga. Lectura propia (la de video es del médico 24), con una
@@ -65,7 +68,6 @@ minutos antes y preparación del catálogo (22-dic, como los demás).
   apagado y no avisar nunca.
 - La tarea diaria corre los dos códigos en **una** fila por orden de llegada, con dos contadores: camas y CPAP. Hoy corre código por código y
   con una cama avisaría a dos personas.
-- La tarea diaria corre también sábado y domingo, solo para sueño, que atiende los 7 días.
 - **La espera de sueño dura 90 días**, no 30: la agenda está casi llena dos meses. El texto dice los días que son.
 - Una cita del personal con `-1` o `PED` cuenta como cita ya existente.
 
