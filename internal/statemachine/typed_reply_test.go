@@ -2,6 +2,7 @@ package statemachine
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -185,5 +186,20 @@ func TestNormalizeButtonTitle_KeycapAndLeadingMarks(t *testing.T) {
 		if got := NormalizeButtonTitle(in); got != want {
 			t.Errorf("NormalizeButtonTitle(%q) = %q, quiero %q", in, got, want)
 		}
+	}
+}
+
+// Al entrar al asistente las opciones mostradas se conservan: el paciente puede pulsar después un botón
+// del mensaje anterior y el modelo debe saber cuál fue.
+func TestShownButtons_KeptWhenEnteringAIAgent(t *testing.T) {
+	sess := newSess(StateMainMenu)
+	sess.SetContext(CtxShownButtons, `{"state":"MAIN_MENU","buttons":{"citas programadas":"consultar"}}`)
+	r := NewResult(StateAIAgent).WithText("hola")
+	rememberShownReplies(sess, r)
+	if slices.Contains(r.ClearCtx, CtxShownButtons) {
+		t.Fatal("entrar al asistente no borra las opciones mostradas")
+	}
+	if got := ShownButtonTitle(sess, "consultar"); got != "citas programadas" {
+		t.Fatalf("título = %q", got)
 	}
 }

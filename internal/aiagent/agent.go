@@ -176,8 +176,8 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 		a.logMessage(ctx, st, roleBot, last)
 	}
 	if !isVirtual(msg) {
-		st.tr = st.tr.add(rolePatient, patientText(msg))
-		a.logMessage(ctx, st, rolePatient, patientText(msg))
+		st.tr = st.tr.add(rolePatient, patientText(sess, msg))
+		a.logMessage(ctx, st, rolePatient, patientText(sess, msg))
 	}
 	if slices.Contains(orderReasons, st.reason) {
 		st.note = cleanNote(sess.GetContext("escalation_note"))
@@ -242,7 +242,7 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 	}
 	st := a.load(sess)
 	// El mensaje del paciente queda en la bitácora antes de cualquier salida (menú, persona, topes).
-	a.logMessage(ctx, st, rolePatient, patientText(msg))
+	a.logMessage(ctx, st, rolePatient, patientText(sess, msg))
 	if a.humanOwns(ctx, sess) {
 		return a.takeover(ctx, st), nil
 	}
@@ -265,13 +265,13 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 		return a.handOff(ctx, st, "patient_asked", outcomePerson, ""), nil
 	}
 	// Un botón de una pregunta anterior (retoma o elección) pulsado ya dentro del asistente: «Menú
-	// principal» lleva al menú y «Esperar a un asesor» es pedir una persona, como escribirlo. El modelo
+	// principal» lleva al menú; «Esperar a un asesor» y «Hablar con agente» son pedir una persona, como escribirlo. El modelo
 	// no los entendía y pasaba el caso a una persona.
 	if msg.IsPostback {
 		switch msg.PostbackPayload {
 		case sm.RetakeMenuPayload:
 			return a.leaveToMenu(ctx, st, outcomeEnded, "menu", nil), nil
-		case sm.AIAgentAskPersonPayload:
+		case sm.AIAgentAskPersonPayload, sm.EscalateAgentPayload:
 			return a.handOff(ctx, st, "patient_asked", outcomePerson, ""), nil
 		}
 	}
@@ -282,7 +282,7 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 		return a.handOff(ctx, st, "cap_reached", outcomeCap, "").
 			WithEvent("ai_agent_cap_reached", map[string]interface{}{"turns": st.turns}), nil
 	}
-	st.tr = st.tr.add(rolePatient, patientText(msg))
+	st.tr = st.tr.add(rolePatient, patientText(sess, msg))
 	return a.converse(ctx, st), nil
 }
 
@@ -839,17 +839,21 @@ func asksForPerson(text string) bool {
 }
 
 // patientText es el mensaje del paciente para la transcripción.
-func patientText(msg bird.InboundMessage) string {
+func patientText(sess *session.Session, msg bird.InboundMessage) string {
 	switch {
 	case msg.MessageType == "image" || msg.ImageURL != "":
 		return strings.TrimSpace("[el paciente envió una imagen] " + msg.Text)
 	case msg.MessageType == "document" || msg.DocumentURL != "":
 		return strings.TrimSpace("[el paciente envió un documento] " + msg.Text)
 	case msg.IsPostback:
-		// El texto de una pulsación es el id interno del botón, no algo que el paciente escribió.
+		// El texto de una pulsación es el id interno del botón, no algo que el paciente escribió: el
+		// modelo ve su título, si la máquina lo mostró en el último mensaje interactivo.
 		switch msg.PostbackPayload {
 		case sm.AIAgentChoicePayloadAsk, sm.AIAgentChoicePayloadRetake:
 			return "[el paciente eligió hablar con el asistente virtual]"
+		}
+		if title := sm.ShownButtonTitle(sess, msg.PostbackPayload); title != "" {
+			return "[el paciente pulsó el botón «" + title + "»]"
 		}
 		return "[el paciente pulsó un botón]"
 	}

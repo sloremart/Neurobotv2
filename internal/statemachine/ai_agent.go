@@ -38,6 +38,8 @@ const (
 	// RetakeMenuPayload es «Menú principal» de la pregunta de retoma. Un botón viejo de esas preguntas
 	// puede llegar ya dentro del asistente: lo reconoce en vez de pasarle el id al modelo.
 	RetakeMenuPayload = "retake_menu"
+	// EscalateAgentPayload es «Hablar con agente» de los pasos de la orden.
+	EscalateAgentPayload = "escalate_agent"
 )
 
 // AIAgent es el asistente virtual con IA.

@@ -201,7 +201,7 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client,
 				WithEvent("emg_order_merged", map[string]interface{}{"emg_cups": emgN, "dep_cups": depN}), nil
 
 		default:
-			if msg.IsPostback && msg.PostbackPayload == "escalate_agent" {
+			if msg.IsPostback && msg.PostbackPayload == sm.EscalateAgentPayload {
 				return sm.NewResult(sm.StateEscalateToAgent).
 					WithEscalationText("", "En un momento un asesor se comunicará contigo.").
 					WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmgAskedForAgent).

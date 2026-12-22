@@ -21,6 +21,12 @@ var (
 	stuckReasons = []string{"max_reintentos", "ia_recuperacion_agotada"}
 )
 
+// askedByButton es la regla de los motivos que el paciente pide con un botón («Atención al usuario»,
+// «Hablar con agente»): el botón ya dice lo que quiere.
+const askedByButton = "Si lo último que hizo fue pulsar un botón para hablar con alguien (por ejemplo «hablar con agente» o " +
+	"«atencion al usuario») y no ha escrito qué necesita, ya está claro que quiere una persona: pásalo de una vez, " +
+	"sin preguntarle nada.\n"
+
 // instructions es el prompt de sistema del asistente para un motivo y un paso.
 func instructions(reason, step string) string {
 	var b strings.Builder
@@ -88,6 +94,9 @@ func instructions(reason, step string) string {
 			b.WriteString("principal para que elija; no lo pases a una persona por eso.\n")
 		}
 	case slices.Contains(orderReasons, reason):
+		if sm.EscalationPatientRequested(reason) {
+			b.WriteString(askedByButton)
+		}
 		b.WriteString("Hay una duda con la orden médica. Aclárala con el paciente (qué dice el papel, si puede ")
 		b.WriteString("mandar otra foto más clara) y devuélvelo al bot con la opción que corresponde; si la duda ")
 		b.WriteString("sigue, pásalo a una persona con lo que aclaraste. Puedes recibir una nota interna del bot ")
@@ -123,7 +132,8 @@ func instructions(reason, step string) string {
 		b.WriteString("Si no sabe cómo escribir el dato (un correo, una fecha), explícaselo con palabras, sin escribir un ")
 		b.WriteString("correo ni un dominio de ejemplo (di «gmail punto com»): el sistema no deja enviar correos ni enlaces.\n")
 	case reason == sm.EscalationReasonSIAU:
-		b.WriteString("Es una solicitud de atención al usuario (queja, reclamo, trámite o consulta). ")
+		b.WriteString("Es una solicitud de atención al usuario (queja, reclamo, trámite o consulta).\n")
+		b.WriteString(askedByButton)
 		b.WriteString("Si pide hablar con un asesor o con una persona, pásalo de una vez, sin preguntarle nada. ")
 		b.WriteString("Si lo que pide son sus resultados, sacar una cita, o ver o cambiar una que ya tiene, y el menú de ")
 		b.WriteString("retorno trae esa opción, devuélvelo al bot con ella y dile en mensaje, en una frase, que ahí la ")

@@ -176,7 +176,7 @@ func ocrRetryButtons(birdClient *bird.Client, sess *session.Session, cfg *config
 		{Text: "Enviar de nuevo", Payload: "retry_photo"},
 	}
 	if birdClient != nil && agentsAvailable(birdClient, cfg, sess) {
-		buttons = append(buttons, sm.Button{Text: "Hablar con agente", Payload: "escalate_agent"})
+		buttons = append(buttons, sm.Button{Text: "Hablar con agente", Payload: sm.EscalateAgentPayload})
 	}
 	return buttons
 }
@@ -586,7 +586,7 @@ func uploadMedicalOrderHandlerFor(m *sm.Machine, ocrSvc *services.OCRService, bi
 			// (el resto del switch sigue abajo)
 			// «Hablar con agente» con el asistente virtual: se escala aunque no haya asesores, porque
 			// sin ellos entra el asistente (y con ellos el paciente elige).
-			if msg.IsPostback && msg.PostbackPayload == "escalate_agent" &&
+			if msg.IsPostback && msg.PostbackPayload == sm.EscalateAgentPayload &&
 				aiAgentTakesAskedEscalation(ctx, m, sess, sm.EscalationReasonOCRAskedForAgent) {
 				return ocrAskedForAgentResult(), nil
 			}
@@ -833,7 +833,7 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 		case "retry_photo":
 			return sm.NewResult(sess.CurrentState).
 				WithText("Envía otra foto o PDF de tu orden médica."), nil
-		case "escalate_agent":
+		case sm.EscalateAgentPayload:
 			// Re-check agent availability (button may have been shown before agents went offline)
 			if birdClient != nil && !agentsAvailable(birdClient, cfg, sess) {
 				return sm.NewResult(sess.CurrentState).

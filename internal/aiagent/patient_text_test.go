@@ -29,11 +29,11 @@ func TestPatientText_PostbackNeverShowsPayload(t *testing.T) {
 		"":                            "[el paciente pulsó un botón]",
 	}
 	for payload, want := range cases {
-		if got := patientText(postbackMsg(payload)); got != want {
+		if got := patientText(&session.Session{}, postbackMsg(payload)); got != want {
 			t.Errorf("patientText(%q) = %q, quiero %q", payload, got, want)
 		}
 	}
-	if got := patientText(textMsg("retake_ai_agent")); got != "retake_ai_agent" {
+	if got := patientText(&session.Session{}, textMsg("retake_ai_agent")); got != "retake_ai_agent" {
 		t.Errorf("un texto escrito se conserva: %q", got)
 	}
 }
@@ -55,5 +55,47 @@ func TestEnter_ChoiceButtonReachesModelAsChoice(t *testing.T) {
 	}
 	if !strings.Contains(all, "eligió hablar con el asistente virtual") {
 		t.Fatalf("la elección no llegó al modelo: %s", all)
+	}
+}
+
+// El modelo ve el título del botón o de la fila que pulsó el paciente, no solo que pulsó uno (casos 227,
+// 244 y 253): sale de las opciones que la máquina guardó del último mensaje interactivo.
+func TestPatientText_ShownButtonTitle(t *testing.T) {
+	sess := &session.Session{}
+	sess.SetContext(sm.CtxShownButtons, `{"state":"MAIN_MENU","buttons":{"atencion al usuario":"siau"}}`)
+	if got := patientText(sess, postbackMsg("siau")); got != "[el paciente pulsó el botón «atencion al usuario»]" {
+		t.Errorf("título: %q", got)
+	}
+	if got := patientText(sess, postbackMsg("otro")); got != "[el paciente pulsó un botón]" {
+		t.Errorf("un botón viejo, sin título guardado: %q", got)
+	}
+}
+
+// Un botón de hablar con un asesor pulsado ya dentro del asistente es pedir una persona, como escribirlo.
+func TestTurn_AgentButtonHandsOff(t *testing.T) {
+	fake := &llmtest.Fake{}
+	a, _, _ := newTestAgent(fake)
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), postbackMsg(sm.EscalateAgentPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.Requests) != 0 {
+		t.Fatal("no hace falta el modelo para saber que quiere una persona")
+	}
+	assertHandOff(t, r, "max_reintentos")
+}
+
+// Quien entró pulsando un botón para hablar con alguien ya dijo lo que quiere.
+func TestInstructions_AskedByButtonHandsOffAtOnce(t *testing.T) {
+	const want = "ya está claro que quiere una persona: pásalo de una vez, sin preguntarle nada"
+	for _, reason := range []string{"siau", "ocr_pidio_agente", "emg_pidio_agente"} {
+		if !strings.Contains(instructions(reason, "MAIN_MENU"), want) {
+			t.Errorf("%s: falta pasar de una vez a quien pulsó el botón", reason)
+		}
+	}
+	for _, reason := range []string{"paciente_pidio_asesor", "max_reintentos", "ocr_sin_codigo"} {
+		if strings.Contains(instructions(reason, "MAIN_MENU"), want) {
+			t.Errorf("%s: la regla es de los motivos que se piden con un botón", reason)
+		}
 	}
 }
