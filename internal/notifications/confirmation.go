@@ -186,7 +186,7 @@ func (m *NotificationManager) buildConfirmationMessage(ctx context.Context, appt
 					continue
 				}
 				seenCup[proc.CupCode] = true
-				p, err := m.procRepo.FindByCode(ctx, services.CatalogCode(proc.CupCode))
+				p, err := services.PrepRow(ctx, m.procRepo, proc.CupCode)
 				if err != nil || p == nil {
 					continue
 				}

@@ -18,6 +18,10 @@ type videoCapacity interface {
 // cuela otra sesión. Es un canal y no un mutex para poder dejar de esperar con el plazo del turno.
 var videoBookingLock = make(chan struct{}, 1)
 
+// videoLockWait es lo más que un paciente espera a que termine otra grabación: deja plazo del turno para volver
+// a buscar horarios.
+const videoLockWait = 20 * time.Second
+
 // errVideoCapacity: no se pudo saber si queda equipo; el video no se graba y va al asesor.
 var errVideoCapacity = errors.New("no se pudo contar los equipos de video")
 
@@ -28,8 +32,12 @@ func bookVideo(ctx context.Context, capacity videoCapacity, day time.Time, exclu
 	if capacity == nil || day.IsZero() {
 		return "", errVideoCapacity
 	}
+	wait := time.NewTimer(videoLockWait)
+	defer wait.Stop()
 	select {
 	case videoBookingLock <- struct{}{}:
+	case <-wait.C:
+		return "", domain.ErrSlotTaken
 	case <-ctx.Done():
 		return "", domain.ErrSlotTaken
 	}

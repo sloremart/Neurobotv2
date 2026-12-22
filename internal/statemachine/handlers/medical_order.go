@@ -150,7 +150,7 @@ func agentCupsReturnInput(procRepo repository.ProcedureRepository) sm.ReturnInpu
 	}
 }
 
-// agentCupsLookupTimeout acota la lectura del catálogo (con caché) al validar el campo de CUPS del asesor,
+// agentCupsLookupTimeout acota la lectura del catálogo al validar el campo de CUPS del asesor,
 // que no recibe ctx.
 const agentCupsLookupTimeout = 5 * time.Second
 
@@ -1212,6 +1212,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		var specialCodes, eegOverQuantity, eegOrder []string
 		distinctSpecials := map[string]bool{}
 		eegQuantity := map[string]int{}
+		// Dos duraciones de video son dos estudios solo si el bot agenda videos; si no, el video va igual al
+		// asesor y el resto de la orden sigue.
+		videoOn := services.SpecialStudyBookable(ctx, procedureRepo, services.VideoCode(services.BookableVideoHours()[0]))
 		for _, cup := range cups {
 			if !services.IsSpecialStudy(cup.Code) {
 				continue
@@ -1219,7 +1222,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			specialCodes = append(specialCodes, cup.Code)
 			base := services.SpecialBase(cup.Code)
 			distinct := base
-			if services.VideoCodeHours(cup.Code) > 0 {
+			if videoOn && services.VideoCodeHours(cup.Code) > 0 {
 				distinct = cup.Code
 			}
 			distinctSpecials[distinct] = true

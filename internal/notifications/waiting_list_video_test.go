@@ -188,7 +188,7 @@ func TestCheckWaitingListForSlot_OneSlotReleasedEvent(t *testing.T) {
 // La dirección y la preparación de una cita de video confirmada salen de la fila base del catálogo.
 func TestBuildConfirmationMessage_VideoUsesBaseRow(t *testing.T) {
 	m := &NotificationManager{procRepo: prepFinder{
-		"891901": {Address: "Calle 1 # 2-3", Preparation: "Venir con el cabello limpio"},
+		"891901": {Address: "Calle 1 # 2-3", Preparation: "Venir con el cabello limpio", BotSchedules: true},
 	}}
 	appt := domain.Appointment{
 		ID: "A1", Date: time.Date(2027, 3, 1, 0, 0, 0, 0, time.Local), TimeSlot: "202703010530",

@@ -2262,7 +2262,7 @@ func TestPrepTextForGroup_VideoUsesBaseRow(t *testing.T) {
 			if code != "891901" {
 				return nil, nil
 			}
-			return &domain.Procedure{Code: code, Preparation: "Venir con el cabello limpio"}, nil
+			return &domain.Procedure{Code: code, Preparation: "Venir con el cabello limpio", BotSchedules: true}, nil
 		},
 	}
 	group := []domain.Appointment{{Procedures: []domain.AppointmentProcedure{{CupCode: "891901-12"}}}}

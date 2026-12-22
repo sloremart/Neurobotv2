@@ -383,7 +383,7 @@ func TestValidateOCR_VideoHoursEvent(t *testing.T) {
 		{"cantidad", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}, "video_cantidad", 12},
 		{"código", services.CUPSEntry{Code: "891901-6", Name: "VIDEOTELEMETRIA", Quantity: 1}, "video_codigo", 6},
 		{"nombre", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA 12 HORAS", Quantity: 1}, "video_nombre", 12},
-		{"observaciones", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 1, Observations: "12 HORAS"}, "video_observaciones", 12},
+		{"observaciones", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 1, Observations: "12 HORAS"}, "video_observaciones", 0},
 		{"sin horas", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 1}, "video_ninguna", 0},
 		{"asesor", services.CUPSEntry{Code: "891901", Quantity: 12}, "", 0},
 		{"EEG", services.CUPSEntry{Code: "891402", Name: "ELECTROENCEFALOGRAMA 12 HORAS", Quantity: 1}, "", 0},
@@ -468,6 +468,21 @@ func TestValidateOCR_TwoVideoDurations(t *testing.T) {
 				t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
 			}
 		})
+	}
+}
+
+// Con la casilla apagada nada cambia: el mismo video en dos líneas, una sin horas, cuenta como uno, y la
+// resonancia de la misma orden la sigue agendando el bot.
+func TestValidateOCR_RepeatedVideoWithCheckboxOff(t *testing.T) {
+	off := slices.Clone(videoCatalog)
+	off[1].BotSchedules = false
+	res, _, _ := runValidateWith(t, off, []services.CUPSEntry{
+		{Code: "883101", Name: "RESONANCIA MAGNETICA DE CEREBRO", Quantity: 1},
+		{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12},
+		{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 1},
+	}, "", nil)
+	if res.NextState != sm.StateConfirmOCRResult {
+		t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
 	}
 }
 

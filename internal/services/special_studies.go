@@ -84,6 +84,24 @@ func SpecialStudyBlocked(ctx context.Context, repo repository.ProcedureRepositor
 	return "", false
 }
 
+// procedureFinder lee una fila del catálogo por su código.
+type procedureFinder interface {
+	FindByCode(ctx context.Context, code string) (*domain.Procedure, error)
+}
+
+// PrepRow es la fila del catálogo con la preparación y la dirección de una cita: la base si el bot agenda ese
+// estudio especial, y si no la del código tal cual, como antes de que los agendara.
+func PrepRow(ctx context.Context, repo procedureFinder, code string) (*domain.Procedure, error) {
+	base := CatalogCode(code)
+	if base == code {
+		return repo.FindByCode(ctx, code)
+	}
+	if p, err := repo.FindByCode(ctx, base); err == nil && p != nil && p.BotSchedules {
+		return p, nil
+	}
+	return repo.FindByCode(ctx, code)
+}
+
 // IsVideo indica si el código es una videotelemetría (891901, con o sin sufijo).
 func IsVideo(code string) bool {
 	return videoBases[SpecialBase(code)]
@@ -102,8 +120,10 @@ var (
 	videoWords = regexp.MustCompile(`VIDEO|TELEMETRI|MONITOR|ELECTROENCEF|\bEEG\b|REGISTRO`)
 	// otherHours: aunque nombre el estudio, las horas pueden ser de la preparación, de un medicamento, de un plazo
 	// o de un límite. En la duda no se cuentan: el caso va al asesor.
-	otherHours     = regexp.MustCompile(`AYUN|SUENO|DORMI|DURMI|DESPIERT|PRIVACI|TRASNOCH|DESVEL|VIGILIA|COMER|\bCADA\b|\bC/|\bANTES\b|PREVI|DESPUES|\bHACE\b|ULTIMAS|RESULTADO|CONTROL|\bA LAS\b|LLEGAR|PRESENTARSE|EDAD|HASTA|MAYOR|MENOR|MENOS|MINIMO|MAXIMO|\bDIAS?\b|HORAS?\s*X\s*\d`)
-	wordsInParens  = regexp.MustCompile(`\([A-Z ]+\)`)
+	otherHours    = regexp.MustCompile(`AYUN|SUENO|DORMI|DURMI|DESPIERT|PRIVACI|TRASNOCH|DESVEL|VIGILIA|COMER|\bCADA\b|\bC/|\bANTES\b|PREVI|DESPUES|\bHACE\b|ULTIMAS|RESULTADO|CONTROL|\bA LAS\b|LLEGAR|PRESENTARSE|EDAD|HASTA|MAYOR|MENOR|MENOS|MINIMO|MAXIMO|\bDIAS?\b|HORAS?\s*X\s*\d|CRISIS|EVOLUCI|EPISODIO|CEFALEA|CONVULSI|\d\s*M[GL]\b|DIURN|NOCTURN`)
+	wordsInParens = regexp.MustCompile(`\([A-Z ]+\)`)
+	// decimals: «2,4 HORAS» no son 4 horas; con «:» el número queda como una hora de reloj y no se lee.
+	decimals       = regexp.MustCompile(`(\d)[.,](\d)`)
 	numberInParens = regexp.MustCompile(`\(\s*(\d{1,2})\s*\)`)
 )
 
@@ -112,10 +132,14 @@ var (
 func hoursInText(text string) []int {
 	folded := accentFolder.Replace(strings.ToUpper(text))
 	folded = numberInParens.ReplaceAllString(wordsInParens.ReplaceAllString(folded, " "), " $1 ")
+	folded = decimals.ReplaceAllString(folded, "$1:$2")
+	parts := strings.FieldsFunc(folded, func(r rune) bool { return strings.ContainsRune(",.;\r\n", r) })
+	// Un «6 HORAS» suelto junto a «EN AYUNAS» puede ser del ayuno.
+	alone := !slices.ContainsFunc(parts, otherHours.MatchString)
 	var hours []int
-	for _, part := range strings.FieldsFunc(folded, func(r rune) bool { return strings.ContainsRune(",.;\r\n", r) }) {
+	for _, part := range parts {
 		part = strings.TrimSpace(part)
-		if otherHours.MatchString(part) || !onlyHours.MatchString(part) && !videoWords.MatchString(part) {
+		if otherHours.MatchString(part) || !videoWords.MatchString(part) && (!alone || !onlyHours.MatchString(part)) {
 			continue
 		}
 		for _, m := range writtenHours.FindAllStringSubmatch(part, -1) {
@@ -133,7 +157,9 @@ func hoursInText(text string) []int {
 // VideoHours lee la duración de un video tal como venía en la orden: en un 891901 la cantidad son siempre
 // horas (el área, 22-dic-2026), igual que el sufijo del código, salvo «-1», que es la forma pediátrica. source
 // dice de dónde salió (codigo, cantidad, nombre, observaciones). Nunca la supone: si dos datos no coinciden o la
-// duración no existe en SIESA es «conflicto», y si la orden no dice nada, «ninguna»; en las dos hours es 0.
+// duración no existe en SIESA es «conflicto», y si la orden no dice nada, «ninguna»; en las dos hours es 0. Las
+// observaciones solo contradicen: ahí van medicamentos y síntomas, así que si son lo único que dice horas, hours
+// es 0 («observaciones») y el caso va al asesor.
 func VideoHours(c CUPSEntry) (hours int, source string) {
 	add := func(n int, from string) {
 		switch {
@@ -152,7 +178,11 @@ func VideoHours(c CUPSEntry) (hours int, source string) {
 	for _, n := range hoursInText(c.Name) {
 		add(n, "nombre")
 	}
-	for _, n := range hoursInText(c.Observations) {
+	noted := hoursInText(c.Observations)
+	if source == "" && len(noted) > 0 {
+		return 0, "observaciones"
+	}
+	for _, n := range noted {
 		add(n, "observaciones")
 	}
 	switch {

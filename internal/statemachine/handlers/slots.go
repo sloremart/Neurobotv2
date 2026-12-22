@@ -1425,7 +1425,7 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 
 	age, _ := strconv.Atoi(sess.GetContext("patient_age"))
 	espacios, _ := strconv.Atoi(sess.GetContext("espacios"))
-	if espacios == 0 {
+	if espacios == 0 || services.IsVideo(cupsCode) { // un video es un cupo, ocupe los que ocupe la cita vieja
 		espacios = 1
 	}
 

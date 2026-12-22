@@ -50,8 +50,8 @@ termina el sábado a las 6:00.
 - Fuentes: sufijo del código, cantidad mayor que 1 y «N HORAS / N H / N HRS» en el nombre **y en las observaciones** leídas. Todas las
   que existan deben coincidir; dos distintas = conflicto = sin duración. Valen 4, 6, 12, 24, 48 y 72. El `-1` es la forma pediátrica,
   no una hora.
-- En los textos solo cuentan las horas escritas solas («POR 12 HORAS») o en el mismo trozo que nombra el estudio, y nunca si ese trozo
-  habla de ayuno, sueño, medicamentos, plazos o límites. Una duración inventada es el peor fallo; una perdida va al asesor. Un rango
+- En el nombre solo cuentan las horas escritas solas («12 HORAS») o en el mismo trozo que nombra el estudio, y nunca si se habla de ayuno,
+  sueño, medicamentos, síntomas, plazos o límites. Las observaciones **nunca bastan solas**: solo contradicen. Una duración inventada es el peor fallo; una perdida va al asesor. Un rango
   («12 A 24 HORAS») es conflicto.
 - Prompt del OCR: en `891901` el número tras el guion va a la cantidad, porque son horas (el área, 22-dic); `-1` es pediátrica.
 - Se lee en VALIDATE_OCR antes de que el nombre leído se cambie por el del catálogo (`medical_order.go:1141`).
