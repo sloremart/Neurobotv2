@@ -48,15 +48,25 @@ type orderEntry struct {
 	ReadDoubtWith string `json:"read_doubt_with,omitempty"`
 }
 
+// orderPhotoAgainText es lo que el asistente le dice al paciente cuando la segunda lectura no salió
+// segura y lo devuelve al bot a pedir otra foto (el bot la pide enseguida: aquí va solo el porqué).
+const orderPhotoAgainText = "No logré leer con seguridad el código de tu orden; necesito una foto más clara y completa."
+
 // ocrCupsKey es la lectura de la orden que VALIDATE_OCR validaba al escalar (la de OpenAI).
 const ocrCupsKey = "ocr_cups_json"
 
-// readOrder atiende leer_orden: decide el código o pasa el caso a una persona. Es terminal.
+// readOrder atiende leer_orden: decide el código, pide otra foto (askOrderPhotoAgain) o pasa el caso
+// a una persona. Es terminal.
 func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 	start := time.Now()
 	entry, cause := a.decideOrderCode(ctx, st)
 	if cause != "" {
 		a.logAction(ctx, st, actionReadOrder, cause, "", sinceMs(start))
+		if cause == "order_not_confident" {
+			if r := a.askOrderPhotoAgain(ctx, st); r != nil {
+				return r
+			}
+		}
 		return a.handOff(ctx, st, cause, outcomePerson, "")
 	}
 	code := entry.Code
@@ -82,6 +92,45 @@ func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "code_decided",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Attrs: map[string]interface{}{"cups": code}})
 	return a.returned(ctx, st, sm.ReturnResume)
+}
+
+// askOrderPhotoAgain: la segunda lectura no salió segura, así que otra foto puede resolverlo. La
+// primera vez que pasa en el paso, el asistente se lo explica al paciente y lo devuelve al bot con la
+// salida que pide de nuevo la foto (la que leerá como una orden nueva). Devuelve nil —y el caso va a
+// una persona, como antes— si ya pasó una vez en este paso, si el paso no tiene esa salida o si la
+// devolución falla.
+func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResult {
+	stays, _ := sm.AIAgentEntryCount(st.sess, st.step)
+	if st.firstTurn {
+		stays++ // la entrada de este turno aún no está en la sesión
+	}
+	option := orderPhotoAgainOption(st.sess, st.step)
+	if stays > 1 || option == "" {
+		return nil
+	}
+	if err := a.ports.ReturnToBot(ctx, st.sess, option, nil); err != nil {
+		if errors.Is(err, ErrNotMine) {
+			return a.takeover(ctx, st)
+		}
+		slog.Warn("ai agent: return to ask for the order photo failed", "session_id", st.sess.ID, "error", err)
+		return nil
+	}
+	a.logMessage(ctx, st, roleAssistant, orderPhotoAgainText)
+	st.tr = st.tr.add(roleAssistant, orderPhotoAgainText)
+	r := a.returned(ctx, st, option)
+	r.Messages = append(r.Messages, signed(orderPhotoAgainText))
+	return r
+}
+
+// orderPhotoAgainOption es el valor de la salida del paso que pide de nuevo la foto de la orden (la
+// registra handlers: retoma en UPLOAD_MEDICAL_ORDER sin dato), o "" si el paso no la tiene.
+func orderPhotoAgainOption(sess *session.Session, step string) string {
+	for _, o := range sm.ReturnOptionsFor(sess, step) {
+		if o.Target == sm.StateUploadMedicalOrder && o.NoInput && o.Data == "" && !o.Close {
+			return o.Value
+		}
+	}
+	return ""
 }
 
 // decideOrderCode comprueba las condiciones en orden y devuelve el procedimiento decidido (con el

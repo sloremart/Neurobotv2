@@ -27,8 +27,8 @@ const (
 	actionBlocked = "bloqueado"
 )
 
-// tools es el catálogo de acciones que se declara al modelo; leer_orden, solo en los motivos de la
-// orden.
+// tools es el catálogo de acciones que se declara al modelo; leer_orden, solo con la posible mala
+// lectura (con los demás motivos de la orden decideOrderCode siempre pasaría a una persona).
 func tools(reason string) []llm.Tool {
 	list := []llm.Tool{
 		{
@@ -37,7 +37,8 @@ func tools(reason string) []llm.Tool {
 				"del menú de retorno (consúltalo con ver_menu_retorno). Si la opción pide un dato, va en valores.",
 			Schema: json.RawMessage(`{"type":"object","properties":{` +
 				`"opcion":{"type":"string","description":"El campo valor de una opción del menú de retorno"},` +
-				`"valores":{"type":"object","description":"Datos que pide la opción, si los pide"}},` +
+				`"valores":{"type":"object","description":"Datos que pide la opción, si los pide"},` +
+				`"mensaje":{"type":"string","description":"Opcional: una sola frase corta para el paciente, en español, solo si necesita saber qué sigue; no repitas lo que el bot va a preguntar"}},` +
 				`"required":["opcion"]}`),
 		},
 		{
@@ -59,11 +60,11 @@ func tools(reason string) []llm.Tool {
 			Schema:      json.RawMessage(`{"type":"object","properties":{}}`),
 		},
 	}
-	if slices.Contains(orderReasons, reason) {
+	if reason == sm.EscalationReasonCupsPossibleMisread {
 		list = append(list, llm.Tool{
 			Name: actionReadOrder,
 			Description: "Pide una segunda lectura del código de la orden médica. El bot decide con esa lectura: " +
-				"si el código queda seguro, devuelve al paciente al bot con él; si no, pasa el caso a una persona. " +
+				"si el código queda seguro, devuelve al paciente al bot con él; si no, le pide otra foto o pasa el caso a una persona. " +
 				"Úsala cuando la duda sea el código de la orden y el paciente ya no tenga nada más que aclarar.",
 			Schema: json.RawMessage(`{"type":"object","properties":{}}`),
 		})
@@ -78,6 +79,8 @@ var errUnknownOption = errors.New("la opción no está en el menú de retorno; c
 type returnArgs struct {
 	Option string          `json:"opcion"`
 	Values json.RawMessage `json:"valores,omitempty"`
+	// Message es la frase opcional para el paciente que sale antes de lo que envíe el bot.
+	Message string `json:"mensaje,omitempty"`
 }
 
 // parseReturn lee y valida devolver_al_bot contra el menú de retorno del paso.

@@ -685,3 +685,49 @@ func TestAddUncodedFrom_DeduplicatesWithinJointRead(t *testing.T) {
 		})
 	}
 }
+
+// En el 891901 (videotelemetría) el número tras el guion son las horas y va a la cantidad (el área: «la
+// cantidad son siempre las horas»), salvo «-1», la forma pediátrica.
+func TestSystemPrompt_VideoSuffixGoesToQuantity(t *testing.T) {
+	rec, svc := newRecordingOpenAI(t, cupsPage1)
+	if _, err := svc.AnalyzeImage(context.Background(), "data:image/jpeg;base64,AAAA"); err != nil {
+		t.Fatal(err)
+	}
+	var prompt string
+	for _, line := range strings.Split(promptText(t, rec.bodies[0]["messages"]), "\n") {
+		if strings.Contains(line, "891901") {
+			prompt += line
+		}
+	}
+	for _, want := range []string{"quantity=12", "horas", "-1"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("la excepción del 891901 no dice %q: %q", want, prompt)
+		}
+	}
+	if !strings.Contains(promptText(t, rec.bodies[0]["messages"]), `"891509-16", "891509-1", "891509-4"), usa SOLO los dígitos del código base`) {
+		t.Error("la regla del sufijo de los demás códigos no debía cambiar")
+	}
+}
+
+// promptText junta los textos de los mensajes enviados al modelo.
+func promptText(t *testing.T, messages interface{}) string {
+	t.Helper()
+	var b strings.Builder
+	var walk func(v interface{})
+	walk = func(v interface{}) {
+		switch x := v.(type) {
+		case string:
+			b.WriteString(x + "\n")
+		case []interface{}:
+			for _, e := range x {
+				walk(e)
+			}
+		case map[string]interface{}:
+			for _, e := range x {
+				walk(e)
+			}
+		}
+	}
+	walk(messages)
+	return b.String()
+}

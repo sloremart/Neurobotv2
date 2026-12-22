@@ -206,6 +206,9 @@ type CUPSEntry struct {
 	// silencio (RX TORAX frente a TORAX), o igual pero con otra cantidad, sedación, contraste u observaciones.
 	// No se sabe si es el mismo procedimiento: VALIDATE_OCR lo manda a un agente, sin asignarle código.
 	ReadDoubtWith string `json:"read_doubt_with,omitempty"`
+	// VideoHoursUnclear: video cuya orden trae duraciones que no coinciden o que no existen
+	// (NormalizeVideoEntries); se queda sin duración aunque se revalide la orden, y va al asesor.
+	VideoHoursUnclear bool `json:"video_hours_unclear,omitempty"`
 }
 
 type CUPSGroup struct {
@@ -263,6 +266,7 @@ DIAGNÓSTICOS NO SON PROCEDIMIENTOS:
 1) PRIORIDAD ABSOLUTA: CÓDIGO EN LA ORDEN
    - Si en la fila del procedimiento existe un número de 4 a 6 dígitos, ese ES el cups_code.
    - Si el código tiene cualquier sufijo tras un guion (ej: "891509-16", "891509-1", "891509-4"), usa SOLO los dígitos del código base: "891509". El número del sufijo indica cantidad; captúrala usando (#N) o la regla 2, nunca en cups_code.
+     En 891901 (videotelemetría) ese número son las horas del estudio y va en quantity: "891901-12" → quantity=12. Si el sufijo es -1 (pediátrica), quantity=1.
    - Copia la descripción tal cual de la orden en cups_name.
    - VERIFICACIÓN CRÍTICA DE DÍGITOS: Los códigos CUPS son identificadores únicos donde cada dígito importa. Dígitos que suelen confundirse: 0/6, 3/8, 1/7, 2/4, 5/6. Verifica cada dígito individualmente.
      TABLA DE ESPECIALIDADES 890xxx — usa esta tabla para verificar que el código que leíste corresponde a la especialidad descrita en la orden:

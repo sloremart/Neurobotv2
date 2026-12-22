@@ -153,6 +153,8 @@ const (
 	CtxAIAgentTranscript = "ai_agent_transcript"
 	CtxAIAgentStartedAt  = "ai_agent_started_at"
 	CtxAIAgentTurns      = "ai_agent_turns"
+	// CtxAIAgentLastTurnAt es la hora (RFC 3339) de la última respuesta del asistente en la estancia.
+	CtxAIAgentLastTurnAt = "ai_agent_last_turn_at"
 	CtxAIAgentConvID     = "ai_agent_conv_id"
 	CtxAIAgentOrderURL   = "ai_agent_order_url"
 	// CtxAIAgentOrderCandidates son los códigos candidatos (JSON, lista de cadenas) de la duda de
@@ -174,7 +176,7 @@ const (
 var AIAgentFlowKeys = []string{
 	CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
 	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentOrderCandidates, CtxAIAgentHandoff, CtxAIAgentReturnRejected,
-	CtxAIAgentReturnRejections, CtxAIAgentNote,
+	CtxAIAgentReturnRejections, CtxAIAgentNote, CtxAIAgentLastTurnAt,
 }
 
 // ContactPhoneOf devuelve el teléfono del paciente de una sesión de Néctar en la forma de

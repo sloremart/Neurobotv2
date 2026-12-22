@@ -735,7 +735,7 @@ func prepTextForGroup(ctx context.Context, group []domain.Appointment, procRepo 
 				continue
 			}
 			seen[p.CupCode] = true
-			proc, err := procRepo.FindByCode(ctx, p.CupCode)
+			proc, err := services.PrepRow(ctx, procRepo, p.CupCode)
 			if err == nil && proc != nil && strings.TrimSpace(proc.Preparation) != "" {
 				parts = append(parts, strings.TrimSpace(proc.Preparation))
 			}
@@ -1088,9 +1088,9 @@ func (t *Tasks) sendVoiceReminders(ctx context.Context) error {
 func (t *Tasks) cleanup(ctx context.Context) error {
 	// Note: session cleanup is handled by StartInactivityChecker (Fase 20)
 
-	// Expire old waiting list entries
+	// Expire old waiting list entries: cada una por su expires_at; los días son la cota de la más larga (sueño)
 	if t.WaitingListRepo != nil {
-		wlExpired, err := t.WaitingListRepo.ExpireOld(ctx, 30)
+		wlExpired, err := t.WaitingListRepo.ExpireOld(ctx, services.SleepWaitingDays)
 		if err != nil {
 			slog.Error("waiting list cleanup error", "error", err)
 		} else if wlExpired > 0 {
@@ -1254,8 +1254,8 @@ func (t *Tasks) checkWaitingList(ctx context.Context) error {
 		return nil
 	}
 
-	// 1. Expirar entries > 30 días
-	expired, err := t.WaitingListRepo.ExpireOld(ctx, 30)
+	// 1. Expirar las vencidas (30 días; las de sueño, 90)
+	expired, err := t.WaitingListRepo.ExpireOld(ctx, services.SleepWaitingDays)
 	if err != nil {
 		slog.Error("expire waiting list", "error", err)
 	}
@@ -1278,21 +1278,22 @@ func (t *Tasks) checkWaitingList(ctx context.Context) error {
 
 	// El match oferta↔demanda (FIFO con skip + capacidad + claim-then-send) vive en
 	// NotifyManager.CheckWaitingListForCups, compartido con el flujo en tiempo real (al liberarse un
-	// cupo). La tarea diaria solo lo invoca por cada CUP en espera.
+	// cupo). La tarea diaria solo lo invoca por cada CUP en espera (los videos, juntos; los estudios de sueño, también).
 	if t.NotifyManager == nil {
 		slog.Warn("waiting list check: NotifyManager no disponible")
 		return nil
 	}
-	for i, cupsCode := range cupsCodes {
+	runs := services.WaitingRuns(cupsCodes)
+	for i, run := range runs {
 		if ctx.Err() != nil {
 			break
 		}
-		notified, configErr := t.NotifyManager.CheckWaitingListForCupsInRun(ctx, cupsCode)
+		notified, configErr := t.NotifyManager.CheckWaitingListForCupsInRun(ctx, run...)
 		totalNotified += notified
 		if configErr != nil {
 			// Configuración de Néctar: el próximo CUP fallaría igual. El error ya quedó registrado.
 			slog.Warn("waiting list check detenido por configuración de Néctar",
-				"cups_checked", i+1, "cups_total", len(cupsCodes))
+				"runs_checked", i+1, "runs_total", len(runs))
 			break
 		}
 		// Rate limit entre CUPS (respeta cancelación).

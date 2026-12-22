@@ -179,7 +179,7 @@ var escalationReasonLabels = map[string]string{
 	"siau":                          "Atención al usuario (SIAU)",
 	"resultados_nombre_distinto":    "Hay resultados, pero con un nombre distinto al de SIESA",
 	"estudios_especiales_varios":    "La orden trae más de un estudio especial (EEG, sueño o video)",
-	"eeg_cantidad":                  "La orden trae un EEG con cantidad mayor que 1",
+	"eeg_cantidad":                  "La orden trae un EEG o un estudio de sueño con cantidad mayor que 1",
 }
 
 // StepForAgent es el paso como lo lee el asesor: «Menú principal (MAIN_MENU)». El código va entre

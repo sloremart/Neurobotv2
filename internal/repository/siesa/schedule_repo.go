@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 var _ repository.ScheduleRepository = (*ScheduleRepo)(nil)
@@ -178,6 +180,148 @@ func (r *ScheduleRepo) FindAvailableSlots(ctx context.Context, asuntoID int, aft
 		slots = append(slots, s)
 	}
 	return slots, rows.Err()
+}
+
+// videoDoctor es el cod_medi con el que SIESA agenda las videotelemetrías (y los EEG).
+const videoDoctor = 24
+
+// FindVideoBookings devuelve las videotelemetrías no canceladas entre dos fechas civiles, las dos incluidas:
+// una por cita, con su duración y su hora de inicio (ver videoStart). Es la cuenta de equipos ocupados: sin caché y sin topes.
+func (r *ScheduleRepo) FindVideoBookings(ctx context.Context, from, to time.Time) ([]domain.VideoBooking, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT CAST(c.id AS VARCHAR(20)), CAST(c.fecha AS DATE), RTRIM(cp.id_procedimiento), ISNULL(CAST(cp.Cantidad AS INT), 0),
+       slot.Fecha, LTRIM(ISNULL(c.hora, '')), LTRIM(ISNULL(c.meridiano, ''))
+FROM citas c WITH (NOLOCK)
+JOIN citas_procedimientos cp WITH (NOLOCK) ON cp.id_cita = c.id
+OUTER APPLY (
+    SELECT TOP 1 pmd.Fecha
+    FROM programacion_medico_detalle pmd WITH (NOLOCK)
+    WHERE pmd.IdCita = c.id ORDER BY pmd.Fecha
+) slot
+WHERE c.cod_medi = @p1
+  AND c.fecha >= CAST(@p2 AS DATE) AND c.fecha < CAST(@p3 AS DATE)
+  AND ISNULL(c.estado, '') <> 'C'
+  AND cp.id_procedimiento LIKE '891901%'
+ORDER BY c.id`,
+		videoDoctor, from.Format("2006-01-02"), to.AddDate(0, 0, 1).Format("2006-01-02"))
+	if err != nil {
+		return nil, fmt.Errorf("find video bookings: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var bookings []domain.VideoBooking
+	for rows.Next() {
+		var b domain.VideoBooking
+		var code, clock, meridiem string
+		var qty int
+		var slot sql.NullTime
+		if err := rows.Scan(&b.AppointmentID, &b.Date, &code, &qty, &slot, &clock, &meridiem); err != nil {
+			return nil, fmt.Errorf("find video bookings: %w", err)
+		}
+		b.Hours = videoBookedHours(code, qty)
+		b.Start = videoStart(b.Date, slot, clock, meridiem)
+		bookings = addVideoBooking(bookings, b)
+	}
+	return bookings, rows.Err()
+}
+
+// videoStart es la fecha y hora de inicio de un video: la de su primer cupo y, si no tiene, la de la cita con su
+// meridiano, como en sleepStudyCountsQuery (SIESA guarda citas.hora en 12 h, a veces sin meridiano). Sin hora
+// legible o sin saber si es a. m. o p. m., domain.VideoUnknownStartHour: mejor contar una cama de más que de menos.
+func videoStart(date time.Time, slot sql.NullTime, clock, meridiem string) time.Time {
+	if slot.Valid {
+		return slot.Time
+	}
+	hour, minute, _ := strings.Cut(strings.TrimSpace(clock), ":")
+	h, err := strconv.Atoi(hour)
+	if err != nil || h < 0 || h > 23 {
+		return date.Add(domain.VideoUnknownStartHour * time.Hour)
+	}
+	switch mer := strings.ToLower(strings.TrimSpace(meridiem)); {
+	case strings.HasPrefix(mer, "p") && h < 12:
+		h += 12
+	case strings.HasPrefix(mer, "a") && h == 12:
+		h = 0
+	case mer == "" && h < 12: // «05:00» sin a. m. ni p. m.: puede ser el de las 5 de la tarde
+		return date.Add(domain.VideoUnknownStartHour * time.Hour)
+	}
+	m, err := strconv.Atoi(strings.TrimSpace(minute))
+	if err != nil || m < 0 || m > 59 {
+		m = 0
+	}
+	return date.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute)
+}
+
+// videoBookedHours es la duración de un video ya agendado: las horas del código, si no la cantidad y, si
+// ninguna es una duración, 24 (mejor contar un equipo de más que de menos).
+func videoBookedHours(code string, qty int) int {
+	if n := utils.CupQuantity(code); domain.VideoDurations[n] {
+		return n
+	}
+	if domain.VideoDurations[qty] {
+		return qty
+	}
+	return 24
+}
+
+// addVideoBooking suma b a la lista, que llega ordenada por cita: dos filas de la misma cita son un solo
+// equipo, el tiempo de la más larga.
+func addVideoBooking(bookings []domain.VideoBooking, b domain.VideoBooking) []domain.VideoBooking {
+	if last := len(bookings) - 1; last >= 0 && bookings[last].AppointmentID == b.AppointmentID {
+		bookings[last].Hours = max(bookings[last].Hours, b.Hours)
+		return bookings
+	}
+	return append(bookings, b)
+}
+
+// sleepDoctor es el cod_medi con el que SIESA agenda las camas de sueño; polysomnographyCup y cpapCup son los códigos
+// base de la polisomnografía y de la titulación de CPAP.
+const (
+	sleepDoctor        = 25
+	polysomnographyCup = "891704"
+	cpapCup            = "891703"
+)
+
+// FindSleepBookings devuelve las citas no canceladas del médico de las camas entre dos fechas civiles, las dos
+// incluidas: una por cita, traiga el procedimiento que traiga o ninguno. Es la cuenta de camas ocupadas: sin
+// caché y sin topes.
+func (r *ScheduleRepo) FindSleepBookings(ctx context.Context, from, to time.Time) ([]domain.SleepBooking, error) {
+	rows, err := r.db.QueryContext(ctx, `
+SELECT CAST(c.id AS VARCHAR(20)), CAST(c.fecha AS DATE), RTRIM(ISNULL(cp.id_procedimiento, ''))
+FROM citas c WITH (NOLOCK)
+LEFT JOIN citas_procedimientos cp WITH (NOLOCK) ON cp.id_cita = c.id
+WHERE c.cod_medi = @p1
+  AND c.fecha >= CAST(@p2 AS DATE) AND c.fecha < CAST(@p3 AS DATE)
+  AND ISNULL(c.estado, '') <> 'C'
+ORDER BY c.id`,
+		sleepDoctor, from.Format("2006-01-02"), to.AddDate(0, 0, 1).Format("2006-01-02"))
+	if err != nil {
+		return nil, fmt.Errorf("find sleep bookings: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var bookings []domain.SleepBooking
+	for rows.Next() {
+		var id, code string
+		var date time.Time
+		if err := rows.Scan(&id, &date, &code); err != nil {
+			return nil, fmt.Errorf("find sleep bookings: %w", err)
+		}
+		bookings = addSleepBooking(bookings, id, date, code)
+	}
+	return bookings, rows.Err()
+}
+
+// addSleepBooking suma una fila a la lista, que llega ordenada por cita: varias filas de la misma cita son una
+// sola cama, de CPAP si alguna lo es.
+func addSleepBooking(bookings []domain.SleepBooking, id string, date time.Time, code string) []domain.SleepBooking {
+	if last := len(bookings) - 1; last < 0 || bookings[last].AppointmentID != id {
+		bookings = append(bookings, domain.SleepBooking{AppointmentID: id, Date: date})
+	}
+	if strings.HasPrefix(code, cpapCup) {
+		bookings[len(bookings)-1].CPAP = true
+	}
+	return bookings
 }
 
 // FindByScheduleID busca una agenda en programacion_medico por ID y tipo de procedimiento.

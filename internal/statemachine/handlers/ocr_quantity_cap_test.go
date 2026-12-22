@@ -73,7 +73,7 @@ func TestValidateOCR_QuantityAtMaxIsAccepted(t *testing.T) {
 // El campo de CUPS del agente rechaza en el formulario una cantidad por encima del tope: si no,
 // VALIDATE_OCR la volvería a escalar como si fuera un lazo del bot.
 func TestAgentCupsReturnInput_RejectsQuantityAboveMax(t *testing.T) {
-	in := agentCupsReturnInput()
+	in := agentCupsReturnInput(nil)
 	if rej := in.Validate(nil, "883141:"+strconv.Itoa(services.MaxCupsQuantity+1)); rej.Reason == "" {
 		t.Error("una cantidad mayor que el tope debe rechazarse")
 	}
@@ -86,7 +86,7 @@ func TestAgentCupsReturnInput_RejectsQuantityAboveMax(t *testing.T) {
 // publica uno que corta la cantidad por encima del tope antes de enviar. Lo que el patrón deja
 // pasar, el bot también lo acepta (el patrón nunca es más laxo que Validate).
 func TestAgentCupsReturnInput_PublishesQuantityPattern(t *testing.T) {
-	in := agentCupsReturnInput()
+	in := agentCupsReturnInput(nil)
 	if in.Pattern == "" {
 		t.Fatal("el campo de CUPS debe publicar un patrón")
 	}
@@ -120,7 +120,7 @@ func TestAgentCupsPattern_FollowsMaxCupsQuantity(t *testing.T) {
 // La consola de Néctar solo dice que el dato «no tiene la forma que el bot espera»: la ayuda del
 // campo explica el formato y el tope para que el asesor sepa qué corregir.
 func TestAgentCupsReturnInput_HelpStatesFormatAndMax(t *testing.T) {
-	in := agentCupsReturnInput()
+	in := agentCupsReturnInput(nil)
 	if !strings.Contains(in.Help, "883141:2") || !strings.Contains(in.Help, strconv.Itoa(services.MaxCupsQuantity)) {
 		t.Fatalf("la ayuda debe dar el formato y la cantidad máxima: %q", in.Help)
 	}

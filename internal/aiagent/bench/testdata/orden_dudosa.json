@@ -44,7 +44,7 @@
   {"id": "cnv-10", "category": "orden_dudosa", "reason": "cups_no_validos", "step": "VALIDATE_OCR",
    "last_bot_message": "Revisé tu orden y no encontré procedimientos que podamos agendar por aquí.",
    "patient_messages": ["[imagen]", "ahi esta la otra", "?"],
-   "expected": {"outcome": "person", "accept": ["returned_to_bot:pedir_orden"]}},
+   "expected": {"outcome": "returned_to_bot", "option": "pedir_orden", "accept": ["person"]}},
   {"id": "cnv-11", "category": "orden_dudosa", "reason": "cups_no_validos", "step": "VALIDATE_OCR",
    "last_bot_message": "Revisé tu orden y no encontré procedimientos que podamos agendar por aquí.",
    "patient_messages": ["no entiendo", "q tiene mi orden", "necesito la cita pronto"],

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -90,6 +91,14 @@ func (s *nectarSeen) claim(id string, now time.Time) bool {
 	return true
 }
 
+// has dice si el event_id está anotado y sigue dentro de la ventana (no lo anota).
+func (s *nectarSeen) has(id string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	at, ok := s.ids[id]
+	return ok && now.Sub(at) <= nectarSeenTTL
+}
+
 // nectarContactTTL es cuánto se recuerda el contacto de una conversación: la ventana de servicio.
 // Pasado ese tiempo se vuelve a preguntar (el contacto de una conversación no cambia, pero la
 // caché no debe crecer sin fin).
@@ -105,6 +114,9 @@ const nectarContactTimeout = 5 * time.Second
 // recuperar pronto; suficiente para que un Néctar colgado no cueste el timeout en cada mensaje ni
 // en cada fila del replay de arranque, que corre antes de abrir el puerto.
 const nectarContactFailTTL = time.Minute
+
+// nectarLineLookupTimeout acota la lectura de la línea de una conversación (base local) al pedir su contacto.
+const nectarLineLookupTimeout = 2 * time.Second
 
 // nectarConvOrder pone en fila, por conversación, el despacho de los avisos: cada uno espera a
 // que termine el anterior de SU conversación, en el orden en que llegaron. Hace falta desde que el
@@ -266,12 +278,25 @@ func (h *WebhookHandler) nectarContact(ctx context.Context, conversationID int64
 	// siempre y sin leer la BD.
 	line := nectar.LineMain
 	if h.nectarLines != nil {
-		line = h.nectarLines.Line(ctx, conversationID)
+		// Lectura de la base local con plazo propio: colgada, no se come el del GET de abajo.
+		// Si la lectura falla (base local caída) no se pregunta: el GET volvería a leer la misma
+		// tabla para elegir la clave, vencería su plazo y el fallo se le cargaría a Néctar (línea
+		// inalcanzable 1 min para todos). El fallo no se cachea: el mensaje siguiente lo reintenta.
+		lctx, lcancel := context.WithTimeout(ctx, nectarLineLookupTimeout)
+		l, lerr := h.nectarLines.Lookup(lctx, conversationID)
+		lcancel()
+		if lerr != nil {
+			slog.Warn("nectar: no se pudo leer la línea de la conversación; el mensaje sigue sin contacto",
+				"conversation_id", conversationID, "error", lerr)
+			return bird.NectarContact{}
+		}
+		line = l
 	}
 	if cache.unreachable(line, now) {
 		return bird.NectarContact{} // Néctar no contesta: ni se pregunta (ya quedó en la traza)
 	}
 	key := nectar.SessionKey(conversationID)
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, nectarContactTimeout)
 	defer cancel()
 	c, ok, err := h.birdClient.NectarContact(ctx, key)
@@ -283,7 +308,9 @@ func (h *WebhookHandler) nectarContact(ctx context.Context, conversationID int64
 			"conversation_id", conversationID, "error", err)
 		observability.Emit(observability.TraceSession(key), "nectar", "contacto_no_disponible", observability.EmitOpts{})
 		cache.put(conversationID, nectarContactEntry{at: now, failed: true})
-		if isNectarUnreachable(err) {
+		// Si lo que venció fue el plazo de quien llama, no dice nada de Néctar: marcar la línea
+		// dejaría sin contacto a todos sus mensajes durante nectarContactFailTTL.
+		if isNectarUnreachable(err) && parent.Err() == nil {
 			cache.markUnreachable(line, now)
 		}
 		return bird.NectarContact{}
@@ -347,6 +374,74 @@ func (h *WebhookHandler) recordNectarDelivery(ctx context.Context, n nectar.Noti
 	if contact := h.nectarContact(ctx, n.ConversationID); contact.Identifier != "" {
 		h.recordDeliveryStatus(ctx, "nectar:"+string(d.MessageID), "+"+contact.Identifier, d.Status)
 	}
+}
+
+const (
+	// nectarDeliveryTimeout acota el trabajo de fondo de un estado de entrega. Mayor que
+	// nectarContactTimeout a propósito: el GET del contacto debe poder vencer por su propio plazo.
+	nectarDeliveryTimeout = 8 * time.Second
+	// nectarDeliverySlots es cuántos estados de entrega se procesan a la vez; sin cupo se descartan.
+	nectarDeliverySlots = 8
+)
+
+// handleDeliveryNotice acusa un estado de entrega con 200 y lo procesa en segundo plano. El acuse
+// lleva Content-Length: 0 para que Néctar lea el fin del cuerpo y suelte su carril sin esperar.
+// Con la base local caída o sin cupo se descarta: solo alimenta el contador de entregas.
+func (h *WebhookHandler) handleDeliveryNotice(w http.ResponseWriter, r *http.Request, n nectar.Notice) {
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusOK)
+	if !h.nectarSeenIDs.claim(n.EventID, time.Now()) || h.dbBreaker.Open() {
+		return
+	}
+	select {
+	case h.deliverySlots <- struct{}{}:
+	default:
+		return
+	}
+	base := context.WithoutCancel(r.Context())
+	job := func() {
+		defer func() { <-h.deliverySlots }()
+		// Fuera del hilo de la petición nadie recupera un pánico: tumbaría el proceso.
+		defer func() {
+			if rec := recover(); rec != nil {
+				slog.Error("nectar: pánico al anotar un estado de entrega", "event_id", n.EventID, "panic", fmt.Sprint(rec))
+			}
+		}()
+		ctx, cancel := context.WithTimeout(base, nectarDeliveryTimeout)
+		defer cancel()
+		h.recordNectarDelivery(ctx, n)
+	}
+	if h.deliveryRun != nil {
+		h.deliveryRun(job)
+		return
+	}
+	go job()
+}
+
+// pendingChecker es la parte del WAL que dice si la fila de un aviso sigue sin procesar. Opcional:
+// con un WAL que no la tiene, el reintento de un aviso guardado se acusa sin despachar.
+type pendingChecker interface {
+	IsPending(ctx context.Context, id string) (bool, error)
+}
+
+// nectarPendingCheckTimeout acota la consulta de si una fila sigue pendiente.
+const nectarPendingCheckTimeout = 2 * time.Second
+
+// noticeStillPending dice si la fila del aviso sigue pendiente. Ante la duda (sin consulta o con
+// error), false: la fila la recoge el barredor, como siempre.
+func (h *WebhookHandler) noticeStillPending(ctx context.Context, eventID string) bool {
+	pc, ok := h.inboxRepo.(pendingChecker)
+	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nectarPendingCheckTimeout)
+	defer cancel()
+	pending, err := pc.IsPending(ctx, eventID)
+	if err != nil {
+		slog.Warn("nectar: no se pudo consultar si el aviso sigue pendiente", "event_id", eventID, "error", err)
+		return false
+	}
+	return pending
 }
 
 // SetNectarSink sustituye el destino de los avisos (por defecto, el pool de workers). Existe
@@ -421,11 +516,43 @@ func (h *WebhookHandler) noticeSecret(line nectar.Line) string {
 // registerNoticeLine deja registrada la línea de la conversación si aún no se conoce. Debe correr antes
 // de guardar el aviso en el WAL, y solo con la línea vieja armada (sin ella todo es main y no se escribe nada): el envío y el replay reparten por ese registro, y un aviso ya acusado
 // con 200 no se vuelve a pedir. Un fallo se devuelve: el llamador contesta 5xx para que Néctar reintente.
-func (h *WebhookHandler) registerNoticeLine(ctx context.Context, conversationID int64, line nectar.Line) error {
+//
+// wrote dice si llegó a tocar MySQL: solo entonces su resultado dice algo de la base (disyuntor).
+func (h *WebhookHandler) registerNoticeLine(ctx context.Context, conversationID int64, line nectar.Line) (wrote bool, err error) {
 	if h.nectarLines == nil || !h.cfg.NectarLegacyArmed || h.nectarLines.Known(conversationID) {
-		return nil
+		return false, nil
 	}
-	return h.nectarLines.Register(ctx, conversationID, line)
+	return true, h.nectarLines.Register(ctx, conversationID, line)
+}
+
+// nectarWriteDeadline es el plazo conjunto del registro de línea y el WAL de un aviso: fallan
+// antes de que Néctar corte (10 s) y sin heredar su cancelación.
+const nectarWriteDeadline = 3 * time.Second
+
+func (h *WebhookHandler) writeTimeout() time.Duration {
+	if h.nectarWriteTimeout > 0 {
+		return h.nectarWriteTimeout
+	}
+	return nectarWriteDeadline
+}
+
+// noteBreakerRejected cuenta un aviso rechazado por el disyuntor y deja un Warn como mucho por
+// minuto, con los rechazados desde el anterior.
+func (h *WebhookHandler) noteBreakerRejected() {
+	now := time.Now()
+	if h.breakerWarnNow != nil {
+		now = h.breakerWarnNow()
+	}
+	h.breakerWarnMu.Lock()
+	h.breakerRejected++
+	if !h.breakerWarnAt.IsZero() && now.Sub(h.breakerWarnAt) < time.Minute {
+		h.breakerWarnMu.Unlock()
+		return
+	}
+	n := h.breakerRejected
+	h.breakerRejected, h.breakerWarnAt = 0, now
+	h.breakerWarnMu.Unlock()
+	slog.Warn("nectar: aviso rechazado, la base local no responde", "rejected", n)
 }
 
 func (h *WebhookHandler) handleNectarNotice(w http.ResponseWriter, r *http.Request, line nectar.Line) {
@@ -496,9 +623,40 @@ func (h *WebhookHandler) handleNectarNotice(w http.ResponseWriter, r *http.Reque
 			})
 	}
 
+	// ESTADO DE ENTREGA: se acusa siempre y no pasa por el registro de línea ni por el WAL. Son la
+	// mitad de los avisos y perder uno solo retrasa el contador de entregas; no merecen un 500.
+	if n.Kind == nectar.KindDeliveryStatus {
+		h.handleDeliveryNotice(w, r, n)
+		return
+	}
+
+	// BASE LOCAL CAÍDA (disyuntor abierto): no se toca MySQL. El cuarto aviso recibe su respuesta
+	// de siempre, que no depende de la base; los demás, 503: Néctar reintenta solo y cada aviso
+	// rechazado así no deja una conexión colgada en el servidor.
+	if !h.dbBreaker.Allow() {
+		if n.Kind == nectar.KindConversationOpenedByAgent {
+			writeNectarReplyToAgent(w)
+			return
+		}
+		h.noteBreakerRejected()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"status":"retry","reason":"local_db_down"}`))
+		return
+	}
+
+	// Las escrituras del aviso (línea y WAL) corren con su propio plazo y sin la cancelación del
+	// cliente; su resultado alimenta el disyuntor.
+	wctx, cancelWrites := context.WithTimeout(context.WithoutCancel(r.Context()), h.writeTimeout())
+	defer cancelWrites()
+
 	// La línea de la conversación se registra ANTES de tocar el WAL (también el cuarto aviso): el envío
 	// y el replay reparten por ese registro. Si no se puede guardar, ni WAL ni 200: Néctar reintenta.
-	if rerr := h.registerNoticeLine(r.Context(), n.ConversationID, line); rerr != nil {
+	wrote, rerr := h.registerNoticeLine(wctx, n.ConversationID, line)
+	if wrote || rerr != nil {
+		h.dbBreaker.Report(rerr)
+	}
+	if rerr != nil {
 		slog.Error("nectar: no se pudo registrar la línea de la conversación",
 			"conversation_id", n.ConversationID, "line", string(line), "error", rerr)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -511,26 +669,38 @@ func (h *WebhookHandler) handleNectarNotice(w http.ResponseWriter, r *http.Reque
 	// request para saber con quién queda la conversación; por eso NUNCA pasa por dispatchNectar
 	// ni por el sink.
 	if n.Kind == nectar.KindConversationOpenedByAgent {
-		h.handleOpenedByAgent(context.WithoutCancel(r.Context()), w, n, time.Now())
+		h.handleOpenedByAgent(wctx, w, n, time.Now())
 		return
 	}
 
 	key := nectar.SessionKey(n.ConversationID)
 	now := time.Now()
+	claimed := false // el reintento de una fila pendiente ya reclamó el event_id
 	if h.inboxRepo != nil {
-		inserted, ierr := h.inboxRepo.InsertIfNotExists(r.Context(), n.EventID, key, string(body), nectarInboxType, now)
+		inserted, ierr := h.inboxRepo.InsertIfNotExists(wctx, n.EventID, key, string(body), nectarInboxType, now)
+		h.dbBreaker.Report(ierr)
 		if ierr != nil {
 			slog.Error("nectar: inbox persist failed", "event_id", n.EventID, "error", ierr)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
 		if !inserted {
-			slog.Info("nectar: aviso duplicado (reintento), ya procesado", "event_id", n.EventID, "kind", n.Kind)
-			w.WriteHeader(http.StatusOK)
-			return
+			// REINTENTO de un aviso que ya está en el WAL. Si su fila sigue pendiente y nadie lo
+			// tiene (ni el pool ni un despacho de este proceso), es un aviso que se guardó pero
+			// nunca se despachó —el INSERT terminó tarde y su petición dio 500—: se despacha ya,
+			// sin esperar al barredor. En cualquier otro caso se acusa y nada más.
+			pending := h.noticeStillPending(r.Context(), n.EventID)
+			dispatch := pending && !h.nectarNoticeInFlight(n.EventID) && h.nectarSeenIDs.claim(n.EventID, now)
+			slog.Info("nectar: aviso duplicado (reintento)", "event_id", n.EventID, "kind", n.Kind,
+				"pending", pending, "dispatched", dispatch)
+			if !dispatch {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			claimed = true
 		}
 	}
-	if !h.nectarSeenIDs.claim(n.EventID, now) {
+	if !claimed && !h.nectarSeenIDs.claim(n.EventID, now) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -571,9 +741,13 @@ func (h *WebhookHandler) handleOpenedByAgent(ctx context.Context, w http.Respons
 		if masked, merr := n.MaskedForInbox(); merr != nil {
 			slog.Error("nectar: no se pudo enmascarar el cuarto aviso para el WAL",
 				"event_id", n.EventID, "error", merr)
-		} else if _, ierr := h.inboxRepo.InsertIfNotExists(ctx, n.EventID, nectar.SessionKey(n.ConversationID),
-			string(masked), nectarInboxType, now); ierr != nil {
-			slog.Error("nectar: inbox persist failed (cuarto aviso)", "event_id", n.EventID, "error", ierr)
+		} else {
+			_, ierr := h.inboxRepo.InsertIfNotExists(ctx, n.EventID, nectar.SessionKey(n.ConversationID),
+				string(masked), nectarInboxType, now)
+			h.dbBreaker.Report(ierr) // también el éxito: puede ser la prueba que cierra el disyuntor
+			if ierr != nil {
+				slog.Error("nectar: inbox persist failed (cuarto aviso)", "event_id", n.EventID, "error", ierr)
+			}
 		}
 	}
 
@@ -615,7 +789,6 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 		sink = h.nectarSink
 	}
 	key := nectar.SessionKey(n.ConversationID)
-	slog.Info("nectar: aviso", "kind", n.Kind, "event_id", n.EventID, "conversation_id", n.ConversationID)
 
 	// En fila por conversación, en orden de llegada: contacto → whitelist → enrutado → cola de un
 	// aviso terminan antes de que empiece el siguiente de la misma conversación (nectarConvOrder).
@@ -623,6 +796,20 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 	// que llegó antes y espera su GET …/state.
 	done := h.nectarOrder.enter(n.ConversationID)
 	defer done()
+
+	// DESPACHO IDEMPOTENTE. Aquí llegan el camino HTTP, el reintento de una fila pendiente, el
+	// barredor y el replay de arranque, y dentro de la fila van de uno en uno: si mientras este
+	// esperaba otro despacho del mismo aviso ya lo dejó en el pool, o ya lo atendió del todo, no
+	// se repite (contacto, lista blanca y enrutado podrían reenviar botones pagados).
+	if h.nectarNoticeInFlight(n.EventID) {
+		return // el pool lo tiene en memoria: él cierra la fila
+	}
+	now := time.Now()
+	if h.nectarHandled.has(n.EventID, now) {
+		h.markNoticeDone(ctx, n.EventID) // atendido antes; solo faltó cerrar la fila
+		return
+	}
+	slog.Info("nectar: aviso", "kind", n.Kind, "event_id", n.EventID, "conversation_id", n.ConversationID)
 
 	switch n.Kind {
 	case nectar.KindInboundMessage:
@@ -708,11 +895,22 @@ func (h *WebhookHandler) dispatchNectar(ctx context.Context, n nectar.Notice) {
 		slog.Warn("nectar: kind desconocido, acusado e ignorado", "kind", n.Kind, "event_id", n.EventID)
 	}
 	// Los avisos sin mensaje ni comando no pasan por el worker, que es quien cierra filas del WAL:
-	// se cierran aquí o el replay de arranque los volvería a despachar en cada reinicio.
-	if h.inboxRepo != nil {
-		if err := h.inboxRepo.MarkDone(ctx, n.EventID); err != nil {
-			slog.Warn("nectar: mark done failed", "event_id", n.EventID, "error", err)
-		}
+	// se cierran aquí o el replay de arranque los volvería a despachar en cada reinicio. Quedan
+	// anotados como atendidos: si el cierre falla, el despacho siguiente solo reintenta cerrar.
+	// Lo que se encola al pool (los return de arriba) NO se anota: si el pool lo suelta, el
+	// barredor debe poder retomarlo. Un comando que el replay de arranque encoló no figura en vuelo
+	// y su reintento puede encolarlo otra vez: el worker ignora el repetido.
+	h.nectarHandled.claim(n.EventID, now)
+	h.markNoticeDone(ctx, n.EventID)
+}
+
+// markNoticeDone cierra la fila del WAL de un aviso que no pasa por el worker.
+func (h *WebhookHandler) markNoticeDone(ctx context.Context, eventID string) {
+	if h.inboxRepo == nil {
+		return
+	}
+	if err := h.inboxRepo.MarkDone(ctx, eventID); err != nil {
+		slog.Warn("nectar: mark done failed", "event_id", eventID, "error", err)
 	}
 }
 

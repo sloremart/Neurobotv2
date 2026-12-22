@@ -91,7 +91,7 @@ services:
       --tls-version=TLSv1.2
       --mysqlx=0
       --innodb-buffer-pool-size=256M
-      --max-connections=50
+      --max-connections=150
       --table-open-cache=200
       --sort-buffer-size=256K
     ports:

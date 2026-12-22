@@ -123,3 +123,32 @@ func TestGuardCategory(t *testing.T) {
 		}
 	}
 }
+
+// El modelo razona en voz alta en primera persona (22-dic-2026): eso no es para el paciente. Hablarle en
+// primera persona con normalidad sí pasa.
+func TestGuard_RejectsFirstPersonReasoning(t *testing.T) {
+	for _, text := range []string{
+		"No sé con certeza a cuál opción corresponde. Prefiero preguntarte: ¿eres cotizante?",
+		"No estoy seguro de qué opción elegir, así que voy a preguntar.",
+		"Debo preguntarle qué tipo de usuario es.",
+		"Según las instrucciones, lo paso a una persona.",
+	} {
+		if why := guardReply(text, nil); why != "narración" {
+			t.Errorf("%q: %q, quiero narración", text, why)
+		}
+	}
+	for _, text := range []string{
+		"No logré identificar los procedimientos de tu orden.",
+		"Prefieres esperar a una persona o seguir por aquí?",
+		"Si no estás seguro, dime qué dice tu carné.",
+		"Te hago una pregunta: ¿eres cotizante o beneficiario?",
+		"No estoy seguro de haberte entendido. ¿Quieres ver tus resultados?",
+		"No estoy segura de entenderte, ¿me lo cuentas de otra forma?",
+		"Para seguir debo preguntarte algo: ¿eres cotizante?",
+		"Para ese trámite debo pasar tu caso al equipo.",
+	} {
+		if why := guardReply(text, nil); why != "" {
+			t.Errorf("%q no debía frenarse: %s", text, why)
+		}
+	}
+}

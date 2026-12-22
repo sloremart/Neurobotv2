@@ -25,7 +25,7 @@ var (
 	// guardNarrationRe delata un texto que el modelo escribe para sí mismo (lo que entiende o lo que va a
 	// hacer) y no para el paciente. Se busca en minúsculas y sin tildes; al paciente se le tutea, así que
 	// «le hago», «le pregunto» o «el paciente» nunca van dirigidos a él.
-	guardNarrationRe = regexp.MustCompile(`\b(?:el|la) paciente\b|\bse entiende que\b|\ble (?:hago|pregunto|voy a|explico)\b|\bvoy a preguntarle\b`)
+	guardNarrationRe = regexp.MustCompile(`\b(?:el|la) paciente\b|\bse entiende que\b|\ble (?:hago|pregunto|voy a|explico)\b|\bvoy a preguntar(?:le)?\b|\bdebo (?:preguntarle|devolver(?:lo|la)|pasar(?:lo|la))\b|\bprefiero preguntar|\bno se con certeza\b|\bno estoy segur[oa] de (?:que|cual) opcion|\bsegun (?:las|mis) instrucciones\b`)
 )
 
 // guardWords son fragmentos que el asistente no puede escribir: prometería una cita, una

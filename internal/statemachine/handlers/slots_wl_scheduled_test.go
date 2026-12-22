@@ -32,7 +32,7 @@ func TestCreateAppointment_WaitingList_MarksScheduledWithAppointment(t *testing.
 	}
 
 	m := sm.NewMachine()
-	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, wlRepo))
+	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, wlRepo, nil))
 
 	groups := []services.CUPSGroup{{
 		ServiceType: "Neurofisiologia",

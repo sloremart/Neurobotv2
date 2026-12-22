@@ -15,6 +15,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 // isUniqueViolation reporta si err es una violación de PK/índice único de SQL Server
@@ -786,6 +787,21 @@ func chooseCupStorage(baseCup string, qty int, variantExists bool) (code string,
 	return baseCup, qty
 }
 
+// videoCup es el código base de la videotelemetría.
+const videoCup = "891901"
+
+// videoStorage decide cómo se registra una videotelemetría: su variante 891901-N con cantidad 1, y solo si N es
+// una duración y la variante existe en sis_proc_precios. Con lookupErr no se sabe, y tampoco se graba.
+func videoStorage(code string, variantExists bool, lookupErr error) (cupCode string, storedQty int, err error) {
+	if lookupErr != nil {
+		return "", 0, fmt.Errorf("%w: %s: %w", domain.ErrVideoNotStorable, code, lookupErr)
+	}
+	if !variantExists || !domain.VideoDurations[utils.CupQuantity(code)] {
+		return "", 0, fmt.Errorf("%w: %s", domain.ErrVideoNotStorable, code)
+	}
+	return code, 1, nil
+}
+
 // catchAllServicio es el código de servicio "catch-all" (27) que SIESA insertó en masa sobre casi
 // todo (contrato, cod_proc) — sus filas en `servicios` ocupan un bloque de id contiguo y no
 // distinguen por ninguna columna. Corresponde a la línea de electrodiagnóstico, pero NUNCA es el
@@ -880,15 +896,26 @@ func (r *AppointmentRepo) insertProcedureTx(ctx context.Context, q queryer, appt
 	// frágil y podía heredar asignaciones contaminadas.
 	servicio := r.resolveProcServicio(ctx, q, contrato, baseCup, input.CupCode)
 
-	// ¿Existe la variante con sufijo {base}-{qty} en sis_proc_precios? (ver chooseCupStorage)
-	variantExists := false
-	if qty >= 2 {
+	var cupCode string
+	var storedQty int
+	if baseCup == videoCup {
 		var found int
-		_ = q.QueryRowContext(ctx, cupVariantExistsQuery,
-			fmt.Sprintf("%s-%d", baseCup, qty)).Scan(&found)
-		variantExists = found == 1
+		lookupErr := q.QueryRowContext(ctx, cupVariantExistsQuery, input.CupCode).Scan(&found)
+		var err error
+		if cupCode, storedQty, err = videoStorage(input.CupCode, found == 1, lookupErr); err != nil {
+			return err
+		}
+	} else {
+		// ¿Existe la variante con sufijo {base}-{qty} en sis_proc_precios? (ver chooseCupStorage)
+		variantExists := false
+		if qty >= 2 {
+			var found int
+			_ = q.QueryRowContext(ctx, cupVariantExistsQuery,
+				fmt.Sprintf("%s-%d", baseCup, qty)).Scan(&found)
+			variantExists = found == 1
+		}
+		cupCode, storedQty = chooseCupStorage(baseCup, qty, variantExists)
 	}
-	cupCode, storedQty := chooseCupStorage(baseCup, qty, variantExists)
 
 	_, err := q.ExecContext(ctx, `
 	INSERT INTO citas_procedimientos (id_procedimiento, tipo, id_cita, Servicio, Cantidad)
@@ -1334,15 +1361,30 @@ func (r *AppointmentRepo) DeleteBatch(ctx context.Context, ids []string) error {
 // Consultas auxiliares
 // ────────────────────────────────────────────────────────────────────────────
 
+// futureCupMatch es la comparación con la que HasFutureForCup busca el CUPS: exacta, salvo la videotelemetría,
+// donde cualquier duración cuenta como la misma cita, y los estudios de sueño, que SIESA también graba con «-1» o «PED».
+func futureCupMatch(cupCode string) (op, value string) {
+	if utils.BaseCupCode(cupCode) == videoCup {
+		return "LIKE", videoCup + "%"
+	}
+	for _, base := range []string{polysomnographyCup, cpapCup} {
+		if strings.HasPrefix(cupCode, base) {
+			return "LIKE", base + "%"
+		}
+	}
+	return "=", cupCode
+}
+
 func (r *AppointmentRepo) HasFutureForCup(ctx context.Context, patientID, cupCode string) (bool, error) {
+	op, cup := futureCupMatch(cupCode)
 	var exists int
 	err := r.db.QueryRowContext(ctx, `
 	SELECT TOP 1 1
 	FROM citas c WITH (NOLOCK)
 	JOIN citas_procedimientos cp WITH (NOLOCK) ON cp.id_cita = c.id
-	WHERE c.autoid = @p1 AND cp.id_procedimiento = @p2
+	WHERE c.autoid = @p1 AND cp.id_procedimiento `+op+` @p2
 	  AND c.fecha >= CAST(GETDATE() AS DATE) AND c.estado != 'C'`,
-		patientID, cupCode).Scan(&exists)
+		patientID, cup).Scan(&exists)
 	if err == nil {
 		return true, nil
 	}
@@ -1354,9 +1396,9 @@ func (r *AppointmentRepo) HasFutureForCup(ctx context.Context, patientID, cupCod
 	SELECT TOP 1 1
 	FROM citas c WITH (NOLOCK)
 	JOIN citas_procedimientos_asuntos cpa WITH (NOLOCK) ON cpa.IdCita = c.id
-	WHERE c.autoid = @p1 AND cpa.CodProcedimiento = @p2
+	WHERE c.autoid = @p1 AND cpa.CodProcedimiento `+op+` @p2
 	  AND c.fecha >= CAST(GETDATE() AS DATE) AND c.estado != 'C'`,
-		patientID, cupCode).Scan(&exists)
+		patientID, cup).Scan(&exists)
 	if err == nil {
 		return true, nil
 	}
@@ -2234,13 +2276,14 @@ func (r *AppointmentRepo) lookupSubjectTypeFromHistory(ctx context.Context, proc
 // primeraVezControlFor devuelve el valor de citas.primera_vez_control según el asunto.
 // Regla DERIVADA DEL HISTÓRICO (no hay catálogo ni constraint en la BD que defina 1/2):
 // consultas de control (asuntos 7, 9, 11) → ~98% valor 1; primera vez (1, 8, 10) → ~75% valor 2.
-// El EEG (asunto 14) también va en 1: copia lo que graba SIESA para EEG (>90 %, docs/sueno-eeg/).
+// El EEG (asunto 14) también va en 1: copia lo que graba SIESA para EEG (>90 %, docs/sueno-eeg/). Y los
+// estudios de sueño (asunto 13), por lo mismo: 702 de 764 citas.
 // ⚠️ El significado de 1 y 2 sigue SIN confirmar con los administrativos de SIESA (CLAUDE.md
 // dice 1=primera vez, lo contrario de lo que sugiere el histórico); si resulta al revés,
 // intercambiar los valores aquí.
 func primeraVezControlFor(subjectType int) int {
 	switch subjectType {
-	case 7, 9, 11, 14:
+	case 7, 9, 11, 13, 14:
 		return 1
 	}
 	return 2

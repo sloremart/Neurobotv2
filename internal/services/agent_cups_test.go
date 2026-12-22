@@ -1,6 +1,12 @@
 package services
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/neuro-bot/neuro-bot/internal/domain"
+)
 
 func TestParseAgentCups(t *testing.T) {
 	tests := []struct {
@@ -28,5 +34,34 @@ func TestParseAgentCups(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Con la casilla del video encendida, el asesor corrige en el formulario lo que el bot no podría agendar;
+// apagada (o sin catálogo), escribir un video es como siempre.
+func TestAgentVideoHoursProblem(t *testing.T) {
+	ctx := context.Background()
+	marked := &mockProcRepo{procs: map[string]*domain.Procedure{"891901": {IsActive: true, BotSchedules: true}}}
+	unmarked := &mockProcRepo{procs: map[string]*domain.Procedure{"891901": {IsActive: true}}}
+	for in, want := range map[string]string{
+		"891901":                "891901-12",
+		"891901-1":              "891901-12",
+		"891901-8":              "891901-12",
+		"891901-24":             "coordínala tú: el bot solo agenda 4, 6 y 12 h",
+		"883141 891901:48":      "coordínala tú: el bot solo agenda 4, 6 y 12 h",
+		"891901-12":             "",
+		"891901:12":             "",
+		"891402 883141:2 89090": "",
+	} {
+		got := AgentVideoHoursProblem(ctx, marked, ParseAgentCups(in))
+		if want == "" && got != "" || !strings.Contains(got, want) {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+		if got := AgentVideoHoursProblem(ctx, unmarked, ParseAgentCups(in)); got != "" {
+			t.Errorf("%q con la casilla apagada: %q", in, got)
+		}
+		if got := AgentVideoHoursProblem(ctx, nil, ParseAgentCups(in)); got != "" {
+			t.Errorf("%q sin catálogo: %q", in, got)
+		}
 	}
 }

@@ -147,16 +147,54 @@ func TestChooseCupStorage(t *testing.T) {
 }
 
 // TestPrimeraVezControlFor fija el valor de primera_vez_control por asunto: 1 en los
-// asuntos de control (7, 9, 11) y en el EEG (14); 2 en el resto.
+// asuntos de control (7, 9, 11), en el EEG (14) y en el sueño (13); 2 en el resto.
 func TestPrimeraVezControlFor(t *testing.T) {
-	for _, subject := range []int{7, 9, 11, 14} {
+	for _, subject := range []int{7, 9, 11, 13, 14} {
 		if got := primeraVezControlFor(subject); got != 1 {
 			t.Errorf("asunto %d: got %d, want 1", subject, got)
 		}
 	}
-	for _, subject := range []int{1, 8, 13, 15, 2} {
+	for _, subject := range []int{1, 8, 15, 2} {
 		if got := primeraVezControlFor(subject); got != 2 {
 			t.Errorf("asunto %d: got %d, want 2", subject, got)
+		}
+	}
+}
+
+// Un video se graba con su variante 891901-N o no se graba: nunca con el código a secas, que pierde las horas.
+func TestVideoStorage(t *testing.T) {
+	if code, qty, err := videoStorage("891901-12", true, nil); code != "891901-12" || qty != 1 || err != nil {
+		t.Errorf("con variante: %q %d %v", code, qty, err)
+	}
+	if _, _, err := videoStorage("891901-12", false, nil); !errors.Is(err, domain.ErrVideoNotStorable) {
+		t.Errorf("sin variante: %v", err)
+	}
+	cause := errors.New("timeout")
+	if _, _, err := videoStorage("891901-12", false, cause); !errors.Is(err, domain.ErrVideoNotStorable) || !errors.Is(err, cause) {
+		t.Errorf("consulta fallida: %v", err)
+	}
+	for _, code := range []string{"891901", "891901-1", "891901-8"} {
+		if _, _, err := videoStorage(code, true, nil); !errors.Is(err, domain.ErrVideoNotStorable) {
+			t.Errorf("%s no dice las horas: %v", code, err)
+		}
+	}
+}
+
+// Un video futuro de cualquier duración cuenta como cita ya existente; los demás CUPS siguen exactos.
+func TestFutureCupMatch(t *testing.T) {
+	for code, want := range map[string][2]string{
+		"891901-12": {"LIKE", "891901%"},
+		"891901":    {"LIKE", "891901%"},
+		"890274":    {"=", "890274"},
+		"891402":    {"=", "891402"},
+		"891509-8":  {"=", "891509-8"},
+		// La cita de un asesor con «-1» o «PED» es el mismo estudio de sueño.
+		"891704":    {"LIKE", "891704%"},
+		"891703":    {"LIKE", "891703%"},
+		"891704PED": {"LIKE", "891704%"},
+	} {
+		if op, value := futureCupMatch(code); op != want[0] || value != want[1] {
+			t.Errorf("%s: got %s %s, want %v", code, op, value, want)
 		}
 	}
 }

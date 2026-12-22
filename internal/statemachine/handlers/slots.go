@@ -269,11 +269,32 @@ func citaProceduresJSON(sess *session.Session) string {
 		}
 	}
 
+	// Un estudio de sueño se espera como se graba: código base, una vez, un cupo.
+	for i, c := range group.Cups {
+		if services.IsSleepStudy(c.Code) {
+			group.Cups[i].Code, group.Cups[i].Quantity, group.Espacios = services.CatalogCode(c.Code), 1, 1
+		}
+	}
+
 	b, err := json.Marshal([]services.CUPSGroup{group})
 	if err != nil {
 		return raw
 	}
 	return string(b)
+}
+
+// waitingCups es el CUPS y los cupos con los que se guarda la espera de la cita actual: los de la sesión y, en un
+// estudio de sueño, el código base y un cupo (la cita de un asesor con «-1» o «PED» que se reprograma).
+func waitingCups(sess *session.Session) (cupsCode string, espacios int) {
+	cupsCode = sess.GetContext("cups_code")
+	if services.IsSleepStudy(cupsCode) {
+		return services.CatalogCode(cupsCode), 1
+	}
+	espacios, _ = strconv.Atoi(sess.GetContext("espacios"))
+	if espacios == 0 || services.IsVideo(cupsCode) { // un video es un cupo, ocupe los que ocupe la cita vieja
+		espacios = 1
+	}
+	return cupsCode, espacios
 }
 
 // citaCupsSet devuelve el conjunto de códigos CUPS de un procedures_json de UNA cita (1 grupo),
@@ -335,6 +356,7 @@ func isSubset(a, b map[string]bool) bool {
 //   - duplicate=true  → los CUPS nuevos ya están cubiertos por una entrada activa → NO crear (avisar).
 //   - supersedeIDs    → entradas activas cuyos CUPS son subconjunto de la nueva (la orden trae los
 //     mismos + al menos un CUPS nuevo en la misma cita) → se expiran y se crea la nueva (renovar).
+//     Un video de otra duración también reemplaza al que esperaba.
 //
 // Entradas viejas sin procedures_json (datos previos) caen al conjunto {cups_code}.
 func waitingListDedup(ctx context.Context, wlRepo WaitingListCreator, patientID string, newSet map[string]bool) (duplicate bool, supersedeIDs []string) {
@@ -353,11 +375,23 @@ func waitingListDedup(ctx context.Context, wlRepo WaitingListCreator, patientID 
 		if isSubset(newSet, exSet) { // la nueva no aporta CUPS → ya está cubierta
 			return true, nil
 		}
-		if isSubset(exSet, newSet) { // la existente ⊂ la nueva → la nueva la supersede
+		// La existente ⊂ la nueva → la nueva la supersede. También un video de otra duración: un
+		// paciente espera un solo video, el de su última orden.
+		if isSubset(exSet, newSet) || hasVideo(exSet) && hasVideo(newSet) {
 			supersedeIDs = append(supersedeIDs, e.ID)
 		}
 	}
 	return false, supersedeIDs
+}
+
+// hasVideo dice si entre esos CUPS hay una videotelemetría (que siempre va sola en su cita).
+func hasVideo(cups map[string]bool) bool {
+	for c := range cups {
+		if services.IsVideo(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // procedureGroupContextKeys son las claves que pertenecen a UN grupo de procedimientos y no pueden
@@ -497,7 +531,7 @@ func RegisterSlotHandlers(
 	// SEARCH_SLOTS es automático y escala de forma determinista: devolverlo tal cual lo re-ejecuta y
 	// vuelve a escalar (P1-5). La salida que reanuda lleva los CUPS que el agente escribió (C6), y
 	// si el agente ya gestionó este procedimiento, el bot sigue con el siguiente grupo.
-	sm.RegisterReturnInput(sm.StateSearchSlots, agentCupsReplaceOrderInput())
+	sm.RegisterReturnInput(sm.StateSearchSlots, agentCupsReplaceOrderInput(procRepo))
 	sm.RegisterResumeLabel(sm.StateSearchSlots, agentCupsResumeLabel)
 	sm.RegisterReturnMenu(sm.StateSearchSlots, nextProcedureOption)
 	// Queda una cita por agendar: el candado de Resolver espera la cita.
@@ -569,7 +603,7 @@ func RegisterSlotHandlers(
 		}
 		return []sm.ReturnOption{payloadOption("Sí, confirmar definitivamente", "reconfirm_yes"), back}
 	})
-	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, priceRepo, entityRepo, procRepo, waitingListRepo))
+	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, priceRepo, entityRepo, procRepo, waitingListRepo, slotSvc))
 	// CREATE_APPOINTMENT no tiene campo: devolverlo tal cual repetiría la misma creación fallida y
 	// la misma escalación, así que esa salida se oculta (P1-5).
 	sm.HidePlainResume(sm.StateCreateAppointment)
@@ -764,6 +798,9 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 		}
 
 		cupsCode := sess.GetContext("cups_code")
+		if services.IsSleepStudy(cupsCode) {
+			cupsCode = services.CatalogCode(cupsCode) // la cita de un asesor con «-1» o «PED» que se reprograma
+		}
 		alternativeCodes := sess.GetContext("alternative_cups_codes")
 		age, _ := strconv.Atoi(sess.GetContext("patient_age"))
 		isContrasted := sess.GetContext("is_contrasted") == "1"
@@ -796,6 +833,9 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 		// Fail-OPEN: si el chequeo falla por un error técnico, se continúa normal (no bloquear).
 		if !page.more {
 			if covered, checkErr := anyCupCovered(ctx, priceRepo, entityRepo, sess, cupsCodesToTry); checkErr == nil && !covered {
+				if services.IsSleepStudy(cupsCode) {
+					return sleepNoCoverageEscalation(sess, cupsCode, "search_slots"), nil
+				}
 				q := coverageGateQuestion(coverageCupsName(sess))
 				return sm.NewResult(sm.StateCoverageNoConvenio).
 					WithButtons(q.Text, q.Buttons...).
@@ -817,7 +857,7 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 			// Agenda type is determined from SIESA (AsuntoPctos) inside SlotService — not from Antares.
 			var address string
 			if procRepo != nil {
-				proc, _ := procRepo.FindByCode(ctx, code)
+				proc, _ := procRepo.FindByCode(ctx, services.CatalogCode(code))
 				if proc != nil {
 					address = proc.Address
 					sess.SetContext("cups_maps_url", proc.MapsURL)
@@ -863,6 +903,7 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 				ClinicAddress:   address,
 				MinDate:         gestMinDate,
 				MaxDate:         gestMaxDate,
+				ExcludeApptID:   sess.GetContext("reschedule_appt_id"),
 			}
 
 			// MRC monthly limit filter (MRC patient + mrcGroup CUPS), incl. reprogramación.
@@ -882,7 +923,7 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 			for _, code := range cupsCodesToTry {
 				var address string
 				if procRepo != nil {
-					proc, _ := procRepo.FindByCode(ctx, code)
+					proc, _ := procRepo.FindByCode(ctx, services.CatalogCode(code))
 					if proc != nil {
 						address = proc.Address
 					}
@@ -900,6 +941,7 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 					ClinicAddress: address,
 					MinDate:       gestMinDate,
 					MaxDate:       gestMaxDate,
+					ExcludeApptID: sess.GetContext("reschedule_appt_id"),
 				}
 				query.MonthFilter = mrcMonthFilter(ctx, apptSvc, sess, code)
 				slots, err = slotSvc.GetAvailableSlots(ctx, query)
@@ -1377,7 +1419,7 @@ func waitingListPhone(sess *session.Session) string {
 // autoAddToWaitingList adds the patient to the waiting list without asking (cancellation flow).
 func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo WaitingListCreator, cupsName string) (*sm.StateResult, error) {
 	patientID := sess.GetContext("patient_id")
-	cupsCode := sess.GetContext("cups_code")
+	cupsCode, espacios := waitingCups(sess)
 
 	// Deduplicación por CONJUNTO de CUPS de la cita (no solo el primario).
 	newSet := citaCupsSet(citaProceduresJSON(sess))
@@ -1409,10 +1451,6 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 	}
 
 	age, _ := strconv.Atoi(sess.GetContext("patient_age"))
-	espacios, _ := strconv.Atoi(sess.GetContext("espacios"))
-	if espacios == 0 {
-		espacios = 1
-	}
 
 	entry := &domain.WaitingListEntry{
 		ID:             uuid.New().String(),
@@ -1432,7 +1470,7 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 		ProceduresJSON: citaProceduresJSON(sess),
 		ProcedureType:  sess.GetContext("procedure_type"),
 		Status:         "waiting",
-		ExpiresAt:      time.Now().AddDate(0, 0, 30),
+		ExpiresAt:      time.Now().AddDate(0, 0, services.WaitingListDays(cupsCode)),
 	}
 
 	entry.PreferredDoctorDoc = sess.GetContext("preferred_doctor_doc")
@@ -1455,7 +1493,7 @@ func autoAddToWaitingList(ctx context.Context, sess *session.Session, wlRepo Wai
 	autoMsg := "No hay horarios disponibles para *" + cupsName + "*.\n\n" +
 		"Te hemos inscrito automáticamente en la *lista de espera*.\n" +
 		"Te avisaremos por WhatsApp cuando haya disponibilidad.\n\n" +
-		"La inscripción es válida por 30 días."
+		fmt.Sprintf("La inscripción es válida por %d días.", services.WaitingListDays(cupsCode))
 
 	if next := advanceToNextProcedure(sess); next != nil {
 		next.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: autoMsg}}, next.Messages...)
@@ -1518,7 +1556,7 @@ func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 		switch selected {
 		case "wl_yes":
 			patientID := sess.GetContext("patient_id")
-			cupsCode := sess.GetContext("cups_code")
+			cupsCode, espacios := waitingCups(sess)
 			cupsName := sess.GetContext("cups_name")
 
 			// Deduplicación por CONJUNTO de CUPS de la cita (mismos → no crear; superset → renovar).
@@ -1552,10 +1590,6 @@ func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 
 			// Crear entry desde session context
 			age, _ := strconv.Atoi(sess.GetContext("patient_age"))
-			espacios, _ := strconv.Atoi(sess.GetContext("espacios"))
-			if espacios == 0 {
-				espacios = 1
-			}
 
 			entry := &domain.WaitingListEntry{
 				ID:             uuid.New().String(),
@@ -1575,7 +1609,7 @@ func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 				ProceduresJSON: citaProceduresJSON(sess),
 				ProcedureType:  sess.GetContext("procedure_type"),
 				Status:         "waiting",
-				ExpiresAt:      time.Now().AddDate(0, 0, 30),
+				ExpiresAt:      time.Now().AddDate(0, 0, services.WaitingListDays(cupsCode)),
 			}
 
 			// GFR data (si aplica)
@@ -1624,7 +1658,7 @@ func offerWaitingListStep(wlRepo WaitingListCreator) sm.StateHandler {
 
 			wlMsg := "Te hemos inscrito en la *lista de espera*.\n\n" +
 				"Te enviaremos un mensaje de WhatsApp cuando haya disponibilidad para *" + cupsName + "*.\n\n" +
-				"La inscripción es válida por 30 días."
+				fmt.Sprintf("La inscripción es válida por %d días.", services.WaitingListDays(cupsCode))
 
 			if next := advanceToNextProcedure(sess); next != nil {
 				next.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: wlMsg}}, next.Messages...)
@@ -1785,7 +1819,7 @@ func reconfirmBookingHandler(addrMapper *services.AddressMapper) sm.StateHandler
 }
 
 // CREATE_APPOINTMENT (automático) — crea la cita en la BD externa.
-func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo repository.PriceRepository, entityRepo repository.EntityRepository, procRepo repository.ProcedureRepository, waitingListRepo WaitingListCreator) sm.StateHandler {
+func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo repository.PriceRepository, entityRepo repository.EntityRepository, procRepo repository.ProcedureRepository, waitingListRepo WaitingListCreator, capacity videoCapacity) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		slog.Info(
 			"create_appointment_handler_started",
@@ -1919,8 +1953,14 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 
 		// Build procedures list with ONLY CUPS from current group, but use original quantities
 		var anyPricingFailed bool
+		var videoCode, sleepCode string // el video o el estudio de sueño del grupo, si lo hay
 		procedures := make([]domain.CreateProcedureInput, 0, len(currentGroup.Cups))
 		for _, cupEntry := range currentGroup.Cups {
+			// Un estudio de sueño se cotiza y se graba con su código base, una vez.
+			if services.IsSleepStudy(cupEntry.Code) {
+				cupEntry.Code = services.CatalogCode(cupEntry.Code)
+				sleepCode = cupEntry.Code
+			}
 			// El Servicio del procedimiento ya NO se deriva aquí (era el ServiceID Antares, muerto):
 			// el repo lo resuelve de forma canónica desde la tabla `servicios` (resolveProcServicio)
 			// al insertar. Se deja en 0 (el repo lo ignora y recalcula).
@@ -2031,6 +2071,13 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 			if services.IsEEG(cupCode) {
 				cupCode = services.SpecialBase(cupCode)
 			}
+			// Un video se graba como 891901-N con cantidad 1: las horas van en el código.
+			if services.IsVideo(cupCode) {
+				videoCode, quantity = cupCode, 1
+			}
+			if sleepCode != "" {
+				quantity = 1
+			}
 			procedures = append(procedures, domain.CreateProcedureInput{
 				CupCode:   cupCode,
 				Quantity:  quantity,
@@ -2052,6 +2099,9 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 				"entity", entity,
 				"contract", sess.GetContext("patient_contract"),
 			)
+			if sleepCode != "" {
+				return sleepNoCoverageEscalation(sess, sleepCode, "create_appointment"), nil
+			}
 			// Se detectó "sin convenio" AL AGENDAR (ya hay slot elegido). Se conserva ese horario: se
 			// ofrece particular PARA EL MISMO slot (no se re-busca). coverage_from_booking lo indica.
 			q := coverageBookingQuestion(coverageCupsName(sess), slot)
@@ -2082,7 +2132,7 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 		subjectType := 0
 		if procRepo != nil {
 			for _, p := range procedures {
-				a, aerr := procRepo.FindSubjectTypeForCups(ctx, p.CupCode)
+				a, aerr := procRepo.FindSubjectTypeForCups(ctx, services.CatalogCode(p.CupCode))
 				if aerr != nil {
 					slog.Warn("find_subject_for_cups_failed", "cup_code", p.CupCode, "error", aerr)
 					continue
@@ -2125,7 +2175,25 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 		}
 
 		espacios, _ := strconv.Atoi(sess.GetContext("espacios"))
-		apptID, err := apptSvc.CreateWithConsecutive(ctx, input, espacios)
+		create := func() (string, error) { return apptSvc.CreateWithConsecutive(ctx, input, espacios) }
+		var apptID string
+		var err error
+		switch {
+		case videoCode != "":
+			espacios = 1
+			apptID, err = bookVideo(ctx, capacity, date, rescheduleApptID, create)
+		case sleepCode != "":
+			espacios = 1
+			beds, _ := capacity.(sleepCapacity)
+			apptID, err = bookSleep(ctx, beds, sleepCode, date, rescheduleApptID, create)
+		default:
+			apptID, err = create()
+		}
+		if errors.Is(err, errCapacityUnknown) || errors.Is(err, domain.ErrVideoNotStorable) {
+			code := videoCode + sleepCode // van solos en su cita: uno de los dos
+			slog.Error("create_appointment_special_not_saved", "session_id", sess.ID, "cups_code", code, "error", err)
+			return specialStudyEscalation(sess, code, "create_appointment", changesExistingBooking(sess)), nil
+		}
 		if err != nil {
 			errMsg := err.Error()
 			// Detect slot taken: error tipado del repo (domain.ErrSlotTaken cubre la colisión

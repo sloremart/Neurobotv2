@@ -275,7 +275,7 @@ func GroupByServiceFromDB(ctx context.Context, cups []CUPSEntry, procRepo reposi
 	for _, c := range cups {
 		ec := enrichedCup{CUPSEntry: c, ServiceName: "General", RequiredSpaces: 1}
 		if c.Code != "" {
-			proc, err := procRepo.FindByCode(ctx, c.Code)
+			proc, err := procRepo.FindByCode(ctx, CatalogCode(c.Code))
 			if err != nil || proc == nil || !proc.IsActive {
 				// Un estudio especial inactivo o desconocido no se pierde: entra con el nombre leído en
 				// su propio grupo (1 espacio) para que CHECK_SPECIAL_CUPS lo mande al asesor.
@@ -302,6 +302,13 @@ func GroupByServiceFromDB(ctx context.Context, cups []CUPSEntry, procRepo reposi
 			}
 			if proc.RequiredSpaces >= 1 {
 				ec.RequiredSpaces = proc.RequiredSpaces
+			}
+			// Un video ocupa un solo cupo, dure lo que dure, y una noche de sueño también.
+			if IsVideo(c.Code) || IsSleepStudy(c.Code) {
+				ec.RequiredSpaces = 1
+			}
+			if IsVideo(c.Code) {
+				ec.Name = VideoName(proc.Name, VideoCodeHours(c.Code))
 			}
 		}
 		enriched = append(enriched, ec)

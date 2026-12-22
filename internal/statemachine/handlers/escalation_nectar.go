@@ -222,12 +222,12 @@ func escalationDiverted(preState, reason string, r *sm.StateResult) *sm.StateRes
 
 // dropsRescheduleOnDivert dice si una escalación desviada suelta el trámite de reprogramación: la de
 // «Reprogramar» sin horarios y la de un estudio especial frenado al buscar o al grabar (la guarda de
-// especiales, que corre también en reprogramaciones y lista de espera).
+// especiales, que corre también en reprogramaciones y lista de espera), también por no tener convenio.
 func dropsRescheduleOnDivert(preState, reason string) bool {
 	if preState == sm.StateNotifRescheduleFallback {
 		return true
 	}
-	return reason == sm.EscalationReasonSleepStudy &&
+	return (reason == sm.EscalationReasonSleepStudy || reason == sm.EscalationReasonNoCoverage) &&
 		(preState == sm.StateSearchSlots || preState == sm.StateCreateAppointment)
 }
 

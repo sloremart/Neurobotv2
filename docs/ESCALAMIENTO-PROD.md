@@ -41,7 +41,7 @@ nproc                              # cores del HOST (puede ser MAYOR que el de a
 | Queue buffer (`WORKER_QUEUE_SIZE`) | 100 | 500 |
 | Conns BD local (open/idle) | 25/10 | 50/25 |
 | Conns BD SIESA (open/idle) | 10/5 | 50/25 |
-| MySQL local `max_connections` | 50 | 200 |
+| MySQL local `max_connections` | 150 | 200 |
 | Bot CPU | 2.0 | 4.0 |
 | DB RAM (límite) | 1024M | 2048M (buffer 1G) |
 
@@ -101,7 +101,7 @@ Reinicia con la configuración base (`docker-compose.yml` + `.env`).
 docker logs neuro_bot 2>&1 | grep "worker pool started" | tail -1   # workers = 10
 
 docker exec neuro_bot_db mysql -uroot -p"$DB_ROOT_PASSWORD" \
-  -e "SHOW VARIABLES LIKE 'max_connections';"                       # = 50
+  -e "SHOW VARIABLES LIKE 'max_connections';"                       # = 150
 
 curl -s http://localhost:8085/health
 ```

@@ -351,7 +351,7 @@ func keptCorrections(sess *session.Session, key string, fresh []cupsCorrection, 
 	_ = json.Unmarshal([]byte(sess.GetContext(key)), &prev)
 	codes := make([]string, 0, len(cups))
 	for _, c := range cups {
-		codes = append(codes, c.Code)
+		codes = append(codes, c.Code, services.CatalogCode(c.Code)) // un video asignado sigue como 891901-N
 	}
 	var out []cupsCorrection
 	for _, c := range append(prev, fresh...) {

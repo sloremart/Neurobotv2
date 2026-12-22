@@ -41,7 +41,11 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	if ocrSvc != nil {
 		cupsReader = ocrSvc
 	}
-	m.Register(sm.StateValidateOCR, validateOCRHandler(procedureRepo, cupsReader, medRepo))
+	var medications medicationFinder // un *MedicationPendingRepo nil no debe pasar por presente
+	if medRepo != nil {
+		medications = medRepo
+	}
+	m.Register(sm.StateValidateOCR, validateOCRHandler(procedureRepo, cupsReader, medications))
 	m.Register(sm.StateConfirmOCRResult, confirmOCRResultHandler(procedureRepo, birdClient, cfg))
 	m.Register(sm.StateOCRFailed, ocrFailedHandler(birdClient, cfg))
 	m.Register(sm.StateAskManualCups, askManualCupsHandler(procedureRepo))
@@ -56,7 +60,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 		sm.StateAskMedicalOrder, sm.StateUploadMedicalOrder, sm.StateValidateOCR,
 		sm.StateOCRFailed, sm.StateConfirmOCRResult, sm.StateAskManualCups,
 	} {
-		sm.RegisterReturnInput(step, agentCupsReturnInput())
+		sm.RegisterReturnInput(step, agentCupsReturnInput(procedureRepo))
 		sm.RegisterResumeLabel(step, agentCupsResumeLabel)
 		// Sin los CUPS leídos de la orden el flujo no sigue: queda esperando el retorno del agente.
 		sm.RegisterResolveGuard(step, sm.ResolveGuardPendingReturn)
@@ -102,7 +106,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	m.Register(sm.StateUploadEmgOrder, uploadEmgOrderHandler(ocrSvc, birdClient, cfg))
 	// Los CUPS escritos aquí son los de la orden de EMG: en Néctar el comando de CUPS los suma a
 	// los dependientes de la 1ª orden (emg_dep_cups_json) si los hay, como el handler con la foto (C5).
-	emgCups := agentCupsReturnInput()
+	emgCups := agentCupsReturnInput(procedureRepo)
 	emgCups.Label = "CUPS de la orden de electromiografía (si ya se leyeron dependientes de la 1ª orden, se suman)"
 	sm.RegisterReturnInput(sm.StateUploadEmgOrder, emgCups)
 	sm.RegisterResumeLabel(sm.StateUploadEmgOrder, agentCupsResumeLabel)
@@ -122,7 +126,7 @@ const agentCupsPattern = `^\s*[^\s:]+(:(100|[1-9][0-9]?))?(\s+[^\s:]+(:(100|[1-9
 // agentCupsReturnInput es el campo de CUPS que el agente de Néctar llena en los pasos de la orden.
 // Validate lee con services.ParseAgentCups, la MISMA gramática del comando `/bot cups`, para que
 // un dato que el campo acepta nunca sea uno que el comando rechaza.
-func agentCupsReturnInput() sm.ReturnInput {
+func agentCupsReturnInput(procRepo repository.ProcedureRepository) sm.ReturnInput {
 	return sm.ReturnInput{
 		Kind:     sm.InputKindText,
 		Label:    "CUPS leídos de la orden (código[:cantidad], separados por espacio)",
@@ -140,17 +144,26 @@ func agentCupsReturnInput() sm.ReturnInput {
 			if problem := services.AgentCupsQuantityProblem(cups); problem != "" {
 				return sm.Reject(problem)
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), agentCupsLookupTimeout)
+			defer cancel()
+			if problem := services.AgentVideoHoursProblem(ctx, procRepo, cups); problem != "" {
+				return sm.Reject(problem)
+			}
 			return sm.InputRejection{}
 		},
 	}
 }
 
+// agentCupsLookupTimeout acota la lectura del catálogo al validar el campo de CUPS del asesor,
+// que no recibe ctx.
+const agentCupsLookupTimeout = 5 * time.Second
+
 // agentCupsReplaceOrderInput es el campo de CUPS de los pasos donde la orden ya está agrupada
 // (SEARCH_SLOTS, CHECK_SPECIAL_CUPS): lo escrito vuelve a VALIDATE_OCR y REEMPLAZA la orden entera,
 // así que se borra todo lo que pertenecía a sus grupos (procedureGroupContextKeys) y el agente lo
 // lee en la ayuda del campo.
-func agentCupsReplaceOrderInput() sm.ReturnInput {
-	in := agentCupsReturnInput()
+func agentCupsReplaceOrderInput(procRepo repository.ProcedureRepository) sm.ReturnInput {
+	in := agentCupsReturnInput(procRepo)
 	in.Help = "Lo escrito reemplaza la orden completa, procedimientos pendientes incluidos."
 	in.Clear = slices.Clone(procedureGroupContextKeys)
 	return in
@@ -843,8 +856,8 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 const (
 	orderUnprocessableEscalationText = "No pudimos procesar los procedimientos de tu orden médica."
 	orderUnprocessablePromise        = "Te voy a comunicar con un agente para que pueda ayudarte."
-	// specialStudiesEscalationText: la orden trae más de un estudio especial o un EEG con cantidad
-	// mayor que 1 (las dos reglas junto al tope B-10).
+	// specialStudiesEscalationText: la orden trae más de un estudio especial, o un EEG o un estudio de
+	// sueño con cantidad mayor que 1 (las dos reglas junto al tope B-10).
 	specialStudiesEscalationText = "Tu orden necesita que un asesor coordine la cita de estos estudios."
 	specialStudiesPromise        = "Te comunicaremos con un agente para programar tu cita."
 )
@@ -906,8 +919,58 @@ func isMedicationApplicationProcedure(name string) bool {
 	return false
 }
 
+// medicationFinder busca el medicamento autorizado de un paciente (local.MedicationPendingRepo).
+type medicationFinder interface {
+	FindByDocument(ctx context.Context, document string) (*local.MedicationPendingRecord, error)
+}
+
+// medicationRedirectResult lleva la orden al flujo de medicamentos.
+func medicationRedirectResult() *sm.StateResult {
+	return sm.NewResult(sm.StateMedicationCheckExcel).
+		WithText("🔄 Detectamos que tu orden corresponde a la *aplicación de un medicamento*. " +
+			"Vamos a continuar por el proceso de medicamentos para recopilar la información necesaria.")
+}
+
+// orderNamesPatientMedication dice si la orden es solo del medicamento que el paciente tiene en el listado: cada
+// línea leída trae una palabra propia de él (principio activo o marca), salvo los diagnósticos que la lectura tomó
+// por procedimientos. Con cualquier otra línea no: ese otro estudio se perdería. Sin listado, sin registro o con
+// error, tampoco.
+func orderNamesPatientMedication(ctx context.Context, sess *session.Session, medRepo medicationFinder, readNames, diagnoses []string) bool {
+	if medRepo == nil || len(readNames) == 0 {
+		return false
+	}
+	rec, err := medRepo.FindByDocument(ctx, sess.GetContext("patient_doc"))
+	if err != nil || rec == nil {
+		return false
+	}
+	var own []string
+	for _, word := range strings.Fields(services.FoldText(rec.Medicamento + " " + rec.NombreComercial)) {
+		if len(word) >= 5 && !medicationCommonWords[word] {
+			own = append(own, word)
+		}
+	}
+	named := false
+	for _, name := range readNames {
+		if slices.ContainsFunc(strings.Fields(services.FoldText(name)), func(w string) bool { return slices.Contains(own, w) }) {
+			named = true
+		} else if !slices.Contains(diagnoses, strings.TrimSpace(name)) {
+			return false
+		}
+	}
+	return named
+}
+
+// medicationCommonWords son palabras de presentación, que no identifican un medicamento.
+var medicationCommonWords = map[string]bool{
+	"SOLUCION": true, "INYECTABLE": true, "POLVO": true, "AMPOLLA": true, "AMPOLLAS": true, "JERINGA": true,
+	"PRELLENADA": true, "UNIDADES": true, "UNIDAD": true, "FRASCO": true, "ACIDO": true, "SODICO": true,
+	"SODICA": true, "SODIO": true, "DOSIS": true, "LIOFILIZADO": true, "CONCENTRADO": true, "INFUSION": true,
+	"TOXINA": true, "FACTOR": true, "HUMANA": true, "HUMANO": true, "CLORURO": true, "SULFATO": true,
+	"TABLETA": true, "TABLETAS": true, "CAPSULA": true, "SUSPENSION": true,
+}
+
 // VALIDATE_OCR (automático) — muestra resultados del OCR con verificación de documento
-func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader CupsCodeReader, medRepo *local.MedicationPendingRepo) sm.StateHandler {
+func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader CupsCodeReader, medRepo medicationFinder) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, _ bird.InboundMessage) (res *sm.StateResult, _ error) {
 		// La URL de la orden es solo de ESTA validación (cups_resolve.go): se borra en toda salida.
 		// Las correcciones y las asignaciones por nombre se anotan, o se borran, una vez validada la lista.
@@ -967,6 +1030,11 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				WithEvent("ocr_parse_error", map[string]interface{}{"error": err.Error()}), nil
 		}
 
+		readNames := make([]string, 0, len(cups)) // los de la orden: más abajo pasan a ser los del catálogo
+		for _, c := range cups {
+			readNames = append(readNames, c.Name)
+		}
+
 		// Validar CUPS contra la BD — filtrar inactivos, enriquecer nombres.
 		// Si el código tiene sufijo numérico (ej "891509-16"), busca el código base interno.
 		// Un código que no está en el catálogo, o con otra especialidad, pasa por la resolución
@@ -979,19 +1047,20 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// Sin código: asignación por nombre (cups_name_assign.go). Nunca llega a la cobertura un CUPS sin
 		// código. Con candidatos pero sin asignación segura es duda para un agente; sin ningún candidato
 		// se descarta como siempre (como el paso 4 de H5) y queda anotado en CtxOCRUnreadNames.
-		var unreadNotes, discardNotes, dxCodes []string
+		var unreadNotes, discardNotes, dxCodes, dxNames []string
 		var freshAssigned []cupsCorrection
 		withCode := make([]services.CUPSEntry, 0, len(cups))
 		for _, cup := range cups {
 			// Un código con forma de diagnóstico CIE-10 (M518) salió de la impresión diagnóstica, no de
 			// la tabla de procedimientos (orden 683): se quita y el procedimiento va por su nombre, como
 			// una orden sin código. Si el catálogo tiene ese código tal cual, se respeta.
+			fromDiagnosis := false
 			if utils.IsDiagnosisCode(cup.Code) {
 				if proc, _, exists := findActiveProcedure(ctx, procedureRepo, strings.TrimSpace(cup.Code)); proc == nil && !exists {
 					// Sin el código: un diagnóstico es dato de salud, no va a la traza.
 					observability.Emit(trace, "agendar", "cups_codigo_diagnostico", observability.EmitOpts{Phone: sess.PhoneNumber})
 					dxCodes = append(dxCodes, strings.TrimSpace(cup.Code))
-					cup.Code = ""
+					cup.Code, fromDiagnosis = "", true
 				}
 			}
 			if strings.TrimSpace(cup.Code) != "" {
@@ -1013,6 +1082,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				if len(r.Candidates) == 0 {
 					skipped = append(skipped, name)
 					discardNotes = append(discardNotes, cupsNameDoubtNote(name, nil))
+					if fromDiagnosis {
+						dxNames = append(dxNames, name)
+					}
 				} else {
 					unreadNotes = append(unreadNotes, cupsNameDoubtNote(name, r.Candidates))
 				}
@@ -1025,7 +1097,19 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			cup.Code, cup.OrderName = r.Code, name
 			withCode = append(withCode, cup)
 		}
-		cups = withCode
+		// Medición: ¿las órdenes de video traen la duración? Se lee aquí porque más abajo el nombre de la orden
+		// pasa a ser el del catálogo; por eso, si se revalida, vale el primer evento de la sesión. Sin nombre es
+		// lo que escribió un asesor, no una orden leída.
+		for _, cup := range withCode {
+			if services.IsVideo(cup.Code) && strings.TrimSpace(cup.Name) != "" {
+				hours, hoursSource := services.VideoHours(cup)
+				observability.Emit(trace, "agendar", "video_hours_read", observability.EmitOpts{
+					Phone: sess.PhoneNumber, Reason: "video_" + hoursSource, Attrs: map[string]interface{}{"hours": hours},
+				})
+			}
+		}
+		// Un video con duración clara sigue como 891901-N, y el mismo video en dos fotos queda en una línea.
+		cups = services.NormalizeVideoEntries(withCode)
 
 		valid := cups[:0]
 		for _, cup := range cups {
@@ -1040,10 +1124,15 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			if cup.Code != "" {
 				// Todo EEG se valida y se graba con su código base: la fila base manda (casilla, asunto y
 				// médicos), aunque exista una fila «-1» activa o se lea «891402PED». El nombre no se toca aquí.
-				if services.IsEEG(cup.Code) {
-					cup.Code = services.SpecialBase(cup.Code)
+				// Un estudio de sueño, solo con su casilla: sin ella sigue tal cual se leyó hasta el asesor.
+				catalogCode := services.CatalogCode(cup.Code)
+				switch {
+				case services.IsEEG(cup.Code), services.IsSleepStudy(cup.Code) && services.SpecialStudyBookable(ctx, procedureRepo, cup.Code):
+					cup.Code = catalogCode
+				case services.IsSleepStudy(cup.Code):
+					catalogCode = cup.Code
 				}
-				proc, code, exists := findActiveProcedure(ctx, procedureRepo, cup.Code)
+				proc, code, exists := findActiveProcedure(ctx, procedureRepo, catalogCode)
 
 				// Un estudio especial (EEG, sueño, video) inactivo o fuera del catálogo no se omite ni
 				// pasa por la segunda lectura: se conserva tal cual leído y CHECK_SPECIAL_CUPS lo manda
@@ -1137,8 +1226,25 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					continue
 				}
 
-				cup.Code = code
+				// Polisomnografía y titulación de CPAP difieren en un dígito: si lo leído no va con el código,
+				// lo decide un asesor. También para lo asignado por nombre.
+				if services.IsSleepStudy(code) && sleepReadConflict(cup, code, proc.Name) &&
+					services.SpecialStudyBookable(ctx, procedureRepo, code) {
+					observability.Emit(trace, "agendar", "cups_duda", observability.EmitOpts{
+						Phone: sess.PhoneNumber, Reason: "sueno_cpap", Attrs: map[string]interface{}{"leido": code},
+					})
+					doubts = append(doubts, sleepConflictNote(cup, code))
+					continue
+				}
+
+				// El video conserva sus horas; de la fila base toma lo demás.
+				if !services.IsVideo(code) || services.VideoCodeHours(cup.Code) == 0 {
+					cup.Code = code
+				}
 				cup.Name = proc.Name
+				if services.IsVideo(cup.Code) {
+					cup.Name = services.VideoName(proc.Name, services.VideoCodeHours(cup.Code))
+				}
 			}
 			valid = append(valid, cup)
 		}
@@ -1178,32 +1284,45 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		}
 
 		// Estudios especiales (junto al tope B-10, para que también los vean la búsqueda manual y la
-		// preselección): más de uno distinto por código base, o un EEG con cantidad mayor que 1, los
-		// coordina un asesor. No se adivina si dos EEG son dos estudios o un error de lectura.
+		// preselección): más de uno distinto por código base, o un EEG (o un estudio de sueño con su
+		// casilla) con cantidad mayor que 1, los coordina un asesor. No se adivina si dos EEG son dos estudios o un error de lectura.
 		// El mismo EEG en dos líneas (891402 y 891402-1 quedan los dos en 891402) suma como su cantidad.
-		var specialCodes, eegOverQuantity, eegOrder []string
-		specialBases := map[string]bool{}
-		eegQuantity := map[string]int{}
+		// Dos videos de distinta duración, o uno con y otro sin ella, también son más de uno.
+		var specialCodes, overOne, countedOrder []string
+		overOneStudy := "un EEG"
+		distinctSpecials := map[string]bool{}
+		countedQuantity := map[string]int{}
+		// Dos duraciones de video son dos estudios solo si el bot agenda videos; si no, el video va igual al
+		// asesor y el resto de la orden sigue.
+		videoOn := services.SpecialStudyBookable(ctx, procedureRepo, services.VideoCode(services.BookableVideoHours()[0]))
 		for _, cup := range cups {
 			if !services.IsSpecialStudy(cup.Code) {
 				continue
 			}
 			specialCodes = append(specialCodes, cup.Code)
 			base := services.SpecialBase(cup.Code)
-			specialBases[base] = true
-			if services.IsEEG(cup.Code) {
-				if _, seen := eegQuantity[base]; !seen {
-					eegOrder = append(eegOrder, base)
+			distinct := base
+			if videoOn && services.VideoCodeHours(cup.Code) > 0 {
+				distinct = cup.Code
+			}
+			distinctSpecials[distinct] = true
+			sleep := services.IsSleepStudy(cup.Code) && services.SpecialStudyBookable(ctx, procedureRepo, cup.Code)
+			if sleep {
+				overOneStudy = "«" + cup.Name + "»"
+			}
+			if sleep || services.IsEEG(cup.Code) {
+				if _, seen := countedQuantity[base]; !seen {
+					countedOrder = append(countedOrder, base)
 				}
-				eegQuantity[base] += max(cup.Quantity, 1)
+				countedQuantity[base] += max(cup.Quantity, 1)
 			}
 		}
-		for _, base := range eegOrder {
-			if eegQuantity[base] > 1 {
-				eegOverQuantity = append(eegOverQuantity, fmt.Sprintf("%s (cantidad %d)", base, eegQuantity[base]))
+		for _, base := range countedOrder {
+			if countedQuantity[base] > 1 {
+				overOne = append(overOne, fmt.Sprintf("%s (cantidad %d)", base, countedQuantity[base]))
 			}
 		}
-		if len(specialBases) > 1 {
+		if len(distinctSpecials) > 1 {
 			observability.Emit(trace, "agendar", "special_studies_multiple",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": specialCodes}})
 			return sm.NewResult(sm.StateEscalateToAgent).
@@ -1214,16 +1333,25 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					strings.Join(specialCodes, ", "))).
 				WithEvent("special_studies_multiple", map[string]interface{}{"cups": specialCodes}), nil
 		}
-		if len(eegOverQuantity) > 0 {
+		if len(overOne) > 0 {
 			observability.Emit(trace, "agendar", "eeg_quantity_over_one",
-				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": eegOverQuantity}})
+				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": overOne}})
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithEscalationText(specialStudiesEscalationText, specialStudiesPromise).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonEEGQuantity).
 				WithContext("escalation_note", fmt.Sprintf(
-					"La orden trae un EEG con cantidad mayor que 1: %s. Verifica en la orden si son dos estudios o un error de lectura.",
-					strings.Join(eegOverQuantity, ", "))).
-				WithEvent("eeg_quantity_over_one", map[string]interface{}{"cups": eegOverQuantity}), nil
+					"La orden trae %s con cantidad mayor que 1: %s. Verifica en la orden si son dos estudios o un error de lectura.",
+					overOneStudy, strings.Join(overOne, ", "))).
+				WithEvent("eeg_quantity_over_one", map[string]interface{}{"cups": overOne}), nil
+		}
+
+		// Un medicamento rara vez trae un CUPS que el bot reconozca: antes de rendirse, si no quedó nada que
+		// agendar y la orden es solo del medicamento que este paciente tiene en el listado, sigue por ese flujo.
+		if len(cups) == 0 && orderNamesPatientMedication(ctx, sess, medRepo, readNames, dxNames) {
+			observability.Emit(trace, "agendar", "medication_order_redirected",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "medicamento_sin_codigo"})
+			return medicationRedirectResult().
+				WithEvent("medication_order_redirected", map[string]interface{}{"reason": "medicamento_sin_codigo"}), nil
 		}
 
 		// Procedimientos sin código con candidatos que no se pudieron asignar: un agente los lee de la
@@ -1268,9 +1396,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							Reason: "orden_es_aplicacion_medicamento",
 							Attrs:  map[string]interface{}{"cups_code": cup.Code, "cups_name": cup.Name},
 						})
-					return sm.NewResult(sm.StateMedicationCheckExcel).
-						WithText("🔄 Detectamos que tu orden corresponde a la *aplicación de un medicamento*. "+
-							"Vamos a continuar por el proceso de medicamentos para recopilar la información necesaria.").
+					return medicationRedirectResult().
 						WithEvent("medication_order_redirected", map[string]interface{}{
 							"cups_code": cup.Code,
 							"cups_name": cup.Name,
@@ -1616,6 +1742,9 @@ func askManualCupsHandler(procedureRepo repository.ProcedureRepository) sm.State
 				WithText("No pudimos buscar procedimientos en este momento. Por favor intenta de nuevo.").
 				WithEvent("procedure_search_error", map[string]interface{}{"error": err.Error()}), nil
 		}
+
+		// La duración de un video la dice la orden, no el paciente: sus filas con horas no se ofrecen.
+		procs = slices.DeleteFunc(procs, func(p domain.Procedure) bool { return services.VideoCodeHours(p.Code) > 0 })
 
 		if len(procs) == 0 {
 			return sm.NewResult(sess.CurrentState).

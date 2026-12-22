@@ -3,10 +3,13 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -53,10 +56,11 @@ func TestCheckSpecialCups_BookableEEG_Proceeds(t *testing.T) {
 }
 
 func TestCheckSpecialCups_SpecialNotBookable_Escalates(t *testing.T) {
-	// La casilla está puesta en el sueño y el video: igual van al asesor (solo EEG agenda el bot).
-	for _, code := range []string{"891402-1", "891402PED", "891704", "891901-12", "891401"} {
+	// La casilla está puesta en un estudio de sueño y en el video: el otro de sueño, y el video de varios días
+	// o sin horas, igual van al asesor.
+	for _, code := range []string{"891402-1", "891402PED", "891704", "891901-24", "891901", "891401"} {
 		t.Run(code, func(t *testing.T) {
-			repo, _ := specialCatalog("891704", "891901")
+			repo, _ := specialCatalog("891703", "891901")
 			res, err := checkSpecialCupsHandler(repo)(context.Background(), specialSess(sm.StateCheckSpecialCups, code), textM(""))
 			if err != nil {
 				t.Fatal(err)
@@ -104,7 +108,7 @@ func assertSpecialRescheduleEscalation(t *testing.T, res *sm.StateResult) {
 // Review Focus 2: las cuatro entradas a reprogramar caen en SEARCH_SLOTS con reschedule_appt_id.
 // slotSvc es nil: si buscara cupos, la prueba entraría en pánico.
 func TestSearchSlots_RescheduleOfBlockedSpecial_Escalates(t *testing.T) {
-	repo, _ := specialCatalog("891704") // el sueño con casilla tampoco lo agenda el bot
+	repo, _ := specialCatalog()
 	sess := specialSess(sm.StateSearchSlots, "891704")
 	sess.Context["reschedule_appt_id"] = "APT-9"
 	res, err := searchSlotsHandler(nil, nil, repo, nil, nil)(context.Background(), sess, textM(""))
@@ -155,7 +159,7 @@ func TestCreateAppointment_BlockedSpecial_NotSaved(t *testing.T) {
 		},
 	}
 	repo, _ := specialCatalog()
-	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{}, nil)
 
 	for _, flow := range []string{"agendar", "reprogramar"} {
 		t.Run(flow, func(t *testing.T) {
@@ -190,7 +194,7 @@ func TestCreateAppointment_BookableEEG_Saved(t *testing.T) {
 		},
 	}
 	repo, _ := specialCatalog("891402")
-	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{}, nil)
 	slots := sampleSlots()
 	sess := specialSess(sm.StateCreateAppointment, "891402")
 	sess.Context["available_slots_json"] = slotsJSON(slots)
@@ -296,7 +300,7 @@ func TestCreateAppointment_EEGVariantSavedWithBase(t *testing.T) {
 				}
 				return 0, nil
 			}
-			h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+			h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{}, nil)
 			slots := sampleSlots()
 			sess := specialSess(sm.StateCreateAppointment, code)
 			sess.Context["available_slots_json"] = slotsJSON(slots)
@@ -365,4 +369,311 @@ func TestCheckSpecialCups_SedationOnlyMattersForEEG(t *testing.T) {
 	if res.NextState != sm.StateAskContrasted {
 		t.Fatalf("got %s", res.NextState)
 	}
+}
+
+// Medición previa a que el bot agende videos: VALIDATE_OCR registra de dónde sale la duración, leída antes
+// de que el nombre de la orden se cambie por el del catálogo. Lo que escribe un asesor (sin nombre) no es
+// una orden leída y no se mide.
+func TestValidateOCR_VideoHoursEvent(t *testing.T) {
+	cases := []struct {
+		name       string
+		cup        services.CUPSEntry
+		wantReason string
+		wantHours  int
+	}{
+		{"cantidad", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}, "video_cantidad", 12},
+		{"código", services.CUPSEntry{Code: "891901-6", Name: "VIDEOTELEMETRIA", Quantity: 1}, "video_codigo", 6},
+		{"nombre", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA 12 HORAS", Quantity: 1}, "video_nombre", 12},
+		{"observaciones", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 1, Observations: "12 HORAS"}, "video_observaciones", 0},
+		{"sin horas", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 1}, "video_ninguna", 0},
+		{"asesor", services.CUPSEntry{Code: "891901", Quantity: 12}, "", 0},
+		{"EEG", services.CUPSEntry{Code: "891402", Name: "ELECTROENCEFALOGRAMA 12 HORAS", Quantity: 1}, "", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, _ := specialCatalog()
+			sess := testSess(sm.StateValidateOCR)
+			raw, _ := json.Marshal([]services.CUPSEntry{c.cup})
+			sess.Context["ocr_cups_json"] = string(raw)
+			var got []domain.FlowEvent
+			for _, e := range captureFlowEvents(t, func() {
+				if _, err := validateOCRHandler(repo, nil, nil)(context.Background(), sess, textM("")); err != nil {
+					t.Fatal(err)
+				}
+			}) {
+				if e.Step == "video_hours_read" {
+					got = append(got, e)
+				}
+			}
+			if c.wantReason == "" {
+				if len(got) != 0 {
+					t.Fatalf("no debía medirse: %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Flow != "agendar" || got[0].Reason != c.wantReason || got[0].Attrs["hours"] != c.wantHours {
+				t.Fatalf("evento: got %+v, quería %s con %d horas", got, c.wantReason, c.wantHours)
+			}
+		})
+	}
+}
+
+// videoCatalog: una resonancia y el video con su fila base (casilla marcada).
+var videoCatalog = []domain.Procedure{
+	{ID: 3, Code: "883101", Name: "RESONANCIA MAGNETICA DE CEREBRO", IsActive: true},
+	{ID: 20, Code: "891901", Name: "MONITORIZACION ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO", IsActive: true, BotSchedules: true},
+}
+
+func validatedCups(t *testing.T, res *sm.StateResult) []services.CUPSEntry {
+	t.Helper()
+	var cups []services.CUPSEntry
+	if err := json.Unmarshal([]byte(res.UpdateCtx["ocr_cups_json"]), &cups); err != nil {
+		t.Fatalf("ocr_cups_json: %v (%s %v)", err, res.NextState, res.UpdateCtx)
+	}
+	return cups
+}
+
+// Un video con duración clara sale de VALIDATE_OCR como 891901-N, cantidad 1, aunque esa fila no exista:
+// la base manda. También si la orden no traía código y se asignó por nombre.
+func TestValidateOCR_VideoKeepsHours(t *testing.T) {
+	ownRow := append(slices.Clone(videoCatalog), domain.Procedure{ID: 21, Code: "891901-12", Name: "OTRA FILA", IsActive: true, RequiredSpaces: 12})
+	for name, c := range map[string]struct {
+		catalog []domain.Procedure
+		cup     services.CUPSEntry
+	}{
+		"cantidad":         {videoCatalog, services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}},
+		"sufijo":           {videoCatalog, services.CUPSEntry{Code: "891901-12", Name: "VIDEOTELEMETRIA", Quantity: 1}},
+		"con fila propia":  {ownRow, services.CUPSEntry{Code: "891901-12", Name: "VIDEOTELEMETRIA", Quantity: 1}},
+		"sin código":       {videoCatalog, services.CUPSEntry{Name: "MONITORIZACION ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO", Quantity: 12}},
+		"/bot cups (12 h)": {videoCatalog, services.CUPSEntry{Code: "891901", Quantity: 12}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, _, _ := runValidateWith(t, c.catalog, []services.CUPSEntry{c.cup}, "", nil)
+			cups := validatedCups(t, res)
+			if res.NextState != sm.StateConfirmOCRResult || len(cups) != 1 || cups[0].Code != "891901-12" || cups[0].Quantity != 1 ||
+				!strings.HasPrefix(cups[0].Name, "MONITORIZACION") {
+				t.Fatalf("%s %+v", res.NextState, cups)
+			}
+		})
+	}
+}
+
+func TestValidateOCR_TwoVideoDurations(t *testing.T) {
+	for name, second := range map[string]services.CUPSEntry{
+		"otra duración": {Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 6},
+		"sin duración":  {Code: "891901-1", Name: "VIDEOTELEMETRIA", Quantity: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, _, _ := runValidateWith(t, videoCatalog, []services.CUPSEntry{{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}, second}, "", nil)
+			if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSpecialStudiesMultiple {
+				t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
+			}
+		})
+	}
+}
+
+// Con la casilla apagada nada cambia: el mismo video en dos líneas, una sin horas, cuenta como uno, y la
+// resonancia de la misma orden la sigue agendando el bot.
+func TestValidateOCR_RepeatedVideoWithCheckboxOff(t *testing.T) {
+	off := slices.Clone(videoCatalog)
+	off[1].BotSchedules = false
+	res, _, _ := runValidateWith(t, off, []services.CUPSEntry{
+		{Code: "883101", Name: "RESONANCIA MAGNETICA DE CEREBRO", Quantity: 1},
+		{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12},
+		{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 1},
+	}, "", nil)
+	if res.NextState != sm.StateConfirmOCRResult {
+		t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
+	}
+}
+
+// Review Focus 1: la segunda foto de la misma orden trae el mismo video escrito de otra forma.
+func TestValidateOCR_SecondPhotoSameVideo(t *testing.T) {
+	merged, _ := mergeCupsJSON(`[{"cups_code":"891901-12","cups_name":"MONITORIZACION ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO","quantity":1}]`,
+		[]services.CUPSEntry{{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}})
+	var cups []services.CUPSEntry
+	if err := json.Unmarshal([]byte(merged), &cups); err != nil || len(cups) != 2 {
+		t.Fatalf("fusión: %v %s", err, merged)
+	}
+	res, _, _ := runValidateWith(t, videoCatalog, cups, "", nil)
+	if got := validatedCups(t, res); res.NextState != sm.StateConfirmOCRResult || len(got) != 1 || got[0].Code != "891901-12" {
+		t.Fatalf("got %s %+v", res.NextState, got)
+	}
+}
+
+// La casilla decide: un video de 12 h sigue como cualquier CUPS con ella marcada, y va al asesor sin ella.
+func TestVideoWithHours_CheckboxDecides(t *testing.T) {
+	for name, c := range map[string]struct {
+		marked []string
+		want   string
+	}{
+		"marcada":    {[]string{"891901"}, sm.StateAskContrasted},
+		"desmarcada": {nil, sm.StateEscalateToAgent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, _ := specialCatalog(c.marked...)
+			sess := testSess(sm.StateValidateOCR)
+			raw, _ := json.Marshal([]services.CUPSEntry{{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}})
+			sess.Context["ocr_cups_json"] = string(raw)
+			res, err := validateOCRHandler(repo, nil, nil)(context.Background(), sess, textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err = checkSpecialCupsHandler(repo)(context.Background(),
+				specialSess(sm.StateCheckSpecialCups, validatedCups(t, res)[0].Code), textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.NextState != c.want {
+				t.Fatalf("got %s, want %s", res.NextState, c.want)
+			}
+			if c.want == sm.StateEscalateToAgent && res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+				t.Fatalf("motivo: %v", res.UpdateCtx)
+			}
+		})
+	}
+}
+
+// La casilla que se apaga con el paciente eligiendo horario corta antes de grabar.
+func TestCreateAppointment_VideoCheckboxTurnedOff_Escalates(t *testing.T) {
+	apptRepo := &testutil.MockAppointmentRepo{
+		CreateFn: func(context.Context, domain.CreateAppointmentInput) (*domain.Appointment, error) {
+			t.Error("no se graba")
+			return &domain.Appointment{ID: "100"}, nil
+		},
+	}
+	repo, _ := specialCatalog()
+	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{}, nil)
+	slots := sampleSlots()
+	sess := specialSess(sm.StateCreateAppointment, "891901-12")
+	sess.Context["available_slots_json"] = slotsJSON(slots)
+	sess.Context["selected_slot_id"] = slotKey(&slots[0])
+	sess.Context["patient_id"] = "PAT001"
+	res, err := h(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+		t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
+	}
+}
+
+func TestCheckSpecialCups_VideoWithSedation_Escalates(t *testing.T) {
+	repo, _ := specialCatalog("891901")
+	sess := specialSess(sm.StateCheckSpecialCups, "891901-12")
+	sess.Context["ocr_is_sedated"] = "1"
+	res, err := checkSpecialCupsHandler(repo)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent {
+		t.Fatalf("got %s", res.NextState)
+	}
+}
+
+// El paciente ve las horas en «¿Es correcto?», y revalidar la orden (otra foto) no las repite.
+func TestVideoNameShowsHours(t *testing.T) {
+	const want = "MONITORIZACION ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO (12 horas)"
+	cups := []services.CUPSEntry{{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}}
+	for range 2 {
+		res, _, _ := runValidateWith(t, videoCatalog, cups, "", nil)
+		cups = validatedCups(t, res)
+		if len(cups) != 1 || cups[0].Name != want || cups[0].Code != "891901-12" {
+			t.Fatalf("got %+v", cups)
+		}
+		if body := res.Messages[len(res.Messages)-1].(*sm.ButtonMessage).Text; !strings.Contains(body, "*"+want+"*") || strings.Contains(body, "Cantidad") {
+			t.Fatalf("lo que ve el paciente: %q", body)
+		}
+	}
+}
+
+// La búsqueda manual no ofrece las filas con duración: el paciente no la elige.
+func TestManualSearch_HidesVideoDurations(t *testing.T) {
+	search := func(found ...domain.Procedure) *sm.StateResult {
+		repo := &testutil.MockProcedureRepo{SearchByNameFn: func(context.Context, string) ([]domain.Procedure, error) { return found, nil }}
+		res, err := askManualCupsHandler(repo)(context.Background(), testSess(sm.StateAskManualCups), textM("video"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	twelve := domain.Procedure{ID: 21, Code: "891901-12", Name: "VIDEO 12 HORAS", IsActive: true}
+	if res := search(twelve); res.NextState != sm.StateAskManualCups || !strings.Contains(firstText(t, res), "No encontramos") {
+		t.Fatalf("solo filas con duración: %s %q", res.NextState, firstText(t, res))
+	}
+	res := search(twelve, domain.Procedure{ID: 20, Code: "891901", Name: "VIDEO", IsActive: true})
+	if res.NextState != sm.StateCheckSpecialCups || res.UpdateCtx["cups_code"] != "891901" {
+		t.Fatalf("queda solo el código a secas: %s %v", res.NextState, res.UpdateCtx)
+	}
+}
+
+// El campo de CUPS del asesor rechaza el video que el bot no podría agendar (solo con la casilla marcada).
+func TestAgentCupsReturnInput_VideoHours(t *testing.T) {
+	marked, _ := specialCatalog("891901")
+	unmarked, _ := specialCatalog()
+	if rej := agentCupsReturnInput(marked).Validate(nil, "891901"); !strings.Contains(rej.Reason, "891901-12") {
+		t.Errorf("sin horas: %q", rej.Reason)
+	}
+	if rej := agentCupsReturnInput(marked).Validate(nil, "891901:12"); rej.Reason != "" {
+		t.Errorf("con horas: %q", rej.Reason)
+	}
+	if rej := agentCupsReturnInput(unmarked).Validate(nil, "891901"); rej.Reason != "" {
+		t.Errorf("casilla apagada: %q", rej.Reason)
+	}
+}
+
+// Al reprogramar, la búsqueda descuenta la cita que se mueve: un día lleno por ella sigue ofreciéndose.
+func TestSearchSlots_VideoRescheduleExcludesItself(t *testing.T) {
+	day := time.Now().AddDate(0, 0, 2)
+	repo := &testutil.MockProcedureRepo{
+		FindByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+			if code != "891901" {
+				return nil, nil
+			}
+			return &domain.Procedure{
+				Code: code, IsActive: true, BotSchedules: true, Address: "Calle 1 # 2-3", Preparation: "Venir con el cabello limpio",
+			}, nil
+		},
+	}
+	repo.FindSubjectTypeForCupsFn = func(context.Context, string) (int, error) { return 14, nil }
+	repo.FindMedicosForCupsFn = func(context.Context, string) ([]int, error) { return []int{24}, nil }
+	svc := services.NewSlotService(repo, &testutil.MockScheduleRepo{
+		FindAvailableSlotsFn: func(context.Context, int, string, []int) ([]domain.AvailableSlotRow, error) {
+			at := time.Date(day.Year(), day.Month(), day.Day(), 5, 35, 0, 0, time.UTC)
+			return []domain.AvailableSlotRow{{SlotTime: at, DoctorDocument: "1000000024", DoctorSiesaCode: "24", AgendaID: 7, DurationMin: 5}}, nil
+		},
+	})
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2020-01-01": true})
+	})
+	svc.SetVideoBookingSource(sixVideos(day))
+	for id, want := range map[string]string{"APT-0": sm.StateShowSlots, "APT-OTRA": sm.StateNoSlotsAvailable} {
+		sess := specialSess(sm.StateSearchSlots, "891901-12")
+		sess.Context["reschedule_appt_id"] = id
+		res, err := searchSlotsHandler(svc, nil, repo, nil, nil)(context.Background(), sess, textM(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != want {
+			t.Errorf("%s: got %s, want %s", id, res.NextState, want)
+		}
+		if want != sm.StateShowSlots {
+			continue
+		}
+		// La dirección y la preparación son las de la fila base.
+		if !strings.Contains(res.UpdateCtx["available_slots_json"], "Calle 1 # 2-3") || res.UpdateCtx["cups_preparation"] != "Venir con el cabello limpio" {
+			t.Errorf("fila base: %v", res.UpdateCtx)
+		}
+	}
+}
+
+// sixVideos son seis videos de 12 horas ese día, con ids APT-0 a APT-5.
+type sixVideos time.Time
+
+func (d sixVideos) FindVideoBookings(context.Context, time.Time, time.Time) ([]domain.VideoBooking, error) {
+	var out []domain.VideoBooking
+	for i := range 6 {
+		out = append(out, domain.VideoBooking{AppointmentID: fmt.Sprintf("APT-%d", i), Date: time.Time(d), Hours: 12})
+	}
+	return out, nil
 }

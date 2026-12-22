@@ -57,6 +57,7 @@ func TestGroupRequiresCreatinine(t *testing.T) {
 type mockWaitingListRepo struct {
 	ExpireOldFn              func(ctx context.Context, days int) (int64, error)
 	ExpireStaleNotifiedFn    func(ctx context.Context, hours int) (int64, error)
+	GetWaitingByCupsInFn     func(ctx context.Context, cupsCodes []string, limit int) ([]domain.WaitingListEntry, error)
 	GetDistinctWaitingCupsFn func(ctx context.Context) ([]string, error)
 	GetWaitingByCupsFn       func(ctx context.Context, cupsCode string, limit int) ([]domain.WaitingListEntry, error)
 	UpdateStatusFn           func(ctx context.Context, id, status string) error
@@ -91,7 +92,10 @@ func (m *mockWaitingListRepo) GetWaitingByCups(ctx context.Context, cupsCode str
 	return nil, nil
 }
 
-func (m *mockWaitingListRepo) GetWaitingByCupsIn(_ context.Context, _ []string, _ int) ([]domain.WaitingListEntry, error) {
+func (m *mockWaitingListRepo) GetWaitingByCupsIn(ctx context.Context, cupsCodes []string, limit int) ([]domain.WaitingListEntry, error) {
+	if m.GetWaitingByCupsInFn != nil {
+		return m.GetWaitingByCupsInFn(ctx, cupsCodes, limit)
+	}
 	return nil, nil
 }
 
@@ -1028,7 +1032,9 @@ func TestCleanup_WaitingListError_Logged(t *testing.T) {
 	}
 }
 
-func TestCleanup_WaitingListExpireDays30(t *testing.T) {
+// La cota dura es la espera más larga (90 días, la de sueño): una de 45 días sigue viva. Las demás vencen a los 30 por
+// su propio expires_at.
+func TestCleanup_WaitingListExpireDays90(t *testing.T) {
 	var daysPassed int
 	wlRepo := &mockWaitingListRepo{
 		ExpireOldFn: func(ctx context.Context, days int) (int64, error) {
@@ -1042,8 +1048,12 @@ func TestCleanup_WaitingListExpireDays30(t *testing.T) {
 	}
 
 	tasks.cleanup(context.Background())
-	if daysPassed != 30 {
-		t.Errorf("expected ExpireOld called with 30 days, got %d", daysPassed)
+	if daysPassed != 90 {
+		t.Errorf("expected ExpireOld called with 90 days, got %d", daysPassed)
+	}
+	daysPassed = 0
+	if err := tasks.checkWaitingList(context.Background()); err != nil || daysPassed != 90 {
+		t.Errorf("tarea diaria: ExpireOld con %d días (%v), want 90", daysPassed, err)
 	}
 }
 
@@ -2178,5 +2188,91 @@ func TestIVRDTMF_ResolvesOtherPendingsOfSamePatient(t *testing.T) {
 				t.Error("el pending de otro paciente sigue su flujo")
 			}
 		})
+	}
+}
+
+// La tarea diaria mira todos los videos en espera en UNA corrida: con un equipo libre y seis cupos sale un solo
+// aviso, al más antiguo, aunque esperen distintas duraciones.
+func TestCheckWaitingList_VideosShareEquipment(t *testing.T) {
+	day := time.Now().AddDate(0, 0, 2)
+	at := time.Date(day.Year(), day.Month(), day.Day(), 5, 30, 0, 0, time.UTC)
+	waiting := []domain.WaitingListEntry{
+		{ID: "wl-1", PatientID: "P1", CupsCode: "891901-6", CupsName: "VIDEO", PhoneNumber: "+573001234561", Espacios: 1},
+		{ID: "wl-2", PatientID: "P2", CupsCode: "891901-12", CupsName: "VIDEO", PhoneNumber: "+573001234562", Espacios: 1},
+		{ID: "wl-3", PatientID: "P3", CupsCode: "891901-6", CupsName: "VIDEO", PhoneNumber: "+573001234563", Espacios: 1},
+	}
+	var notified []string
+	wlRepo := &mockWaitingListRepo{
+		GetDistinctWaitingCupsFn: func(context.Context) ([]string, error) { return []string{"891901-12", "891901-6"}, nil },
+		GetWaitingByCupsInFn:     func(context.Context, []string, int) ([]domain.WaitingListEntry, error) { return waiting, nil },
+		MarkNotifiedFn: func(_ context.Context, id string) (bool, error) {
+			notified = append(notified, id)
+			return true, nil
+		},
+	}
+	slotSvc := services.NewSlotService(
+		&testutil.MockProcedureRepo{
+			FindByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+				return &domain.Procedure{Code: code, IsActive: true, BotSchedules: true}, nil
+			},
+			FindSubjectTypeForCupsFn: func(context.Context, string) (int, error) { return 14, nil },
+			FindMedicosForCupsFn:     func(context.Context, string) ([]int, error) { return []int{24}, nil },
+		},
+		&testutil.MockScheduleRepo{
+			FindAvailableSlotsFn: func(context.Context, int, string, []int) ([]domain.AvailableSlotRow, error) {
+				var rows []domain.AvailableSlotRow
+				for i := range 6 {
+					rows = append(rows, domain.AvailableSlotRow{
+						SlotTime: at.Add(time.Duration(5*i) * time.Minute), DoctorDocument: "1000000024",
+						DoctorSiesaCode: "24", AgendaID: 7, DurationMin: 5, AgendaSede: 2,
+					})
+				}
+				return rows, nil
+			},
+		})
+	slotSvc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2020-01-01": true})
+	})
+	slotSvc.SetVideoBookingSource(fiveVideos(at))
+
+	srv := newBirdTestServer()
+	defer srv.Close()
+	cfg := testConfig()
+	nm := notifications.NewNotificationManager(bird.NewClientForTest(srv.URL), nil, cfg)
+	nm.SetWaitingListCheckDeps(slotSvc, &testutil.MockAppointmentRepo{}, wlRepo, nil, nil)
+	if err := (&Tasks{WaitingListRepo: wlRepo, SlotService: slotSvc, NotifyManager: nm, Cfg: cfg}).checkWaitingList(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(notified) != 1 || notified[0] != "wl-1" {
+		t.Fatalf("avisó a %v, want solo a wl-1", notified)
+	}
+}
+
+// fiveVideos son cinco videos de 12 horas ese día: queda un equipo.
+type fiveVideos time.Time
+
+func (d fiveVideos) FindVideoBookings(context.Context, time.Time, time.Time) ([]domain.VideoBooking, error) {
+	return []domain.VideoBooking{
+		{AppointmentID: "1", Date: time.Time(d), Hours: 12},
+		{AppointmentID: "2", Date: time.Time(d), Hours: 12},
+		{AppointmentID: "3", Date: time.Time(d), Hours: 6},
+		{AppointmentID: "4", Date: time.Time(d), Hours: 4},
+		{AppointmentID: "5", Date: time.Time(d).AddDate(0, 0, -1), Hours: 24},
+	}, nil
+}
+
+// La preparación de una cita de video sale de la fila base del catálogo.
+func TestPrepTextForGroup_VideoUsesBaseRow(t *testing.T) {
+	repo := &testutil.MockProcedureRepo{
+		FindByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+			if code != "891901" {
+				return nil, nil
+			}
+			return &domain.Procedure{Code: code, Preparation: "Venir con el cabello limpio", BotSchedules: true}, nil
+		},
+	}
+	group := []domain.Appointment{{Procedures: []domain.AppointmentProcedure{{CupCode: "891901-12"}}}}
+	if got := prepTextForGroup(context.Background(), group, repo); !strings.Contains(got, "cabello limpio") {
+		t.Fatalf("got %q", got)
 	}
 }

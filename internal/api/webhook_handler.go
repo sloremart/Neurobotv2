@@ -20,6 +20,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/dbbreaker"
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/notifications"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
@@ -93,6 +94,9 @@ type WebhookHandler struct {
 	// memoria local de event_id vistos.
 	nectarSink    nectarDispatcher
 	nectarSeenIDs nectarSeen
+	// nectarHandled: avisos que dispatchNectar ya atendió del todo por su cuenta (sin pasar por el
+	// pool). Si su MarkDone falló, un segundo despacho solo reintenta cerrar la fila.
+	nectarHandled nectarSeen
 	// nectarContacts: conversación → contacto (D2), para preguntarlo una vez por conversación.
 	nectarContacts nectarContactCache
 	nectarOrder    nectarConvOrder
@@ -105,7 +109,26 @@ type WebhookHandler struct {
 	nectarLines *nectar.LineRegistry
 	// authLog acota los WARN de las firmas rechazadas: cualquiera puede provocarlos (A-09).
 	authLog *logSampler
+
+	// dbBreaker es el disyuntor de la base local (nil = sin disyuntor): lo alimentan las escrituras
+	// del webhook de Néctar y, abierto, el webhook deja de tocar MySQL.
+	dbBreaker *dbbreaker.Breaker
+	// nectarWriteTimeout acota el registro de línea y el WAL del webhook de Néctar (0 = nectarWriteDeadline).
+	nectarWriteTimeout time.Duration
+	// Avisos rechazados con el disyuntor abierto: se registra uno por minuto con la cuenta.
+	breakerWarnMu   sync.Mutex
+	breakerWarnAt   time.Time
+	breakerRejected int
+	breakerWarnNow  func() time.Time // nil = time.Now (las pruebas lo fijan)
+
+	// deliverySlots limita los estados de entrega de Néctar que se procesan a la vez en segundo
+	// plano; deliveryRun lanza ese trabajo (nil = goroutine; las pruebas lo corren en línea).
+	deliverySlots chan struct{}
+	deliveryRun   func(job func())
 }
+
+// SetLocalDBBreaker conecta el disyuntor de la base local.
+func (h *WebhookHandler) SetLocalDBBreaker(b *dbbreaker.Breaker) { h.dbBreaker = b }
 
 // DeliveryTracker registra el resultado de ENTREGA de los envíos salientes (webhook outbound).
 // Es la base de la supresión de templates a números sin WhatsApp: cada envío se cobra aunque
@@ -153,6 +176,7 @@ func NewWebhookHandler(birdClient *bird.Client, workerPool *worker.MessageWorker
 		cfg:           cfg,
 		startedAt:     time.Now(),
 		authLog:       newAuthLogSampler(),
+		deliverySlots: make(chan struct{}, nectarDeliverySlots),
 	}
 }
 

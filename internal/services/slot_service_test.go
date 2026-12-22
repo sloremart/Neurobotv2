@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -942,8 +944,8 @@ func TestGetAvailableSlots_SpecialNotBookable_NoSlots(t *testing.T) {
 		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true})
 	}
 
-	// Sueño: nunca lo agenda el bot, aun con la casilla encendida.
-	svc := NewSlotService(eegProcRepo(true), sched)
+	// Sueño con la casilla apagada.
+	svc := NewSlotService(eegProcRepo(false), sched)
 	svc.SetHolidaySource(withHolidays)
 	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891704", MaxSlots: 10})
 	if err != nil || len(slots) != 0 {
@@ -1113,5 +1115,414 @@ func TestGetAvailableSlots_EEGWithSedation_NoSlots(t *testing.T) {
 	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891402", IsSedated: true, MaxSlots: 10})
 	if err != nil || len(slots) != 0 || called {
 		t.Fatalf("got %d slots, err=%v, buscó=%v; want 0, nil, false", len(slots), err, called)
+	}
+}
+
+// Sin quien cuente los equipos ocupados no se ofrece ningún cupo de video, aunque la casilla esté marcada.
+func TestSlots_VideoWithoutCapacitySource(t *testing.T) {
+	sched := &mockScheduleRepo{
+		findAvailableSlotsFn: func(_ context.Context, _ int, _ string, _ []int) ([]domain.AvailableSlotRow, error) {
+			return dayRows("12345", "Dr. Video", daysFromToday(2), 1, 5, 5*60+30, 6*60), nil
+		},
+	}
+	svc := NewSlotService(eegProcRepo(true), sched)
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true})
+	})
+	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891901-12", MaxSlots: 10})
+	if err != nil || len(slots) != 0 {
+		t.Fatalf("got %d cupos, err=%v; want 0, nil", len(slots), err)
+	}
+}
+
+// --- Videotelemetría: cupos de madrugada con equipos libres ---
+
+// fakeVideoBookings es la lectura de los videos agendados; anota los rangos que se le piden.
+type fakeVideoBookings struct {
+	bookings []domain.VideoBooking
+	err      error
+	ranges   [][2]string
+}
+
+func (f *fakeVideoBookings) FindVideoBookings(_ context.Context, from, to time.Time) ([]domain.VideoBooking, error) {
+	f.ranges = append(f.ranges, [2]string{from.Format("2006-01-02"), to.Format("2006-01-02")})
+	return f.bookings, f.err
+}
+
+// daysFromToday es la fecha civil de dentro de n días.
+func daysFromToday(n int) string { return time.Now().AddDate(0, 0, n).Format("2006-01-02") }
+
+// videosOn son n videos de 12 horas que empiezan ese día, con ids «<día>-<i>».
+func videosOn(day string, n int) []domain.VideoBooking {
+	date, _ := time.Parse("2006-01-02", day)
+	var out []domain.VideoBooking
+	for i := range n {
+		out = append(out, domain.VideoBooking{AppointmentID: fmt.Sprintf("%s-%d", day, i), Date: date, Hours: 12})
+	}
+	return out
+}
+
+// videoSlotService: casilla marcada, festivos cargados y esos horarios («YYYY-MM-DD HH:MM») libres.
+func videoSlotService(src VideoBookingSource, free ...string) *SlotService {
+	svc := NewSlotService(eegProcRepo(true), &mockScheduleRepo{
+		findAvailableSlotsFn: func(context.Context, int, string, []int) ([]domain.AvailableSlotRow, error) {
+			var rows []domain.AvailableSlotRow
+			for _, f := range free {
+				rows = append(rows, slotRow("12345", "Dr. Video", "24", f[:10], f[11:], 1, 5))
+			}
+			return rows, nil
+		},
+	})
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{daysFromToday(9): true})
+	})
+	if src != nil {
+		svc.SetVideoBookingSource(src)
+	}
+	return svc
+}
+
+func offeredTimes(t *testing.T, svc *SlotService, q SlotQuery) []string {
+	t.Helper()
+	q.MaxSlots = 50
+	slots, err := svc.GetAvailableSlots(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, s := range slots {
+		out = append(out, s.Date+" "+s.TimeSlot[8:10]+":"+s.TimeSlot[10:])
+	}
+	return out
+}
+
+func TestSlots_VideoWindowAndDays(t *testing.T) {
+	today, tomorrow, holiday := daysFromToday(0), daysFromToday(1), daysFromToday(9)
+	svc := videoSlotService(&fakeVideoBookings{}, today+" 05:30",
+		tomorrow+" 04:55", tomorrow+" 05:30", tomorrow+" 05:55", tomorrow+" 07:00", tomorrow+" 08:00", tomorrow+" 17:00", holiday+" 05:30")
+	want := []string{tomorrow + " 05:30", tomorrow + " 05:55"}
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12"}); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSlots_VideoDayWithSixIsFull(t *testing.T) {
+	full, free := daysFromToday(2), daysFromToday(3)
+	src := &fakeVideoBookings{bookings: append(videosOn(full, 6), videosOn(free, 5)...)}
+	svc := videoSlotService(src, full+" 05:30", free+" 05:30")
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-6"}); fmt.Sprint(got) != fmt.Sprint([]string{free + " 05:30"}) {
+		t.Fatalf("con 6 no hay cupo y con 5 sí: got %v", got)
+	}
+	// Review Focus 4: la cita que se mueve no compite consigo misma.
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-6", ExcludeApptID: full + "-0"}); len(got) != 2 {
+		t.Fatalf("reprogramar dentro del día lleno: got %v", got)
+	}
+}
+
+func TestSlots_VideoSourceErrorMeansNoSlots(t *testing.T) {
+	svc := videoSlotService(&fakeVideoBookings{err: errors.New("SIESA caída")}, daysFromToday(2)+" 05:30")
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12"}); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// Un video ocupa un cupo aunque la cita que se reprograma ocupara varios.
+func TestSlots_VideoAlwaysOneSpace(t *testing.T) {
+	day := daysFromToday(2)
+	svc := videoSlotService(&fakeVideoBookings{}, day+" 05:30")
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12", Espacios: 3}); len(got) != 1 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestVideoBookings_RangesRead(t *testing.T) {
+	src := &fakeVideoBookings{}
+	svc := videoSlotService(src, daysFromToday(2)+" 05:30", daysFromToday(2)+" 08:00")
+	offeredTimes(t, svc, SlotQuery{CupsCode: "891402"})
+	if len(src.ranges) != 0 {
+		t.Fatalf("una búsqueda de EEG no lee videos: %v", src.ranges)
+	}
+	offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12"})
+	day, _ := time.Parse("2006-01-02", "2027-03-04")
+	if _, err := svc.VideoDayFull(context.Background(), day, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{{daysFromToday(-3), daysFromToday(90)}, {"2027-03-01", "2027-03-04"}}
+	if fmt.Sprint(src.ranges) != fmt.Sprint(want) {
+		t.Fatalf("rangos: got %v, want %v", src.ranges, want)
+	}
+}
+
+func TestVideoDayFull(t *testing.T) {
+	day, _ := time.Parse("2006-01-02", "2027-03-04")
+	ctx := context.Background()
+	svc := videoSlotService(&fakeVideoBookings{bookings: videosOn("2027-03-04", 6)})
+	if full, err := svc.VideoDayFull(ctx, day, ""); err != nil || !full {
+		t.Errorf("con 6: full=%v err=%v", full, err)
+	}
+	if full, err := svc.VideoDayFull(ctx, day, "2027-03-04-2"); err != nil || full {
+		t.Errorf("sin la cita que se mueve: full=%v err=%v", full, err)
+	}
+	// Sin poder contar no se dice que hay equipo.
+	if _, err := videoSlotService(&fakeVideoBookings{err: errors.New("SIESA caída")}).VideoDayFull(ctx, day, ""); err == nil {
+		t.Error("error de lectura: debía fallar")
+	}
+	if _, err := videoSlotService(nil).VideoDayFull(ctx, day, ""); err == nil {
+		t.Error("sin fuente: debía fallar")
+	}
+	var none *SlotService
+	if _, err := none.VideoDayFull(ctx, day, ""); err == nil {
+		t.Error("sin servicio: debía fallar")
+	}
+}
+
+// La capacidad de video es, por día, lo que haya menos: cupos o equipos.
+func TestVideoFreeUnits(t *testing.T) {
+	src := &fakeVideoBookings{bookings: append(videosOn("2027-03-01", 5), videosOn("2027-03-02", 7)...)}
+	svc := videoSlotService(src)
+	var slots []AvailableSlot
+	for day, n := range map[string]int{"2027-03-01": 6, "2027-03-02": 3, "2027-03-05": 2} {
+		for range n {
+			slots = append(slots, AvailableSlot{Date: day})
+		}
+	}
+	got, err := svc.VideoFreeUnits(context.Background(), slots)
+	if err != nil || got != 1+0+2 {
+		t.Fatalf("got %d, err=%v; want 3", got, err)
+	}
+	if want := [][2]string{{"2027-02-26", "2027-03-05"}}; fmt.Sprint(src.ranges) != fmt.Sprint(want) {
+		t.Errorf("una sola lectura del rango: %v", src.ranges)
+	}
+	if got, err := videoSlotService(nil).VideoFreeUnits(context.Background(), nil); got != 0 || err != nil {
+		t.Errorf("sin cupos no hay qué leer: %d %v", got, err)
+	}
+	if _, err := videoSlotService(nil).VideoFreeUnits(context.Background(), slots); err == nil {
+		t.Error("sin fuente debía fallar")
+	}
+}
+
+// Los videos en espera compiten por los mismos equipos: van juntos en una corrida; los demás, como siempre.
+func TestWaitingRuns(t *testing.T) {
+	got := WaitingRuns([]string{"890274", "891901-12", "883101", "891901-6", "891402"})
+	want := [][]string{{"890274"}, {"891901-12", "891901-6"}, {"883101"}, {"891402"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// --- Polisomnografía y CPAP: una opción por noche con cama libre ---
+
+// fakeSleepBookings es la lectura de las citas de sueño; anota los rangos que se le piden.
+type fakeSleepBookings struct {
+	bookings []domain.SleepBooking
+	err      error
+	ranges   [][2]string
+}
+
+func (f *fakeSleepBookings) FindSleepBookings(_ context.Context, from, to time.Time) ([]domain.SleepBooking, error) {
+	f.ranges = append(f.ranges, [2]string{from.Format("2006-01-02"), to.Format("2006-01-02")})
+	return f.bookings, f.err
+}
+
+// sleepSlotService: las dos casillas marcadas, festivos cargados y esos horarios libres del médico 25.
+func sleepSlotService(sleep SleepBookingSource, videos VideoBookingSource, free ...string) *SlotService {
+	svc := NewSlotService(eegProcRepo(true), &mockScheduleRepo{
+		findAvailableSlotsFn: func(context.Context, int, string, []int) ([]domain.AvailableSlotRow, error) {
+			var rows []domain.AvailableSlotRow
+			for _, f := range free {
+				rows = append(rows, slotRow("1000000025", "Dr. Sueño", "25", f[:10], f[11:], 1, 5))
+			}
+			return rows, nil
+		},
+	})
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{daysFromToday(9): true})
+	})
+	if sleep != nil {
+		svc.SetSleepBookingSource(sleep)
+	}
+	if videos != nil {
+		svc.SetVideoBookingSource(videos)
+	}
+	return svc
+}
+
+func assertTimes(t *testing.T, what string, got []string, want ...string) {
+	t.Helper()
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("%s: got %v, want %v", what, got, want)
+	}
+}
+
+// Sin quien cuente las camas, los CPAP o los videos no se ofrece ninguna noche, aunque la casilla esté marcada.
+func TestSlots_SleepWithoutCapacitySource(t *testing.T) {
+	night := daysFromToday(2) + " 18:00"
+	down := errors.New("SIESA caída")
+	for name, svc := range map[string]*SlotService{
+		"sin lectura de camas":    sleepSlotService(nil, &fakeVideoBookings{}, night),
+		"sin lectura de videos":   sleepSlotService(&fakeSleepBookings{}, nil, night),
+		"error al leer camas":     sleepSlotService(&fakeSleepBookings{err: down}, &fakeVideoBookings{}, night),
+		"error al leer los video": sleepSlotService(&fakeSleepBookings{}, &fakeVideoBookings{err: down}, night),
+	} {
+		for _, code := range []string{"891704", "891703"} {
+			assertTimes(t, name+" "+code, offeredTimes(t, svc, SlotQuery{CupsCode: code}))
+		}
+	}
+}
+
+func TestSlots_SleepWindowAndDays(t *testing.T) {
+	today, tomorrow, holiday := daysFromToday(0), daysFromToday(1), daysFromToday(9)
+	svc := sleepSlotService(&fakeSleepBookings{}, &fakeVideoBookings{}, today+" 21:55", tomorrow+" 05:30", tomorrow+" 17:55",
+		tomorrow+" 18:15", tomorrow+" 19:10", tomorrow+" 21:00", tomorrow+" 22:00", holiday+" 18:00")
+	assertTimes(t, "todos", offeredTimes(t, svc, SlotQuery{CupsCode: "891704", AllSlots: true}), tomorrow+" 18:15", tomorrow+" 19:10", tomorrow+" 21:00")
+	assertTimes(t, "uno por noche", offeredTimes(t, svc, SlotQuery{CupsCode: "891704"}), tomorrow+" 18:15")
+	assertTimes(t, "la cita movida ocupaba tres", offeredTimes(t, svc, SlotQuery{CupsCode: "891704-1", Espacios: 3}), tomorrow+" 18:15")
+}
+
+func TestSlots_SleepNightCapacity(t *testing.T) {
+	full, noCPAP, free := daysFromToday(2), daysFromToday(3), daysFromToday(4)
+	sleep := &fakeSleepBookings{bookings: append(sleepOn(full, 8, 1), sleepOn(noCPAP, 4, 2)...)}
+	svc := sleepSlotService(sleep, &fakeVideoBookings{}, full+" 18:00", noCPAP+" 18:00", free+" 18:00")
+	assertTimes(t, "polisomnografía", offeredTimes(t, svc, SlotQuery{CupsCode: "891704"}), noCPAP+" 18:00", free+" 18:00")
+	assertTimes(t, "CPAP", offeredTimes(t, svc, SlotQuery{CupsCode: "891703"}), free+" 18:00")
+	assertTimes(t, "reprogramar en su noche llena", offeredTimes(t, svc, SlotQuery{CupsCode: "891704", ExcludeApptID: full + "-0"}),
+		full+" 18:00", noCPAP+" 18:00", free+" 18:00")
+	if want := [2]string{daysFromToday(0), daysFromToday(90)}; sleep.ranges[0] != want {
+		t.Errorf("rango leído: %v, want %v", sleep.ranges[0], want)
+	}
+	// Un video conectado esa noche quita una cama.
+	sleep.bookings = sleepOn(free, 7, 0)
+	svc.SetVideoBookingSource(&fakeVideoBookings{bookings: []domain.VideoBooking{videoAt(noCPAP+" 05:30", 48)}})
+	assertTimes(t, "con un video de 48 h", offeredTimes(t, svc, SlotQuery{CupsCode: "891704"}), full+" 18:00", noCPAP+" 18:00")
+}
+
+// Buscar (90 días de videos) y grabar (solo hasta esa noche) cuentan las mismas camas: el video que llega a la mañana
+// siguiente no ocupa la de esta noche.
+func TestSleep_SearchAndBookingAgree(t *testing.T) {
+	night, next := daysFromToday(2), daysFromToday(3)
+	for name, c := range map[string]struct {
+		video string
+		hours int
+		free  bool
+	}{
+		"de la mañana siguiente": {next + " 05:30", 12, true},
+		"de esa tarde":           {night + " 17:00", 12, false},
+		"de varios días":         {night + " 05:30", 48, false},
+	} {
+		svc := sleepSlotService(&fakeSleepBookings{bookings: sleepOn(night, 7, 0)},
+			&fakeVideoBookings{bookings: []domain.VideoBooking{videoAt(c.video, c.hours)}}, night+" 18:00")
+		slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891704"})
+		full, fullErr := svc.SleepNightFull(context.Background(), "891704", time.Now().AddDate(0, 0, 2), "")
+		if err != nil || fullErr != nil || (len(slots) == 1) != c.free || full == c.free {
+			t.Errorf("%s: ofrecidos %d, llena %v (%v %v)", name, len(slots), full, err, fullErr)
+		}
+	}
+}
+
+// Las camas son las del médico 25: un cupo de otro, aunque el catálogo lo traiga, no es una cama.
+func TestSlots_SleepOnlyBedsDoctor(t *testing.T) {
+	svc := videoSlotService(&fakeVideoBookings{}, daysFromToday(2)+" 18:00") // cupos del médico 24
+	svc.SetSleepBookingSource(&fakeSleepBookings{})
+	assertTimes(t, "médico 24", offeredTimes(t, svc, SlotQuery{CupsCode: "891704"}))
+}
+
+// Un horario ya visto quita la noche entera, no solo esa hora; en los demás estudios, solo ese horario.
+func TestSlots_SleepExcludesWholeNight(t *testing.T) {
+	first, second := daysFromToday(2), daysFromToday(3)
+	svc := sleepSlotService(&fakeSleepBookings{}, &fakeVideoBookings{}, first+" 18:00", first+" 18:05", second+" 18:00")
+	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891704"})
+	if err != nil || len(slots) != 2 {
+		t.Fatalf("got %+v %v", slots, err)
+	}
+	seen := map[string]bool{SlotKey(&slots[0]): true}
+	assertTimes(t, "noche vista", offeredTimes(t, svc, SlotQuery{CupsCode: "891704", Exclude: seen}), second+" 18:00")
+	if SlotExcluder("890274", seen)(&slots[1]) || !SlotExcluder("890274", seen)(&slots[0]) {
+		t.Error("en una consulta se excluye el horario exacto")
+	}
+}
+
+func TestSleepNightFull(t *testing.T) {
+	ctx := context.Background()
+	full := daysFromToday(2)
+	night := time.Now().AddDate(0, 0, 2)
+	svc := sleepSlotService(&fakeSleepBookings{bookings: sleepOn(full, 8, 1)}, &fakeVideoBookings{})
+	noCPAP := sleepSlotService(&fakeSleepBookings{bookings: sleepOn(full, 3, 2)}, &fakeVideoBookings{})
+	for name, c := range map[string]struct {
+		svc     *SlotService
+		code    string
+		night   time.Time
+		exclude string
+		want    bool
+	}{
+		"llena":                  {svc: svc, code: "891704", night: night, want: true},
+		"llena por la que mueve": {svc: svc, code: "891704", night: night, exclude: full + "-7"},
+		"con camas y sin CPAP":   {svc: noCPAP, code: "891703", night: night, want: true},
+		"con camas":              {svc: noCPAP, code: "891704", night: night},
+		"esta noche":             {svc: noCPAP, code: "891704", night: time.Now(), want: true},
+		"una noche que ya pasó":  {svc: noCPAP, code: "891704", night: time.Now().AddDate(0, 0, -1), want: true},
+		"otra noche":             {svc: svc, code: "891703", night: night.AddDate(0, 0, 1)},
+	} {
+		if got, err := c.svc.SleepNightFull(ctx, c.code, c.night, c.exclude); err != nil || got != c.want {
+			t.Errorf("%s: got %v %v, want %v", name, got, err, c.want)
+		}
+	}
+	// Sin poder contar no se dice que hay cama.
+	var none *SlotService
+	for name, s := range map[string]*SlotService{
+		"error":               sleepSlotService(&fakeSleepBookings{err: errors.New("SIESA caída")}, &fakeVideoBookings{}),
+		"sin fuente de camas": sleepSlotService(nil, &fakeVideoBookings{}), "sin fuente de videos": sleepSlotService(&fakeSleepBookings{}, nil), "sin servicio": none,
+	} {
+		if _, err := s.SleepNightFull(ctx, "891704", night, ""); err == nil {
+			t.Errorf("%s: debía fallar", name)
+		}
+	}
+}
+
+// Los lugares de sueño para la lista de espera: por noche, lo que haya menos entre cupos, camas y CPAP.
+func TestSleepFreeUnits(t *testing.T) {
+	a, b, c := daysFromToday(2), daysFromToday(3), daysFromToday(4)
+	var free []string
+	for _, day := range []string{a, b, c} {
+		for i := range 6 {
+			free = append(free, fmt.Sprintf("%s 18:%02d", day, 5*i))
+		}
+	}
+	free = append(free, daysFromToday(5)+" 18:00") // un solo cupo y ocho camas
+	for name, tc := range map[string]struct {
+		marked     []string
+		beds, cpap int
+	}{
+		"las dos casillas":     {[]string{"891704", "891703"}, 1 + 1 + 3 + 1, 1 + 0 + 1 + 1},
+		"solo polisomnografía": {[]string{"891704"}, 1 + 1 + 3 + 1, 0},
+		"solo CPAP":            {[]string{"891703"}, 1 + 3 + 1, 1 + 1 + 1},
+		"ninguna":              {nil, 0, 0},
+	} {
+		// Pacientes por noche: 7 con un CPAP, 7 con dos y 5 con uno.
+		sleep := &fakeSleepBookings{bookings: slices.Concat(sleepOn(a, 7, 1), sleepOn(b, 7, 2), sleepOn(c, 5, 1))}
+		svc := sleepSlotService(sleep, &fakeVideoBookings{}, free...)
+		svc.procedureRepo = &mockProcedureRepo{findByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+			return &domain.Procedure{Code: code, IsActive: true, BotSchedules: slices.Contains(tc.marked, code)}, nil
+		}}
+		beds, cpap, err := svc.SleepFreeUnits(context.Background())
+		if err != nil || beds != tc.beds || cpap != tc.cpap {
+			t.Errorf("%s: got %d camas y %d CPAP (%v), want %d y %d", name, beds, cpap, err, tc.beds, tc.cpap)
+		}
+	}
+}
+
+// Los dos estudios de sueño comparten camas: van juntos en una corrida.
+func TestWaitingRuns_Sleep(t *testing.T) {
+	got := WaitingRuns([]string{"891703", "891901-12", "883101", "891704", "891901-6", "891704-1"})
+	want := [][]string{{"891703", "891704", "891704-1"}, {"891901-12", "891901-6"}, {"883101"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestWaitingListDays(t *testing.T) {
+	for code, want := range map[string]int{"891704": 90, "891703-1": 90, "883101": 30, "891402": 30, "891901-12": 30} {
+		if got := WaitingListDays(code); got != want {
+			t.Errorf("%s: got %d, want %d", code, got, want)
+		}
 	}
 }

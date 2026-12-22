@@ -16,7 +16,7 @@ type Procedure struct {
 	Type           string
 	RequiredSpaces int // Slots consecutivos necesarios
 	IsActive       bool
-	BotSchedules   bool // casilla agenda_bot del catálogo: el bot puede agendar este especial (EEG)
+	BotSchedules   bool // casilla agenda_bot del catálogo: el bot puede agendar este especial (EEG, video o sueño)
 }
 
 type Entity struct {
