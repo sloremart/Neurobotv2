@@ -411,19 +411,11 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					return a.handOff(ctx, st, "return_failed", outcomeError, "")
 				}
 				a.logAction(ctx, st, call.Name, "ok", args.Option, sinceMs(callStart))
-				// La frase (si pasa el guard) sale en este turno, que tiene el candado del teléfono: la
-				// devolución encolada se aplica después y lo que el bot envíe llega tras ella. Entra a la
-				// transcripción antes de guardarla: si el paso rechaza la devolución, el modelo sabe que
-				// ya se lo dijo al paciente.
-				send := a.actionMessage(ctx, st, args.Message)
-				if send {
-					st.tr = st.tr.add(roleAssistant, strings.TrimSpace(args.Message))
+				message := strings.TrimSpace(args.Message)
+				if !a.passesGuard(ctx, st, message) {
+					message = ""
 				}
-				r := a.returned(ctx, st, args.Option)
-				if send {
-					r.Messages = append(r.Messages, signed(args.Message))
-				}
-				return r
+				return a.returned(ctx, st, args.Option, message)
 			case actionHandOff:
 				summary, message, err := parseHandOff(call.Args)
 				if err != nil {
@@ -511,7 +503,8 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 	r := sm.NewResult(sm.StateAIAgent).
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
 		WithContext(sm.CtxAIAgentTurns, strconv.Itoa(st.turns)).
-		WithContext(sm.CtxAIAgentLastTurnAt, a.now().Format(time.RFC3339))
+		WithContext(sm.CtxAIAgentLastTurnAt, a.now().Format(time.RFC3339)).
+		WithClearCtx(sm.CtxAIAgentReturnMessage) // esta respuesta deja sin efecto una devolución en cola
 	if !st.startedAt.IsZero() {
 		// Se guarda en cada respuesta: restartClockAfterSilence pudo moverla.
 		r.WithContext(sm.CtxAIAgentStartedAt, st.startedAt.Format(time.RFC3339))
@@ -521,13 +514,18 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 }
 
 // returned deja la sesión en AI_AGENT sin mensajes: el worker aplica la devolución por el camino
-// del asesor (y la vuelve a AI_AGENT con el motivo si el paso la rechaza). La bitácora sigue
-// abierta: se cierra como devuelta en ReturnApplied, cuando el worker la aplica.
-func (a *Agent) returned(_ context.Context, st *stay, option string) *sm.StateResult {
+// del asesor (y la vuelve a AI_AGENT con el motivo si el paso la rechaza) y entonces envía message, la
+// frase para el paciente (WithAIAgentReturnMessage). La bitácora sigue abierta: se cierra como devuelta en
+// ReturnApplied, cuando el worker la aplica.
+func (a *Agent) returned(_ context.Context, st *stay, option, message string) *sm.StateResult {
+	if message != "" && st.firstTurn {
+		message = PresentationText + "\n\n" + message
+	}
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "return_requested",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: option})
 	r := sm.NewResult(sm.StateAIAgent).
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
+		WithAIAgentReturnMessage(option, message).
 		WithEvent(sm.EventAIAgentReturnRequested, map[string]interface{}{"option": option, "step": st.step})
 	if !st.startedAt.IsZero() {
 		// restartClockAfterSilence pudo moverla: si el paso rechaza la devolución, el tramo sigue.
@@ -539,15 +537,18 @@ func (a *Agent) returned(_ context.Context, st *stay, option string) *sm.StateRe
 // ReturnApplied cierra la bitácora como devuelta al bot: el worker aplicó la devolución
 // (worker.AIAgentReturnHook). convID es el CtxAIAgentConvID que la sesión tenía al aplicarla (la
 // devolución lo borra) y step el paso donde retomó el bot. Store.Finish conserva el primer
-// desenlace; finish solo lee convID y la sesión.
-func (a *Agent) ReturnApplied(ctx context.Context, sess *session.Session, convID, step string) {
+// desenlace; finish solo lee convID y la sesión. message es la frase que sale con la devolución ("" =
+// ninguna).
+func (a *Agent) ReturnApplied(ctx context.Context, sess *session.Session, convID, step, message string) {
 	id, err := strconv.ParseInt(convID, 10, 64)
 	if err != nil || id == 0 {
 		return
 	}
 	observability.Emit(observability.TraceSession(sess.ID), "asistente", "returned_to_bot",
 		observability.EmitOpts{Phone: sess.PhoneNumber, Reason: step})
-	a.finish(ctx, &stay{sess: sess, step: step, convID: id}, outcomeReturned, "return_applied", "")
+	st := &stay{sess: sess, step: step, convID: id}
+	a.logMessage(ctx, st, roleAssistant, message)
+	a.finish(ctx, st, outcomeReturned, "return_applied", "")
 }
 
 // returnRejected atiende una devolución que el paso rechazó: el motivo entra a la transcripción
@@ -567,7 +568,7 @@ func (a *Agent) returnRejected(ctx context.Context, st *stay) *sm.StateResult {
 			observability.EmitOpts{Phone: st.sess.PhoneNumber})
 		return a.handOff(ctx, st, "return_rejected", outcomePerson, "")
 	}
-	note := "El bot no aceptó la devolución: " + problem +
+	note := "El bot no aceptó la devolución (tu mensaje no le llegó al paciente): " + problem +
 		" Corrige la opción o el dato, pregúntale al paciente lo que falte o pasa a una persona."
 	a.logMessage(ctx, st, roleSystem, note)
 	st.tr = st.tr.add(roleSystem, note)
@@ -815,15 +816,21 @@ func (a *Agent) logBlocked(ctx context.Context, st *stay, why, text string) {
 // actionMessage decide si el «mensaje» de pasar_a_persona o terminar sale al paciente (pasa el guard)
 // y lo registra: como del asistente si sale; como bloqueado si no sale y no venía vacío.
 func (a *Agent) actionMessage(ctx context.Context, st *stay, message string) bool {
+	if !a.passesGuard(ctx, st, message) {
+		return false
+	}
+	a.logMessage(ctx, st, roleAssistant, strings.TrimSpace(message))
+	return true
+}
+
+// passesGuard dice si el «mensaje» de una acción se le puede enviar al paciente; el que no pasa y no venía
+// vacío queda en la bitácora como bloqueado.
+func (a *Agent) passesGuard(ctx context.Context, st *stay, message string) bool {
 	why := guardReply(message, st.tr)
-	switch {
-	case why == "":
-		a.logMessage(ctx, st, roleAssistant, strings.TrimSpace(message))
-		return true
-	case strings.TrimSpace(message) != "":
+	if why != "" && strings.TrimSpace(message) != "" {
 		a.logBlocked(ctx, st, why, message)
 	}
-	return false
+	return why == ""
 }
 
 // ── ayudas ───────────────────────────────────────────────────────────────────────────────────

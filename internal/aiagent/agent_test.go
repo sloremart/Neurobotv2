@@ -445,12 +445,12 @@ func TestTurn_ReturnToBotCallsPort(t *testing.T) {
 
 func TestReturnApplied_FinishesReturnedToBot(t *testing.T) {
 	a, _, store := newTestAgent(&llmtest.Fake{})
-	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "77", testStep)
+	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "77", testStep, "Envíame la foto")
 	if len(store.finished) != 1 || store.finished[0] != outcomeReturned {
 		t.Fatalf("cierres = %v", store.finished)
 	}
 	// Sin id de bitácora no hay nada que cerrar.
-	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "", testStep)
+	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "", testStep, "")
 	if len(store.finished) != 1 {
 		t.Fatalf("cierres = %v", store.finished)
 	}
@@ -587,7 +587,7 @@ func TestReturnApplied_EventCarriesStep(t *testing.T) {
 	sink := &observability.CaptureSink{}
 	stop := observability.StartCapture(sink)
 	a, _, _ := newTestAgent(&llmtest.Fake{})
-	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "77", testStep)
+	a.ReturnApplied(context.Background(), agentSession("max_reintentos"), "77", testStep, "")
 	stop()
 	ev := sink.FindStep("asistente", "returned_to_bot")
 	if ev == nil || ev.Reason != testStep {
@@ -1583,8 +1583,9 @@ func TestAlwaysHumanReasons_SpecialStudies(t *testing.T) {
 	}
 }
 
-// devolver_al_bot puede llevar «mensaje» (opcional): si pasa el guard sale firmado; si no pasa o no
-// viene, la devolución sigue igual sin él.
+// devolver_al_bot puede llevar «mensaje» (opcional): si pasa el guard queda guardado para que el worker lo
+// envíe al APLICAR la devolución; si se descarta (caso 254: el paciente escribió en el mismo segundo), no se
+// le prometió nada. Si no pasa o no viene, la devolución sigue igual sin él.
 func TestTurn_ReturnToBotMessage(t *testing.T) {
 	cases := []struct {
 		name, args, want string
@@ -1597,7 +1598,7 @@ func TestTurn_ReturnToBotMessage(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReturnToBot, c.args)}}
-			a, ports, _ := newTestAgent(fake)
+			a, ports, store := newTestAgent(fake)
 			r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("ya mandé la foto"))
 			if err != nil {
 				t.Fatal(err)
@@ -1608,22 +1609,56 @@ func TestTurn_ReturnToBotMessage(t *testing.T) {
 			if r.NextState != sm.StateAIAgent || !hasEvent(r, "ai_agent_return_requested") {
 				t.Fatalf("estado %s, eventos %v", r.NextState, r.Events)
 			}
-			got := assistantTexts(t, r)
+			if len(r.Messages) != 0 {
+				t.Fatalf("en este turno no sale nada: %#v", r.Messages)
+			}
+			if got := returnMessage(r, sm.ReturnResume); got != c.want {
+				t.Fatalf("mensaje guardado = %q, quiero %q", got, c.want)
+			}
 			if c.want == "" {
-				if len(r.Messages) != 0 {
-					t.Fatalf("sin mensaje válido no sale nada: %#v", r.Messages)
+				if !clears(r, sm.CtxAIAgentReturnMessage) {
+					t.Fatal("sin mensaje se borra el de una devolución anterior")
 				}
 				return
 			}
-			if len(got) != 1 || got[0] != c.want || len(r.Messages) != 1 {
-				t.Fatalf("mensajes = %v (%d)", got, len(r.Messages))
-			}
-			// La frase queda en la transcripción: si el paso rechaza la devolución, el modelo sabe
-			// que ya se lo dijo al paciente.
-			if !strings.Contains(r.UpdateCtx[sm.CtxAIAgentTranscript], c.want) {
-				t.Fatalf("la frase no está en la transcripción: %s", r.UpdateCtx[sm.CtxAIAgentTranscript])
+			// Aún no le llegó al paciente: ni la transcripción ni la bitácora lo dan por dicho.
+			if strings.Contains(r.UpdateCtx[sm.CtxAIAgentTranscript], c.want) || slices.Contains(store.messages, roleAssistant+":"+c.want) {
+				t.Fatalf("la frase aún no salió: %s %v", r.UpdateCtx[sm.CtxAIAgentTranscript], store.messages)
 			}
 		})
+	}
+}
+
+// returnMessage es la frase que el resultado deja para cuando se aplique la devolución.
+func returnMessage(r *sm.StateResult, option string) string {
+	s := &session.Session{}
+	s.SetContext(sm.CtxAIAgentReturnMessage, r.UpdateCtx[sm.CtxAIAgentReturnMessage])
+	return sm.AIAgentReturnMessage(s, option)
+}
+
+// En el turno de entrada la frase lleva delante la presentación: es lo primero que el paciente lee de él.
+func TestEnter_ReturnMessageCarriesPresentation(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReturnToBot, `{"opcion":"bot_reanudar","mensaje":"Sigamos con tu documento"}`)}}
+	a, _, _ := newTestAgent(fake)
+	r, err := a.Enter(context.Background(), &session.Session{ID: "s", PhoneNumber: "nectar:42"},
+		sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}, textMsg("hola"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := returnMessage(r, sm.ReturnResume); got != PresentationText+"\n\nSigamos con tu documento" || len(r.Messages) != 0 {
+		t.Fatalf("mensaje = %q, enviados %d", got, len(r.Messages))
+	}
+}
+
+// Una respuesta nueva deja sin efecto la frase de una devolución que ya no se aplicará.
+func TestTurn_ReplyDropsPendingReturnMessage(t *testing.T) {
+	a, _, _ := newTestAgent(&llmtest.Fake{Responses: []llm.Response{{Text: "¿Qué examen es?"}}})
+	r, err := a.Turn(context.Background(), agentSession("max_reintentos"), textMsg("Ex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !clears(r, sm.CtxAIAgentReturnMessage) {
+		t.Fatal("la frase pendiente se borra")
 	}
 }
 

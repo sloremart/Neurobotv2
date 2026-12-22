@@ -91,7 +91,7 @@ func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 	// la clave permitida de la traza para códigos CUPS.
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "code_decided",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Attrs: map[string]interface{}{"cups": code}})
-	return a.returned(ctx, st, sm.ReturnResume)
+	return a.returned(ctx, st, sm.ReturnResume, "")
 }
 
 // askOrderPhotoAgain: la segunda lectura no salió segura, así que otra foto puede resolverlo. La
@@ -117,11 +117,7 @@ func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResul
 		slog.Warn("ai agent: return to ask for the order photo failed", "session_id", st.sess.ID, "error", err)
 		return nil
 	}
-	a.logMessage(ctx, st, roleAssistant, orderPhotoAgainText)
-	st.tr = st.tr.add(roleAssistant, orderPhotoAgainText)
-	r := a.returned(ctx, st, option)
-	r.Messages = append(r.Messages, signed(orderPhotoAgainText))
-	return r
+	return a.returned(ctx, st, option, orderPhotoAgainText)
 }
 
 // orderPhotoAgainOption es el valor de la salida del paso que pide de nuevo la foto de la orden (la

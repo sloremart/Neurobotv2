@@ -886,8 +886,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   persona con la escalación de siempre, y si no, sale al menú con un aviso sin firmar). Sus textos llevan `"author":"assistant"`; un 409
   `assistant_disabled` (`nectar.ErrAssistantDisabled`) = no salió: el worker no lo reenvía, guarda el turno sin mensajes y le da al asistente
   el aviso virtual (`__ai_disabled_entry__` en la entrada, `__ai_disabled__` después), que decide igual que con `/state` (bitácora `disabled`);
-  si el turno ya salía del asistente, o es el de una devolución al bot ya pedida a mitad de la atención (evento `ai_agent_return_requested`),
-  reenvía ese texto sin firma y la devolución sigue. `/state` 404 o cualquier error = de una persona: el asistente calla.
+  si el turno ya salía del asistente (también el de una devolución aplicada), reenvía ese texto sin firma. `/state` 404 o cualquier error = de una persona: el asistente calla.
 - Orden dudosa (`cups_posible_mala_lectura`, `leer_orden`): la foto de la orden va a Anthropic (autorizado por el dueño) SOLO mientras se
   atiende, nunca al log; decide el código el bot (regla del dueño 2026-12-15): con un solo procedimiento, la lectura segura de Claude vale si es uno
   de los candidatos de la duda (`ai_agent_order_candidates`, de VALIDATE_OCR), aunque difiera de OpenAI, pasa las reglas del catálogo de hoy
@@ -908,7 +907,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   sesión ya pasó por ahí y no está en el listado o no tiene autorización (`medication_result`), va a una persona con ese dato.
 - Cupo mensual: al llegar al 80 % de `AI_AGENT_MONTHLY_LIMIT` y al agotarlo sale un ERROR (Telegram), una vez cada uno por mes aunque el bot se reinicie
   (el contador `ai_agent_monthly` da cada número a una sola reserva). Con el cupo lleno `Offerable` es falso: no se ofrece el asistente.
-- `devolver_al_bot` acepta `mensaje` (opcional): una frase firmada que pasa el mismo guard y sale en ese turno, antes de lo que envíe el bot.
+- `devolver_al_bot` acepta `mensaje` (opcional): una frase firmada que pasa el mismo guard. La envía el worker al APLICAR la devolución
+  (`ai_agent_return_message`), antes de lo que envíe el bot: si se descarta (`stale_turn`) o el paso la rechaza, no sale.
 - Al pasar a una persona el asistente no promete que alguien atiende ya (puede no haber asesores); en SIAU, si piden una persona, pasa de una vez.
 - Prompt (2026-12-21): una sola pregunta por mensaje; al pedir asesor, si lo que quiere está en el menú principal y el paso no deja devolverlo (o el bot rechaza la devolución; el rechazo de «reiniciar», `aiReturnResetProblem`, se lo recuerda), el asistente usa `terminar`, que lo deja en el menú principal, en vez de pasarlo a una persona (no en `OUT_OF_HOURS_MENU`: ese menú no ofrece citas); en los motivos de orden, frase fija sin «agendar», que el guard frena («no logré identificar los procedimientos de tu orden» con `ocr_sin_codigo`/`ocr_lecturas_fallidas`; «lo que trae tu orden no lo puedo tramitar por aquí» con `cups_no_validos`) y ante una línea genérica sin examen ni especialidad («Consulta Externa») no pide otra foto: una pregunta y, si no se aclara, persona; a quien no sabe escribir un dato se le explica con palabras, sin correo ni dominio de ejemplo (el guard los frena).
 - Costo (`internal/llm/anthropic`, HTTP sin SDK, `anthropic-version: 2026-10-21`): el sistema va como bloques con `cache_control` efímero en el último (cachea herramientas +

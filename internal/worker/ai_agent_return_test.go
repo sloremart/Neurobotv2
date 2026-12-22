@@ -51,12 +51,12 @@ func (s *sideEffectSender) UnassignFeedItem(phone, conv string, closed bool) err
 	return s.mockMessageSender.UnassignFeedItem(phone, conv, closed)
 }
 
-type appliedCall struct{ sessionID, convID, step string }
+type appliedCall struct{ sessionID, convID, step, message string }
 
 type fakeReturnHook struct{ calls []appliedCall }
 
-func (h *fakeReturnHook) ReturnApplied(_ context.Context, sess *session.Session, convID, step string) {
-	h.calls = append(h.calls, appliedCall{sess.ID, convID, step})
+func (h *fakeReturnHook) ReturnApplied(_ context.Context, sess *session.Session, convID, step, message string) {
+	h.calls = append(h.calls, appliedCall{sess.ID, convID, step, message})
 }
 
 type aiReturnFixture struct {
@@ -564,5 +564,37 @@ func TestAIAgentReturn_ResetRejectionPointsToEnd(t *testing.T) {
 	f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnClose, ""))
 	if strings.Contains(f.sess.GetContext(statemachine.CtxAIAgentReturnRejected), "menú principal") {
 		t.Fatal("cerrar no lleva al menú")
+	}
+}
+
+// La frase del asistente sale al APLICAR la devolución, firmada y antes de lo que envía el paso. Si la
+// devolución se descarta porque el paciente escribió en ese instante (caso 254), no le llega: prometía algo
+// que ya no iba a pasar.
+func TestAIAgentReturn_MessageOnlyWhenApplied(t *testing.T) {
+	const phrase = "Necesito que me envíes de nuevo la foto de tu orden."
+	fixture := func() *aiReturnFixture {
+		f := aiAgentFixture(t, "ASK_DOCUMENT")
+		f.sess.SetContext(statemachine.CtxAIAgentReturnMessage, `{"option":"bot_reanudar","text":"`+phrase+`"}`)
+		f.machine.processFn = func(_ context.Context, s *session.Session, _ bird.InboundMessage) (*statemachine.StateResult, error) {
+			return statemachine.NewResult(s.CurrentState).WithText("Escribe tu documento"), nil
+		}
+		return f
+	}
+	f := fixture()
+	f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnResume, ""))
+	if got := sentTexts(f.sender.mockMessageSender); !slices.Equal(got, []string{phrase, "Escribe tu documento"}) {
+		t.Fatalf("enviados = %q", got)
+	}
+	if len(f.hook.calls) != 1 || f.hook.calls[0].message != phrase {
+		t.Fatalf("la bitácora registra lo que salió: %+v", f.hook.calls)
+	}
+	f.assertLeftAssistant(t)
+
+	f = fixture()
+	cmd := aiReturn(statemachine.ReturnResume, "")
+	cmd.AIAgentTurns = "0" // el asistente ya respondió otra cosa
+	f.pool.processAgentCommand(context.Background(), cmd)
+	if got := sentTexts(f.sender.mockMessageSender); len(got) != 0 {
+		t.Fatalf("una devolución descartada no envía nada: %q", got)
 	}
 }

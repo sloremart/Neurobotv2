@@ -294,7 +294,7 @@ func TestAIAgentFlowKeys_ExcludesEntries(t *testing.T) {
 	want := []string{
 		CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
 		CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentOrderCandidates, CtxAIAgentHandoff, CtxAIAgentReturnRejected,
-		CtxAIAgentReturnRejections, CtxAIAgentNote, CtxAIAgentLastTurnAt, CtxAIAgentHandoffTalk,
+		CtxAIAgentReturnRejections, CtxAIAgentNote, CtxAIAgentLastTurnAt, CtxAIAgentHandoffTalk, CtxAIAgentReturnMessage,
 	}
 	for _, k := range want {
 		if !slices.Contains(keys, k) {

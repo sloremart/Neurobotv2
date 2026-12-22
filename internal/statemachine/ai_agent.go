@@ -102,6 +102,8 @@ const (
 	// asistente; CtxAIAgentReturnRejections, cuántas rechazó en la estancia.
 	CtxAIAgentReturnRejected   = session.CtxAIAgentReturnRejected
 	CtxAIAgentReturnRejections = session.CtxAIAgentReturnRejections
+	// CtxAIAgentReturnMessage es la frase para el paciente de la devolución pedida (WithAIAgentReturnMessage).
+	CtxAIAgentReturnMessage = session.CtxAIAgentReturnMessage
 	// CtxAIAgentHandoffTalk lleva lo hablado en la estancia hasta que la escalación decide; CtxAIAgentPriorHandoff
 	// lo conserva cuando no había asesores, para la estancia siguiente.
 	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
@@ -143,6 +145,35 @@ const AIAgentNotMineText = "__ai_not_mine__"
 
 // aiAgentEntriesTotal es la clave del total dentro de CtxAIAgentEntries.
 const aiAgentEntriesTotal = "_total"
+
+// aiAgentReturnMessage es la frase de una devolución con la opción a la que pertenece.
+type aiAgentReturnMessage struct {
+	Option string `json:"option"`
+	Text   string `json:"text"`
+}
+
+// WithAIAgentReturnMessage deja en el resultado la frase para el paciente de una devolución al bot. No sale
+// en este turno: el worker la envía al aplicar la devolución, así una que se descarta (el paciente escribió
+// entretanto) o que el paso rechaza no deja una promesa sin cumplir. Vacía = sin frase.
+func (r *StateResult) WithAIAgentReturnMessage(option, text string) *StateResult {
+	if text == "" {
+		return r.WithClearCtx(CtxAIAgentReturnMessage)
+	}
+	data, err := json.Marshal(aiAgentReturnMessage{Option: option, Text: text})
+	if err != nil {
+		return r
+	}
+	return r.WithContext(CtxAIAgentReturnMessage, string(data))
+}
+
+// AIAgentReturnMessage es la frase pendiente de la devolución con esa opción, o "".
+func AIAgentReturnMessage(sess *session.Session, option string) string {
+	var m aiAgentReturnMessage
+	if json.Unmarshal([]byte(sess.GetContext(CtxAIAgentReturnMessage)), &m) != nil || m.Option != option {
+		return ""
+	}
+	return m.Text
+}
 
 // AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries.
 // Se borran al salir de AI_AGENT.

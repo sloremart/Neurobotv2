@@ -121,12 +121,9 @@ func TestLeerOrden_NotConfidentAsksForAnotherPhoto(t *testing.T) {
 		if r.NextState != sm.StateAIAgent || !hasEvent(r, sm.EventAIAgentReturnRequested) {
 			t.Fatalf("estado %s, eventos %v", r.NextState, r.Events)
 		}
-		got := assistantTexts(t, r)
-		if len(got) != 1 || got[0] != orderPhotoAgainText {
-			t.Fatalf("mensajes = %v", got)
-		}
-		if !strings.Contains(r.UpdateCtx[sm.CtxAIAgentTranscript], orderPhotoAgainText) {
-			t.Fatal("la frase no está en la transcripción")
+		// La frase sale cuando la devolución se aplica.
+		if got := returnMessage(r, "pedir_orden"); got != orderPhotoAgainText || len(r.Messages) != 0 {
+			t.Fatalf("mensaje = %q, enviados %d", got, len(r.Messages))
 		}
 	})
 	t.Run("segunda vez en el paso", func(t *testing.T) {
