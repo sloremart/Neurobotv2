@@ -183,7 +183,11 @@ func imageOutOfContextInterceptor(m *Machine) Interceptor {
 
 		// OUT_OF_HOURS_MENU: fuera de horario NO se agenda (política). Una foto aquí = orden → en vez del
 		// dead-end genérico, se acusa recibo y se recuerdan los horarios de agendamiento.
+		// Si el centro ya abrió, sigue a PhotoIntentInterceptor como en el menú principal.
 		if sess.CurrentState == StateOutOfHoursMenu {
+			if m.isOpenNow() {
+				return nil, false
+			}
 			return NewResult(sess.CurrentState).
 				WithText(outOfHoursOrderText(m.businessHoursTextValue())).
 				WithEvent("image_out_of_hours", map[string]interface{}{"state": sess.CurrentState}), true

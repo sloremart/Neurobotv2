@@ -72,3 +72,13 @@ func TestPhotoIntent_ImageOutsideMainMenu_PassesThrough(t *testing.T) {
 		t.Errorf("no debía interceptar una imagen fuera de MAIN_MENU")
 	}
 }
+
+// ImageOutOfContextInterceptor solo deja llegar aquí el menú fuera de horario si el centro ya abrió.
+func TestPhotoIntent_OutOfHoursMenuStartsScheduling(t *testing.T) {
+	msg := textM("")
+	msg.MessageType, msg.ImageURL = "image", "https://x/orden.jpg"
+	res, handled := PhotoIntentInterceptor()(context.Background(), testSess(sm.StateOutOfHoursMenu), msg)
+	if !handled || res.NextState != sm.StateAskClientType {
+		t.Fatalf("got %+v %v", res, handled)
+	}
+}

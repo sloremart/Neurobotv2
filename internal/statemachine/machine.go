@@ -52,6 +52,7 @@ type Machine struct {
 	// el aviso de la orden recibida fuera de horario. Se PREGUNTA en cada aviso (el horario puede
 	// cambiar sin redespliegue: Néctar). Sin cablear rige el horario de siempre.
 	businessHoursText func() string
+	openNow           func() bool
 }
 
 // defaultBusinessHoursEmphasized es el horario de siempre en negrilla: el texto que el aviso de
@@ -63,6 +64,15 @@ const defaultBusinessHoursEmphasized = "*Lunes a Viernes de 7:00 a.m. a 6:00 p.m
 // que nombrar (cerrado toda la semana).
 func (m *Machine) SetBusinessHoursText(f func() string) {
 	m.businessHoursText = f
+}
+
+// SetOpenNow cablea si el centro está abierto en este momento. Sin cablear cuenta como cerrado.
+func (m *Machine) SetOpenNow(f func() bool) {
+	m.openNow = f
+}
+
+func (m *Machine) isOpenNow() bool {
+	return m != nil && m.openNow != nil && m.openNow()
 }
 
 // businessHoursTextValue es el horario vigente en el instante del aviso.

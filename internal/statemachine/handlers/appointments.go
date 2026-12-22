@@ -53,7 +53,8 @@ func RegisterAppointmentHandlers(m *sm.Machine, apptSvc *services.AppointmentSer
 	m.Register(sm.StateFetchAppointments, fetchAppointmentsHandler(apptSvc, procRepo))
 	m.Register(sm.StateListAppointments, listAppointmentsHandler(apptSvc, procRepo))
 	sm.RegisterReturnMenu(sm.StateListAppointments, appointmentReturnOptions)
-	m.Register(sm.StateAppointmentAction, appointmentActionHandler(apptSvc, procRepo, addrMapper, cfg))
+	actionHandler := appointmentActionHandler(apptSvc, procRepo, addrMapper, cfg)
+	m.Register(sm.StateAppointmentAction, actionHandler)
 	sm.RegisterStaticReturnMenu(sm.StateAppointmentAction,
 		payloadOption("Confirmar la cita", "appt_confirm"),
 		payloadOption("Cancelar la cita", "appt_cancel"),
@@ -67,10 +68,11 @@ func RegisterAppointmentHandlers(m *sm.Machine, apptSvc *services.AppointmentSer
 		payloadOption("Sí, confirmar la cita", "confirm_yes"),
 		payloadOption("No, cancelar la acción", "confirm_no"),
 	)
-	m.Register(sm.StateCancelAppointment, cancelAppointmentHandler(apptSvc, procRepo, onCancel))
+	m.Register(sm.StateCancelAppointment, cancelAppointmentHandler(apptSvc, procRepo, onCancel, actionHandler))
 	sm.RegisterStaticReturnMenu(sm.StateCancelAppointment,
 		payloadOption("Sí, cancelar la cita", "cancel_yes"),
 		payloadOption("No, mantener la cita", "cancel_no"),
+		payloadOption("Reprogramarla en vez de cancelar", "cancel_reschedule"),
 	)
 	m.Register(sm.StateNoAppointments, noAppointmentsHandler(cfg))
 	sm.RegisterStaticReturnMenu(sm.StateNoAppointments,
@@ -346,12 +348,7 @@ func appointmentActionHandler(apptSvc *services.AppointmentService, procRepo rep
 				WithEvent("appointment_confirm_requested", nil), nil
 
 		case "appt_cancel":
-			return sm.NewResult(sm.StateCancelAppointment).
-				WithButtons(
-					"¿Estás seguro de *cancelar* esta cita? Esta acción no se puede deshacer.",
-					sm.Button{Text: "Sí, cancelar", Payload: "cancel_yes"},
-					sm.Button{Text: "No, volver", Payload: "cancel_no"},
-				).
+			return cancelConfirmResult(sm.StateCancelAppointment).
 				WithEvent("appointment_cancel_requested", nil), nil
 
 		case "appt_reschedule":
@@ -533,21 +530,29 @@ func confirmAppointmentHandler(apptSvc *services.AppointmentService, procRepo re
 	}
 }
 
-// CANCEL_APPOINTMENT (interactivo) — reconfirmación antes de cancelar la cita.
-func cancelAppointmentHandler(apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, onCancel CancellationCallback) sm.StateHandler {
+// cancelConfirmResult pregunta antes de cancelar. Ofrece reprogramar porque hay quien cancela creyendo que es el
+// primer paso para cambiar la fecha.
+func cancelConfirmResult(state string) *sm.StateResult {
+	return sm.NewResult(state).
+		WithButtons(
+			"¿Estás seguro de *cancelar* esta cita? Esta acción no se puede deshacer.\n\nSi solo quieres cambiar la fecha, elige *Mejor reprogramar*: no pierdes tu cita hasta tener la nueva.",
+			sm.Button{Text: "Sí, cancelar", Payload: "cancel_yes"},
+			sm.Button{Text: "No, volver", Payload: "cancel_no"},
+			sm.Button{Text: "Mejor reprogramar", Payload: "cancel_reschedule"},
+		)
+}
+
+// CANCEL_APPOINTMENT (interactivo) — reconfirmación antes de cancelar la cita. reschedule es el paso de acciones de
+// la cita: «Mejor reprogramar» corre su opción de siempre.
+func cancelAppointmentHandler(apptSvc *services.AppointmentService, procRepo repository.ProcedureRepository, onCancel CancellationCallback, reschedule sm.StateHandler) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
-		result, selected := sm.ValidateButtonResponse(sess, msg, "cancel_yes", "cancel_no")
+		result, selected := sm.ValidateButtonResponse(sess, msg, "cancel_yes", "cancel_no", "cancel_reschedule")
 		if result != nil {
 			if result.NextState == sm.StateEscalateToAgent {
 				return result, nil
 			}
 			result.Messages = nil
-			return sm.NewResult(sess.CurrentState).
-				WithButtons(
-					"¿Estás seguro de *cancelar* esta cita? Esta acción no se puede deshacer.",
-					sm.Button{Text: "Sí, cancelar", Payload: "cancel_yes"},
-					sm.Button{Text: "No, volver", Payload: "cancel_no"},
-				), nil
+			return cancelConfirmResult(sess.CurrentState), nil
 		}
 
 		switch selected {
@@ -556,6 +561,10 @@ func cancelAppointmentHandler(apptSvc *services.AppointmentService, procRepo rep
 
 		case "cancel_no":
 			return backToAppointmentAction(ctx, sess, apptSvc, procRepo), nil
+
+		case "cancel_reschedule":
+			msg.IsPostback, msg.PostbackPayload = true, "appt_reschedule"
+			return reschedule(ctx, sess, msg)
 		}
 
 		return nil, fmt.Errorf("unreachable: selected=%s", selected)
