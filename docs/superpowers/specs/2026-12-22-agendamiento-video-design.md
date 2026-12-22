@@ -1,113 +1,127 @@
 # Agendamiento de videotelemetría por el bot (fase 2 de sueño/EEG): diseño
 
-**Fecha:** 2026-12-22 · **Rama:** `docs/agendamiento-video` (desde `origin/main` 50b7bf9) · **Estado:** borrador, por aprobar.
-**Base:** `docs/sueno-eeg/` (análisis, plan §5 con las respuestas del área) y la fase 1
-(`2026-12-16-agendamiento-eeg-design.md`, ya en producción).
+**Fecha:** 2026-12-22 · **Rama:** `docs/agendamiento-video` (desde `origin/main` 50b7bf9) · **Estado:** por aprobar.
+**Base:** `docs/sueno-eeg/` (análisis y plan §5, respuestas del área) y la fase 1 (`2026-12-16-agendamiento-eeg-design.md`).
+**Refutado contra el código** el 22-dic (revisión independiente): 3 críticos y 10 importantes, ya incorporados.
 
 ## Por qué
 
-- Todo `891901` va hoy a un asesor (`special_studies.go:56`: solo un EEG es agendable). La ocupación de la franja de
-  video es media (53–65 %): el bot sí tendría cupos que ofrecer.
-- Producción, 23-sep a 22-dic (291 citas de video, `GET /api/internal/siesa/estudios-sueno`): 194 de 12 h, 68 de 6 h,
-  7 de 4 h, 15 de 24 h, ninguna de 48 o 72 h y 7 sin duración. Las de 4, 6 y 12 h son el 92 %.
-- La orden casi siempre se lee `891901` a secas: el prompt del OCR quita el sufijo y lo pasa a la cantidad
-  (`ocr_service.go:265`). **No se sabe cuántas órdenes traen las horas**: ningún evento guarda la cantidad.
+- Todo `891901` va hoy a un asesor (`special_studies.go:56`). La franja de video está al 53–65 %: hay cupos que ofrecer.
+- Producción, 23-sep a 22-dic, 291 citas de video: 194 de 12 h, 68 de 6 h, 7 de 4 h, 15 de 24 h, ninguna de 48 o 72 h y 7 sin
+  duración. Las de 4, 6 y 12 h son el 92 %.
+- La orden casi siempre se lee `891901` a secas: el prompt del OCR quita el sufijo (`ocr_service.go:265`). **No se sabe cuántas
+  órdenes traen las horas**, porque ningún evento lo guarda. De ese dato depende que la fase valga la pena.
+
+## Dos entregas
+
+1. **Medir.** Leer la duración y registrar de dónde salió. No agenda nada, aunque la casilla esté marcada. Una semana en producción.
+2. **Agendar**, solo si la medición lo justifica y el dueño lo aprueba.
 
 ## Objetivos
 
-1. Con la casilla «El bot agenda este estudio» marcada en `891901`, el bot agenda videos de **4, 6 y 12 h** en la franja de
-   la madrugada, un cupo por cita, grabados como `891901-N` con `Cantidad = 1`.
-2. Nunca más de 6 videos conectados a la vez, contando los de varios días que siguen en curso.
-3. Sin duración clara, el caso va al asesor como hoy. El bot nunca la supone.
-4. Desplegar no cambia nada mientras la casilla esté apagada.
+1. Con la casilla marcada en `891901`, el bot agenda videos de **4, 6 y 12 h** en la franja de madrugada, un cupo por cita, grabados
+   `891901-N` con `Cantidad = 1`.
+2. Nunca más de 6 videos conectados, contando los de varios días.
+3. Sin duración clara → asesor. El bot nunca la supone ni la pregunta.
+4. Con la casilla apagada, todo sigue como hoy. El EEG no cambia.
 
 ## No objetivos
 
-- **Videos de 24, 48 y 72 h: siguen con el asesor.** Son el 5 % y traen casi toda la complejidad: ocupan equipo varios días,
-  días permitidos, festivos en medio y le quitan una cama a sueño, que está lleno. Sí **cuentan** para la capacidad.
-- Sueño y CPAP (fase 3). Cambiar el tope MRC. Llenar el catálogo (lo hace el cliente).
+- **Videos de 24, 48 y 72 h: siguen con el asesor.** Son el 5 % y traen casi toda la complejidad (días permitidos, festivos en medio,
+  cama de sueño). Sí cuentan para la capacidad.
+- Sueño y CPAP (fase 3), el valor del tope MRC, llenar el catálogo (lo hace el cliente).
 
 ## Decisiones del área ya dadas (16-dic)
 
-Máximo 6 videos y 1 EEG a la vez · sin duración → asesor · el cupo de las 17:00 no se toca · nada en festivo · un solo cupo
-sea cual sea la duración · varios especiales en una orden → asesor · sin requisitos previos.
+6 videos y 1 EEG a la vez · sin duración → asesor · el cupo de las 17:00 no se toca · nada en festivo · un solo cupo sea cual sea la
+duración · varios especiales en una orden → asesor · un video de varios días ocupa el equipo todos esos días; el de 24 h del viernes
+termina el sábado a las 6:00.
 
 ## Enfoques
 
-1. **Resolver la duración en VALIDATE_OCR y llevar `891901-N` como código (elegido).** Es el código con que SIESA lo graba, y
-   precio, asunto y médicos ya caen a la fila base cuando no existe la del sufijo.
-2. Llevar `891901` y la duración en una clave aparte de la sesión. Hay que propagarla a lista de espera, reprogramación y
-   grabación; donde se olvide, se graba un video sin horas.
-3. Preguntarle las horas al paciente. Descartado: es un dato médico y el área ya dijo que sin duración va al asesor.
+1. **Resolver la duración en VALIDATE_OCR y llevar `891901-N` como código (elegido).** Es como SIESA lo graba, y sobrevive a lista de
+   espera, reprogramación y grabación sin claves nuevas.
+2. Llevar la duración en una clave aparte: donde se olvide propagarla, se graba un video sin horas.
+3. Preguntarle las horas al paciente: es un dato médico; el área ya dijo asesor.
 
 ## Diseño
 
-### A. Duración
-- `VideoHours(code, quantity, readName)` en `special_studies.go`. Fuentes: sufijo del código, cantidad (>1) y «N HORAS / N H /
-  N HRS» en el nombre leído. Todas las que existan deben coincidir; si no, o si no hay ninguna, no hay duración. Solo valen
-  4, 6, 12, 24, 48 y 72. El `-1` es la forma pediátrica, no una hora.
-- Se resuelve en VALIDATE_OCR **antes** de cambiar el nombre leído por el del catálogo (`medical_order.go:1140`) y de que
-  `findActiveProcedure` baje `891901-12` a la base. Con duración: código `891901-N`, cantidad 1.
-- Dos líneas de video en la misma orden → asesor (hoy cuentan como un solo especial, `medical_order.go:1192`).
-- `ocr_cups_json` queda con el código y la cantidad ya resueltos: `slots.go:2008` toma de ahí la cantidad al grabar.
+### A. Duración (entrega 1)
+- Fuentes: sufijo del código, cantidad mayor que 1 y «N HORAS / N H / N HRS» en el nombre **y en las observaciones** leídas. Todas las
+  que existan deben coincidir; dos distintas (p. ej. «ayuno 8 horas») = conflicto = sin duración. Valen 4, 6, 12, 24, 48 y 72. El
+  `-1` es la forma pediátrica, no una hora.
+- Prompt del OCR: excepción para `891901`: el número tras el guion son horas y va en la cantidad.
+- Se lee en VALIDATE_OCR antes de que el nombre leído se cambie por el del catálogo (`medical_order.go:1141`).
+- Evento `agendar/video_hours_read` en cada validación (al analizar se cuenta por sesión, sin estado nuevo): `hours` y `source` (`codigo`, `cantidad`, `nombre`, `observaciones`,
+  `conflicto`, `ninguna`). Sin PII.
+- La nota al asesor dice la cantidad y el nombre leídos, que hoy no ve.
 
-### B. Qué puede agendar el bot
-- `SpecialStudyBookable`: un video solo si trae 4, 6 o 12 h **y** la fila base `891901` está activa con `agenda_bot`. Una fila
-  `891901-N` propia no enciende nada.
-- Con sedación → asesor, como el EEG.
-- La nota al asesor dice la cantidad y el nombre leídos: hoy no los ve.
-- El paciente ve la duración en «¿Es correcto?» («Videotelemetría de 12 horas») y puede corregir.
+### B. Código (entrega 2)
+- Con duración, la línea pasa a `891901-N` con cantidad 1. Repetir la validación da lo mismo.
+- Dos líneas de video se normalizan antes de contarlas: misma duración = una; distinta, o una sin duración → asesor. Así una segunda
+  foto de la misma orden no manda al asesor.
+- **La fila base del catálogo manda siempre** para asunto, médicos, nombre, preparación, dirección y casilla; una fila `891901-N`
+  propia se ignora. La duración solo cuenta para capacidad, precio, nombre mostrado y grabación.
+- Agendable = 4, 6 o 12 h, fila base activa con `agenda_bot`, y sin sedación.
+- El paciente ve «… de 12 horas» en «¿Es correcto?».
+- Búsqueda manual: no ofrece filas `891901-N`; el `891901` a secas va al asesor, como hoy.
+- Asesor que devuelve la orden con `/bot cups` o el campo de Néctar: `891901-12` o `891901:12`; sin horas se le rechaza con el motivo.
 
 ### C. Cupos
-- Franja `[5, 7)` por minuto de inicio: cubre 5:30–5:55 y deja fuera el EEG y el cupo de las 17:00.
-- Festivos: el filtro de la fase 1 ya aplica a todo especial.
-- Un cupo siempre (`Espacios = 1`).
+- Franja `[5, 7)`: cubre 5:30–5:55 y deja fuera el EEG y el cupo de las 17:00. Nunca el mismo día: a la 1:00 a. m. la agenda ofrecería
+  el video de ese amanecer.
+- Festivos: el filtro de la fase 1. `Espacios = 1` siempre, también al reprogramar una cita que ocupaba varios.
 
-### D. Capacidad (6 equipos)
-- Lectura nueva de SIESA: citas del médico 24 con `891901*`, estado distinto de `C`, que empiezan desde 3 días antes de la
-  ventana: inicio y horas. La hora sale del primer cupo, como en `sleepStudyCountsQuery`.
-- Función pura: máximo de videos simultáneos en `[inicio, inicio + N h)`. Si con el nuevo pasa de 6, el cupo no se ofrece.
-- Cita vieja `891901` sin sufijo: horas = `Cantidad` si es una duración válida; si no, 24 (conservador).
-- **Segunda comprobación al grabar**, dentro de la transacción y con un candado del proceso: si pasa de 6, no se graba y se
-  vuelve a buscar, como un cupo ya tomado. Un asesor que grabe en SIESA en ese instante no respeta el candado: riesgo
-  aceptado.
-- Si la lectura falla, no se ofrece ningún cupo de video.
+### D. Capacidad: 6 equipos, contados por día
+- **Ocupados el día D** = videos que empiezan D + videos de 24 h o más de días previos que siguen conectados D, incluida la mañana en
+  que terminan (inicio + horas/24 ≥ D). Con 3 días hacia atrás basta. Ninguna duración agendable libera un equipo dentro de la
+  misma franja, así que contar por día no pierde nada frente a contar por hora.
+- Lectura nueva de SIESA: citas del médico 24 con `891901*` y estado distinto de `C`, por día y horas. Sin duración legible → 24 h.
+- El día sale si ya hay 6. Fuente inyectada con un setter, como los festivos; sin fuente o con error, cero cupos de video. Caché de
+  1 minuto para buscar.
+- **Al grabar:** candado del proceso → lectura sin caché, **fuera de la transacción** → `Create` → soltar. Si está lleno, cupo tomado
+  (`ErrSlotTaken`), que ya vuelve a buscar. Dentro de la transacción podría interbloquear con SIESA.
+- Al reprogramar se descuenta la cita que se mueve, en la búsqueda y al grabar.
+- Riesgo aceptado: un asesor que grabe en SIESA en ese mismo segundo.
+- «1 EEG a la vez» ya lo garantiza la agenda (cupos de 60 min, un médico).
 
 ### E. Grabación
-- `insertProcedureTx` recibe `891901-N` con cantidad 1 y ya lo graba así **si la variante existe** en `sis_proc_precios`. Si no
-  existe, hoy grabaría `891901` con cantidad N: para video eso es un error y no se graba (asesor).
-- `primera_vez_control` ya sale 1 para el asunto 14.
+- `891901-N` con cantidad 1 se graba así solo si la variante existe en `sis_proc_precios`. Si no existe, o la consulta falla, un
+  error propio que manda **al asesor**: hoy ese error cerraría la conversación (`slots.go:2346`).
 
-### F. Caminos que hoy fallan con un código con sufijo
-- **Preparación y dirección:** `slots.go:820`, `scheduler/tasks.go:738` y `notifications/confirmation.go:189` buscan el código
-  exacto y no encontrarían nada. Para video, la fila base.
-- **Aviso por cupo liberado:** `GetWaitingByCupsIn` compara exacto contra el catálogo, así que una espera `891901-12` no
-  casaría con `891901`. Se añaden a los elegibles las duraciones agendables.
-- **Cita ya existente:** `HasFutureForCup` compara exacto; para video, cualquier `891901*` futuro cuenta.
-- **Reprogramar** una cita de 4, 6 o 12 h conserva su código. Al contar capacidad se excluye la cita que se mueve. Una de 24 h o
-  más, o sin duración → asesor.
+### F. Lista de espera
+- Aviso por cupo liberado: la capacidad se mide con un CUPS «representante» por asunto (`waiting_list_check.go:120`), y EEG y video
+  comparten médico y asunto. Si toca `891901` a secas da 0 y **ni el EEG avisa**. Pasa a un representante por familia (EEG y
+  video), cada una con su propia capacidad.
+- Capacidad de video = por día, el menor entre cupos y equipos libres: con un equipo libre no se avisa a seis personas.
+- Las esperas `891901-N` entran en los elegibles; una por paciente aunque cambie la duración; un video futuro de cualquier duración
+  cuenta como cita ya existente.
 
-### G. Paso 0: medir antes de encender
-- Evento `video_hours_read` con las horas y su fuente (`codigo`, `cantidad`, `nombre`, `conflicto`, `ninguna`), sin PII.
-  Funciona con la casilla apagada: con una semana de datos se sabe cuántas órdenes podría agendar el bot de verdad.
+### G. Tope MRC
+- SIESA cuenta un `891901-12` como 12. En los dos candados el bot pediría 1 y en la lista de espera ya pide 12. Se iguala a 12 en
+  `MRCGroupDemands`, solo para video.
 
-## Tope MRC (sin cambios, a propósito)
-SIESA cuenta un `891901-12` como 12 (`appointment_repo.go:1470`) y la demanda del bot lo pediría como 1. Se iguala la demanda a
-12 para que el bot no pase el tope. Si el tope de 172 es por estudio o por hora lo decide el dueño con la entidad.
+### H. Textos
+- «Preséntate 30 minutos antes» daría las 5:00 a. m. Para video: hora de llegada propia y duración. El texto lo confirma el área.
+
+## Encendido y vuelta atrás
+
+1. **Antes de desplegar la entrega 2**, comprobar en el dashboard que la casilla de `891901` está **desmarcada**: hoy no hace nada y el
+   rótulo invita a marcarla.
+2. Verificar por contrato el servicio 16, que existan `891901-4/-6/-12` en `sis_proc_precios` y su precio.
+3. El cliente llena médico 24, asunto 14 y preparación en la fila base, y marca la casilla.
+4. Apagar la casilla: las sesiones en curso van al asesor, la lista de espera queda en pausa y las citas ya creadas siguen.
 
 ## Riesgos
 
 | Riesgo | Mitigación |
 |---|---|
-| La mayoría de órdenes no trae horas y el bot agenda pocos videos | El paso 0 lo dice antes de encender; no se supone la duración |
-| Una cantidad que no son horas (`891901` «#4») se toma como 4 h | El paciente ve la duración antes de seguir; en conflicto, asesor |
-| La casilla de `891901` ya está marcada al desplegar | Revisarla en el dashboard **antes**: en la fase 1 no tenía efecto y en esta sí |
-| Sobrecupo de equipos | Filtro al buscar y segunda comprobación al grabar |
-| Sin SIESA local no se prueba el INSERT real | Restaurar la réplica antes de la tarea de grabación |
+| Pocas órdenes traen horas | La entrega 1 lo mide antes de construir el resto |
+| Una cantidad que no son horas se toma como duración | El paciente la ve antes de seguir; pregunta abierta 1 |
+| Sin SIESA local no se prueba la grabación | Restaurar la réplica antes de esa tarea; sin ella no se despliega la entrega 2 |
 
-## Preguntas abiertas
+## Preguntas abiertas (bloquean encender, no la entrega 1)
 
-1. ¿La cantidad en una orden de `891901` son siempre horas? El área dijo «cantidad 12» para la de 12 h; falta confirmar que
-   nunca significa varios estudios.
-2. Tope MRC: ¿por estudio o por hora?
-3. Preparación del video: la pone el cliente en el catálogo antes de encender.
+1. En una orden de `891901`, ¿la cantidad son siempre las horas o puede ser número de estudios?
+2. Tope MRC: ¿un video de 12 h cuenta 1 o 12?
+3. ¿A qué hora debe llegar el paciente de video y qué se le dice?
