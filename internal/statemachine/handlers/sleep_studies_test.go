@@ -3,8 +3,10 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -207,13 +209,30 @@ func TestSleepWithoutCoverage(t *testing.T) {
 	}
 }
 
-// sleepClinic simula las camas de una noche y las citas que se van creando.
+// sleepClinic simula una noche: beds camas y cpap equipos ocupados, y las citas que se van creando.
 type sleepClinic struct {
-	created []domain.CreateAppointmentInput
+	mu         sync.Mutex
+	beds, cpap int
+	readErr    error
+	mine       string // cita que ya ocupa una de esas camas
+	night      time.Time
+	created    []domain.CreateAppointmentInput
 }
 
 func (c *sleepClinic) VideoDayFull(context.Context, time.Time, string) (bool, error) {
-	return false, nil
+	return false, errors.New("una noche de sueño no cuenta equipos de video")
+}
+
+func (c *sleepClinic) SleepNightFull(_ context.Context, code string, night time.Time, exclude string) (bool, error) {
+	c.mu.Lock()
+	c.night = night
+	full := c.beds+len(c.created) >= services.SleepBeds || services.IsCPAP(code) && c.cpap >= services.SleepCPAP
+	if exclude != "" && exclude == c.mine {
+		full = false
+	}
+	c.mu.Unlock()
+	time.Sleep(20 * time.Millisecond) // da tiempo a que la otra sesión lea lo mismo si no hay candado
+	return full, c.readErr
 }
 
 // book confirma la cita de sess con la casilla de los dos estudios de sueño según marked.
@@ -228,6 +247,8 @@ func (c *sleepClinic) book(ctx context.Context, t *testing.T, sess *session.Sess
 	}
 	apptRepo := &testutil.MockAppointmentRepo{
 		CreateFn: func(_ context.Context, in domain.CreateAppointmentInput) (*domain.Appointment, error) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
 			c.created = append(c.created, in)
 			return &domain.Appointment{ID: "100"}, nil
 		},
@@ -337,4 +358,102 @@ func listedNights(t *testing.T, sess *session.Session) []string {
 		out = append(out, s.Date)
 	}
 	return out
+}
+
+func TestCreateAppointment_SleepCapacity(t *testing.T) {
+	for name, c := range map[string]struct {
+		clinic     *sleepClinic
+		code       string
+		reschedule string
+		wantState  string
+	}{
+		"queda una cama":                 {clinic: &sleepClinic{beds: 7}, code: "891704", wantState: sm.StateBookingSuccess},
+		"noche llena":                    {clinic: &sleepClinic{beds: 8}, code: "891704", wantState: sm.StateBookingFailed},
+		"sin CPAP":                       {clinic: &sleepClinic{beds: 4, cpap: 2}, code: "891703", wantState: sm.StateBookingFailed},
+		"sin CPAP, una polisomnografía":  {clinic: &sleepClinic{beds: 4, cpap: 2}, code: "891704", wantState: sm.StateBookingSuccess},
+		"no se puede leer":               {clinic: &sleepClinic{readErr: errors.New("SIESA caída")}, code: "891704", wantState: sm.StateEscalateToAgent},
+		"reprogramar en su noche llena":  {clinic: &sleepClinic{beds: 8, mine: "APT-9"}, code: "891704", reschedule: "APT-9", wantState: sm.StateBookingSuccess},
+		"reprogramar a otra noche llena": {clinic: &sleepClinic{beds: 8}, code: "891704", reschedule: "APT-9", wantState: sm.StateBookingFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := sleepBookingSess(c.code)
+			if c.reschedule != "" {
+				sess.Context["reschedule_appt_id"] = c.reschedule
+			}
+			res := c.clinic.book(context.Background(), t, sess, "891704", "891703")
+			saved := len(c.clinic.created)
+			if res.NextState != c.wantState || saved > 1 || (saved == 1) != (c.wantState == sm.StateBookingSuccess) {
+				t.Fatalf("got %s %v con %d citas", res.NextState, res.UpdateCtx, saved)
+			}
+			switch c.wantState {
+			case sm.StateBookingFailed:
+				if got := res.UpdateCtx["booking_failure_reason"]; got != "slot_taken" {
+					t.Errorf("motivo %q, want slot_taken", got)
+				}
+			case sm.StateEscalateToAgent:
+				assertEscalation(t, res, sm.EscalationReasonSleepStudy)
+			}
+			if got := c.clinic.night.Format("2006-01-02"); got != "2026-03-20" {
+				t.Errorf("noche comprobada: %s", got)
+			}
+		})
+	}
+}
+
+// Dos pacientes confirman a la vez la última cama: solo uno queda con cita.
+func TestCreateAppointment_SleepTwoSessionsOneBed(t *testing.T) {
+	clinic := &sleepClinic{beds: services.SleepBeds - 1}
+	states := make([]string, 2)
+	var wg sync.WaitGroup
+	for i := range states {
+		wg.Go(func() {
+			states[i] = clinic.book(context.Background(), t, sleepBookingSess("891704"), "891704").NextState
+		})
+	}
+	wg.Wait()
+	slices.Sort(states)
+	if len(clinic.created) != 1 || !slices.Equal(states, []string{sm.StateBookingFailed, sm.StateBookingSuccess}) {
+		t.Fatalf("%d citas, %v", len(clinic.created), states)
+	}
+}
+
+// Con el servicio real: la lista se vio ayer y se confirma pasada la medianoche, así que la noche elegida ya es la
+// de hoy; no se graba aunque haya camas. Sin servicio, un asesor.
+func TestCreateAppointment_SleepTonightOrNoService(t *testing.T) {
+	slotSvc := services.NewSlotService(nil, nil)
+	slotSvc.SetSleepBookingSource(sleepNights{})
+	slotSvc.SetVideoBookingSource(sleepNights{})
+	var none *services.SlotService
+	for name, c := range map[string]struct {
+		capacity videoCapacity
+		night    time.Time
+		want     string
+	}{
+		"esta noche":   {slotSvc, time.Now(), sm.StateBookingFailed},
+		"mañana":       {slotSvc, time.Now().AddDate(0, 0, 1), sm.StateBookingSuccess},
+		"sin servicio": {none, time.Now().AddDate(0, 0, 1), sm.StateEscalateToAgent},
+		"nil":          {nil, time.Now().AddDate(0, 0, 1), sm.StateEscalateToAgent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			slots := sampleSlots()
+			slots[0].Date, slots[0].TimeSlot = c.night.Format("2006-01-02"), c.night.Format("20060102")+"1815"
+			sess := sleepBookingSess("891704")
+			sess.Context["available_slots_json"] = slotsJSON(slots)
+			sess.Context["selected_slot_id"] = slotKey(&slots[0])
+			repo, _ := specialCatalog("891704")
+			saved := 0
+			apptRepo := &testutil.MockAppointmentRepo{CreateFn: func(context.Context, domain.CreateAppointmentInput) (*domain.Appointment, error) {
+				saved++
+				return &domain.Appointment{ID: "100"}, nil
+			}}
+			res, err := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo,
+				&testutil.MockWaitingListCreator{}, c.capacity)(context.Background(), sess, textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.NextState != c.want || (saved == 1) != (c.want == sm.StateBookingSuccess) {
+				t.Fatalf("got %s con %d citas, want %s", res.NextState, saved, c.want)
+			}
+		})
+	}
 }

@@ -2271,13 +2271,14 @@ func (r *AppointmentRepo) lookupSubjectTypeFromHistory(ctx context.Context, proc
 // primeraVezControlFor devuelve el valor de citas.primera_vez_control según el asunto.
 // Regla DERIVADA DEL HISTÓRICO (no hay catálogo ni constraint en la BD que defina 1/2):
 // consultas de control (asuntos 7, 9, 11) → ~98% valor 1; primera vez (1, 8, 10) → ~75% valor 2.
-// El EEG (asunto 14) también va en 1: copia lo que graba SIESA para EEG (>90 %, docs/sueno-eeg/).
+// El EEG (asunto 14) también va en 1: copia lo que graba SIESA para EEG (>90 %, docs/sueno-eeg/). Y los
+// estudios de sueño (asunto 13), por lo mismo: 702 de 764 citas.
 // ⚠️ El significado de 1 y 2 sigue SIN confirmar con los administrativos de SIESA (CLAUDE.md
 // dice 1=primera vez, lo contrario de lo que sugiere el histórico); si resulta al revés,
 // intercambiar los valores aquí.
 func primeraVezControlFor(subjectType int) int {
 	switch subjectType {
-	case 7, 9, 11, 14:
+	case 7, 9, 11, 13, 14:
 		return 1
 	}
 	return 2

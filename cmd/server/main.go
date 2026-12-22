@@ -341,7 +341,9 @@ func main() {
 		slotSvc.SetHolidaySource(cfg.Hours) // festivos para los estudios especiales (EEG y video)
 		// Equipos de video ocupados. El repo concreto y no repos.Schedule: si dejara de saber leerlos, falla
 		// al compilar y no en silencio.
-		slotSvc.SetVideoBookingSource(siesa.NewScheduleRepo(externalDB))
+		bookings := siesa.NewScheduleRepo(externalDB)
+		slotSvc.SetVideoBookingSource(bookings)
+		slotSvc.SetSleepBookingSource(bookings) // camas y CPAP ocupados
 		handlers.RegisterSlotHandlers(machine, slotSvc, appointmentSvc, repos.Procedure, repos.Price, repos.Entity, waitingListRepo, addrMapper, birdClient)
 	}
 	// Fase 11: Post-Acción y Escalación

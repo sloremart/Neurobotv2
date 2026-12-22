@@ -2165,17 +2165,21 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 		create := func() (string, error) { return apptSvc.CreateWithConsecutive(ctx, input, espacios) }
 		var apptID string
 		var err error
-		if videoCode != "" || sleepCode != "" {
+		switch {
+		case videoCode != "":
 			espacios = 1
-		}
-		if videoCode != "" {
 			apptID, err = bookVideo(ctx, capacity, date, rescheduleApptID, create)
-		} else {
+		case sleepCode != "":
+			espacios = 1
+			beds, _ := capacity.(sleepCapacity)
+			apptID, err = bookSleep(ctx, beds, sleepCode, date, rescheduleApptID, create)
+		default:
 			apptID, err = create()
 		}
-		if errors.Is(err, errVideoCapacity) || errors.Is(err, domain.ErrVideoNotStorable) {
-			slog.Error("create_appointment_video_not_saved", "session_id", sess.ID, "cups_code", videoCode, "error", err)
-			return specialStudyEscalation(sess, videoCode, "create_appointment", changesExistingBooking(sess)), nil
+		if errors.Is(err, errCapacityUnknown) || errors.Is(err, domain.ErrVideoNotStorable) {
+			code := videoCode + sleepCode // van solos en su cita: uno de los dos
+			slog.Error("create_appointment_special_not_saved", "session_id", sess.ID, "cups_code", code, "error", err)
+			return specialStudyEscalation(sess, code, "create_appointment", changesExistingBooking(sess)), nil
 		}
 		if err != nil {
 			errMsg := err.Error()
