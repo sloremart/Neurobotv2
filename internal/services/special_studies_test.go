@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -122,6 +124,73 @@ func TestIsVideo(t *testing.T) {
 	for code, want := range map[string]bool{"891901": true, "891901-12": true, "891901PED": true, "891402": false, "891704": false, "": false} {
 		if got := IsVideo(code); got != want {
 			t.Errorf("IsVideo(%q) = %v, want %v", code, got, want)
+		}
+	}
+}
+
+func TestNormalizeVideoEntries(t *testing.T) {
+	video := func(code string, qty int, name string) CUPSEntry {
+		return CUPSEntry{Code: code, Quantity: qty, Name: name}
+	}
+	eeg := CUPSEntry{Code: "891402", Quantity: 1, Name: "ELECTROENCEFALOGRAMA"}
+	rm := CUPSEntry{Code: "883101", Quantity: 2, Name: "RM CEREBRO"}
+	cases := []struct {
+		name string
+		in   []CUPSEntry
+		want []string // código×cantidad
+	}{
+		{"la misma orden en dos fotos", []CUPSEntry{video("891901-12", 1, "VIDEOTELEMETRIA"), video("891901", 12, "VIDEOTELEMETRIA")}, []string{"891901-12×1"}},
+		{"dos duraciones", []CUPSEntry{video("891901", 12, ""), video("891901", 6, "")}, []string{"891901-12×1", "891901-6×1"}},
+		{"con y sin horas", []CUPSEntry{video("891901", 12, ""), video("891901", 1, "")}, []string{"891901-12×1", "891901×1"}},
+		{"sin horas intacto", []CUPSEntry{video("891901PED", 1, "")}, []string{"891901PED×1"}},
+		{"lo demás intacto y en orden", []CUPSEntry{rm, video("891901", 6, ""), eeg}, []string{"883101×2", "891901-6×1", "891402×1"}},
+		// Dos datos que no coinciden no son una duración: el código no puede quedar como si lo fuera.
+		{"conflicto", []CUPSEntry{video("891901-12", 1, "VIDEOTELEMETRIA 6 HORAS")}, []string{"891901×1"}},
+	}
+	show := func(cups []CUPSEntry) []string {
+		var out []string
+		for _, c := range cups {
+			out = append(out, fmt.Sprintf("%s×%d", c.Code, c.Quantity))
+		}
+		return out
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			once := NormalizeVideoEntries(c.in)
+			if got := show(once); !slices.Equal(got, c.want) {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
+			if got := show(NormalizeVideoEntries(once)); !slices.Equal(got, c.want) {
+				t.Fatalf("dos veces: got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// Un conflicto no se arregla solo: VALIDATE_OCR cambia el nombre por el del catálogo y, al revalidar con otra
+// página, la cantidad que queda no puede pasar por la duración.
+func TestNormalizeVideoEntries_ConflictStaysUnclear(t *testing.T) {
+	once := NormalizeVideoEntries([]CUPSEntry{{Code: "891901", Quantity: 12, Name: "VIDEOTELEMETRIA 6 HORAS"}})
+	once[0].Name = "VIDEOTELEMETRIA"
+	if got := NormalizeVideoEntries(once); got[0].Code != "891901" {
+		t.Fatalf("el conflicto se volvió duración: %+v", got)
+	}
+}
+
+// Si una de las dos lecturas del mismo video pide sedación, la línea que queda también.
+func TestNormalizeVideoEntries_KeepsSedation(t *testing.T) {
+	got := NormalizeVideoEntries([]CUPSEntry{{Code: "891901", Quantity: 12}, {Code: "891901-12", Quantity: 1, IsSedated: true}})
+	if len(got) != 1 || !got[0].IsSedated {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestCatalogCode(t *testing.T) {
+	for in, want := range map[string]string{
+		"891901-12": "891901", "891901PED": "891901", "891402-1": "891402", "891704PED": "891704PED", "891509-8": "891509-8",
+	} {
+		if got := CatalogCode(in); got != want {
+			t.Errorf("CatalogCode(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

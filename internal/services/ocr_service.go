@@ -206,6 +206,9 @@ type CUPSEntry struct {
 	// silencio (RX TORAX frente a TORAX), o igual pero con otra cantidad, sedación, contraste u observaciones.
 	// No se sabe si es el mismo procedimiento: VALIDATE_OCR lo manda a un agente, sin asignarle código.
 	ReadDoubtWith string `json:"read_doubt_with,omitempty"`
+	// VideoHoursUnclear: video cuya orden trae duraciones que no coinciden o que no existen
+	// (NormalizeVideoEntries); se queda sin duración aunque se revalide la orden, y va al asesor.
+	VideoHoursUnclear bool `json:"video_hours_unclear,omitempty"`
 }
 
 type CUPSGroup struct {

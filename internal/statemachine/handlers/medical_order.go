@@ -1025,7 +1025,19 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			cup.Code, cup.OrderName = r.Code, name
 			withCode = append(withCode, cup)
 		}
-		cups = withCode
+		// Medición: ¿las órdenes de video traen la duración? Se lee aquí porque más abajo el nombre de la orden
+		// pasa a ser el del catálogo; por eso, si se revalida, vale el primer evento de la sesión. Sin nombre es
+		// lo que escribió un asesor, no una orden leída.
+		for _, cup := range withCode {
+			if services.IsVideo(cup.Code) && strings.TrimSpace(cup.Name) != "" {
+				hours, hoursSource := services.VideoHours(cup)
+				observability.Emit(trace, "agendar", "video_hours_read", observability.EmitOpts{
+					Phone: sess.PhoneNumber, Reason: "video_" + hoursSource, Attrs: map[string]interface{}{"hours": hours},
+				})
+			}
+		}
+		// Un video con duración clara sigue como 891901-N, y el mismo video en dos fotos queda en una línea.
+		cups = services.NormalizeVideoEntries(withCode)
 
 		valid := cups[:0]
 		for _, cup := range cups {
@@ -1043,16 +1055,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				if services.IsEEG(cup.Code) {
 					cup.Code = services.SpecialBase(cup.Code)
 				}
-				// Medición: ¿las órdenes de video traen la duración? Se lee aquí porque más abajo el nombre de la
-				// orden pasa a ser el del catálogo; por eso, si se revalida, vale el primer evento de la sesión.
-				// Sin nombre es lo que escribió un asesor, no una orden leída.
-				if services.IsVideo(cup.Code) && strings.TrimSpace(cup.Name) != "" {
-					hours, hoursSource := services.VideoHours(cup)
-					observability.Emit(trace, "agendar", "video_hours_read", observability.EmitOpts{
-						Phone: sess.PhoneNumber, Reason: "video_" + hoursSource, Attrs: map[string]interface{}{"hours": hours},
-					})
-				}
-				proc, code, exists := findActiveProcedure(ctx, procedureRepo, cup.Code)
+				proc, code, exists := findActiveProcedure(ctx, procedureRepo, services.CatalogCode(cup.Code))
 
 				// Un estudio especial (EEG, sueño, video) inactivo o fuera del catálogo no se omite ni
 				// pasa por la segunda lectura: se conserva tal cual leído y CHECK_SPECIAL_CUPS lo manda
@@ -1146,7 +1149,10 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					continue
 				}
 
-				cup.Code = code
+				// El video conserva sus horas; de la fila base toma lo demás.
+				if !services.IsVideo(code) || services.VideoCodeHours(cup.Code) == 0 {
+					cup.Code = code
+				}
 				cup.Name = proc.Name
 			}
 			valid = append(valid, cup)
@@ -1190,8 +1196,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// preselección): más de uno distinto por código base, o un EEG con cantidad mayor que 1, los
 		// coordina un asesor. No se adivina si dos EEG son dos estudios o un error de lectura.
 		// El mismo EEG en dos líneas (891402 y 891402-1 quedan los dos en 891402) suma como su cantidad.
+		// Dos videos de distinta duración, o uno con y otro sin ella, también son más de uno.
 		var specialCodes, eegOverQuantity, eegOrder []string
-		specialBases := map[string]bool{}
+		distinctSpecials := map[string]bool{}
 		eegQuantity := map[string]int{}
 		for _, cup := range cups {
 			if !services.IsSpecialStudy(cup.Code) {
@@ -1199,7 +1206,11 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			}
 			specialCodes = append(specialCodes, cup.Code)
 			base := services.SpecialBase(cup.Code)
-			specialBases[base] = true
+			distinct := base
+			if services.VideoCodeHours(cup.Code) > 0 {
+				distinct = cup.Code
+			}
+			distinctSpecials[distinct] = true
 			if services.IsEEG(cup.Code) {
 				if _, seen := eegQuantity[base]; !seen {
 					eegOrder = append(eegOrder, base)
@@ -1212,7 +1223,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				eegOverQuantity = append(eegOverQuantity, fmt.Sprintf("%s (cantidad %d)", base, eegQuantity[base]))
 			}
 		}
-		if len(specialBases) > 1 {
+		if len(distinctSpecials) > 1 {
 			observability.Emit(trace, "agendar", "special_studies_multiple",
 				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": specialCodes}})
 			return sm.NewResult(sm.StateEscalateToAgent).

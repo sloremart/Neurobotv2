@@ -414,29 +414,70 @@ func TestValidateOCR_VideoHoursEvent(t *testing.T) {
 	}
 }
 
-// Medir no cambia nada: con la casilla marcada y la duración clara, el video sigue yendo al asesor.
-func TestVideoWithHoursAndCheckbox_StillGoesToAdvisor(t *testing.T) {
-	repo, _ := specialCatalog("891901")
-	sess := testSess(sm.StateValidateOCR)
-	raw, _ := json.Marshal([]services.CUPSEntry{{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}})
-	sess.Context["ocr_cups_json"] = string(raw)
-	res, err := validateOCRHandler(repo, nil, nil)(context.Background(), sess, textM(""))
-	if err != nil {
-		t.Fatal(err)
-	}
+// videoCatalog: una resonancia y el video con su fila base (casilla marcada).
+var videoCatalog = []domain.Procedure{
+	{ID: 3, Code: "883101", Name: "RESONANCIA MAGNETICA DE CEREBRO", IsActive: true},
+	{ID: 20, Code: "891901", Name: "MONITORIZACION ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO", IsActive: true, BotSchedules: true},
+}
+
+func validatedCups(t *testing.T, res *sm.StateResult) []services.CUPSEntry {
+	t.Helper()
 	var cups []services.CUPSEntry
 	if err := json.Unmarshal([]byte(res.UpdateCtx["ocr_cups_json"]), &cups); err != nil {
-		t.Fatal(err)
+		t.Fatalf("ocr_cups_json: %v (%s %v)", err, res.NextState, res.UpdateCtx)
 	}
-	if len(cups) != 1 || cups[0].Code != "891901" || cups[0].Quantity != 12 {
-		t.Fatalf("medir no cambia la orden: %+v", cups)
+	return cups
+}
+
+// Un video con duración clara sale de VALIDATE_OCR como 891901-N, cantidad 1, aunque esa fila no exista:
+// la base manda. También si la orden no traía código y se asignó por nombre.
+func TestValidateOCR_VideoKeepsHours(t *testing.T) {
+	ownRow := append(slices.Clone(videoCatalog), domain.Procedure{ID: 21, Code: "891901-12", Name: "OTRA FILA", IsActive: true, RequiredSpaces: 12})
+	for name, c := range map[string]struct {
+		catalog []domain.Procedure
+		cup     services.CUPSEntry
+	}{
+		"cantidad":         {videoCatalog, services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}},
+		"sufijo":           {videoCatalog, services.CUPSEntry{Code: "891901-12", Name: "VIDEOTELEMETRIA", Quantity: 1}},
+		"con fila propia":  {ownRow, services.CUPSEntry{Code: "891901-12", Name: "VIDEOTELEMETRIA", Quantity: 1}},
+		"sin código":       {videoCatalog, services.CUPSEntry{Name: "MONITORIZACION ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO", Quantity: 12}},
+		"/bot cups (12 h)": {videoCatalog, services.CUPSEntry{Code: "891901", Quantity: 12}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, _, _ := runValidateWith(t, c.catalog, []services.CUPSEntry{c.cup}, "", nil)
+			cups := validatedCups(t, res)
+			if res.NextState != sm.StateConfirmOCRResult || len(cups) != 1 || cups[0].Code != "891901-12" || cups[0].Quantity != 1 ||
+				!strings.HasPrefix(cups[0].Name, "MONITORIZACION") {
+				t.Fatalf("%s %+v", res.NextState, cups)
+			}
+		})
 	}
-	sess = specialSess(sm.StateCheckSpecialCups, "891901")
-	res, err = checkSpecialCupsHandler(repo)(context.Background(), sess, textM(""))
-	if err != nil {
-		t.Fatal(err)
+}
+
+func TestValidateOCR_TwoVideoDurations(t *testing.T) {
+	for name, second := range map[string]services.CUPSEntry{
+		"otra duración": {Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 6},
+		"sin duración":  {Code: "891901-1", Name: "VIDEOTELEMETRIA", Quantity: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, _, _ := runValidateWith(t, videoCatalog, []services.CUPSEntry{{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}, second}, "", nil)
+			if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSpecialStudiesMultiple {
+				t.Fatalf("got %s %v", res.NextState, res.UpdateCtx)
+			}
+		})
 	}
-	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
-		t.Fatalf("debía ir al asesor: %s %v", res.NextState, res.UpdateCtx)
+}
+
+// Review Focus 1: la segunda foto de la misma orden trae el mismo video escrito de otra forma.
+func TestValidateOCR_SecondPhotoSameVideo(t *testing.T) {
+	merged, _ := mergeCupsJSON(`[{"cups_code":"891901-12","cups_name":"MONITORIZACION ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO","quantity":1}]`,
+		[]services.CUPSEntry{{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}})
+	var cups []services.CUPSEntry
+	if err := json.Unmarshal([]byte(merged), &cups); err != nil || len(cups) != 2 {
+		t.Fatalf("fusión: %v %s", err, merged)
+	}
+	res, _, _ := runValidateWith(t, videoCatalog, cups, "", nil)
+	if got := validatedCups(t, res); res.NextState != sm.StateConfirmOCRResult || len(got) != 1 || got[0].Code != "891901-12" {
+		t.Fatalf("got %s %+v", res.NextState, got)
 	}
 }

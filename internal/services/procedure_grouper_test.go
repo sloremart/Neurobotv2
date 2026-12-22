@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -1488,5 +1489,28 @@ func TestGroupByServiceFromDB_BookableEEGOwnGroup(t *testing.T) {
 		if g.Cups[0].Code == "891402" && g.ServiceType != SpecialStudyServiceType {
 			t.Errorf("grupo del EEG: %+v", g)
 		}
+	}
+}
+
+// Un video se agrupa con la fila base del catálogo y ocupa un solo cupo, dure lo que dure: su fila
+// «891901-N», si existe, se ignora.
+func TestGroup_VideoIgnoresOwnRow(t *testing.T) {
+	mock := newMock(
+		struct {
+			code, name, service string
+			spaces              int
+		}{"891901", "VIDEOTELEMETRIA", "General", 1},
+		struct {
+			code, name, service string
+			spaces              int
+		}{"891901-12", "OTRA FILA", "General", 12},
+	)
+	groups, err := GroupByServiceFromDB(context.Background(), []CUPSEntry{cup("891901-12", "leído", 1)}, mock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].Espacios != 1 || groups[0].Cups[0].Code != "891901-12" ||
+		!strings.HasPrefix(groups[0].Cups[0].Name, "VIDEOTELEMETRIA") {
+		t.Fatalf("grupo del video: %+v", groups)
 	}
 }

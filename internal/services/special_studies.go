@@ -35,19 +35,21 @@ func IsEEG(code string) bool {
 	return eegBases[SpecialBase(code)]
 }
 
-// eegBaseCode devuelve el código base si es un EEG; cualquier otro código queda igual.
-func eegBaseCode(code string) string {
-	if IsEEG(code) {
+// CatalogCode es el código con el que se busca en el catálogo: el base si es un EEG o un video, cuya fila
+// base manda siempre (asunto, médicos, nombre, preparación, dirección y casilla) aunque exista una fila con
+// sufijo; cualquier otro código queda igual.
+func CatalogCode(code string) string {
+	if IsEEG(code) || IsVideo(code) {
 		return SpecialBase(code)
 	}
 	return code
 }
 
-// eegBaseCodes aplica eegBaseCode a cada código, en una copia.
-func eegBaseCodes(codes []string) []string {
+// catalogCodes aplica CatalogCode a cada código, en una copia.
+func catalogCodes(codes []string) []string {
 	out := make([]string, len(codes))
 	for i, c := range codes {
-		out[i] = eegBaseCode(c)
+		out[i] = CatalogCode(c)
 	}
 	return out
 }
@@ -144,4 +146,49 @@ func VideoHours(c CUPSEntry) (hours int, source string) {
 		return 0, "conflicto"
 	}
 	return hours, source
+}
+
+// VideoCode es el código con el que viaja y se graba un video de esas horas («891901-12»).
+func VideoCode(hours int) string {
+	return "891901-" + strconv.Itoa(hours)
+}
+
+// VideoCodeHours son las horas que lleva el código de un video («891901-12» → 12), o 0 si no es un video con
+// una duración que exista en SIESA.
+func VideoCodeHours(code string) int {
+	if n := utils.CupQuantity(strings.TrimSpace(code)); IsVideo(code) && videoDurations[n] {
+		return n
+	}
+	return 0
+}
+
+// NormalizeVideoEntries deja cada video con duración como 891901-N y cantidad 1, y junta los que quedan
+// iguales (la misma orden en dos fotos). Lo demás sale intacto y en el mismo orden. Un video cuyos datos no
+// coinciden vuelve al código base marcado (VideoHoursUnclear): su sufijo no puede pasar por la duración, ni
+// lo que queda de él al revalidar, cuando el nombre leído ya es el del catálogo.
+func NormalizeVideoEntries(cups []CUPSEntry) []CUPSEntry {
+	out := make([]CUPSEntry, 0, len(cups))
+	at := map[string]int{}
+	for _, c := range cups {
+		if !IsVideo(c.Code) || c.VideoHoursUnclear {
+			out = append(out, c)
+			continue
+		}
+		hours, source := VideoHours(c)
+		if hours == 0 {
+			if source == "conflicto" {
+				c.Code, c.VideoHoursUnclear = SpecialBase(c.Code), true
+			}
+			out = append(out, c)
+			continue
+		}
+		c.Code, c.Quantity = VideoCode(hours), 1
+		if i, ok := at[c.Code]; ok {
+			out[i].IsSedated = out[i].IsSedated || c.IsSedated
+			continue
+		}
+		at[c.Code] = len(out)
+		out = append(out, c)
+	}
+	return out
 }
