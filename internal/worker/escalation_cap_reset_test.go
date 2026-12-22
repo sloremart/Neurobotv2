@@ -37,6 +37,7 @@ func capPool(t *testing.T) (*MessageWorkerPool, *mockSessionMgmt, *session.Sessi
 
 func clearsCap(cleared []string) bool {
 	return slices.Contains(cleared, statemachine.CtxEscalationCount) &&
+		slices.Contains(cleared, statemachine.CtxNoAgentsPasses) &&
 		slices.Contains(cleared, statemachine.CtxEscalationCapped)
 }
 

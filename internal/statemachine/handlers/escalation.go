@@ -29,10 +29,27 @@ const escalationSessionCap = 3
 // pone en el resultado: escrito solo en la sesión en memoria, se perdía al recargarla de la BD en el
 // mensaje siguiente y el tope nunca saltaba entre mensajes.
 func bumpEscalationCount(sess *session.Session) string {
-	n, _ := strconv.Atoi(sess.GetContext(sm.CtxEscalationCount))
+	return bumpCounter(sess, sm.CtxEscalationCount)
+}
+
+func bumpCounter(sess *session.Session, key string) string {
+	n, _ := strconv.Atoi(sess.GetContext(key))
 	v := strconv.Itoa(n + 1)
-	sess.SetContext(sm.CtxEscalationCount, v)
+	sess.SetContext(key, v)
 	return v
+}
+
+// noAgentsFreePasses son los pases frenados por falta de asesores en horario que no suman al tope: el paciente
+// insiste porque nadie lo atiende, no por un lazo. Tiene límite porque cada aviso se cobra y un contestador
+// automático insistiría sin fin.
+const noAgentsFreePasses = 6
+
+// divertCounterKey es el contador al que suma un pase desviado.
+func divertCounterKey(cfg *config.Config, sess *session.Session, gate string) string {
+	if n, _ := strconv.Atoi(sess.GetContext(sm.CtxNoAgentsPasses)); gate == "no_agents" && businessHoursOpen(cfg) && n < noAgentsFreePasses {
+		return sm.CtxNoAgentsPasses
+	}
+	return sm.CtxEscalationCount
 }
 
 // escalateMaxRetries: intentos totales para EscalateToAgent ante errores transitorios de la API.
@@ -282,7 +299,8 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 					Phone: sess.PhoneNumber, Reason: preState,
 					Attrs: attrs,
 				})
-			// El desvío también suma al tope anti-bucle (guard (2)): sin asesores, un contestador
+			// El desvío también suma al tope anti-bucle (guard (2)), con un margen aparte en horario
+			// (divertCounterKey): sin asesores, un contestador
 			// automático que re-escala sin fin recibía este aviso y el menú en cada vuelta. Al paciente
 			// que pide un asesor una o dos veces de noche le sigue llegando igual.
 			// Sin asesores conectados (en horario) y con un reintento que sirve, el paciente elige:
@@ -317,7 +335,8 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 			}
 			r.WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
 			if countsTowardCap {
-				r.WithContext(sm.CtxEscalationCount, bumpEscalationCount(sess))
+				key := divertCounterKey(cfg, sess, gate)
+				r.WithContext(key, bumpCounter(sess, key))
 			}
 			sm.DivertPendingPreEscalation(ctx)
 			return escalationDiverted(preState, detail, r), nil

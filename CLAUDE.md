@@ -533,7 +533,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   campo de CUPS de Néctar se le rechazan al asesor con `services.AgentCupsQuantityProblem`); 3 lecturas fallidas
   seguidas de la orden (también la de la EMG, UPLOAD_EMG_ORDER) → agente (`ocr_lecturas_fallidas`); al tope de 3
   escalaciones (persistido; se reinicia cuando un agente atiende y devuelve) suman SOLO los ciclos del paciente,
-  entregados o desviados por «no hay asesores»: pedir asesor y agotar reintentos (`sm.EscalationCountsTowardCap`,
+  entregados o desviados por «no hay asesores» (en horario, los primeros 6 desvíos no suman: `noAgentsFreePasses`, contador `no_agents_passes`): pedir asesor y agotar reintentos (`sm.EscalationCountsTowardCap`,
   tabla en `escalation_reasons.go`; motivo vacío o nuevo sin clasificar suma). Las que dispara el bot (orden dudosa,
   B-05, B-10, SANITAS, fallos) ni suman ni cortan; `bot_disabled` exento. Tras el corte el bot calla salvo sus
   botones y «menú», y lo ignorado no renueva la sesión.
