@@ -420,6 +420,12 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					fail(call, err)
 					continue
 				}
+				// Sin candidatos no hay entre qué elegir: en vez de cortar a una persona, el modelo sigue con lo
+				// que contestó el paciente.
+				if len(orderCandidates(st.sess)) == 0 {
+					fail(call, errors.New("leer_orden no sirve en este caso: usa lo que contestó el paciente con devolver_al_bot, pregúntale lo que falte o pásalo a una persona"))
+					continue
+				}
 				return a.readOrder(ctx, st)
 			case actionReturnMenu:
 				if err := parseEmpty(call.Args); err != nil {

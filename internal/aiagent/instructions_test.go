@@ -310,3 +310,15 @@ func TestInstructions_StuckExplainsFormatWithoutExamples(t *testing.T) {
 		t.Error("el correo y el dominio de ejemplo los frena el guard")
 	}
 }
+
+// Una palabra mal escrita («coviculado») se parece a una opción: el asistente la confirma antes de pasar el
+// caso a una persona, y nunca escribe su razonamiento.
+func TestInstructions_StuckConfirmsClosestOption(t *testing.T) {
+	got := instructions("max_reintentos", "REG_USER_TYPE")
+	if !strings.Contains(got, "pregúntale si quiso decir esa") || !strings.Contains(got, "antes de pasarlo a una persona") {
+		t.Error("falta confirmar la opción más parecida")
+	}
+	if !strings.Contains(got, "sin contar tus dudas ni tu razonamiento") {
+		t.Error("falta pedir solo el mensaje para el paciente")
+	}
+}

@@ -204,15 +204,26 @@ func TestLeerOrden_NotACandidateHandsOff(t *testing.T) {
 	assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_not_candidate")
 }
 
-// Sin candidatos de la duda (p. ej. la guarda de contradicción) no hay entre qué elegir: persona, sin
-// pagar la segunda lectura.
-func TestLeerOrden_NoCandidatesHandsOff(t *testing.T) {
+// Sin candidatos de la duda (p. ej. la guarda de contradicción) leer_orden no puede decidir: la acción se
+// rechaza, sin pagar la segunda lectura, y el modelo elige otra (antes cortaba a una persona sin decirle nada
+// al paciente, aunque acabara de contestar la duda).
+func TestLeerOrden_NoCandidatesLetsTheModelChoose(t *testing.T) {
 	for name, cands := range map[string][]string{"sin clave": nil, "lista vacía": {}} {
 		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, cands...)
-		r, ports, sink := leerOrden(t, so, OrderReading{Code: "883210", Confident: true}, nil)
-		assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_no_candidates")
-		if len(ports.orderReads) != 0 {
-			t.Fatalf("%s: sin candidatos no se paga la segunda lectura", name)
+		fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReadOrder, `{}`), {Text: "¿Es primera vez o control?"}}}
+		a, ports, _ := newTestAgent(fake)
+		r, err := a.Turn(context.Background(), so, textMsg("es control"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ports.orderReads) != 0 || len(ports.returns) != 0 {
+			t.Fatalf("%s: no se paga la lectura ni se devuelve: %+v %+v", name, ports.orderReads, ports.returns)
+		}
+		if r.NextState == sm.StateEscalateToAgent {
+			t.Fatalf("%s: no debía cortar a una persona", name)
+		}
+		if len(fake.Requests) != 2 {
+			t.Fatalf("%s: el modelo debía poder elegir otra acción: %d llamadas", name, len(fake.Requests))
 		}
 	}
 }

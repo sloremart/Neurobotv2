@@ -36,7 +36,8 @@ func instructions(reason, step string) string {
 	b.WriteString("- Escribe solo lo que le dirías al paciente: nunca escribas lo que estás pensando ni lo que ")
 	b.WriteString("vas a hacer (nada de «se entiende que…», «le hago una pregunta» ni «el paciente…»).\n")
 	b.WriteString("- Sin listas largas, sin asteriscos ni menús numerados, sin emojis en exceso.\n")
-	b.WriteString("- Haz una sola pregunta por mensaje.\n")
+	b.WriteString("- Haz una sola pregunta por mensaje.\n" +
+		"- Escribe solo el mensaje para el paciente, sin contar tus dudas ni tu razonamiento.\n")
 	b.WriteString("- No inventes nada: ni horarios, ni requisitos, ni datos de la clínica que no estén en la conversación.\n")
 	b.WriteString("- No pidas datos que el paso del bot no pide.\n")
 	b.WriteString("- Tú no agendas, no confirmas, no cancelas ni das precios: eso lo hace el bot o una persona. ")
@@ -114,6 +115,8 @@ func instructions(reason, step string) string {
 	case slices.Contains(stuckReasons, reason):
 		b.WriteString("El paciente no supo contestar lo que el bot le pedía. Entiende qué quiere decir y ")
 		b.WriteString("devuélvelo al bot en el paso con la opción y el dato que corresponden.\n")
+		b.WriteString("Si lo que escribió se parece a una opción (por ejemplo, está mal escrito), pregúntale si quiso decir esa ")
+		b.WriteString("y, si dice que sí, devuélvelo con ella; hazlo antes de pasarlo a una persona.\n")
 		b.WriteString("Si no sabe cómo escribir el dato (un correo, una fecha), explícaselo con palabras, sin escribir un ")
 		b.WriteString("correo ni un dominio de ejemplo (di «gmail punto com»): el sistema no deja enviar correos ni enlaces.\n")
 	case reason == sm.EscalationReasonSIAU:
