@@ -100,6 +100,10 @@ const (
 	// asistente; CtxAIAgentReturnRejections, cuántas rechazó en la estancia.
 	CtxAIAgentReturnRejected   = session.CtxAIAgentReturnRejected
 	CtxAIAgentReturnRejections = session.CtxAIAgentReturnRejections
+	// CtxAIAgentHandoffTalk lleva lo hablado en la estancia hasta que la escalación decide; CtxAIAgentPriorHandoff
+	// lo conserva cuando no había asesores, para la estancia siguiente.
+	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
+	CtxAIAgentPriorHandoff = session.CtxAIAgentPriorHandoff
 )
 
 // AIAgentReturnRejectedText es el texto del mensaje virtual con que el worker le entrega al

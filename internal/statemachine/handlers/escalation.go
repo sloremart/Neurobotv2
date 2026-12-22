@@ -334,6 +334,10 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
 			}
 			r.WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
+			// El caso venía del asistente y nadie lo tomó: si el paciente vuelve con él, sabe qué se habló.
+			if pass := sess.GetContext(sm.CtxAIAgentHandoffTalk); pass != "" {
+				r.WithContext(sm.CtxAIAgentPriorHandoff, pass)
+			}
 			if countsTowardCap {
 				key := divertCounterKey(cfg, sess, gate)
 				r.WithContext(key, bumpCounter(sess, key))
@@ -685,6 +689,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		}
 		return escalationExit(r).
 			WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts, "escalation_note").
+			WithClearCtx(session.AIAgentMemoryKeys...).
 			WithContext("pre_escalation_state", preState).
 			WithContext("escalation_team", teamID).
 			WithEvent("escalated_to_agent", map[string]interface{}{

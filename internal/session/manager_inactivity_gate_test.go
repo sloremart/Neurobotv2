@@ -218,3 +218,32 @@ func TestInactivityClose_FinishesAIAgentConversationAbandoned(t *testing.T) {
 		t.Fatalf("abandonadas = %v", abandoned)
 	}
 }
+
+// Lo que el asistente recuerda de un pase sin asesores lleva texto del paciente: no sobrevive al cierre
+// por inactividad ni a la toma de una persona.
+func TestAIAgentMemory_ClearedOnCloseAndTakeover(t *testing.T) {
+	var cleared []string
+	repo := &mockRepo{}
+	repo.findInactiveFn = func(_ context.Context, _ int) ([]InactiveSession, error) {
+		s := inactiveSess("s-ai", "ESCALATION_RETAKE", 200)
+		s.Reminders = 1
+		return []InactiveSession{s}, nil
+	}
+	repo.clearContextFn = func(_ context.Context, _ string, keys ...string) error {
+		cleared = append(cleared, keys...)
+		return nil
+	}
+	m := NewSessionManager(repo, 30)
+	m.checkInactiveSessions(context.Background(), InactivityDeps{BirdClient: &inactivityBirdMock{}, ReminderMin: 10, CloseMin: 30})
+	if !slices.Contains(cleared, CtxAIAgentPriorHandoff) {
+		t.Errorf("cierre por inactividad: borradas %v", cleared)
+	}
+	cleared = nil
+	s := &Session{ID: "s-ai", Context: map[string]string{CtxAIAgentPriorHandoff: "x"}}
+	if err := m.Escalate(context.Background(), s, "manual_takeover"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cleared, CtxAIAgentPriorHandoff) || s.Context[CtxAIAgentPriorHandoff] != "" {
+		t.Errorf("toma de una persona: borradas %v, en memoria %q", cleared, s.Context[CtxAIAgentPriorHandoff])
+	}
+}

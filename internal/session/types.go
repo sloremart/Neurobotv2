@@ -169,14 +169,24 @@ const (
 	CtxAIAgentReturnRejected = "ai_agent_return_rejected"
 	// CtxAIAgentReturnRejections cuenta las devoluciones rechazadas en la estancia.
 	CtxAIAgentReturnRejections = "ai_agent_return_rejections"
+	// CtxAIAgentHandoffTalk es lo hablado en la estancia que acaba de pasar a una persona (resumen y últimos
+	// mensajes, JSON): vive hasta que la escalación decide en ese mismo turno.
+	CtxAIAgentHandoffTalk = "ai_agent_handoff_talk"
+	// CtxAIAgentPriorHandoff es ese mismo dato cuando no había asesores y nadie tomó el caso: si el paciente
+	// vuelve al asistente en la sesión, el modelo sabe qué se habló.
+	CtxAIAgentPriorHandoff = "ai_agent_prior_handoff"
 )
+
+// AIAgentMemoryKeys es lo que el asistente recuerda entre estancias de la misma sesión. Se borra cuando
+// una persona atiende el caso y al terminar la sesión (lleva texto del paciente).
+var AIAgentMemoryKeys = []string{CtxAIAgentPriorHandoff}
 
 // AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries
 // (el contador que limita las entradas). Se borran al salir de AI_AGENT y al cerrar la sesión.
 var AIAgentFlowKeys = []string{
 	CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
 	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentOrderCandidates, CtxAIAgentHandoff, CtxAIAgentReturnRejected,
-	CtxAIAgentReturnRejections, CtxAIAgentNote, CtxAIAgentLastTurnAt,
+	CtxAIAgentReturnRejections, CtxAIAgentNote, CtxAIAgentLastTurnAt, CtxAIAgentHandoffTalk,
 }
 
 // ContactPhoneOf devuelve el teléfono del paciente de una sesión de Néctar en la forma de
