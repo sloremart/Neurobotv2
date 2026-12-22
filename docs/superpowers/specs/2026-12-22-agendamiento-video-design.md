@@ -2,7 +2,7 @@
 
 **Fecha:** 2026-12-22 · **Rama:** `docs/agendamiento-video` (desde `origin/main` 50b7bf9) · **Estado:** por aprobar.
 **Base:** `docs/sueno-eeg/` (análisis y plan §5, respuestas del área) y la fase 1 (`2026-12-16-agendamiento-eeg-design.md`).
-**Refutado contra el código** el 22-dic (revisión independiente): 3 críticos y 10 importantes, ya incorporados.
+**Refutado contra el código** el 22-dic (revisión independiente del diseño y otra del plan); hallazgos incorporados.
 
 ## Por qué
 
@@ -48,13 +48,16 @@ termina el sábado a las 6:00.
 
 ### A. Duración (entrega 1)
 - Fuentes: sufijo del código, cantidad mayor que 1 y «N HORAS / N H / N HRS» en el nombre **y en las observaciones** leídas. Todas las
-  que existan deben coincidir; dos distintas (p. ej. «ayuno 8 horas») = conflicto = sin duración. Valen 4, 6, 12, 24, 48 y 72. El
-  `-1` es la forma pediátrica, no una hora.
-- Prompt del OCR: excepción para `891901`: el número tras el guion son horas y va en la cantidad.
+  que existan deben coincidir; dos distintas = conflicto = sin duración. Valen 4, 6, 12, 24, 48 y 72. El `-1` es la forma pediátrica,
+  no una hora.
+- Un número de horas que habla de otra cosa (ayuno, sueño, dormir, privación, vigilia, «cada», «antes») **no cuenta**; un rango («12 A 24
+  HORAS») es conflicto. Sin esto, «ayuno 6 horas» sería un video de 6 h.
+- Prompt del OCR: excepción para `891901`: el número tras el guion o las horas del estudio van a `observations` («12 HORAS»), nunca a la
+  cantidad. Así se distingue una orden que dice horas de una que trae cantidad 12, que es la pregunta abierta 1.
 - Se lee en VALIDATE_OCR antes de que el nombre leído se cambie por el del catálogo (`medical_order.go:1141`).
-- Evento `agendar/video_hours_read` en cada validación (al analizar se cuenta por sesión, sin estado nuevo): `hours` y `source` (`codigo`, `cantidad`, `nombre`, `observaciones`,
-  `conflicto`, `ninguna`). Sin PII.
-- La nota al asesor dice la cantidad y el nombre leídos, que hoy no ve.
+- Evento `agendar/video_hours_read` con motivo `video_codigo`, `video_cantidad`, `video_nombre`, `video_observaciones`, `video_conflicto` o
+  `video_ninguna` y las horas. Sin PII. Lo que escribe un asesor (sin nombre) no lo emite. Al analizar vale el **primero** de cada
+  sesión: al revalidar, el nombre ya es el del catálogo.
 
 ### B. Código (entrega 2)
 - Con duración, la línea pasa a `891901-N` con cantidad 1. Repetir la validación da lo mismo.
@@ -65,7 +68,8 @@ termina el sábado a las 6:00.
 - Agendable = 4, 6 o 12 h, fila base activa con `agenda_bot`, y sin sedación.
 - El paciente ve «… de 12 horas» en «¿Es correcto?».
 - Búsqueda manual: no ofrece filas `891901-N`; el `891901` a secas va al asesor, como hoy.
-- Asesor que devuelve la orden con `/bot cups` o el campo de Néctar: `891901-12` o `891901:12`; sin horas se le rechaza con el motivo.
+- Asesor que devuelve la orden con `/bot cups` o el campo de Néctar: `891901-12` o `891901:12`. Con la casilla
+  encendida, sin horas o con una duración que el bot no agenda se le rechaza con el motivo; apagada, como hoy.
 
 ### C. Cupos
 - Franja `[5, 7)`: cubre 5:30–5:55 y deja fuera el EEG y el cupo de las 17:00. Nunca el mismo día: a la 1:00 a. m. la agenda ofrecería
@@ -77,12 +81,13 @@ termina el sábado a las 6:00.
   que terminan (inicio + horas/24 ≥ D). Con 3 días hacia atrás basta. Ninguna duración agendable libera un equipo dentro de la
   misma franja, así que contar por día no pierde nada frente a contar por hora.
 - Lectura nueva de SIESA: citas del médico 24 con `891901*` y estado distinto de `C`, por día y horas. Sin duración legible → 24 h.
-- El día sale si ya hay 6. Fuente inyectada con un setter, como los festivos; sin fuente o con error, cero cupos de video. Caché de
-  1 minuto para buscar.
+- El día sale si ya hay 6. Fuente inyectada con un setter, como los festivos; sin fuente o con error, cero cupos de video. Sin caché: al
+  liberarse un cupo o al chocar con un día lleno, un dato de hace un minuto haría perder el aviso o repetir el choque.
 - **Al grabar:** candado del proceso → lectura sin caché, **fuera de la transacción** → `Create` → soltar. Si está lleno, cupo tomado
   (`ErrSlotTaken`), que ya vuelve a buscar. Dentro de la transacción podría interbloquear con SIESA.
 - Al reprogramar se descuenta la cita que se mueve, en la búsqueda y al grabar.
-- Riesgo aceptado: un asesor que grabe en SIESA en ese mismo segundo.
+- Riesgos aceptados: un asesor que grabe en SIESA en ese mismo segundo, y mover un día completo de agenda desde el dashboard, que no
+  mira equipos.
 - «1 EEG a la vez» ya lo garantiza la agenda (cupos de 60 min, un médico).
 
 ### E. Grabación
@@ -90,11 +95,12 @@ termina el sábado a las 6:00.
   error propio que manda **al asesor**: hoy ese error cerraría la conversación (`slots.go:2346`).
 
 ### F. Lista de espera
-- Aviso por cupo liberado: la capacidad se mide con un CUPS «representante» por asunto (`waiting_list_check.go:120`), y EEG y video
-  comparten médico y asunto. Si toca `891901` a secas da 0 y **ni el EEG avisa**. Pasa a un representante por familia (EEG y
-  video), cada una con su propia capacidad.
+- La tarea diaria y el aviso por cupo liberado, los dos. En el segundo, la capacidad se mide con un CUPS «representante» por asunto (`waiting_list_check.go:120`), y EEG y video
+  comparten médico y asunto. Si toca `891901` a secas da 0 y **ni el EEG avisa**. Pasa a tres familias (EEG,
+  video y todo lo demás junto, como hoy), cada una con su capacidad.
 - Capacidad de video = por día, el menor entre cupos y equipos libres: con un equipo libre no se avisa a seis personas.
-- Las esperas `891901-N` entran en los elegibles; una por paciente aunque cambie la duración; un video futuro de cualquier duración
+- Las esperas `891901-N` entran en los elegibles; una por paciente: misma duración =
+  duplicada, distinta = la nueva reemplaza a la vieja; un video futuro de cualquier duración
   cuenta como cita ya existente.
 
 ### G. Tope MRC
