@@ -1319,6 +1319,9 @@ func TestVideoDayFull_DayLong(t *testing.T) {
 		},
 		"se mueve al día siguiente": {day: next, videos: append(videosOn(on(next), 5), mine), exclude: mine.AppointmentID},
 		"y otra no puede":           {day: next, videos: append(videosOn(on(next), 5), mine), want: true},
+		"se mueve al día anterior": {
+			day: mon, videos: append(videosOn(on(next), 5), videoAt(on(next)+" 05:30", 24)), exclude: videoAt(on(next)+" 05:30", 24).AppointmentID,
+		},
 	} {
 		svc := sleepSlotService(&fakeSleepBookings{bookings: c.sleep}, &fakeVideoBookings{bookings: c.videos})
 		svc.SetHolidaySource(func() config.BusinessHours {
