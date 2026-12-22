@@ -93,28 +93,37 @@ func IsVideo(code string) bool {
 var videoDurations = domain.VideoDurations
 
 var (
-	// writtenHours: «12 HORAS», «24H», «6-12 HRS», «12 A 24 HORAS», «12 (DOCE) HORAS». El grupo 1 es el
-	// primer número de un rango (vacío si no lo hay) y el 2, el número pegado a la unidad.
-	writtenHours = regexp.MustCompile(`(?:\b(\d{1,2})\s*(?:-|/|\bA\b|\bO\b)\s*)?(\d{1,2})\s*(?:\([A-Z ]+\)\s*)?(?:HORAS|HORA|HRS|HR|HS|H)\b`)
-	// Horas que hablan de otra cosa: la preparación o la toma de un medicamento, no la duración.
-	otherHoursBefore = regexp.MustCompile(`\b(?:AYUNO|SUENO|DORMIR|PRIVACION|TRASNOCHO|VIGILIA|CADA|ANTES|PREVIO|PREVIAS)\W+(?:\w+\W+){0,2}$`)
-	otherHoursAfter  = regexp.MustCompile(`^\s*(?:ANTES|PREVIO|PREVIAS|DE\s+(?:AYUNO|SUENO|PRIVACION|VIGILIA))\b`)
+	// writtenHours: «12 HORAS», «24H», «12-HORAS», «6-12 HRS», «12 A 24 HORAS». El grupo 1 es el primer número de
+	// un rango (vacío si no lo hay) y el 2, el pegado a la unidad. No vale tras otro dígito ni una hora de reloj.
+	writtenHours = regexp.MustCompile(`(?:^|[^\d:])(?:(\d{1,2})\s*(?:-|/|\bA\b|\bO\b|\bY\b)\s*)?\b(\d{1,2})\s*-?\s*(?:HORAS|HORA|HRAS|HRS|HR|HS|H)\b`)
+	// onlyHours: el trozo dice la duración y nada más («12 HORAS», «POR 12 HRS», «DURACION: 12 HORAS»).
+	onlyHours = regexp.MustCompile(`^(?:DURACION|DURANTE|POR|DE|X|:|\s)*(?:\d{1,2}\s*(?:-|/|A|O|Y)\s*)?\d{1,2}\s*-?\s*(?:HORAS|HORA|HRAS|HRS|HR|HS|H)$`)
+	// videoWords: el trozo habla del estudio.
+	videoWords = regexp.MustCompile(`VIDEO|TELEMETRI|MONITOR|ELECTROENCEF|\bEEG\b|REGISTRO`)
+	// otherHours: aunque nombre el estudio, las horas pueden ser de la preparación, de un medicamento, de un plazo
+	// o de un límite. En la duda no se cuentan: el caso va al asesor.
+	otherHours     = regexp.MustCompile(`AYUN|SUENO|DORMI|DURMI|DESPIERT|PRIVACI|TRASNOCH|DESVEL|VIGILIA|COMER|\bCADA\b|\bC/|\bANTES\b|PREVI|DESPUES|\bHACE\b|ULTIMAS|RESULTADO|CONTROL|\bA LAS\b|LLEGAR|PRESENTARSE|EDAD|HASTA|MAYOR|MENOR|MENOS|MINIMO|MAXIMO|\bDIAS?\b|HORAS?\s*X\s*\d`)
+	wordsInParens  = regexp.MustCompile(`\([A-Z ]+\)`)
+	numberInParens = regexp.MustCompile(`\(\s*(\d{1,2})\s*\)`)
 )
 
-// hoursInText devuelve los números de horas que un texto de la orden dice sobre la duración del estudio.
+// hoursInText devuelve las horas que un texto de la orden dice sobre la duración del estudio. Solo cuentan las
+// escritas solas o en el mismo trozo (entre comas, puntos o saltos de línea) que nombra el estudio.
 func hoursInText(text string) []int {
 	folded := accentFolder.Replace(strings.ToUpper(text))
+	folded = numberInParens.ReplaceAllString(wordsInParens.ReplaceAllString(folded, " "), " $1 ")
 	var hours []int
-	for _, m := range writtenHours.FindAllStringSubmatchIndex(folded, -1) {
-		if otherHoursBefore.MatchString(folded[:m[0]]) || otherHoursAfter.MatchString(folded[m[1]:]) {
+	for _, part := range strings.FieldsFunc(folded, func(r rune) bool { return strings.ContainsRune(",.;\r\n", r) }) {
+		part = strings.TrimSpace(part)
+		if otherHours.MatchString(part) || !onlyHours.MatchString(part) && !videoWords.MatchString(part) {
 			continue
 		}
-		for _, g := range [][2]int{{m[2], m[3]}, {m[4], m[5]}} {
-			if g[0] < 0 {
-				continue
-			}
-			if n, err := strconv.Atoi(folded[g[0]:g[1]]); err == nil {
-				hours = append(hours, n)
+		for _, m := range writtenHours.FindAllStringSubmatch(part, -1) {
+			for _, digits := range m[1:] {
+				// Un 1 no es una duración: es la forma pediátrica «-1» o la cantidad escrita delante.
+				if n, err := strconv.Atoi(digits); err == nil && n > 1 {
+					hours = append(hours, n)
+				}
 			}
 		}
 	}

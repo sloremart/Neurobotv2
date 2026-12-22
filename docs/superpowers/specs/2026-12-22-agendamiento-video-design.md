@@ -50,10 +50,10 @@ termina el sábado a las 6:00.
 - Fuentes: sufijo del código, cantidad mayor que 1 y «N HORAS / N H / N HRS» en el nombre **y en las observaciones** leídas. Todas las
   que existan deben coincidir; dos distintas = conflicto = sin duración. Valen 4, 6, 12, 24, 48 y 72. El `-1` es la forma pediátrica,
   no una hora.
-- Un número de horas que habla de otra cosa (ayuno, sueño, dormir, privación, vigilia, «cada», «antes») **no cuenta**; un rango («12 A 24
-  HORAS») es conflicto. Sin esto, «ayuno 6 horas» sería un video de 6 h.
-- Prompt del OCR: excepción para `891901`: el número tras el guion o las horas del estudio van a `observations` («12 HORAS»), nunca a la
-  cantidad: el paciente vería «Cantidad: 12» en «¿Es correcto?». Si la orden trae cantidad 12, esa ya vale como horas.
+- En los textos solo cuentan las horas escritas solas («POR 12 HORAS») o en el mismo trozo que nombra el estudio, y nunca si ese trozo
+  habla de ayuno, sueño, medicamentos, plazos o límites. Una duración inventada es el peor fallo; una perdida va al asesor. Un rango
+  («12 A 24 HORAS») es conflicto.
+- Prompt del OCR: en `891901` el número tras el guion va a la cantidad, porque son horas (el área, 22-dic); `-1` es pediátrica.
 - Se lee en VALIDATE_OCR antes de que el nombre leído se cambie por el del catálogo (`medical_order.go:1141`).
 - Evento `agendar/video_hours_read` con motivo `video_codigo`, `video_cantidad`, `video_nombre`, `video_observaciones`, `video_conflicto` o
   `video_ninguna` y las horas. Sin PII. Lo que escribe un asesor (sin nombre) no lo emite. Al analizar vale el **primero** de cada

@@ -686,9 +686,9 @@ func TestAddUncodedFrom_DeduplicatesWithinJointRead(t *testing.T) {
 	}
 }
 
-// En el 891901 (videotelemetría) el número tras el guion son horas: va a las observaciones, no a la cantidad
-// (el paciente la vería en «¿Es correcto?»). El resto de los sufijos sigue siendo cantidad.
-func TestSystemPrompt_VideoHoursGoToObservations(t *testing.T) {
+// En el 891901 (videotelemetría) el número tras el guion son las horas y va a la cantidad (el área: «la
+// cantidad son siempre las horas»), salvo «-1», la forma pediátrica.
+func TestSystemPrompt_VideoSuffixGoesToQuantity(t *testing.T) {
 	rec, svc := newRecordingOpenAI(t, cupsPage1)
 	if _, err := svc.AnalyzeImage(context.Background(), "data:image/jpeg;base64,AAAA"); err != nil {
 		t.Fatal(err)
@@ -699,7 +699,7 @@ func TestSystemPrompt_VideoHoursGoToObservations(t *testing.T) {
 			prompt += line
 		}
 	}
-	for _, want := range []string{"DURACIÓN", "observations", "12 HORAS"} {
+	for _, want := range []string{"quantity=12", "horas", "-1"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("la excepción del 891901 no dice %q: %q", want, prompt)
 		}
