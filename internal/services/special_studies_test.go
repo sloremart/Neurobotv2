@@ -51,7 +51,6 @@ func TestSpecialStudyBookable(t *testing.T) {
 		{"base inactiva", repo(map[string]*domain.Procedure{"891402": inactive}), "891402", false},
 		{"solo la variante con sufijo tiene casilla", repo(map[string]*domain.Procedure{"891402": noBox, "891402-1": on}), "891402-1", false},
 		{"sin fila", repo(nil), "891402", false},
-		{"sueno con casilla", repo(map[string]*domain.Procedure{"891704": on}), "891704", false},
 		{"no especial", repo(map[string]*domain.Procedure{"883101": on}), "883101", false},
 	}
 	for _, c := range cases {
@@ -217,7 +216,7 @@ func TestNormalizeVideoEntries_KeepsSedation(t *testing.T) {
 
 func TestCatalogCode(t *testing.T) {
 	for in, want := range map[string]string{
-		"891901-12": "891901", "891901PED": "891901", "891402-1": "891402", "891704PED": "891704PED", "891509-8": "891509-8",
+		"891901-12": "891901", "891901PED": "891901", "891402-1": "891402", "891704PED": "891704", "891509-8": "891509-8",
 	} {
 		if got := CatalogCode(in); got != want {
 			t.Errorf("CatalogCode(%q) = %q, want %q", in, got, want)
@@ -284,5 +283,68 @@ func TestMRCGroupDemands_Video(t *testing.T) {
 		if len(got) != 1 || got[0].Quantity != c.want {
 			t.Errorf("%s×%d: got %+v, want %d", c.cup.Code, c.cup.Quantity, got, c.want)
 		}
+	}
+}
+
+// Cada estudio de sueño tiene su casilla, y sus variantes siguen a la fila base.
+func TestSpecialStudyBookable_Sleep(t *testing.T) {
+	on := &domain.Procedure{IsActive: true, BotSchedules: true}
+	for name, c := range map[string]struct {
+		procs map[string]*domain.Procedure
+		code  string
+		want  bool
+	}{
+		"su casilla":              {map[string]*domain.Procedure{"891704": on}, "891704", true},
+		"solo la del otro":        {map[string]*domain.Procedure{"891704": on, "891703": {IsActive: true}}, "891703", false},
+		"-1 sigue a la base":      {map[string]*domain.Procedure{"891704": on}, "891704-1", true},
+		"PED sigue a la base":     {map[string]*domain.Procedure{"891703": on}, "891703PED", true},
+		"solo la fila con sufijo": {map[string]*domain.Procedure{"891704": {IsActive: true}, "891704-1": on}, "891704-1", false},
+		"inactiva":                {map[string]*domain.Procedure{"891704": {BotSchedules: true}}, "891704", false},
+	} {
+		if got := SpecialStudyBookable(context.Background(), &mockProcRepo{procs: c.procs}, c.code); got != c.want {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+	for code, want := range map[string]string{"891704-1": "891704", "891703PED": "891703"} {
+		if got := CatalogCode(code); got != want {
+			t.Errorf("CatalogCode(%s) = %s, want %s", code, got, want)
+		}
+	}
+}
+
+// La polisomnografía y la titulación de CPAP difieren en un dígito: el nombre leído decide si hay duda.
+func TestSleepNameConflict(t *testing.T) {
+	for _, c := range []struct {
+		code, name, obs string
+		want            bool
+	}{
+		{"891704", "POLISOMNOGRAFIA", "", false},
+		{"891704", "POLISOMNOGRAMA EN TITULACIÓN CPAP", "", true},
+		{"891704", "Estudio con presión  positiva", "", true},
+		{"891704", "POLISOMNOGRAFIA CON BIPAP", "", true},
+		{"891704", "POLISOMNOGRAFIA CON C-PAP", "", true},
+		{"891704", "POLISOMNOGRAFIA", "titulación CPAP", true},
+		{"891704PED", "POLISOMNOGRAFIA CPAP", "", true},
+		{"891703", "TITULACION DE DISPOSITIVO", "", false},
+		{"891703", "POLISOMNOGRAFIA CON CPAP", "", false},
+		{"891703", "POLISOMNOGRAFIA", "", true},
+		{"891704", "", "titulación CPAP", false},
+		{"891703", " ", "", false},
+		{"891402", "ELECTROENCEFALOGRAMA CPAP", "", false},
+	} {
+		if got := SleepNameConflict(c.code, c.name, c.obs); got != c.want {
+			t.Errorf("%s «%s» [%s]: got %v, want %v", c.code, c.name, c.obs, got, c.want)
+		}
+	}
+}
+
+// Un estudio de sueño es un solo cupo en su propia cita, aunque la fila del catálogo diga más.
+func TestGroupByService_SleepOneSpace(t *testing.T) {
+	repo := &mockProcRepo{procs: map[string]*domain.Procedure{
+		"891704": {Code: "891704", Name: "POLISOMNOGRAFIA", IsActive: true, BotSchedules: true, RequiredSpaces: 4},
+	}}
+	groups, err := GroupByServiceFromDB(context.Background(), []CUPSEntry{{Code: "891704", Quantity: 1}}, repo)
+	if err != nil || len(groups) != 1 || groups[0].Espacios != 1 || groups[0].ServiceType != SpecialStudyServiceType {
+		t.Fatalf("got %+v, err=%v", groups, err)
 	}
 }

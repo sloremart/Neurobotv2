@@ -852,8 +852,8 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 const (
 	orderUnprocessableEscalationText = "No pudimos procesar los procedimientos de tu orden médica."
 	orderUnprocessablePromise        = "Te voy a comunicar con un agente para que pueda ayudarte."
-	// specialStudiesEscalationText: la orden trae más de un estudio especial o un EEG con cantidad
-	// mayor que 1 (las dos reglas junto al tope B-10).
+	// specialStudiesEscalationText: la orden trae más de un estudio especial, o un EEG o un estudio de
+	// sueño con cantidad mayor que 1 (las dos reglas junto al tope B-10).
 	specialStudiesEscalationText = "Tu orden necesita que un asesor coordine la cita de estos estudios."
 	specialStudiesPromise        = "Te comunicaremos con un agente para programar tu cita."
 )
@@ -1061,10 +1061,15 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			if cup.Code != "" {
 				// Todo EEG se valida y se graba con su código base: la fila base manda (casilla, asunto y
 				// médicos), aunque exista una fila «-1» activa o se lea «891402PED». El nombre no se toca aquí.
-				if services.IsEEG(cup.Code) {
-					cup.Code = services.SpecialBase(cup.Code)
+				// Un estudio de sueño, solo con su casilla: sin ella sigue tal cual se leyó hasta el asesor.
+				catalogCode := services.CatalogCode(cup.Code)
+				switch {
+				case services.IsEEG(cup.Code), services.IsSleepStudy(cup.Code) && services.SpecialStudyBookable(ctx, procedureRepo, cup.Code):
+					cup.Code = catalogCode
+				case services.IsSleepStudy(cup.Code):
+					catalogCode = cup.Code
 				}
-				proc, code, exists := findActiveProcedure(ctx, procedureRepo, services.CatalogCode(cup.Code))
+				proc, code, exists := findActiveProcedure(ctx, procedureRepo, catalogCode)
 
 				// Un estudio especial (EEG, sueño, video) inactivo o fuera del catálogo no se omite ni
 				// pasa por la segunda lectura: se conserva tal cual leído y CHECK_SPECIAL_CUPS lo manda
@@ -1158,6 +1163,17 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					continue
 				}
 
+				// Polisomnografía y titulación de CPAP difieren en un dígito: si lo leído no va con el código,
+				// lo decide un asesor. También para lo asignado por nombre.
+				if services.IsSleepStudy(code) && sleepReadConflict(cup, code, proc.Name) &&
+					services.SpecialStudyBookable(ctx, procedureRepo, code) {
+					observability.Emit(trace, "agendar", "cups_duda", observability.EmitOpts{
+						Phone: sess.PhoneNumber, Reason: "sueno_cpap", Attrs: map[string]interface{}{"leido": code},
+					})
+					doubts = append(doubts, sleepConflictNote(cup, code))
+					continue
+				}
+
 				// El video conserva sus horas; de la fila base toma lo demás.
 				if !services.IsVideo(code) || services.VideoCodeHours(cup.Code) == 0 {
 					cup.Code = code
@@ -1205,13 +1221,14 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		}
 
 		// Estudios especiales (junto al tope B-10, para que también los vean la búsqueda manual y la
-		// preselección): más de uno distinto por código base, o un EEG con cantidad mayor que 1, los
-		// coordina un asesor. No se adivina si dos EEG son dos estudios o un error de lectura.
+		// preselección): más de uno distinto por código base, o un EEG (o un estudio de sueño con su
+		// casilla) con cantidad mayor que 1, los coordina un asesor. No se adivina si dos EEG son dos estudios o un error de lectura.
 		// El mismo EEG en dos líneas (891402 y 891402-1 quedan los dos en 891402) suma como su cantidad.
 		// Dos videos de distinta duración, o uno con y otro sin ella, también son más de uno.
-		var specialCodes, eegOverQuantity, eegOrder []string
+		var specialCodes, overOne, countedOrder []string
+		overOneStudy := "un EEG"
 		distinctSpecials := map[string]bool{}
-		eegQuantity := map[string]int{}
+		countedQuantity := map[string]int{}
 		for _, cup := range cups {
 			if !services.IsSpecialStudy(cup.Code) {
 				continue
@@ -1223,16 +1240,20 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				distinct = cup.Code
 			}
 			distinctSpecials[distinct] = true
-			if services.IsEEG(cup.Code) {
-				if _, seen := eegQuantity[base]; !seen {
-					eegOrder = append(eegOrder, base)
+			sleep := services.IsSleepStudy(cup.Code) && services.SpecialStudyBookable(ctx, procedureRepo, cup.Code)
+			if sleep {
+				overOneStudy = "«" + cup.Name + "»"
+			}
+			if sleep || services.IsEEG(cup.Code) {
+				if _, seen := countedQuantity[base]; !seen {
+					countedOrder = append(countedOrder, base)
 				}
-				eegQuantity[base] += max(cup.Quantity, 1)
+				countedQuantity[base] += max(cup.Quantity, 1)
 			}
 		}
-		for _, base := range eegOrder {
-			if eegQuantity[base] > 1 {
-				eegOverQuantity = append(eegOverQuantity, fmt.Sprintf("%s (cantidad %d)", base, eegQuantity[base]))
+		for _, base := range countedOrder {
+			if countedQuantity[base] > 1 {
+				overOne = append(overOne, fmt.Sprintf("%s (cantidad %d)", base, countedQuantity[base]))
 			}
 		}
 		if len(distinctSpecials) > 1 {
@@ -1246,16 +1267,16 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					strings.Join(specialCodes, ", "))).
 				WithEvent("special_studies_multiple", map[string]interface{}{"cups": specialCodes}), nil
 		}
-		if len(eegOverQuantity) > 0 {
+		if len(overOne) > 0 {
 			observability.Emit(trace, "agendar", "eeg_quantity_over_one",
-				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": eegOverQuantity}})
+				observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"cups": overOne}})
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithEscalationText(specialStudiesEscalationText, specialStudiesPromise).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonEEGQuantity).
 				WithContext("escalation_note", fmt.Sprintf(
-					"La orden trae un EEG con cantidad mayor que 1: %s. Verifica en la orden si son dos estudios o un error de lectura.",
-					strings.Join(eegOverQuantity, ", "))).
-				WithEvent("eeg_quantity_over_one", map[string]interface{}{"cups": eegOverQuantity}), nil
+					"La orden trae %s con cantidad mayor que 1: %s. Verifica en la orden si son dos estudios o un error de lectura.",
+					overOneStudy, strings.Join(overOne, ", "))).
+				WithEvent("eeg_quantity_over_one", map[string]interface{}{"cups": overOne}), nil
 		}
 
 		// Procedimientos sin código con candidatos que no se pudieron asignar: un agente los lee de la

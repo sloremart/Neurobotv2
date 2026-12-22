@@ -943,8 +943,8 @@ func TestGetAvailableSlots_SpecialNotBookable_NoSlots(t *testing.T) {
 		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2026-03-23": true})
 	}
 
-	// Sueño: nunca lo agenda el bot, aun con la casilla encendida.
-	svc := NewSlotService(eegProcRepo(true), sched)
+	// Sueño con la casilla apagada.
+	svc := NewSlotService(eegProcRepo(false), sched)
 	svc.SetHolidaySource(withHolidays)
 	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891704", MaxSlots: 10})
 	if err != nil || len(slots) != 0 {
@@ -1306,5 +1306,17 @@ func TestWaitingRuns(t *testing.T) {
 	want := [][]string{{"890274"}, {"891901-12", "891901-6"}, {"883101"}, {"891402"}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// --- Polisomnografía y CPAP: una opción por noche con cama libre ---
+
+// Sin quien cuente las camas no se ofrece ninguna noche, aunque la casilla esté marcada.
+func TestSlots_SleepWithoutCapacitySource(t *testing.T) {
+	svc := videoSlotService(&fakeVideoBookings{}, daysFromToday(2)+" 18:00", daysFromToday(2)+" 21:55")
+	for _, code := range []string{"891704", "891703"} {
+		if got := offeredTimes(t, svc, SlotQuery{CupsCode: code}); len(got) != 0 {
+			t.Fatalf("%s: got %v", code, got)
+		}
 	}
 }

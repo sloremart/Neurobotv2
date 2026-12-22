@@ -303,9 +303,11 @@ func GroupByServiceFromDB(ctx context.Context, cups []CUPSEntry, procRepo reposi
 			if proc.RequiredSpaces >= 1 {
 				ec.RequiredSpaces = proc.RequiredSpaces
 			}
-			// Un video ocupa un solo cupo, dure lo que dure.
-			if IsVideo(c.Code) {
+			// Un video ocupa un solo cupo, dure lo que dure, y una noche de sueño también.
+			if IsVideo(c.Code) || IsSleepStudy(c.Code) {
 				ec.RequiredSpaces = 1
+			}
+			if IsVideo(c.Code) {
 				ec.Name = VideoName(proc.Name, VideoCodeHours(c.Code))
 			}
 		}

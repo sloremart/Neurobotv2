@@ -103,7 +103,7 @@ const (
 	// EscalationReasonSpecialStudiesMultiple: la orden trae más de un estudio especial (EEG, sueño o
 	// video, contados por código base); un asesor coordina sus citas.
 	EscalationReasonSpecialStudiesMultiple = "estudios_especiales_varios"
-	// EscalationReasonEEGQuantity: la orden trae un EEG con cantidad mayor que 1; no se adivina si son
+	// EscalationReasonEEGQuantity: la orden trae un EEG, o un estudio de sueño, con cantidad mayor que 1; no se adivina si son
 	// dos estudios o un error de lectura.
 	EscalationReasonEEGQuantity = "eeg_cantidad"
 )
@@ -136,7 +136,7 @@ var escalationReasonFromPatient = map[string]bool{
 	EscalationReasonPatientAsked:        true,
 	EscalationReasonOCRAskedForAgent:    true,
 	EscalationReasonEmgAskedForAgent:    true,
-	EscalationReasonNoCoverage:          true, // eligió «agente» ante el procedimiento sin convenio
+	EscalationReasonNoCoverage:          true, // eligió «agente» ante el procedimiento sin convenio (o es de sueño, que va directo)
 	EscalationReasonMaxRetries:          true,
 	EscalationReasonAIRecoveryExhausted: true,
 	EscalationReasonSIAU:                true, // lo pidió el paciente desde el menú

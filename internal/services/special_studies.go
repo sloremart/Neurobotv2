@@ -38,11 +38,49 @@ func IsEEG(code string) bool {
 	return eegBases[SpecialBase(code)]
 }
 
-// CatalogCode es el código con el que se busca en el catálogo: el base si es un EEG o un video, cuya fila
+// cpapBase es la titulación de CPAP; el otro estudio de sueño, 891704, es la polisomnografía.
+const cpapBase = "891703"
+
+// IsSleepStudy indica si el código es una polisomnografía o una titulación de CPAP.
+func IsSleepStudy(code string) bool {
+	return sleepBases[SpecialBase(code)]
+}
+
+// IsCPAP indica si el código es una titulación de CPAP.
+func IsCPAP(code string) bool {
+	return SpecialBase(code) == cpapBase
+}
+
+// PositivePressureWords son las formas de nombrar la presión positiva en una orden (sin tildes, en mayúsculas).
+func PositivePressureWords() []string { return []string{"PRESION POSITIVA", "CPAP", "BPAP"} }
+
+// mentionsCPAP dice si un texto de la orden habla de la titulación de CPAP.
+func mentionsCPAP(text string) bool {
+	folded := strings.NewReplacer("-", "", ".", "").Replace(accentFolder.Replace(strings.ToUpper(text)))
+	folded = strings.Join(strings.Fields(folded), " ")
+	return slices.ContainsFunc(append(PositivePressureWords(), "TITULACION", "BIPAP"), func(w string) bool {
+		return strings.Contains(folded, w)
+	})
+}
+
+// SleepNameConflict dice si lo leído no va con el código de un estudio de sueño: la polisomnografía y la
+// titulación de CPAP difieren en un dígito. En la polisomnografía se miran también las observaciones. Sin
+// nombre (lo escribió un asesor) no hay con qué comparar.
+func SleepNameConflict(code, readName, observations string) bool {
+	switch {
+	case !IsSleepStudy(code) || strings.TrimSpace(readName) == "":
+		return false
+	case IsCPAP(code):
+		return !mentionsCPAP(readName)
+	}
+	return mentionsCPAP(readName) || mentionsCPAP(observations)
+}
+
+// CatalogCode es el código con el que se busca en el catálogo: el base si es un estudio especial, cuya fila
 // base manda siempre (asunto, médicos, nombre, preparación, dirección y casilla) aunque exista una fila con
 // sufijo; cualquier otro código queda igual.
 func CatalogCode(code string) string {
-	if IsEEG(code) || IsVideo(code) {
+	if IsSpecialStudy(code) {
 		return SpecialBase(code)
 	}
 	return code
@@ -60,11 +98,11 @@ func catalogCodes(codes []string) []string {
 // BookableVideoHours son las duraciones de video que agenda el bot; las de varios días van con un asesor.
 func BookableVideoHours() []int { return []int{4, 6, 12} }
 
-// SpecialStudyBookable indica si el bot puede agendar el código: agenda un especial solo si es un EEG, o un video de
-// BookableVideoHours, y su fila BASE del catálogo está activa con agenda_bot. Nunca lee la fila con sufijo; error o fila
+// SpecialStudyBookable indica si el bot puede agendar el código: agenda un especial solo si es un EEG, un estudio de
+// sueño o un video de BookableVideoHours, y su fila BASE del catálogo está activa con agenda_bot. Nunca lee la fila con sufijo; error o fila
 // ausente = no.
 func SpecialStudyBookable(ctx context.Context, repo repository.ProcedureRepository, code string) bool {
-	if !IsEEG(code) && !slices.Contains(BookableVideoHours(), VideoCodeHours(code)) {
+	if !IsEEG(code) && !IsSleepStudy(code) && !slices.Contains(BookableVideoHours(), VideoCodeHours(code)) {
 		return false
 	}
 	p, err := repo.FindByCode(ctx, SpecialBase(code))

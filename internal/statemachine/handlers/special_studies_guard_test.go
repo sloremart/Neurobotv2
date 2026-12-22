@@ -56,10 +56,11 @@ func TestCheckSpecialCups_BookableEEG_Proceeds(t *testing.T) {
 }
 
 func TestCheckSpecialCups_SpecialNotBookable_Escalates(t *testing.T) {
-	// La casilla está puesta en el sueño y el video: el sueño, y el video de varios días o sin horas, igual van al asesor.
+	// La casilla está puesta en un estudio de sueño y en el video: el otro de sueño, y el video de varios días
+	// o sin horas, igual van al asesor.
 	for _, code := range []string{"891402-1", "891402PED", "891704", "891901-24", "891901", "891401"} {
 		t.Run(code, func(t *testing.T) {
-			repo, _ := specialCatalog("891704", "891901")
+			repo, _ := specialCatalog("891703", "891901")
 			res, err := checkSpecialCupsHandler(repo)(context.Background(), specialSess(sm.StateCheckSpecialCups, code), textM(""))
 			if err != nil {
 				t.Fatal(err)
@@ -107,7 +108,7 @@ func assertSpecialRescheduleEscalation(t *testing.T, res *sm.StateResult) {
 // Review Focus 2: las cuatro entradas a reprogramar caen en SEARCH_SLOTS con reschedule_appt_id.
 // slotSvc es nil: si buscara cupos, la prueba entraría en pánico.
 func TestSearchSlots_RescheduleOfBlockedSpecial_Escalates(t *testing.T) {
-	repo, _ := specialCatalog("891704") // el sueño con casilla tampoco lo agenda el bot
+	repo, _ := specialCatalog()
 	sess := specialSess(sm.StateSearchSlots, "891704")
 	sess.Context["reschedule_appt_id"] = "APT-9"
 	res, err := searchSlotsHandler(nil, nil, repo, nil, nil)(context.Background(), sess, textM(""))

@@ -125,18 +125,20 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 	}
 	// Las horas de un video solo están en su código: se guardan antes de buscar con la fila base.
 	orderedCups := groupCups
-	// Un EEG o un video busca con su fila base (asunto y médicos), aunque llegue con «-1», «PED» o sus
+	// Un estudio especial busca con su fila base (asunto y médicos), aunque llegue con «-1», «PED» o sus
 	// horas (p. ej. la reprogramación de una cita de asesor): la fila con sufijo se ignora.
 	query.CupsCode = CatalogCode(query.CupsCode)
 	groupCups = catalogCodes(groupCups)
 
-	// Estudios especiales (EEG, sueño, video): el bot solo agenda el EEG y el video de 4, 6 o 12 horas
-	// con la casilla agenda_bot encendida; los demás dan cero cupos (la lista de espera sigue esperando).
+	// Estudios especiales (EEG, sueño, video): el bot solo agenda los que tienen la casilla
+	// agenda_bot encendida, y el video solo de 4, 6 o 12 horas; los demás dan cero cupos (la lista de espera sigue esperando).
 	// Con un especial agendable hace falta la lista de festivos para no ofrecer un cupo en festivo.
 	var holidays *config.BusinessHours
 	hasSpecial := false
 	hasVideo := false
+	hasSleep := false
 	for _, c := range groupCups {
+		hasSleep = hasSleep || IsSleepStudy(c)
 		hasSpecial = hasSpecial || IsSpecialStudy(c)
 		hasVideo = hasVideo || IsVideo(c)
 	}
@@ -161,6 +163,9 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 			return nil, nil
 		}
 		holidays = &hours
+	}
+	if hasSleep {
+		return nil, nil // sin quién cuente las camas no se ofrece ninguna noche
 	}
 	if hasVideo {
 		query.Espacios = 1 // dure lo que dure, un video es un solo cupo

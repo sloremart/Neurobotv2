@@ -13,7 +13,7 @@ const notProvidedMessage = "El monitoreo de presión positiva durante el sueño 
 // nombre leído (sin tildes ni mayúsculas) que lo confirman. «MONITOREO» solo no basta: también describe
 // la polisomnografía (891704, a un dígito) y la videotelemetría.
 var notProvidedCups = map[string][]string{
-	"891804": {"PRESION POSITIVA", "CPAP", "BPAP"},
+	"891804": services.PositivePressureWords(),
 }
 
 var notProvidedFolder = strings.NewReplacer("Á", "A", "É", "E", "Í", "I", "Ó", "O", "Ú", "U", "Ü", "U")

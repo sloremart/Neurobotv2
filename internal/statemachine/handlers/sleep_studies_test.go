@@ -1,0 +1,269 @@
+package handlers
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/domain"
+	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/session"
+	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/testutil"
+)
+
+// sleepCatalog: una resonancia y los dos estudios de sueño; marked son los que tienen su casilla.
+func sleepCatalog(marked ...string) []domain.Procedure {
+	return []domain.Procedure{
+		{ID: 3, Code: "883101", Name: "RESONANCIA MAGNETICA DE CEREBRO", IsActive: true},
+		{ID: 30, Code: "891704", Name: "ESTUDIO FISIOLOGICO COMPLETO DEL SUEÑO", IsActive: true, BotSchedules: slices.Contains(marked, "891704")},
+		{ID: 31, Code: "891703", Name: "POLISOMNOGRAMA CON OXIMETRIA", IsActive: true, BotSchedules: slices.Contains(marked, "891703")},
+	}
+}
+
+func assertEscalation(t *testing.T, res *sm.StateResult, reason string) {
+	t.Helper()
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != reason {
+		t.Fatalf("got %s / %q, want escalación %q", res.NextState, res.UpdateCtx[sm.CtxEscalationReason], reason)
+	}
+}
+
+// Los dos estudios difieren en un dígito: con la casilla, un nombre que no va con el código lo ve un asesor.
+func TestValidateOCR_SleepNameConflict(t *testing.T) {
+	for name, cup := range map[string]services.CUPSEntry{
+		"dice CPAP y trae el de la polisomnografía": {Code: "891704", Name: "POLISOMNOGRAMA EN TITULACIÓN CPAP", Quantity: 1},
+		"pediátrico":                            {Code: "891704PED", Name: "POLISOMNOGRAMA CON CPAP", Quantity: 1},
+		"lo dicen las observaciones":            {Code: "891704", Name: "POLISOMNOGRAFIA", Quantity: 1, Observations: "titulación CPAP"},
+		"trae el de CPAP y no lo dice":          {Code: "891703", Name: "POLISOMNOGRAFIA", Quantity: 1},
+		"asignado por nombre, en observaciones": {Name: "ESTUDIO FISIOLOGICO COMPLETO DEL SUEÑO", Quantity: 1, Observations: "titulación CPAP"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, _, _ := runValidateWith(t, sleepCatalog("891704", "891703"), []services.CUPSEntry{cup}, "", nil)
+			assertEscalation(t, res, sm.EscalationReasonCupsPossibleMisread)
+			note := res.UpdateCtx["escalation_note"]
+			for _, want := range []string{"891704", "891703", "polisomnografía", "CPAP"} {
+				if !strings.Contains(note, want) {
+					t.Errorf("la nota no dice %q: %s", want, note)
+				}
+			}
+		})
+	}
+}
+
+// Al revalidar, el nombre ya es el del catálogo, que no tiene por qué decir CPAP.
+func TestValidateOCR_SleepRevalidationContinues(t *testing.T) {
+	for _, cup := range []services.CUPSEntry{
+		{Code: "891703", Name: "TITULACION DE CPAP", Quantity: 1},
+		{Code: "891703-1", Name: "POLISOMNOGRAFIA CPAP PEDIATRICA", Quantity: 1},
+		{Code: "891704", Name: "POLISOMNOGRAFIA", Quantity: 1},
+		{Code: "891703", Quantity: 1}, // lo escribió un asesor
+	} {
+		catalog := sleepCatalog("891704", "891703")
+		res, _, _ := runValidateWith(t, catalog, []services.CUPSEntry{cup}, "", nil)
+		cups := validatedCups(t, res)
+		if len(cups) != 1 || cups[0].Code != services.SpecialBase(cup.Code) {
+			t.Fatalf("%s: %+v", cup.Code, cups)
+		}
+		again, _, _ := runValidateWith(t, catalog, cups, "", nil)
+		if again.NextState != sm.StateConfirmOCRResult {
+			t.Fatalf("%s: al revalidar got %s %v", cup.Code, again.NextState, again.UpdateCtx)
+		}
+	}
+}
+
+// La cantidad de un estudio de sueño con casilla la ve un asesor, y la nota lo nombra.
+func TestValidateOCR_SleepQuantity(t *testing.T) {
+	for name, cups := range map[string][]services.CUPSEntry{
+		"cantidad 2":           {{Code: "891704", Name: "POLISOMNOGRAFIA", Quantity: 2}},
+		"dos líneas del mismo": {{Code: "891704", Name: "POLISOMNOGRAFIA", Quantity: 1}, {Code: "891704-1", Name: "POLISOMNOGRAFIA", Quantity: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, _, _ := runValidateWith(t, sleepCatalog("891704"), cups, "", nil)
+			assertEscalation(t, res, sm.EscalationReasonEEGQuantity)
+			note := res.UpdateCtx["escalation_note"]
+			if !strings.Contains(note, "ESTUDIO FISIOLOGICO COMPLETO DEL SUEÑO") || !strings.Contains(note, "891704 (cantidad 2)") || strings.Contains(note, "EEG") {
+				t.Fatalf("nota: %s", note)
+			}
+		})
+	}
+}
+
+// Con las casillas apagadas todo sigue como antes, de punta a punta: la orden se valida con lo que traiga
+// (código, nombre y cantidad), la resonancia que la acompaña sigue, y el sueño va al asesor con el motivo y
+// el texto de siempre en cada paso; ni se busca ni se graba.
+func TestSleep_CheckboxOff_AsBefore(t *testing.T) {
+	for _, cup := range []services.CUPSEntry{
+		{Code: "891704", Name: "POLISOMNOGRAFIA", Quantity: 1},
+		{Code: "891704", Name: "POLISOMNOGRAMA EN TITULACION CPAP", Quantity: 2},
+		{Code: "891703", Name: "POLISOMNOGRAFIA", Quantity: 1},
+		{Code: "891704PED", Name: "POLISOMNOGRAFIA CON CPAP", Quantity: 1},
+	} {
+		t.Run(cup.Code+" "+cup.Name, func(t *testing.T) {
+			rm := services.CUPSEntry{Code: "883101", Name: "RESONANCIA MAGNETICA DE CEREBRO", Quantity: 1}
+			catalog := sleepCatalog()
+			res, _, _ := runValidateWith(t, catalog, []services.CUPSEntry{cup, rm}, "", nil)
+			if res.NextState != sm.StateConfirmOCRResult {
+				t.Fatalf("la resonancia debía seguir: %s %v", res.NextState, res.UpdateCtx)
+			}
+			got := validatedCups(t, res)
+			if len(got) != 2 || got[0].Code != cup.Code || got[0].Quantity != cup.Quantity || got[1].Code != "883101" {
+				t.Fatalf("orden validada: %+v", got)
+			}
+
+			calls := 0
+			repo := catalogRepo(catalog, &calls)
+			groups, err := services.GroupByServiceFromDB(context.Background(), got, repo)
+			if err != nil || len(groups) != 2 || groups[0].Cups[0].Code != cup.Code {
+				t.Fatalf("grupos: %+v %v", groups, err)
+			}
+
+			// slotSvc y apptSvc nil: buscar cupos o grabar entraría en pánico.
+			want := specialStudyContextText + " " + specialStudyPromiseText
+			for state, h := range map[string]sm.StateHandler{
+				sm.StateCheckSpecialCups: checkSpecialCupsHandler(repo),
+				sm.StateSearchSlots:      searchSlotsHandler(nil, nil, repo, fixedPrice{price: 0}, entityWithManual()),
+			} {
+				res, err := h(context.Background(), specialSess(state, cup.Code), textM(""))
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertEscalation(t, res, sm.EscalationReasonSleepStudy)
+				if got := firstText(t, res); got != want {
+					t.Errorf("%s: texto %q", state, got)
+				}
+			}
+
+			clinic := &sleepClinic{}
+			res = clinic.book(context.Background(), t, sleepBookingSess(cup.Code))
+			assertEscalation(t, res, sm.EscalationReasonSleepStudy)
+			if len(clinic.created) != 0 {
+				t.Fatalf("no se graba: %+v", clinic.created)
+			}
+		})
+	}
+}
+
+func TestCheckSpecialCups_Sleep(t *testing.T) {
+	repo, _ := specialCatalog("891704")
+	for code, want := range map[string]string{
+		"891704": sm.StateAskContrasted, "891704-1": sm.StateAskContrasted, "891703": sm.StateEscalateToAgent,
+	} {
+		res, err := checkSpecialCupsHandler(repo)(context.Background(), specialSess(sm.StateCheckSpecialCups, code), textM(""))
+		if err != nil || res.NextState != want {
+			t.Fatalf("%s: got %s (%v), want %s", code, res.NextState, err, want)
+		}
+	}
+	// Regresión: con sedación, un asesor.
+	sess := specialSess(sm.StateCheckSpecialCups, "891704")
+	sess.Context["ocr_is_sedated"] = "1"
+	res, err := checkSpecialCupsHandler(repo)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEscalation(t, res, sm.EscalationReasonSleepStudy)
+}
+
+// Sin tarifa en su contrato, un estudio de sueño va al asesor y no a la oferta de particular: la entidad
+// puede tener otro contrato que sí lo trae. Una resonancia sigue con la oferta de siempre.
+func TestSleepWithoutCoverage(t *testing.T) {
+	repo, _ := specialCatalog("891704")
+	for code, want := range map[string]string{"891704": sm.StateEscalateToAgent, "883101": sm.StateCoverageNoConvenio} {
+		search := specialSess(sm.StateSearchSlots, code)
+		search.Context["patient_contract"] = "13"
+		book := sleepBookingSess(code)
+		book.Context["patient_contract"] = "13"
+		searched, err := searchSlotsHandler(nil, nil, repo, fixedPrice{price: 0}, entityWithManual())(context.Background(), search, textM(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		booked, err := createAppointmentHandler(services.NewAppointmentService(&testutil.MockAppointmentRepo{}, nil), fixedPrice{price: 0},
+			entityWithManual(), repo, &testutil.MockWaitingListCreator{}, &sleepClinic{})(context.Background(), book, textM(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for step, res := range map[string]*sm.StateResult{"al buscar": searched, "al grabar": booked} {
+			if res.NextState != want {
+				t.Fatalf("%s %s: got %s, want %s", code, step, res.NextState, want)
+			}
+			if want != sm.StateEscalateToAgent {
+				continue
+			}
+			assertEscalation(t, res, sm.EscalationReasonNoCoverage)
+			if !strings.Contains(res.UpdateCtx["escalation_note"], "891704") {
+				t.Errorf("%s: nota %q", step, res.UpdateCtx["escalation_note"])
+			}
+		}
+	}
+	// Si esa escalación no llega a un asesor, la cita que se reprogramaba se suelta.
+	for _, state := range []string{sm.StateSearchSlots, sm.StateCreateAppointment} {
+		r := escalationDiverted(state, sm.EscalationReasonNoCoverage, sm.NewResult(sm.StateMainMenu))
+		if !slices.Contains(r.ClearCtx, "reschedule_appt_id") {
+			t.Errorf("%s: el trámite debía soltarse", state)
+		}
+	}
+}
+
+// sleepClinic simula las camas de una noche y las citas que se van creando.
+type sleepClinic struct {
+	created []domain.CreateAppointmentInput
+}
+
+func (c *sleepClinic) VideoDayFull(context.Context, time.Time, string) (bool, error) {
+	return false, nil
+}
+
+// book confirma la cita de sess con la casilla de los dos estudios de sueño según marked.
+func (c *sleepClinic) book(ctx context.Context, t *testing.T, sess *session.Session, marked ...string) *sm.StateResult {
+	t.Helper()
+	repo, _ := specialCatalog(marked...)
+	repo.FindSubjectTypeForCupsFn = func(_ context.Context, code string) (int, error) {
+		if code == "891704" || code == "891703" {
+			return 13, nil
+		}
+		return 99, nil // una fila propia «-1» se ignora
+	}
+	apptRepo := &testutil.MockAppointmentRepo{
+		CreateFn: func(_ context.Context, in domain.CreateAppointmentInput) (*domain.Appointment, error) {
+			c.created = append(c.created, in)
+			return &domain.Appointment{ID: "100"}, nil
+		},
+	}
+	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{}, c)
+	res, err := h(ctx, sess, textM(""))
+	if err != nil {
+		t.Error(err)
+	}
+	return res
+}
+
+func sleepBookingSess(code string) *session.Session {
+	slots := sampleSlots()
+	slots[0].TimeSlot, slots[0].TimeDisplay = "202603201815", "6:15 PM"
+	sess := specialSess(sm.StateCreateAppointment, code)
+	sess.Context["available_slots_json"] = slotsJSON(slots)
+	sess.Context["selected_slot_id"] = slotKey(&slots[0])
+	sess.Context["patient_id"] = "PAT001"
+	sess.Context["total_procedures"] = "1"
+	return sess
+}
+
+// Se graba el código base, una vez y en un cupo, aunque la cita que se reprograma traiga otra cosa.
+func TestCreateAppointment_SleepSavedWithBase(t *testing.T) {
+	for _, code := range []string{"891704-1", "891704PED"} {
+		sess := sleepBookingSess(code)
+		sess.Context["espacios"] = "3"
+		sess.Context["reschedule_appt_id"] = "APT-9"
+		sess.Context["ocr_cups_json"] = `[{"cups_code":"` + code + `","quantity":2}]`
+		clinic := &sleepClinic{}
+		if res := clinic.book(context.Background(), t, sess, "891704"); res.NextState != sm.StateBookingSuccess {
+			t.Fatalf("%s: got %s %v", code, res.NextState, res.UpdateCtx)
+		}
+		in := clinic.created[0]
+		if in.Espacios != 1 || in.SubjectType != 13 || len(in.Procedures) != 1 ||
+			in.Procedures[0].CupCode != "891704" || in.Procedures[0].Quantity != 1 {
+			t.Errorf("%s: cita %+v", code, in)
+		}
+	}
+}

@@ -777,6 +777,9 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 		}
 
 		cupsCode := sess.GetContext("cups_code")
+		if services.IsSleepStudy(cupsCode) {
+			cupsCode = services.CatalogCode(cupsCode) // la cita de un asesor con «-1» o «PED» que se reprograma
+		}
 		alternativeCodes := sess.GetContext("alternative_cups_codes")
 		age, _ := strconv.Atoi(sess.GetContext("patient_age"))
 		isContrasted := sess.GetContext("is_contrasted") == "1"
@@ -809,6 +812,9 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 		// Fail-OPEN: si el chequeo falla por un error técnico, se continúa normal (no bloquear).
 		if !page.more {
 			if covered, checkErr := anyCupCovered(ctx, priceRepo, entityRepo, sess, cupsCodesToTry); checkErr == nil && !covered {
+				if services.IsSleepStudy(cupsCode) {
+					return sleepNoCoverageEscalation(sess, cupsCode, "search_slots"), nil
+				}
 				q := coverageGateQuestion(coverageCupsName(sess))
 				return sm.NewResult(sm.StateCoverageNoConvenio).
 					WithButtons(q.Text, q.Buttons...).
@@ -1934,9 +1940,14 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 
 		// Build procedures list with ONLY CUPS from current group, but use original quantities
 		var anyPricingFailed bool
-		var videoCode string // el video del grupo, si lo hay
+		var videoCode, sleepCode string // el video o el estudio de sueño del grupo, si lo hay
 		procedures := make([]domain.CreateProcedureInput, 0, len(currentGroup.Cups))
 		for _, cupEntry := range currentGroup.Cups {
+			// Un estudio de sueño se cotiza y se graba con su código base, una vez.
+			if services.IsSleepStudy(cupEntry.Code) {
+				cupEntry.Code = services.CatalogCode(cupEntry.Code)
+				sleepCode = cupEntry.Code
+			}
 			// El Servicio del procedimiento ya NO se deriva aquí (era el ServiceID Antares, muerto):
 			// el repo lo resuelve de forma canónica desde la tabla `servicios` (resolveProcServicio)
 			// al insertar. Se deja en 0 (el repo lo ignora y recalcula).
@@ -2051,6 +2062,9 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 			if services.IsVideo(cupCode) {
 				videoCode, quantity = cupCode, 1
 			}
+			if sleepCode != "" {
+				quantity = 1
+			}
 			procedures = append(procedures, domain.CreateProcedureInput{
 				CupCode:   cupCode,
 				Quantity:  quantity,
@@ -2072,6 +2086,9 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 				"entity", entity,
 				"contract", sess.GetContext("patient_contract"),
 			)
+			if sleepCode != "" {
+				return sleepNoCoverageEscalation(sess, sleepCode, "create_appointment"), nil
+			}
 			// Se detectó "sin convenio" AL AGENDAR (ya hay slot elegido). Se conserva ese horario: se
 			// ofrece particular PARA EL MISMO slot (no se re-busca). coverage_from_booking lo indica.
 			q := coverageBookingQuestion(coverageCupsName(sess), slot)
@@ -2148,8 +2165,10 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 		create := func() (string, error) { return apptSvc.CreateWithConsecutive(ctx, input, espacios) }
 		var apptID string
 		var err error
-		if videoCode != "" {
+		if videoCode != "" || sleepCode != "" {
 			espacios = 1
+		}
+		if videoCode != "" {
 			apptID, err = bookVideo(ctx, capacity, date, rescheduleApptID, create)
 		} else {
 			apptID, err = create()
