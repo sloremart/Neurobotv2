@@ -258,7 +258,7 @@ func resultsBirthDateHandler(cfg *config.Config, patients repository.PatientRepo
 				sm.ResumeText(sess, "No entendí la fecha. "+birthDateHelp, birthDateHelp)), nil
 		case birthDateInFuture:
 			return sm.NewResult(sess.CurrentState).WithText("La fecha no puede ser en el futuro. " + birthDateHelp), nil
-		case birthDateBefore1900:
+		case birthDateTooOld:
 			return sm.NewResult(sess.CurrentState).WithText("Fecha no válida. " + birthDateHelp), nil
 		}
 		sess.RetryCount = 0

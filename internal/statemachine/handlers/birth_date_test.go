@@ -1,6 +1,12 @@
 package handlers
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/neuro-bot/neuro-bot/internal/statemachine"
+)
 
 // La fecha de nacimiento debe aceptar el formato NATURAL colombiano (DD/MM/AAAA, DD-MM-AAAA) además del
 // ISO (AAAA-MM-DD, AAAA/MM/DD), sin ambigüedad entre año-primero y día-primero (§5g).
@@ -16,6 +22,30 @@ func TestParseBirthDate(t *testing.T) {
 		{"17/04/1992", 1992, 4, 17}, // natural colombiano
 		{"17-04-1992", 1992, 4, 17},
 		{"05/12/2000", 2000, 12, 5}, // DD/MM: día 05, mes 12 (no MM/DD)
+		// Separadores: punto, espacio, guion y mezcla (caso 228); un solo dígito de día o mes.
+		{"17.04.1992", 1992, 4, 17},
+		{"17 04 1992", 1992, 4, 17},
+		{" 17. 04 - 1992. ", 1992, 4, 17},
+		{"7/4/1992", 1992, 4, 7},
+		{"1992.04.17", 1992, 4, 17},
+		// 8 dígitos pegados: día primero; año primero solo si es la única lectura posible.
+		{"17041992", 1992, 4, 17},
+		{"05122000", 2000, 12, 5},
+		{"20122012", 2012, 12, 20},
+		{"19920417", 1992, 4, 17},
+		// Mes en letras.
+		{"17 de abril de 1992", 1992, 4, 17},
+		{"17 de Abril del 1992", 1992, 4, 17},
+		{"17 abr 1992", 1992, 4, 17},
+		{"17-ABR-1992", 1992, 4, 17},
+		{"17abril1992", 1992, 4, 17},
+		{"abril 17 de 1992", 1992, 4, 17},
+		{"3 de sept. de 1960", 1960, 9, 3},
+		{"3 setiembre 1960", 1960, 9, 3},
+		{"29/02/2000", 2000, 2, 29},
+		// Año de dos dígitos: solo el que no puede ser de este siglo.
+		{"17/04/92", 1992, 4, 17},
+		{"17 de abril del 58", 1958, 4, 17},
 	}
 	for _, c := range ok {
 		d, valid := parseBirthDate(c.in)
@@ -29,10 +59,61 @@ func TestParseBirthDate(t *testing.T) {
 		}
 	}
 
-	bad := []string{"", "hola", "32/13/2000", "abc/def/ghi", "1992"}
+	bad := []string{
+		"", "hola", "32/13/2000", "abc/def/ghi", "1992",
+		"04/17/1992", "04171992", // nunca mes/día
+		"31/02/1990", "29/02/1990", "00/04/1992", "17/00/1992",
+		"17/04/12", "17/04/992", // el año no es seguro: se vuelve a preguntar
+		"17 04", "17 ma 1992", "1029876543", "10298765", "17/04/1992 3001234567", "nací hace 30 años",
+	}
 	for _, in := range bad {
 		if _, valid := parseBirthDate(in); valid {
 			t.Errorf("parseBirthDate(%q) = válida; esperaba inválida", in)
 		}
+	}
+}
+
+// Ni futura ni de más de 120 años.
+func TestJudgeBirthDate_Limits(t *testing.T) {
+	now := time.Now()
+	for in, want := range map[string]birthDateVerdict{
+		now.AddDate(0, 0, 2).Format("02/01/2006"):    birthDateInFuture,
+		now.AddDate(-121, 0, 0).Format("02/01/2006"): birthDateTooOld,
+		now.AddDate(-119, 0, 0).Format("02/01/2006"): birthDateOK,
+		now.AddDate(-119, 0, 0).Format("02012006"):   birthDateOK,
+	} {
+		if _, got := judgeBirthDate(in); got != want {
+			t.Errorf("judgeBirthDate(%q) = %d, quiero %d", in, got, want)
+		}
+	}
+}
+
+// Con un formato distinto del pedido, el paso siguiente le muestra la fecha que se entendió.
+func TestRegBirthDate_ShowsWhatItUnderstood(t *testing.T) {
+	for in, want := range map[string]string{
+		"17.04 1992": "Anoté tu fecha de nacimiento: *17 de abril de 1992*.\n\nSelecciona tu *género*:",
+		"17/04/1992": "Selecciona tu *género*:",
+	} {
+		r, err := regBirthDateHandler()(context.Background(), testSess(statemachine.StateRegBirthDate), textM(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.NextState != statemachine.StateRegGender || r.UpdateCtx["reg_birth_date"] != "1992-04-17" {
+			t.Fatalf("%q: %s %v", in, r.NextState, r.UpdateCtx)
+		}
+		if got := r.Messages[0].(*statemachine.ButtonMessage).Text; got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}
+
+// Un año de dos dígitos mal escrito en la fecha del examen no se lee como un examen del siglo pasado.
+func TestParseExamDate_NotLastCentury(t *testing.T) {
+	recent := time.Now().AddDate(0, 0, -10)
+	if _, ok := parseExamDate(recent.Format("02.01.2006")); !ok {
+		t.Error("una fecha reciente con puntos vale")
+	}
+	if d, ok := parseExamDate(time.Now().AddDate(1, 0, 0).Format("02/01/06")); ok {
+		t.Errorf("no es un examen de %d", d.Year())
 	}
 }

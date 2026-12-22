@@ -220,7 +220,7 @@ func registerRegistrationAgentFields() {
 		askAgainOption())
 	registerAgentField(sm.StateRegBirthDate,
 		agentTextInput("Fecha de nacimiento", sm.InputKindDate, validBirthDate,
-			"Debe ser una fecha válida, no futura y desde 1900."), askAgainOption())
+			"Debe ser una fecha válida, no futura y de máximo 120 años atrás."), askAgainOption())
 	registerAgentField(sm.StateRegPhone, asking(mainPhoneQuestion,
 		agentTextInput("Celular principal (10 dígitos)", sm.InputKindNumber, validators.ColombianPhone,
 			"Debe ser un celular colombiano de 10 dígitos (ej: 3001234567).")), askAgainOption())
@@ -544,25 +544,11 @@ func regDocumentTypeHandler() sm.StateHandler {
 	}
 }
 
-// REG_BIRTH_DATE (interactivo) — fecha de nacimiento. Acepta el formato NATURAL colombiano DD/MM/AAAA
-// (lo que la gente escribe) además del ISO AAAA-MM-DD. Antes solo aceptaba ISO y ~59 pacientes/mes fallaban
-// (los rescataba la capa de IA); aceptar más formatos PREVIENE el fallo en la raíz (§5g).
-func parseBirthDate(input string) (time.Time, bool) {
-	// Orden: ISO primero (año-primero, sin ambigüedad), luego día-primero (DD/MM/AAAA, DD-MM-AAAA). No se
-	// mezclan porque ISO tiene 4 dígitos al inicio y el natural 2 → cada string matchea a lo sumo un formato.
-	formats := []string{"2006-01-02", "2006/01/02", "02/01/2006", "02-01-2006"}
-	for _, f := range formats {
-		if d, err := time.Parse(f, input); err == nil {
-			return d, true
-		}
-	}
-	return time.Time{}, false
-}
-
 // birthDateHelp es la pregunta de la fecha de nacimiento; la comparten el registro y la
 // verificación de resultados.
 const birthDateHelp = "Ingresa tu *fecha de nacimiento*, por ejemplo *17/04/1992* (día/mes/año)."
 
+// REG_BIRTH_DATE (interactivo) — fecha de nacimiento, en los formatos de parseBirthDate.
 func regBirthDateHandler() sm.StateHandler {
 	const dateHelp = birthDateHelp
 
@@ -576,7 +562,7 @@ func regBirthDateHandler() sm.StateHandler {
 		case birthDateInFuture:
 			return sm.NewResult(sess.CurrentState).
 				WithText("La fecha no puede ser en el futuro. " + dateHelp), nil
-		case birthDateBefore1900:
+		case birthDateTooOld:
 			return sm.NewResult(sess.CurrentState).
 				WithText("Fecha no válida. " + dateHelp), nil
 		}
@@ -590,7 +576,7 @@ func regBirthDateHandler() sm.StateHandler {
 			WithContext("reg_birth_date", parsedDate.Format("2006-01-02")).
 			WithContext("patient_age", fmt.Sprintf("%d", age)).
 			WithButtons(
-				"Selecciona tu *género*:",
+				understoodDate(msg.Text, parsedDate)+"Selecciona tu *género*:",
 				sm.Button{Text: "Masculino", Payload: "M"},
 				sm.Button{Text: "Femenino", Payload: "F"},
 			), nil

@@ -186,10 +186,11 @@ func parseGestationalWeeks(s string) (float64, bool) {
 
 func validGestationalWeeks(s string) bool { _, ok := parseGestationalWeeks(s); return ok }
 
-// parseExamDate lee la fecha de toma del examen: el formato de parseBirthDate y no futura.
+// parseExamDate lee la fecha de toma del examen: los formatos de parseBirthDate, no futura ni del siglo
+// pasado (un año de dos dígitos mal escrito no es un examen de 1927).
 func parseExamDate(s string) (time.Time, bool) {
 	d, ok := parseBirthDate(strings.TrimSpace(s))
-	return d, ok && !d.After(time.Now())
+	return d, ok && !d.After(time.Now()) && d.Year() >= 2000
 }
 
 func validExamDate(s string) bool { _, ok := parseExamDate(s); return ok }
@@ -201,7 +202,7 @@ const (
 	birthDateOK birthDateVerdict = iota
 	birthDateUnreadable
 	birthDateInFuture
-	birthDateBefore1900
+	birthDateTooOld
 )
 
 // judgeBirthDate aplica la regla completa de la fecha de nacimiento.
@@ -212,8 +213,8 @@ func judgeBirthDate(s string) (time.Time, birthDateVerdict) {
 		return d, birthDateUnreadable
 	case d.After(time.Now()):
 		return d, birthDateInFuture
-	case d.Year() < 1900:
-		return d, birthDateBefore1900
+	case olderThanMaxAge(d):
+		return d, birthDateTooOld
 	}
 	return d, birthDateOK
 }
