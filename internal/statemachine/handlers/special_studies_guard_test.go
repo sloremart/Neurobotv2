@@ -158,7 +158,7 @@ func TestCreateAppointment_BlockedSpecial_NotSaved(t *testing.T) {
 		},
 	}
 	repo, _ := specialCatalog()
-	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{}, nil)
 
 	for _, flow := range []string{"agendar", "reprogramar"} {
 		t.Run(flow, func(t *testing.T) {
@@ -193,7 +193,7 @@ func TestCreateAppointment_BookableEEG_Saved(t *testing.T) {
 		},
 	}
 	repo, _ := specialCatalog("891402")
-	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{}, nil)
 	slots := sampleSlots()
 	sess := specialSess(sm.StateCreateAppointment, "891402")
 	sess.Context["available_slots_json"] = slotsJSON(slots)
@@ -299,7 +299,7 @@ func TestCreateAppointment_EEGVariantSavedWithBase(t *testing.T) {
 				}
 				return 0, nil
 			}
-			h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+			h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{}, nil)
 			slots := sampleSlots()
 			sess := specialSess(sm.StateCreateAppointment, code)
 			sess.Context["available_slots_json"] = slotsJSON(slots)
@@ -527,7 +527,7 @@ func TestCreateAppointment_VideoCheckboxTurnedOff_Escalates(t *testing.T) {
 		},
 	}
 	repo, _ := specialCatalog()
-	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{})
+	h := createAppointmentHandler(services.NewAppointmentService(apptRepo, nil), nil, nil, repo, &testutil.MockWaitingListCreator{}, nil)
 	slots := sampleSlots()
 	sess := specialSess(sm.StateCreateAppointment, "891901-12")
 	sess.Context["available_slots_json"] = slotsJSON(slots)

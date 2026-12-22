@@ -378,7 +378,7 @@ func TestCreateAppointment_Success(t *testing.T) {
 	apptSvc := services.NewAppointmentService(repo, nil)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, &testutil.MockWaitingListCreator{}))
+	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, &testutil.MockWaitingListCreator{}, nil))
 
 	// Build procedures_json for a single group
 	groups := []services.CUPSGroup{
@@ -420,7 +420,7 @@ func TestCreateAppointment_SlotNotFound(t *testing.T) {
 	apptSvc := services.NewAppointmentService(repo, nil)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, &testutil.MockWaitingListCreator{}))
+	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, &testutil.MockWaitingListCreator{}, nil))
 
 	sess := testSess(sm.StateCreateAppointment)
 	// No available_slots_json or selected_slot_id -> slot not found
@@ -449,7 +449,7 @@ func TestCreateAppointment_SlotTakenError(t *testing.T) {
 	apptSvc := services.NewAppointmentService(repo, nil)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, &testutil.MockWaitingListCreator{}))
+	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, &testutil.MockWaitingListCreator{}, nil))
 
 	// Build procedures_json for a single group
 	groups := []services.CUPSGroup{
@@ -496,7 +496,7 @@ func TestCreateAppointment_GenericError(t *testing.T) {
 	apptSvc := services.NewAppointmentService(repo, nil)
 
 	m := sm.NewMachine()
-	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, &testutil.MockWaitingListCreator{}))
+	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, nil, nil, nil, &testutil.MockWaitingListCreator{}, nil))
 
 	// Build procedures_json for a single group
 	groups := []services.CUPSGroup{

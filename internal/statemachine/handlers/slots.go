@@ -569,7 +569,7 @@ func RegisterSlotHandlers(
 		}
 		return []sm.ReturnOption{payloadOption("Sí, confirmar definitivamente", "reconfirm_yes"), back}
 	})
-	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, priceRepo, entityRepo, procRepo, waitingListRepo))
+	m.Register(sm.StateCreateAppointment, createAppointmentHandler(apptSvc, priceRepo, entityRepo, procRepo, waitingListRepo, slotSvc))
 	// CREATE_APPOINTMENT no tiene campo: devolverlo tal cual repetiría la misma creación fallida y
 	// la misma escalación, así que esa salida se oculta (P1-5).
 	sm.HidePlainResume(sm.StateCreateAppointment)
@@ -1787,7 +1787,7 @@ func reconfirmBookingHandler(addrMapper *services.AddressMapper) sm.StateHandler
 }
 
 // CREATE_APPOINTMENT (automático) — crea la cita en la BD externa.
-func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo repository.PriceRepository, entityRepo repository.EntityRepository, procRepo repository.ProcedureRepository, waitingListRepo WaitingListCreator) sm.StateHandler {
+func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo repository.PriceRepository, entityRepo repository.EntityRepository, procRepo repository.ProcedureRepository, waitingListRepo WaitingListCreator, capacity videoCapacity) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		slog.Info(
 			"create_appointment_handler_started",
@@ -1921,6 +1921,7 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 
 		// Build procedures list with ONLY CUPS from current group, but use original quantities
 		var anyPricingFailed bool
+		var videoCode string // el video del grupo, si lo hay
 		procedures := make([]domain.CreateProcedureInput, 0, len(currentGroup.Cups))
 		for _, cupEntry := range currentGroup.Cups {
 			// El Servicio del procedimiento ya NO se deriva aquí (era el ServiceID Antares, muerto):
@@ -2033,6 +2034,10 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 			if services.IsEEG(cupCode) {
 				cupCode = services.SpecialBase(cupCode)
 			}
+			// Un video se graba como 891901-N con cantidad 1: las horas van en el código.
+			if services.IsVideo(cupCode) {
+				videoCode, quantity = cupCode, 1
+			}
 			procedures = append(procedures, domain.CreateProcedureInput{
 				CupCode:   cupCode,
 				Quantity:  quantity,
@@ -2084,7 +2089,7 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 		subjectType := 0
 		if procRepo != nil {
 			for _, p := range procedures {
-				a, aerr := procRepo.FindSubjectTypeForCups(ctx, p.CupCode)
+				a, aerr := procRepo.FindSubjectTypeForCups(ctx, services.CatalogCode(p.CupCode))
 				if aerr != nil {
 					slog.Warn("find_subject_for_cups_failed", "cup_code", p.CupCode, "error", aerr)
 					continue
@@ -2127,7 +2132,19 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 		}
 
 		espacios, _ := strconv.Atoi(sess.GetContext("espacios"))
-		apptID, err := apptSvc.CreateWithConsecutive(ctx, input, espacios)
+		create := func() (string, error) { return apptSvc.CreateWithConsecutive(ctx, input, espacios) }
+		var apptID string
+		var err error
+		if videoCode != "" {
+			espacios = 1
+			apptID, err = bookVideo(ctx, capacity, date, rescheduleApptID, create)
+		} else {
+			apptID, err = create()
+		}
+		if errors.Is(err, errVideoCapacity) {
+			slog.Error("create_appointment_video_not_saved", "session_id", sess.ID, "cups_code", videoCode, "error", err)
+			return specialStudyEscalation(sess, videoCode, "create_appointment", changesExistingBooking(sess)), nil
+		}
 		if err != nil {
 			errMsg := err.Error()
 			// Detect slot taken: error tipado del repo (domain.ErrSlotTaken cubre la colisión

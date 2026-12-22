@@ -40,6 +40,11 @@ func blockedSpecialResult(ctx context.Context, sess *session.Session, procRepo r
 	if !blocked {
 		return nil
 	}
+	return specialStudyEscalation(sess, code, source, reschedule)
+}
+
+// specialStudyEscalation arma la escalación al asesor de un estudio especial, con motivo estudio_sueno.
+func specialStudyEscalation(sess *session.Session, code, source string, reschedule bool) *sm.StateResult {
 	flow := "agendar"
 	if reschedule {
 		flow = "reprogramar"
