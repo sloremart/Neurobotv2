@@ -2254,3 +2254,19 @@ func (d fiveVideos) FindVideoBookings(context.Context, time.Time, time.Time) ([]
 		{AppointmentID: "5", Date: time.Time(d).AddDate(0, 0, -1), Hours: 24},
 	}, nil
 }
+
+// La preparación de una cita de video sale de la fila base del catálogo.
+func TestPrepTextForGroup_VideoUsesBaseRow(t *testing.T) {
+	repo := &testutil.MockProcedureRepo{
+		FindByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+			if code != "891901" {
+				return nil, nil
+			}
+			return &domain.Procedure{Code: code, Preparation: "Venir con el cabello limpio"}, nil
+		},
+	}
+	group := []domain.Appointment{{Procedures: []domain.AppointmentProcedure{{CupCode: "891901-12"}}}}
+	if got := prepTextForGroup(context.Background(), group, repo); !strings.Contains(got, "cabello limpio") {
+		t.Fatalf("got %q", got)
+	}
+}

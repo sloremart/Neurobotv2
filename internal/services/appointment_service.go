@@ -188,7 +188,7 @@ type MRCGroupDemand struct {
 }
 
 // MRCGroupDemands agrega las cantidades de los CUPS de una cita por grupo MRC. CUPS fuera de
-// grupos MRC no aportan. Quantity<1 en la entrada cae al sufijo del código (CupQuantity).
+// grupos MRC no aportan. Un video cuenta sus horas. Quantity<1 en la entrada cae al sufijo del código (CupQuantity).
 func MRCGroupDemands(cups []CUPSEntry) []MRCGroupDemand {
 	byGroup := map[string]*MRCGroupDemand{}
 	var order []string
@@ -203,7 +203,11 @@ func MRCGroupDemands(cups []CUPSEntry) []MRCGroupDemand {
 			byGroup[group] = d
 			order = append(order, group)
 		}
-		d.Quantity += orderQuantity(c.Code, c.Quantity)
+		if hours := VideoCodeHours(c.Code); hours > 0 {
+			d.Quantity += hours // SIESA cuenta un video por sus horas; su cantidad es siempre 1
+		} else {
+			d.Quantity += orderQuantity(c.Code, c.Quantity)
+		}
 	}
 	out := make([]MRCGroupDemand, 0, len(order))
 	for _, g := range order {

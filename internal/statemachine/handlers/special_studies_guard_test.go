@@ -609,7 +609,16 @@ func TestAgentCupsReturnInput_VideoHours(t *testing.T) {
 // Al reprogramar, la búsqueda descuenta la cita que se mueve: un día lleno por ella sigue ofreciéndose.
 func TestSearchSlots_VideoRescheduleExcludesItself(t *testing.T) {
 	day := time.Now().AddDate(0, 0, 2)
-	repo, _ := specialCatalog("891901")
+	repo := &testutil.MockProcedureRepo{
+		FindByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+			if code != "891901" {
+				return nil, nil
+			}
+			return &domain.Procedure{
+				Code: code, IsActive: true, BotSchedules: true, Address: "Calle 1 # 2-3", Preparation: "Venir con el cabello limpio",
+			}, nil
+		},
+	}
 	repo.FindSubjectTypeForCupsFn = func(context.Context, string) (int, error) { return 14, nil }
 	repo.FindMedicosForCupsFn = func(context.Context, string) ([]int, error) { return []int{24}, nil }
 	svc := services.NewSlotService(repo, &testutil.MockScheduleRepo{
@@ -631,6 +640,13 @@ func TestSearchSlots_VideoRescheduleExcludesItself(t *testing.T) {
 		}
 		if res.NextState != want {
 			t.Errorf("%s: got %s, want %s", id, res.NextState, want)
+		}
+		if want != sm.StateShowSlots {
+			continue
+		}
+		// La dirección y la preparación son las de la fila base.
+		if !strings.Contains(res.UpdateCtx["available_slots_json"], "Calle 1 # 2-3") || res.UpdateCtx["cups_preparation"] != "Venir con el cabello limpio" {
+			t.Errorf("fila base: %v", res.UpdateCtx)
 		}
 	}
 }

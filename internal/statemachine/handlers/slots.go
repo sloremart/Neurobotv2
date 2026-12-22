@@ -830,7 +830,7 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 			// Agenda type is determined from SIESA (AsuntoPctos) inside SlotService — not from Antares.
 			var address string
 			if procRepo != nil {
-				proc, _ := procRepo.FindByCode(ctx, code)
+				proc, _ := procRepo.FindByCode(ctx, services.CatalogCode(code))
 				if proc != nil {
 					address = proc.Address
 					sess.SetContext("cups_maps_url", proc.MapsURL)
@@ -896,7 +896,7 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 			for _, code := range cupsCodesToTry {
 				var address string
 				if procRepo != nil {
-					proc, _ := procRepo.FindByCode(ctx, code)
+					proc, _ := procRepo.FindByCode(ctx, services.CatalogCode(code))
 					if proc != nil {
 						address = proc.Address
 					}

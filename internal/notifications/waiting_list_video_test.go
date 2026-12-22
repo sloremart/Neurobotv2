@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
@@ -180,5 +182,22 @@ func TestCheckWaitingListForSlot_OneSlotReleasedEvent(t *testing.T) {
 	stop()
 	if released := sink.CountStep("lista_espera", "slot_released"); n != 2 || released != 1 {
 		t.Fatalf("avisos %d, eventos slot_released %d; want 2 y 1", n, released)
+	}
+}
+
+// La dirección y la preparación de una cita de video confirmada salen de la fila base del catálogo.
+func TestBuildConfirmationMessage_VideoUsesBaseRow(t *testing.T) {
+	m := &NotificationManager{procRepo: prepFinder{
+		"891901": {Address: "Calle 1 # 2-3", Preparation: "Venir con el cabello limpio"},
+	}}
+	appt := domain.Appointment{
+		ID: "A1", Date: time.Date(2027, 3, 1, 0, 0, 0, 0, time.Local), TimeSlot: "202703010530",
+		Procedures: []domain.AppointmentProcedure{{CupCode: "891901-12", CupName: "VIDEO 12 HORAS"}},
+	}
+	got := m.buildConfirmationMessage(context.Background(), &appt, []domain.Appointment{appt})
+	for _, want := range []string{"Calle 1 # 2-3", "Venir con el cabello limpio", "30 minutos antes"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("falta %q en:\n%s", want, got)
+		}
 	}
 }

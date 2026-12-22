@@ -735,7 +735,7 @@ func prepTextForGroup(ctx context.Context, group []domain.Appointment, procRepo 
 				continue
 			}
 			seen[p.CupCode] = true
-			proc, err := procRepo.FindByCode(ctx, p.CupCode)
+			proc, err := procRepo.FindByCode(ctx, services.CatalogCode(p.CupCode))
 			if err == nil && proc != nil && strings.TrimSpace(proc.Preparation) != "" {
 				parts = append(parts, strings.TrimSpace(proc.Preparation))
 			}

@@ -236,3 +236,23 @@ func TestVideoName(t *testing.T) {
 		t.Errorf("sin horas: %q", got)
 	}
 }
+
+// SIESA cuenta un video de 12 horas como 12 en el tope MRC: el bot pide lo mismo. Los demás CUPS no cambian.
+func TestMRCGroupDemands_Video(t *testing.T) {
+	for _, c := range []struct {
+		cup  CUPSEntry
+		want int
+	}{
+		{CUPSEntry{Code: "891901-12", Quantity: 1}, 12},
+		{CUPSEntry{Code: "891901-6", Quantity: 1}, 6},
+		{CUPSEntry{Code: "891901", Quantity: 1}, 1},
+		{CUPSEntry{Code: "891402", Quantity: 1}, 1},
+		{CUPSEntry{Code: "891509", Quantity: 8}, 8},
+		{CUPSEntry{Code: "891509-8", Quantity: 1}, 1},
+	} {
+		got := MRCGroupDemands([]CUPSEntry{c.cup})
+		if len(got) != 1 || got[0].Quantity != c.want {
+			t.Errorf("%s×%d: got %+v, want %d", c.cup.Code, c.cup.Quantity, got, c.want)
+		}
+	}
+}
