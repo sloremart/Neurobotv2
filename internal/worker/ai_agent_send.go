@@ -31,7 +31,10 @@ import (
 func (p *MessageWorkerPool) assistantDisabled(sess *session.Session, result *statemachine.StateResult) (marker string, leave bool) {
 	slog.Warn("nectar: asistente apagado (409 assistant_disabled), el texto firmado no salió",
 		"session_id", sess.ID, "phone", utils.MaskPhone(sess.PhoneNumber), "next_state", result.NextState)
-	if result.NextState != statemachine.StateAIAgent {
+	// La frase de una devolución solo vale a mitad de la estancia: en el turno de entrada el caso
+	// sigue la escalación a una persona, como sin asistente (y no sale la presentación sin firma).
+	if result.NextState != statemachine.StateAIAgent ||
+		(returnRequested(result) && sess.CurrentState == statemachine.StateAIAgent) {
 		return "", false
 	}
 	result.Messages = nil
@@ -40,6 +43,18 @@ func (p *MessageWorkerPool) assistantDisabled(sess *session.Session, result *sta
 		return statemachine.AIAgentDisabledEntryText, true
 	}
 	return statemachine.AIAgentDisabledText, true
+}
+
+// returnRequested dice si el turno es el de una devolución al bot ya encolada: sigue en AI_AGENT solo
+// hasta que el worker la aplica, así que su frase vale como la de un turno que ya sale del asistente
+// (se reenvía sin firma). Sacar al paciente al menú perdería el paso donde iba.
+func returnRequested(result *statemachine.StateResult) bool {
+	for _, e := range result.Events {
+		if e.Type == statemachine.EventAIAgentReturnRequested {
+			return true
+		}
+	}
+	return false
 }
 
 // assistantNotMine: Néctar respondió 404 («ya no es del bot») al texto firmado de un turno que dejaba
