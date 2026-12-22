@@ -25,6 +25,9 @@ type SlotService struct {
 	// videoSource lee los videos agendados, para no pasar de VideoEquipment (video_capacity.go).
 	videoSource VideoBookingSource
 
+	// sleepSource lee las citas de sueño, para no pasar de SleepBeds ni de SleepCPAP (sleep_capacity.go).
+	sleepSource SleepBookingSource
+
 	// Marca del último Warn special_study_no_holidays (como máximo uno por hora).
 	noHolidaysWarnMu sync.Mutex
 	noHolidaysWarnAt time.Time
@@ -75,7 +78,8 @@ type SlotQuery struct {
 	MonthFilter     func(year, month int) (bool, error) // Optional: true = month allowed, nil = no filter
 	MinDate         time.Time                           // Optional: exclude slots before this date (gestational window start)
 	MaxDate         time.Time                           // Optional: exclude slots after this date (gestational window cutoff)
-	ExcludeApptID   string                              // Cita que se reprograma: un video no ocupa equipo contra sí mismo
+	ExcludeApptID   string                              // Cita que se reprograma: un video o una noche de sueño no compite contra sí mismo
+	AllSlots        bool                                // Sueño: todos los cupos, sin reducir a uno por noche (para contar capacidad)
 }
 
 type AvailableSlot struct {
@@ -97,6 +101,23 @@ type AvailableSlot struct {
 // clave de selected_slot_id y la de los horarios excluidos de una entrada de lista de espera.
 func SlotKey(s *AvailableSlot) string {
 	return fmt.Sprintf("%d|%s|%s", s.AgendaID, s.DoctorSiesaCode, s.TimeSlot)
+}
+
+// SlotExcluder dice si un horario está entre los que el paciente ya vio (claves de SlotKey). En un estudio de sueño
+// cuenta la noche entera: otra hora de la misma noche es la misma opción.
+func SlotExcluder(cupsCode string, seen map[string]bool) func(*AvailableSlot) bool {
+	if !IsSleepStudy(cupsCode) {
+		return func(s *AvailableSlot) bool { return seen[SlotKey(s)] }
+	}
+	night := func(key string) string {
+		timeSlot := key[strings.LastIndex(key, "|")+1:]
+		return timeSlot[:min(len(timeSlot), len("20060102"))]
+	}
+	nights := make(map[string]bool, len(seen))
+	for key := range seen {
+		nights[night(key)] = true
+	}
+	return func(s *AvailableSlot) bool { return nights[night(s.TimeSlot)] }
 }
 
 // GetAvailableSlots searches for available appointment slots with all filters applied.
@@ -164,11 +185,8 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 		}
 		holidays = &hours
 	}
-	if hasSleep {
-		return nil, nil // sin quién cuente las camas no se ofrece ninguna noche
-	}
-	if hasVideo {
-		query.Espacios = 1 // dure lo que dure, un video es un solo cupo
+	if hasVideo || hasSleep {
+		query.Espacios = 1 // dure lo que dure, un video es un solo cupo, y una noche de sueño también
 	}
 
 	// 1. Resolve the SIESA subject for this CUPS. Sedation (patient-declared) overrides.
@@ -231,6 +249,16 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 		videoBookings, err = s.videoBookingsFor(ctx, today, today.AddDate(0, 0, slotSearchDays))
 		if err != nil {
 			slog.Warn("video_capacity_unknown_no_slots", "cups_code", query.CupsCode, "error", err)
+			return nil, nil
+		}
+	}
+
+	// Sin saber cuántas camas y cuántos CPAP hay ocupados no se ofrece ninguna noche.
+	var nights *sleepNights
+	if hasSleep {
+		nights, err = s.sleepNightsFor(ctx, today, today.AddDate(0, 0, slotSearchDays))
+		if err != nil {
+			slog.Warn("sleep_capacity_unknown_no_slots", "cups_code", query.CupsCode, "error", err)
 			return nil, nil
 		}
 	}
@@ -305,6 +333,8 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 		}
 	}
 	monthCache := make(map[string]bool) // "YYYY-MM" → allowed
+	excluded := SlotExcluder(query.CupsCode, query.Exclude)
+	offeredNights := make(map[string]bool) // sueño: noches que ya tienen su opción
 
 	var out []AvailableSlot
 	for _, row := range rows {
@@ -374,6 +404,12 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 			continue
 		}
 
+		// Sueño: nunca la misma noche, solo los cupos del médico de las camas y solo si queda lugar.
+		if hasSleep && (date <= today.Format("2006-01-02") || row.DoctorSiesaCode != sleepDoctorCode ||
+			nights.placesFree(dt, IsCPAP(query.CupsCode), query.ExcludeApptID) == 0) {
+			continue
+		}
+
 		// MRC monthly limit filter (cached per month).
 		if query.MonthFilter != nil {
 			key := fmt.Sprintf("%d-%02d", dt.Year(), int(dt.Month()))
@@ -426,8 +462,15 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 			ClinicAddress:   query.ClinicAddress,
 			Duration:        interval, // intervalo real de la agenda (no el default 30)
 		}
-		if query.Exclude[SlotKey(&slot)] {
+		if excluded(&slot) {
 			continue
+		}
+		// Los cupos de una noche van cada pocos minutos y son la misma opción para el paciente: sale el primero.
+		if hasSleep && !query.AllSlots {
+			if offeredNights[date] {
+				continue
+			}
+			offeredNights[date] = true
 		}
 		out = append(out, slot)
 
@@ -501,6 +544,8 @@ func cupTimeRestriction(cupsCode string) (minHour, maxHour int, ok bool) {
 		return 8, 17, true
 	case IsVideo(cupsCode): // Video → solo la franja de madrugada; el cupo de las 17:00 no se toca
 		return 5, 7, true
+	case IsSleepStudy(cupsCode): // Polisomnografía y CPAP → el ingreso de la noche, de 18:00 a 21:59
+		return 18, 22, true
 	case SpecialBase(cupsCode) == "879420": // TAC con prep 3h → solo 10:00 AM – 3:00 PM
 		return 10, 15, true
 	}

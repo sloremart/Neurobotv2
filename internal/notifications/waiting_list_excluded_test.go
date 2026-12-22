@@ -76,15 +76,27 @@ func TestWithoutExcludedSlots(t *testing.T) {
 	a := services.AvailableSlot{AgendaID: 1, DoctorSiesaCode: "3", TimeSlot: "202612010800"}
 	b := services.AvailableSlot{AgendaID: 1, DoctorSiesaCode: "4", TimeSlot: "202612010800"}
 	slots := []services.AvailableSlot{a, b}
-	if got := withoutExcludedSlots(slots, nil); len(got) != 2 {
+	if got := withoutExcludedSlots("890274", slots, nil); len(got) != 2 {
 		t.Errorf("sin exclusiones = %d, want 2", len(got))
 	}
-	got := withoutExcludedSlots(slots, []string{services.SlotKey(&a)})
+	got := withoutExcludedSlots("890274", slots, []string{services.SlotKey(&a)})
 	if len(got) != 1 || got[0].DoctorSiesaCode != "4" {
 		t.Errorf("excluir a = %+v, want solo b (otro médico a la misma hora)", got)
 	}
 	if len(slots) != 2 || slots[0].DoctorSiesaCode != "3" {
 		t.Errorf("no debe tocar el slice memoizado: %+v", slots)
+	}
+}
+
+// En un estudio de sueño, una hora descartada descarta la noche entera.
+func TestWithoutExcludedSlots_SleepNight(t *testing.T) {
+	seen := services.AvailableSlot{AgendaID: 1, DoctorSiesaCode: "25", TimeSlot: "202612011800"}
+	slots := []services.AvailableSlot{
+		{AgendaID: 1, DoctorSiesaCode: "25", TimeSlot: "202612011805"}, {AgendaID: 1, DoctorSiesaCode: "25", TimeSlot: "202612021800"},
+	}
+	got := withoutExcludedSlots("891704", slots, []string{services.SlotKey(&seen)})
+	if len(got) != 1 || got[0].TimeSlot != "202612021800" {
+		t.Errorf("got %+v, want solo la otra noche", got)
 	}
 }
 

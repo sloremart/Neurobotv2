@@ -2,11 +2,13 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -266,4 +268,73 @@ func TestCreateAppointment_SleepSavedWithBase(t *testing.T) {
 			t.Errorf("%s: cita %+v", code, in)
 		}
 	}
+}
+
+// sleepNights lee las camas y los videos: noches vacías.
+type sleepNights struct{}
+
+func (sleepNights) FindSleepBookings(context.Context, time.Time, time.Time) ([]domain.SleepBooking, error) {
+	return nil, nil
+}
+
+func (sleepNights) FindVideoBookings(context.Context, time.Time, time.Time) ([]domain.VideoBooking, error) {
+	return nil, nil
+}
+
+// La lista trae una opción por noche, y «Ver más», las noches que faltan.
+func TestSlotPages_SleepOnePerNight(t *testing.T) {
+	var rows []domain.AvailableSlotRow
+	first := time.Now().AddDate(0, 0, 2)
+	for night := range 7 {
+		for i := range 6 {
+			rows = append(rows, domain.AvailableSlotRow{
+				SlotTime:        time.Date(first.Year(), first.Month(), first.Day()+night, 18, 5*i, 0, 0, time.Local),
+				DoctorDocument:  "1000000025",
+				DoctorSiesaCode: "25", AgendaID: 1, DurationMin: 5, AgendaSede: 2,
+			})
+		}
+	}
+	repo, _ := specialCatalog("891704")
+	repo.FindSubjectTypeForCupsFn = func(context.Context, string) (int, error) { return 13, nil }
+	slotSvc := services.NewSlotService(repo, &testutil.MockScheduleRepo{
+		FindAvailableSlotsFn: func(_ context.Context, _ int, after string, _ []int) ([]domain.AvailableSlotRow, error) {
+			return slices.DeleteFunc(slices.Clone(rows), func(r domain.AvailableSlotRow) bool { return r.SlotTime.Format("2006-01-02") < after }), nil
+		},
+	})
+	slotSvc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2020-01-01": true})
+	})
+	slotSvc.SetSleepBookingSource(sleepNights{})
+	slotSvc.SetVideoBookingSource(sleepNights{})
+	m := sm.NewMachine()
+	RegisterSlotHandlers(m, slotSvc, nil, repo, nil, nil, nil, nil, nil)
+
+	sess := specialSess(sm.StateSearchSlots, "891704")
+	step(t, m, sess, textM(""))
+	seen := listedNights(t, sess)
+	if len(seen) != 5 || !moreSlotsOffered(sess, 5) {
+		t.Fatalf("primera página: %v", seen)
+	}
+	step(t, m, sess, textM("6")) // «Ver más horarios»
+	more := listedNights(t, sess)
+	if len(more) != 2 || moreSlotsOffered(sess, 2) {
+		t.Fatalf("segunda página: %v", more)
+	}
+	all := slices.Concat(seen, more)
+	if slices.Sort(all); len(slices.Compact(all)) != 7 {
+		t.Fatalf("noches repetidas: %v", all)
+	}
+}
+
+func listedNights(t *testing.T, sess *session.Session) []string {
+	t.Helper()
+	var slots []services.AvailableSlot
+	if err := json.Unmarshal([]byte(sess.GetContext("available_slots_json")), &slots); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, s := range slots {
+		out = append(out, s.Date)
+	}
+	return out
 }

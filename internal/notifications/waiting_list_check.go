@@ -361,7 +361,7 @@ func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries 
 		// Inscripción desde «Ninguno me sirve» (migración 052): los horarios que el paciente ya vio
 		// y descartó no cuentan; solo se avisa por OTRO horario. Si solo encajan esos, la entrada
 		// sigue en espera sin envío. (La capacidad de la corrida sí los cuenta: es solo una cota.)
-		if len(entry.ExcludedSlots) > 0 && len(withoutExcludedSlots(slots, entry.ExcludedSlots)) == 0 {
+		if len(entry.ExcludedSlots) > 0 && len(withoutExcludedSlots(entry.CupsCode, slots, entry.ExcludedSlots)) == 0 {
 			observability.Emit(trace, "lista_espera", "skipped",
 				observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "only_excluded_slots"})
 			continue
@@ -422,9 +422,9 @@ func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries 
 }
 
 // withoutExcludedSlots devuelve los slots cuya clave (services.SlotKey) no está entre los
-// excluidos de la entrada. Devuelve un slice nuevo: el de entrada puede estar memoizado y lo
+// excluidos de la entrada; en un estudio de sueño, los de otra noche (services.SlotExcluder). Devuelve un slice nuevo: el de entrada puede estar memoizado y lo
 // comparten otras entradas de la corrida.
-func withoutExcludedSlots(slots []services.AvailableSlot, excluded []string) []services.AvailableSlot {
+func withoutExcludedSlots(cupsCode string, slots []services.AvailableSlot, excluded []string) []services.AvailableSlot {
 	if len(excluded) == 0 {
 		return slots
 	}
@@ -432,9 +432,10 @@ func withoutExcludedSlots(slots []services.AvailableSlot, excluded []string) []s
 	for _, k := range excluded {
 		skip[k] = true
 	}
+	isExcluded := services.SlotExcluder(cupsCode, skip)
 	kept := make([]services.AvailableSlot, 0, len(slots))
 	for i := range slots {
-		if !skip[services.SlotKey(&slots[i])] {
+		if !isExcluded(&slots[i]) {
 			kept = append(kept, slots[i])
 		}
 	}
