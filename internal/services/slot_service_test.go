@@ -1384,28 +1384,70 @@ func TestSleepNightFull_CountsDayLongVideo(t *testing.T) {
 	}
 }
 
+// slotsOn son n cupos ese día.
+func slotsOn(day time.Time, n int) []AvailableSlot {
+	return slices.Repeat([]AvailableSlot{{Date: day.Format("2006-01-02")}}, n)
+}
+
 // La capacidad de video es, por día, lo que haya menos: cupos o equipos.
-func TestVideoFreeUnits(t *testing.T) {
+func TestVideoPlaces_Units(t *testing.T) {
 	src := &fakeVideoBookings{bookings: append(videosOn("2027-03-01", 5), videosOn("2027-03-02", 7)...)}
-	svc := videoSlotService(src)
-	var slots []AvailableSlot
-	for day, n := range map[string]int{"2027-03-01": 6, "2027-03-02": 3, "2027-03-05": 2} {
-		for range n {
-			slots = append(slots, AvailableSlot{Date: day})
-		}
-	}
-	got, err := svc.VideoFreeUnits(context.Background(), slots)
-	if err != nil || got != 1+0+2 {
-		t.Fatalf("got %d, err=%v; want 3", got, err)
+	slots := slices.Concat(slotsOn(videoDay(4, 0), 2), slotsOn(videoDay(0, 0), 6), slotsOn(videoDay(1, 0), 3))
+	places, err := videoSlotService(src).VideoPlaces(context.Background(), slots)
+	if err != nil || places.Units() != 1+0+2 {
+		t.Fatalf("got %+v, err=%v; want 3", places, err)
 	}
 	if want := [][2]string{{"2027-02-26", "2027-03-05"}}; fmt.Sprint(src.ranges) != fmt.Sprint(want) {
 		t.Errorf("una sola lectura del rango: %v", src.ranges)
 	}
-	if got, err := videoSlotService(nil).VideoFreeUnits(context.Background(), nil); got != 0 || err != nil {
-		t.Errorf("sin cupos no hay qué leer: %d %v", got, err)
+	if none, err := videoSlotService(nil).VideoPlaces(context.Background(), nil); err != nil || none.Units() != 0 || none.Fits(4) {
+		t.Errorf("sin cupos no hay qué leer: %+v %v", none, err)
 	}
-	if _, err := videoSlotService(nil).VideoFreeUnits(context.Background(), slots); err == nil {
+	if _, err := videoSlotService(nil).VideoPlaces(context.Background(), slots); err == nil {
 		t.Error("sin fuente debía fallar")
+	}
+}
+
+// Los lugares se reparten en orden: quien no cabe no gasta nada.
+func TestVideoPlaces_Take(t *testing.T) {
+	const mon, tue, wed, fri = 0, 1, 2, 4
+	date := func(day int) string { return videoDay(day, 0).Format("2006-01-02") }
+	lab := func(sleep SleepBookingSource, videos ...domain.VideoBooking) *SlotService {
+		svc := sleepSlotService(sleep, &fakeVideoBookings{bookings: videos})
+		svc.SetHolidaySource(func() config.BusinessHours {
+			return config.DefaultBusinessHours().WithHolidays(map[string]bool{date(wed + 7): true})
+		})
+		return svc
+	}
+	beds := func(day, free int) SleepBookingSource {
+		return &fakeSleepBookings{bookings: sleepOn(date(day), SleepBeds-free, 0)}
+	}
+	for name, c := range map[string]struct {
+		svc   *SlotService
+		slots []AvailableSlot
+		ask   []int
+		want  []bool
+	}{
+		"una cama, dos de 24 h":             {lab(beds(mon, 1)), slotsOn(videoDay(mon, 0), 6), []int{24, 24, 12}, []bool{true, false, true}},
+		"noche llena":                       {lab(beds(mon, 0)), slotsOn(videoDay(mon, 0), 6), []int{24, 12}, []bool{false, true}},
+		"el de 24 h toma el equipo del mar": {lab(beds(mon, 8), append(videosOn(date(mon), 5), videosOn(date(tue), 5)...)...), slices.Concat(slotsOn(videoDay(mon, 0), 2), slotsOn(videoDay(tue, 0), 2)), []int{24, 12}, []bool{true, false}},
+		"el del viernes no gasta el sábado": {lab(beds(fri, 8), videosOn(date(fri), 5)...), slotsOn(videoDay(fri, 0), 2), []int{24, 12}, []bool{true, false}},
+		"un solo cupo":                      {lab(beds(mon, 8)), slotsOn(videoDay(mon, 0), 1), []int{24, 24}, []bool{true, false}},
+		"víspera de festivo":                {lab(beds(mon, 8)), slotsOn(videoDay(tue+7, 0), 6), []int{24, 6}, []bool{false, true}},
+		"sin lectura de camas":              {lab(&fakeSleepBookings{err: errors.New("SIESA caída")}), slotsOn(videoDay(mon, 0), 6), []int{24, 6}, []bool{false, true}},
+	} {
+		places, err := c.svc.VideoPlaces(context.Background(), c.slots)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		var got []bool
+		for _, hours := range c.ask {
+			got = append(got, places.Fits(hours))
+			places.Take(hours)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v caben %v, want %v", name, c.ask, got, c.want)
+		}
 	}
 }
 

@@ -177,8 +177,8 @@ type EventLogger interface {
 // SlotSearcher checks slot availability (used by Cambio 13 real-time WL check).
 type SlotSearcher interface {
 	GetAvailableSlots(ctx context.Context, query services.SlotQuery) ([]services.AvailableSlot, error)
-	// VideoFreeUnits es cuántos videos caben en esos cupos con los equipos que quedan libres.
-	VideoFreeUnits(ctx context.Context, slots []services.AvailableSlot) (int, error)
+	// VideoPlaces son los lugares para video de esos cupos con los equipos y las camas que quedan libres.
+	VideoPlaces(ctx context.Context, slots []services.AvailableSlot) (*services.VideoPlaces, error)
 	// SleepFreeUnits es cuántos pacientes de sueño caben en las noches con cupo y cuántos de ellos con CPAP.
 	SleepFreeUnits(ctx context.Context) (beds, cpap int, err error)
 }

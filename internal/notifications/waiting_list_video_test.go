@@ -26,10 +26,31 @@ type waitingClinic struct {
 	catalog    []string       // CUPS del médico en el asunto 14
 	slots      map[string]int // cupos libres por código base
 	videoUnits int            // equipos de video libres
+	beds       int            // camas libres esa noche
 	videoErr   error
 	waiting    []domain.WaitingListEntry // en FIFO
 	notified   []string
 	pools      [][]string // CUPS pedidos en cada corrida
+}
+
+// capacity cuenta los equipos y las camas del lunes 2027-03-01 con el servicio real.
+func (c *waitingClinic) capacity() *services.SlotService {
+	svc := services.NewSlotService(nil, nil)
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2020-01-01": true})
+	})
+	svc.SetVideoBookingSource(c)
+	svc.SetSleepBookingSource(c)
+	return svc
+}
+
+func (c *waitingClinic) FindVideoBookings(context.Context, time.Time, time.Time) ([]domain.VideoBooking, error) {
+	monday := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	return slices.Repeat([]domain.VideoBooking{{Date: monday, Start: monday.Add(5 * time.Hour), Hours: 12}}, services.VideoEquipment-c.videoUnits), c.videoErr
+}
+
+func (c *waitingClinic) FindSleepBookings(context.Context, time.Time, time.Time) ([]domain.SleepBooking, error) {
+	return slices.Repeat([]domain.SleepBooking{{Date: time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)}}, services.SleepBeds-c.beds), nil
 }
 
 func (c *waitingClinic) manager(client *bird.Client) *NotificationManager {
@@ -60,7 +81,7 @@ func (c *waitingClinic) manager(client *bird.Client) *NotificationManager {
 				}
 				return out, nil
 			},
-			videoUnitsFn: func(slots []services.AvailableSlot) (int, error) { return min(len(slots), c.videoUnits), c.videoErr },
+			videos: c.capacity(),
 		},
 		&mockFutureApptChecker{},
 		&mockWLChecker{
