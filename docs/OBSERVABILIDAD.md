@@ -159,7 +159,8 @@ La fuente de verdad del nivel y del desenlace de cada paso es `internal/observab
   CUPS válidos o sin código asignable).
 - Validación de CUPS (VALIDATE_OCR): `cups_asignado_nombre` (MILESTONE; código asignado por nombre, reason: vía) y `cups_corregido`
   (MILESTONE; código leído corregido, reason: vía, attrs `leido`/`usado`) — el paciente aún confirma; `cups_duda` (OUTCOME, → agente;
-  posible mala lectura, attrs `leido`/`candidatos`, reason cuando no hay candidatos).
+  posible mala lectura, attrs `leido`/`candidatos`, reason cuando no hay candidatos); `video_hours_read` (MILESTONE; de dónde
+  sale la duración de un 891901: reason `video_codigo`/`cantidad`/`nombre`/`observaciones`/`conflicto`/`ninguna`, attr `hours`; contar el primero de cada sesión).
 - Reglas: `coverage_particular` (MILESTONE), `bloqueo_sanitas_escalated` (OUTCOME, → agente), `medication_order_redirected` (MILESTONE;
   la orden es de aplicación de un medicamento —inyección, infusión, infiltración— y sigue por el flujo de medicamentos), `age_restriction_blocked` (OUTCOME),
   `mrc_limit_blocked` (OUTCOME; reason `emg_consolidation` cuando es la consolidación EMG) / `mrc_month_filtered` (MILESTONE),

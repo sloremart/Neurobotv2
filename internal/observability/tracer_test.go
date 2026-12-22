@@ -467,3 +467,11 @@ func TestCatalog_AsistenteSteps(t *testing.T) {
 		}
 	}
 }
+
+// agendar/video_hours_read mide cuántas órdenes de video traen la duración: sin «hours» en la lista de
+// claves permitidas, el dato se descartaría en silencio.
+func TestSanitizeAttrs_KeepsVideoHours(t *testing.T) {
+	if got, ok := sanitizeAttrs(map[string]interface{}{"hours": 12})["hours"]; !ok || got != 12 {
+		t.Errorf("hours debió pasar, got %v (ok=%v)", got, ok)
+	}
+}

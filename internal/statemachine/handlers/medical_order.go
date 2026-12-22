@@ -1043,6 +1043,15 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				if services.IsEEG(cup.Code) {
 					cup.Code = services.SpecialBase(cup.Code)
 				}
+				// Medición: ¿las órdenes de video traen la duración? Se lee aquí porque más abajo el nombre de la
+				// orden pasa a ser el del catálogo; por eso, si se revalida, vale el primer evento de la sesión.
+				// Sin nombre es lo que escribió un asesor, no una orden leída.
+				if services.IsVideo(cup.Code) && strings.TrimSpace(cup.Name) != "" {
+					hours, hoursSource := services.VideoHours(cup)
+					observability.Emit(trace, "agendar", "video_hours_read", observability.EmitOpts{
+						Phone: sess.PhoneNumber, Reason: "video_" + hoursSource, Attrs: map[string]interface{}{"hours": hours},
+					})
+				}
 				proc, code, exists := findActiveProcedure(ctx, procedureRepo, cup.Code)
 
 				// Un estudio especial (EEG, sueño, video) inactivo o fuera del catálogo no se omite ni

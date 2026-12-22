@@ -118,6 +118,7 @@ var catalog = map[string]stepSpec{
 	"agendar/cups_modificador_quitado": {LvMilestone, "ok", ""},      // código con modificador pegado validado como su base
 	"agendar/servicio_no_prestado":     {LvMilestone, "ok", ""},      // servicio que Neuro no presta (891804), quitado de la orden con aviso
 	"agendar/cups_duda":                {LvOutcome, "escalated", ""}, // posible mala lectura con candidatos → agente
+	"agendar/video_hours_read":         {LvMilestone, "info", ""},    // de dónde sale la duración de un 891901 (reason video_<fuente>, attr hours)
 	"agendar/special_studies_multiple": {LvOutcome, "escalated", ""}, // más de un estudio especial distinto en la orden → agente
 	"agendar/eeg_quantity_over_one":    {LvOutcome, "escalated", ""}, // EEG con cantidad mayor que 1 → agente
 	// Asignación del código por nombre cuando la orden no lo trae (Reason = vía); el paciente aún confirma.
@@ -467,6 +468,8 @@ var allowedAttrKeys = map[string]bool{
 	"attempt": true, "retryable": true, "retries_exhausted": true,
 	// agendar/cups_modificador_quitado: el código CUPS leído y su base de 6 dígitos (códigos, no PII). Estas claves solo pueden llevar códigos CUPS, nunca texto libre.
 	"leido": true, "base": true,
+	// agendar/video_hours_read: horas de la videotelemetría leídas en la orden (0 = no claras).
+	"hours": true,
 	// notif_recordatorio/ivr_hangup: diagnóstico de la llamada por Telnyx. Enums, códigos y conteos; keys_heard es
 	// cuántas teclas oyó Telnyx, no cuáles.
 	"hangup_source": true, "hangup_cause": true, "sip_code": true, "audio_packets": true, "audio_mos": true,

@@ -69,3 +69,59 @@ func TestSpecialStudyBlocked(t *testing.T) {
 		t.Errorf("got (%q,%v)", code, blocked)
 	}
 }
+
+// La duración de un video sale de lo que dice la orden y nunca se supone: horas de ayuno o de sueño no
+// cuentan, y dos duraciones distintas o un rango son un conflicto.
+func TestVideoHours(t *testing.T) {
+	cases := []struct {
+		code       string
+		quantity   int
+		name, obs  string
+		wantHours  int
+		wantSource string
+	}{
+		{"891901-12", 1, "VIDEOTELEMETRIA", "", 12, "codigo"},
+		{"891901-12", 12, "VIDEOTELEMETRIA", "", 12, "codigo"},
+		{"891901", 12, "VIDEOTELEMETRIA", "", 12, "cantidad"},
+		{"891901", 72, "VIDEOTELEMETRIA", "", 72, "cantidad"},
+		{"891901", 1, "MONITORIZACIÓN ELECTROENCEFALOGRAFICA POR VIDEO Y RADIO 12 HORAS", "", 12, "nombre"},
+		{"891901", 1, "VIDEOTELEMETRIA DE 6 HORAS", "", 6, "nombre"},
+		{"891901", 1, "Monitoreo EEG 24h", "", 24, "nombre"},
+		{"891901", 1, "VIDEOTELEMETRIA 12 (DOCE) HORAS", "", 12, "nombre"},
+		{"891901", 1, "VIDEOTELEMETRIA", "POR 12 HRS", 12, "observaciones"},
+		{"891901", 12, "VIDEOTELEMETRIA 12 HORAS", "", 12, "cantidad"},
+		{"891901", 12, "VIDEOTELEMETRIA", "AYUNO 8 HORAS", 12, "cantidad"},
+		{"891901", 1, "VIDEOTELEMETRIA 12 HORAS", "AYUNO 6 HORAS", 12, "nombre"},
+		{"891901", 1, "VIDEOTELEMETRIA", "AYUNO 6 HORAS", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA", "Ayuno de mínimo 6 horas", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA", "6 HORAS DE AYUNO", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA", "LLEGAR 4 HORAS ANTES", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA", "PRIVACIÓN DE SUEÑO 24 HORAS", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA", "DORMIR MAXIMO 4 HORAS", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA", "MEDICAMENTO CADA 12 HORAS", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA DE 12 A 24 HORAS", "", 0, "conflicto"},
+		{"891901", 1, "VIDEOTELEMETRIA 6-12 HORAS", "", 0, "conflicto"},
+		{"891901", 12, "VIDEOTELEMETRIA 6 HORAS", "", 0, "conflicto"},
+		{"891901", 1, "VIDEOTELEMETRIA DOCE HORAS", "", 0, "ninguna"},
+		{"891901", 1, "VIDEOTELEMETRIA", "", 0, "ninguna"},
+		{"891901", 0, "VIDEOTELEMETRIA", "", 0, "ninguna"},
+		{"891901-1", 1, "VIDEOTELEMETRIA", "", 0, "ninguna"},
+		{"891901PED", 1, "VIDEOTELEMETRIA", "", 0, "ninguna"},
+		{"891901-8", 1, "VIDEOTELEMETRIA", "", 0, "conflicto"},
+		{"891901", 2, "VIDEOTELEMETRIA", "", 0, "conflicto"},
+	}
+	for _, c := range cases {
+		hours, source := VideoHours(CUPSEntry{Code: c.code, Quantity: c.quantity, Name: c.name, Observations: c.obs})
+		if hours != c.wantHours || source != c.wantSource {
+			t.Errorf("VideoHours(%s x%d, %q, %q) = %d, %s; want %d, %s", c.code, c.quantity, c.name, c.obs, hours, source, c.wantHours, c.wantSource)
+		}
+	}
+}
+
+func TestIsVideo(t *testing.T) {
+	for code, want := range map[string]bool{"891901": true, "891901-12": true, "891901PED": true, "891402": false, "891704": false, "": false} {
+		if got := IsVideo(code); got != want {
+			t.Errorf("IsVideo(%q) = %v, want %v", code, got, want)
+		}
+	}
+}

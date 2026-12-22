@@ -366,3 +366,77 @@ func TestCheckSpecialCups_SedationOnlyMattersForEEG(t *testing.T) {
 		t.Fatalf("got %s", res.NextState)
 	}
 }
+
+// Medición previa a que el bot agende videos: VALIDATE_OCR registra de dónde sale la duración, leída antes
+// de que el nombre de la orden se cambie por el del catálogo. Lo que escribe un asesor (sin nombre) no es
+// una orden leída y no se mide.
+func TestValidateOCR_VideoHoursEvent(t *testing.T) {
+	cases := []struct {
+		name       string
+		cup        services.CUPSEntry
+		wantReason string
+		wantHours  int
+	}{
+		{"cantidad", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}, "video_cantidad", 12},
+		{"código", services.CUPSEntry{Code: "891901-6", Name: "VIDEOTELEMETRIA", Quantity: 1}, "video_codigo", 6},
+		{"nombre", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA 12 HORAS", Quantity: 1}, "video_nombre", 12},
+		{"observaciones", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 1, Observations: "12 HORAS"}, "video_observaciones", 12},
+		{"sin horas", services.CUPSEntry{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 1}, "video_ninguna", 0},
+		{"asesor", services.CUPSEntry{Code: "891901", Quantity: 12}, "", 0},
+		{"EEG", services.CUPSEntry{Code: "891402", Name: "ELECTROENCEFALOGRAMA 12 HORAS", Quantity: 1}, "", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, _ := specialCatalog()
+			sess := testSess(sm.StateValidateOCR)
+			raw, _ := json.Marshal([]services.CUPSEntry{c.cup})
+			sess.Context["ocr_cups_json"] = string(raw)
+			var got []domain.FlowEvent
+			for _, e := range captureFlowEvents(t, func() {
+				if _, err := validateOCRHandler(repo, nil, nil)(context.Background(), sess, textM("")); err != nil {
+					t.Fatal(err)
+				}
+			}) {
+				if e.Step == "video_hours_read" {
+					got = append(got, e)
+				}
+			}
+			if c.wantReason == "" {
+				if len(got) != 0 {
+					t.Fatalf("no debía medirse: %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Flow != "agendar" || got[0].Reason != c.wantReason || got[0].Attrs["hours"] != c.wantHours {
+				t.Fatalf("evento: got %+v, quería %s con %d horas", got, c.wantReason, c.wantHours)
+			}
+		})
+	}
+}
+
+// Medir no cambia nada: con la casilla marcada y la duración clara, el video sigue yendo al asesor.
+func TestVideoWithHoursAndCheckbox_StillGoesToAdvisor(t *testing.T) {
+	repo, _ := specialCatalog("891901")
+	sess := testSess(sm.StateValidateOCR)
+	raw, _ := json.Marshal([]services.CUPSEntry{{Code: "891901", Name: "VIDEOTELEMETRIA", Quantity: 12}})
+	sess.Context["ocr_cups_json"] = string(raw)
+	res, err := validateOCRHandler(repo, nil, nil)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cups []services.CUPSEntry
+	if err := json.Unmarshal([]byte(res.UpdateCtx["ocr_cups_json"]), &cups); err != nil {
+		t.Fatal(err)
+	}
+	if len(cups) != 1 || cups[0].Code != "891901" || cups[0].Quantity != 12 {
+		t.Fatalf("medir no cambia la orden: %+v", cups)
+	}
+	sess = specialSess(sm.StateCheckSpecialCups, "891901")
+	res, err = checkSpecialCupsHandler(repo)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonSleepStudy {
+		t.Fatalf("debía ir al asesor: %s %v", res.NextState, res.UpdateCtx)
+	}
+}
