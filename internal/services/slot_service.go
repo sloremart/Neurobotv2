@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/config"
+	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
 )
 
@@ -20,6 +21,9 @@ type SlotService struct {
 	// holidaySource da el horario vigente (cfg.Hours) para descartar festivos en los estudios
 	// especiales. Se lee en CADA búsqueda: Néctar puede cambiar los festivos sin reiniciar.
 	holidaySource func() config.BusinessHours
+
+	// videoSource lee los videos agendados, para no pasar de VideoEquipment (video_capacity.go).
+	videoSource VideoBookingSource
 
 	// Marca del último Warn special_study_no_holidays (como máximo uno por hora).
 	noHolidaysWarnMu sync.Mutex
@@ -53,6 +57,9 @@ func NewSlotService(procedureRepo repository.ProcedureRepository, scheduleRepo r
 	}
 }
 
+// slotSearchDays es la ventana hacia adelante de la búsqueda de cupos (la misma de la consulta de SIESA).
+const slotSearchDays = 90
+
 type SlotQuery struct {
 	CupsCode        string
 	GroupCups       []string // TODOS los CUPS reales que comparten esta cita (incluye CupsCode)
@@ -68,6 +75,7 @@ type SlotQuery struct {
 	MonthFilter     func(year, month int) (bool, error) // Optional: true = month allowed, nil = no filter
 	MinDate         time.Time                           // Optional: exclude slots before this date (gestational window start)
 	MaxDate         time.Time                           // Optional: exclude slots after this date (gestational window cutoff)
+	ExcludeApptID   string                              // Cita que se reprograma: un video no ocupa equipo contra sí mismo
 }
 
 type AvailableSlot struct {
@@ -153,11 +161,9 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 			return nil, nil
 		}
 		holidays = &hours
-		// Sin saber cuántos equipos hay ocupados no se ofrece ningún video.
-		if hasVideo {
-			slog.Warn("video_no_capacity_source", "cups_code", query.CupsCode)
-			return nil, nil
-		}
+	}
+	if hasVideo {
+		query.Espacios = 1 // dure lo que dure, un video es un solo cupo
 	}
 
 	// 1. Resolve the SIESA subject for this CUPS. Sedation (patient-declared) overrides.
@@ -211,6 +217,17 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 	slog.Debug("slot_search_rows_found", "cups_code", query.CupsCode, "subject", subjectType, "row_count", len(rows))
 	if len(rows) == 0 {
 		return nil, nil
+	}
+
+	// Sin saber cuántos equipos hay ocupados no se ofrece ningún video.
+	var videoBookings []domain.VideoBooking
+	today := time.Now()
+	if hasVideo {
+		videoBookings, err = s.videoBookingsFor(ctx, today, today.AddDate(0, 0, slotSearchDays))
+		if err != nil {
+			slog.Warn("video_capacity_unknown_no_slots", "cups_code", query.CupsCode, "error", err)
+			return nil, nil
+		}
 	}
 
 	// Build per-(agenda, date) sets of free slot start minutes, for consecutive-slot checks.
@@ -345,6 +362,13 @@ func (s *SlotService) GetAvailableSlots(ctx context.Context, query SlotQuery) ([
 			continue
 		}
 
+		// Video: nunca el mismo día (a la 1:00 a. m. se ofrecería el de ese amanecer) ni con todos los
+		// equipos ocupados.
+		if hasVideo && (date <= today.Format("2006-01-02") ||
+			VideosConnected(videoBookings, dt, query.ExcludeApptID) >= VideoEquipment) {
+			continue
+		}
+
 		// MRC monthly limit filter (cached per month).
 		if query.MonthFilter != nil {
 			key := fmt.Sprintf("%d-%02d", dt.Year(), int(dt.Month()))
@@ -470,6 +494,8 @@ func cupTimeRestriction(cupsCode string) (minHour, maxHour int, ok bool) {
 	switch {
 	case IsEEG(cupsCode): // EEG → solo cupos que empiezan de 8:00 a 16:59
 		return 8, 17, true
+	case IsVideo(cupsCode): // Video → solo la franja de madrugada; el cupo de las 17:00 no se toca
+		return 5, 7, true
 	case SpecialBase(cupsCode) == "879420": // TAC con prep 3h → solo 10:00 AM – 3:00 PM
 		return 10, 15, true
 	}

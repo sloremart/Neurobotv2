@@ -863,6 +863,7 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 				ClinicAddress:   address,
 				MinDate:         gestMinDate,
 				MaxDate:         gestMaxDate,
+				ExcludeApptID:   sess.GetContext("reschedule_appt_id"),
 			}
 
 			// MRC monthly limit filter (MRC patient + mrcGroup CUPS), incl. reprogramación.
@@ -900,6 +901,7 @@ func searchSlotsPage(slotSvc *services.SlotService, apptSvc *services.Appointmen
 					ClinicAddress: address,
 					MinDate:       gestMinDate,
 					MaxDate:       gestMaxDate,
+					ExcludeApptID: sess.GetContext("reschedule_appt_id"),
 				}
 				query.MonthFilter = mrcMonthFilter(ctx, apptSvc, sess, code)
 				slots, err = slotSvc.GetAvailableSlots(ctx, query)

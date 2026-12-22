@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -1120,7 +1121,7 @@ func TestGetAvailableSlots_EEGWithSedation_NoSlots(t *testing.T) {
 func TestSlots_VideoWithoutCapacitySource(t *testing.T) {
 	sched := &mockScheduleRepo{
 		findAvailableSlotsFn: func(_ context.Context, _ int, _ string, _ []int) ([]domain.AvailableSlotRow, error) {
-			return dayRows("12345", "Dr. Video", "2026-03-16", 1, 5, 5*60+30, 6*60), nil
+			return dayRows("12345", "Dr. Video", daysFromToday(2), 1, 5, 5*60+30, 6*60), nil
 		},
 	}
 	svc := NewSlotService(eegProcRepo(true), sched)
@@ -1130,5 +1131,146 @@ func TestSlots_VideoWithoutCapacitySource(t *testing.T) {
 	slots, err := svc.GetAvailableSlots(context.Background(), SlotQuery{CupsCode: "891901-12", MaxSlots: 10})
 	if err != nil || len(slots) != 0 {
 		t.Fatalf("got %d cupos, err=%v; want 0, nil", len(slots), err)
+	}
+}
+
+// --- Videotelemetría: cupos de madrugada con equipos libres ---
+
+// fakeVideoBookings es la lectura de los videos agendados; anota los rangos que se le piden.
+type fakeVideoBookings struct {
+	bookings []domain.VideoBooking
+	err      error
+	ranges   [][2]string
+}
+
+func (f *fakeVideoBookings) FindVideoBookings(_ context.Context, from, to time.Time) ([]domain.VideoBooking, error) {
+	f.ranges = append(f.ranges, [2]string{from.Format("2006-01-02"), to.Format("2006-01-02")})
+	return f.bookings, f.err
+}
+
+// daysFromToday es la fecha civil de dentro de n días.
+func daysFromToday(n int) string { return time.Now().AddDate(0, 0, n).Format("2006-01-02") }
+
+// videosOn son n videos de 12 horas que empiezan ese día, con ids «<día>-<i>».
+func videosOn(day string, n int) []domain.VideoBooking {
+	date, _ := time.Parse("2006-01-02", day)
+	var out []domain.VideoBooking
+	for i := range n {
+		out = append(out, domain.VideoBooking{AppointmentID: fmt.Sprintf("%s-%d", day, i), Date: date, Hours: 12})
+	}
+	return out
+}
+
+// videoSlotService: casilla marcada, festivos cargados y esos horarios («YYYY-MM-DD HH:MM») libres.
+func videoSlotService(src VideoBookingSource, free ...string) *SlotService {
+	svc := NewSlotService(eegProcRepo(true), &mockScheduleRepo{
+		findAvailableSlotsFn: func(context.Context, int, string, []int) ([]domain.AvailableSlotRow, error) {
+			var rows []domain.AvailableSlotRow
+			for _, f := range free {
+				rows = append(rows, slotRow("12345", "Dr. Video", "24", f[:10], f[11:], 1, 5))
+			}
+			return rows, nil
+		},
+	})
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{daysFromToday(9): true})
+	})
+	if src != nil {
+		svc.SetVideoBookingSource(src)
+	}
+	return svc
+}
+
+func offeredTimes(t *testing.T, svc *SlotService, q SlotQuery) []string {
+	t.Helper()
+	q.MaxSlots = 50
+	slots, err := svc.GetAvailableSlots(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := []string{}
+	for _, s := range slots {
+		out = append(out, s.Date+" "+s.TimeSlot[8:10]+":"+s.TimeSlot[10:])
+	}
+	return out
+}
+
+func TestSlots_VideoWindowAndDays(t *testing.T) {
+	today, tomorrow, holiday := daysFromToday(0), daysFromToday(1), daysFromToday(9)
+	svc := videoSlotService(&fakeVideoBookings{}, today+" 05:30",
+		tomorrow+" 04:55", tomorrow+" 05:30", tomorrow+" 05:55", tomorrow+" 07:00", tomorrow+" 08:00", tomorrow+" 17:00", holiday+" 05:30")
+	want := []string{tomorrow + " 05:30", tomorrow + " 05:55"}
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12"}); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestSlots_VideoDayWithSixIsFull(t *testing.T) {
+	full, free := daysFromToday(2), daysFromToday(3)
+	src := &fakeVideoBookings{bookings: append(videosOn(full, 6), videosOn(free, 5)...)}
+	svc := videoSlotService(src, full+" 05:30", free+" 05:30")
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-6"}); fmt.Sprint(got) != fmt.Sprint([]string{free + " 05:30"}) {
+		t.Fatalf("con 6 no hay cupo y con 5 sí: got %v", got)
+	}
+	// Review Focus 4: la cita que se mueve no compite consigo misma.
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-6", ExcludeApptID: full + "-0"}); len(got) != 2 {
+		t.Fatalf("reprogramar dentro del día lleno: got %v", got)
+	}
+}
+
+func TestSlots_VideoSourceErrorMeansNoSlots(t *testing.T) {
+	svc := videoSlotService(&fakeVideoBookings{err: errors.New("SIESA caída")}, daysFromToday(2)+" 05:30")
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12"}); len(got) != 0 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// Un video ocupa un cupo aunque la cita que se reprograma ocupara varios.
+func TestSlots_VideoAlwaysOneSpace(t *testing.T) {
+	day := daysFromToday(2)
+	svc := videoSlotService(&fakeVideoBookings{}, day+" 05:30")
+	if got := offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12", Espacios: 3}); len(got) != 1 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestVideoBookings_RangesRead(t *testing.T) {
+	src := &fakeVideoBookings{}
+	svc := videoSlotService(src, daysFromToday(2)+" 05:30", daysFromToday(2)+" 08:00")
+	offeredTimes(t, svc, SlotQuery{CupsCode: "891402"})
+	if len(src.ranges) != 0 {
+		t.Fatalf("una búsqueda de EEG no lee videos: %v", src.ranges)
+	}
+	offeredTimes(t, svc, SlotQuery{CupsCode: "891901-12"})
+	day, _ := time.Parse("2006-01-02", "2027-03-04")
+	if _, err := svc.VideoDayFull(context.Background(), day, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]string{{daysFromToday(-3), daysFromToday(90)}, {"2027-03-01", "2027-03-04"}}
+	if fmt.Sprint(src.ranges) != fmt.Sprint(want) {
+		t.Fatalf("rangos: got %v, want %v", src.ranges, want)
+	}
+}
+
+func TestVideoDayFull(t *testing.T) {
+	day, _ := time.Parse("2006-01-02", "2027-03-04")
+	ctx := context.Background()
+	svc := videoSlotService(&fakeVideoBookings{bookings: videosOn("2027-03-04", 6)})
+	if full, err := svc.VideoDayFull(ctx, day, ""); err != nil || !full {
+		t.Errorf("con 6: full=%v err=%v", full, err)
+	}
+	if full, err := svc.VideoDayFull(ctx, day, "2027-03-04-2"); err != nil || full {
+		t.Errorf("sin la cita que se mueve: full=%v err=%v", full, err)
+	}
+	// Sin poder contar no se dice que hay equipo.
+	if _, err := videoSlotService(&fakeVideoBookings{err: errors.New("SIESA caída")}).VideoDayFull(ctx, day, ""); err == nil {
+		t.Error("error de lectura: debía fallar")
+	}
+	if _, err := videoSlotService(nil).VideoDayFull(ctx, day, ""); err == nil {
+		t.Error("sin fuente: debía fallar")
+	}
+	var none *SlotService
+	if _, err := none.VideoDayFull(ctx, day, ""); err == nil {
+		t.Error("sin servicio: debía fallar")
 	}
 }

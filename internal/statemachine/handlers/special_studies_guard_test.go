@@ -3,10 +3,13 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/services"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -601,4 +604,44 @@ func TestAgentCupsReturnInput_VideoHours(t *testing.T) {
 	if rej := agentCupsReturnInput(unmarked).Validate(nil, "891901"); rej.Reason != "" {
 		t.Errorf("casilla apagada: %q", rej.Reason)
 	}
+}
+
+// Al reprogramar, la búsqueda descuenta la cita que se mueve: un día lleno por ella sigue ofreciéndose.
+func TestSearchSlots_VideoRescheduleExcludesItself(t *testing.T) {
+	day := time.Now().AddDate(0, 0, 2)
+	repo, _ := specialCatalog("891901")
+	repo.FindSubjectTypeForCupsFn = func(context.Context, string) (int, error) { return 14, nil }
+	repo.FindMedicosForCupsFn = func(context.Context, string) ([]int, error) { return []int{24}, nil }
+	svc := services.NewSlotService(repo, &testutil.MockScheduleRepo{
+		FindAvailableSlotsFn: func(context.Context, int, string, []int) ([]domain.AvailableSlotRow, error) {
+			at := time.Date(day.Year(), day.Month(), day.Day(), 5, 35, 0, 0, time.UTC)
+			return []domain.AvailableSlotRow{{SlotTime: at, DoctorDocument: "1000000024", DoctorSiesaCode: "24", AgendaID: 7, DurationMin: 5}}, nil
+		},
+	})
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2020-01-01": true})
+	})
+	svc.SetVideoBookingSource(sixVideos(day))
+	for id, want := range map[string]string{"APT-0": sm.StateShowSlots, "APT-OTRA": sm.StateNoSlotsAvailable} {
+		sess := specialSess(sm.StateSearchSlots, "891901-12")
+		sess.Context["reschedule_appt_id"] = id
+		res, err := searchSlotsHandler(svc, nil, repo, nil, nil)(context.Background(), sess, textM(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.NextState != want {
+			t.Errorf("%s: got %s, want %s", id, res.NextState, want)
+		}
+	}
+}
+
+// sixVideos son seis videos de 12 horas ese día, con ids APT-0 a APT-5.
+type sixVideos time.Time
+
+func (d sixVideos) FindVideoBookings(context.Context, time.Time, time.Time) ([]domain.VideoBooking, error) {
+	var out []domain.VideoBooking
+	for i := range 6 {
+		out = append(out, domain.VideoBooking{AppointmentID: fmt.Sprintf("APT-%d", i), Date: time.Time(d), Hours: 12})
+	}
+	return out, nil
 }
