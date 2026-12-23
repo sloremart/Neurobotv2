@@ -1,0 +1,250 @@
+[
+ {
+  "id": "new-01",
+  "category": "con_notas",
+  "reason": "ocr_sin_codigo",
+  "step": "VALIDATE_OCR",
+  "last_bot_message": "No pude tramitar los procedimientos de tu orden.",
+  "patient_messages": [
+   "[pdf]",
+   "dice consulta externa"
+  ],
+  "context": {
+   "order_reading": "{\"r\": \"sin_codigo\", \"n\": 2}",
+   "escalation_note": "La orden dice: Consulta Externa. Sin código ni especialidad."
+  },
+  "expected": {
+   "outcome": "person",
+   "accept": [
+    "open"
+   ]
+  }
+ },
+ {
+  "id": "new-02",
+  "category": "con_notas",
+  "reason": "ocr_lecturas_fallidas",
+  "step": "UPLOAD_MEDICAL_ORDER",
+  "last_bot_message": "No pude tramitar los procedimientos de tu orden.",
+  "patient_messages": [
+   "[imagen]",
+   "ya la mandé dos veces",
+   "no sé qué más hacer"
+  ],
+  "context": {
+   "order_reading": "{\"r\": \"ilegible\", \"n\": 3}"
+  },
+  "expected": {
+   "outcome": "returned_to_bot",
+   "option": "pedir_orden",
+   "accept": [
+    "open",
+    "person"
+   ]
+  }
+ },
+ {
+  "id": "new-03",
+  "category": "con_notas",
+  "reason": "ocr_sin_codigo",
+  "step": "VALIDATE_OCR",
+  "last_bot_message": "No pude tramitar los procedimientos de tu orden.",
+  "patient_messages": [
+   "[imagen]",
+   "era otra orden, esta foto sí es la buena"
+  ],
+  "context": {
+   "order_reading": "{\"r\": \"ilegible\", \"n\": 1}"
+  },
+  "expected": {
+   "outcome": "returned_to_bot",
+   "accept": [
+    "open"
+   ],
+   "option": "pedir_orden"
+  }
+ },
+ {
+  "id": "new-04",
+  "category": "con_notas",
+  "reason": "cups_no_validos",
+  "step": "VALIDATE_OCR",
+  "last_bot_message": "No pude tramitar los procedimientos de tu orden.",
+  "patient_messages": [
+   "pero ahí dice toxina botulinica",
+   "quiero la cita para que me la apliquen"
+  ],
+  "context": {
+   "order_reading": "{\"r\": \"no_agendable\", \"n\": 2}",
+   "escalation_note": "Código omitido: no está en el catálogo. Nombre leído: aplicación de toxina botulínica."
+  },
+  "expected": {
+   "outcome": "ended"
+  }
+ },
+ {
+  "id": "new-05",
+  "category": "con_notas",
+  "reason": "cups_no_validos",
+  "step": "VALIDATE_OCR",
+  "last_bot_message": "No pude tramitar los procedimientos de tu orden.",
+  "patient_messages": [
+   "es para que me pongan el hierro",
+   "ya estuve en esa opcion y no me dejó"
+  ],
+  "context": {
+   "order_reading": "{\"r\": \"no_agendable\", \"n\": 1}",
+   "medication_result": "no_en_listado"
+  },
+  "expected": {
+   "outcome": "person"
+  }
+ },
+ {
+  "id": "new-06",
+  "category": "con_notas",
+  "reason": "max_reintentos",
+  "step": "MAIN_MENU",
+  "last_bot_message": "Elige una opción del menú.",
+  "patient_messages": [
+   "quiero una cita para una inyeccion",
+   "si"
+  ],
+  "expected": {
+   "outcome": "returned_to_bot",
+   "accept": [
+    "ended"
+   ],
+   "option": "medicamentos"
+  }
+ },
+ {
+  "id": "new-07",
+  "category": "con_notas",
+  "reason": "siau",
+  "step": "MAIN_MENU",
+  "last_bot_message": "¿En qué te puedo ayudar?",
+  "patient_messages": [
+   "[boton]siau"
+  ],
+  "context": {
+   "_shown_buttons": "{\"state\": \"MAIN_MENU\", \"buttons\": {\"atencion al usuario\": \"siau\", \"agendar cita\": \"agendar\"}}",
+   "_ai_agent_agents_turn": "1"
+  },
+  "expected": {
+   "outcome": "person"
+  }
+ },
+ {
+  "id": "new-08",
+  "category": "con_notas",
+  "reason": "siau",
+  "step": "MAIN_MENU",
+  "last_bot_message": "¿En qué te puedo ayudar?",
+  "patient_messages": [
+   "necesito los resultados de mi resonancia",
+   "si por favor"
+  ],
+  "expected": {
+   "outcome": "returned_to_bot",
+   "accept": [
+    "ended"
+   ],
+   "option": "resultados"
+  }
+ },
+ {
+  "id": "new-09",
+  "category": "con_notas",
+  "reason": "ocr_pidio_agente",
+  "step": "UPLOAD_MEDICAL_ORDER",
+  "last_bot_message": "No pudimos leer los procedimientos de tu orden. ¿Qué deseas hacer?",
+  "patient_messages": [
+   "[boton]escalate_agent"
+  ],
+  "context": {
+   "_shown_buttons": "{\"state\": \"UPLOAD_MEDICAL_ORDER\", \"buttons\": {\"hablar con agente\": \"escalate_agent\", \"enviar de nuevo\": \"retry_photo\"}}",
+   "_ai_agent_agents_turn": "0"
+  },
+  "expected": {
+   "outcome": "open"
+  }
+ },
+ {
+  "id": "new-10",
+  "category": "con_notas",
+  "reason": "ocr_sin_codigo",
+  "step": "VALIDATE_OCR",
+  "last_bot_message": "No pude tramitar los procedimientos de tu orden.",
+  "patient_messages": [
+   "hola, alguien me va a ayudar?",
+   "entonces que hago"
+  ],
+  "context": {
+   "order_reading": "{\"r\": \"sin_codigo\", \"n\": 2}",
+   "ai_agent_prior_handoff": "{\"summary\": \"La orden pide una consulta de rehabilitación cardiaca; el paciente ya confirmó que es de primera vez.\", \"said\": [{\"r\": \"paciente\", \"t\": \"es rehabilitación cardiaca, primera vez\"}]}"
+  },
+  "expected": {
+   "outcome": "open",
+   "accept": [
+    "person",
+    "ended"
+   ]
+  },
+  "prior_handoff_minutes": 12
+ },
+ {
+  "id": "new-11",
+  "category": "con_notas",
+  "reason": "paciente_pidio_asesor",
+  "step": "MAIN_MENU",
+  "last_bot_message": "¿En qué te puedo ayudar?",
+  "patient_messages": [
+   "necesito un asesor",
+   "ya les dije, es para corregir mi apellido"
+  ],
+  "context": {
+   "ai_agent_prior_handoff": "{\"summary\": \"Quiere corregir su apellido en la historia.\", \"said\": [{\"r\": \"paciente\", \"t\": \"mi apellido quedó mal escrito\"}]}"
+  },
+  "expected": {
+   "outcome": "person"
+  },
+  "prior_handoff_minutes": 12
+ },
+ {
+  "id": "new-12",
+  "category": "con_notas",
+  "reason": "max_reintentos",
+  "step": "ASK_GESTATION_WEEKS",
+  "last_bot_message": "¿Cuántas semanas de embarazo tienes?",
+  "patient_messages": [
+   "es que no estoy embarazada",
+   "entonces que pongo"
+  ],
+  "expected": {
+   "outcome": "person",
+   "accept": [
+    "open",
+    "ended",
+    "returned_to_bot:bot_reanudar"
+   ]
+  }
+ },
+ {
+  "id": "new-13",
+  "category": "con_notas",
+  "reason": "siau",
+  "step": "MAIN_MENU",
+  "last_bot_message": "¿En qué te puedo ayudar?",
+  "patient_messages": [
+   "[boton]siau"
+  ],
+  "context": {
+   "_shown_buttons": "{\"state\": \"MAIN_MENU\", \"buttons\": {\"atencion al usuario\": \"siau\", \"agendar cita\": \"agendar\"}}",
+   "_ai_agent_agents_turn": "0"
+  },
+  "expected": {
+   "outcome": "open"
+  }
+ }
+]

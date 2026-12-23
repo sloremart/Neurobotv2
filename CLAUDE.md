@@ -914,7 +914,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Cupo mensual: al llegar al 80 % de `AI_AGENT_MONTHLY_LIMIT` y al agotarlo sale un ERROR (Telegram), una vez cada uno por mes aunque el bot se reinicie
   (el contador `ai_agent_monthly` da cada número a una sola reserva; el de agotado queda en la fila `FAA-MM`, por mes y tope, y también sale si ya estaba lleno). Con el cupo lleno `Offerable` es falso: no se ofrece el asistente.
 - Menú de retorno del asistente (`returnMenuJSON`): solo lo que puede usar (sin `bot_reiniciar` ni `bot_cerrar`), con el campo del dato; una opción sin su dato
-  obligatorio se le corrige en la misma vuelta. Lo que el paciente contestó viaja a la persona aunque el pase salga sin resumen del modelo.
+  obligatorio se le corrige en la misma vuelta; en un paso de lista, el nombre exacto se traduce a su número y lo que no está se corrige igual. Lo que el paciente contestó viaja a la persona aunque el pase salga sin resumen del modelo.
 - `devolver_al_bot` acepta `mensaje` (opcional): una frase firmada que pasa el mismo guard. La envía el worker al APLICAR la devolución
   (`ai_agent_return_message`), antes de lo que envíe el bot: si se descarta (`stale_turn`) o el paso la rechaza, no sale; si el
   paso falla, el paciente recibe el error de siempre. La presentación sale con lo primero que le llega (`ai_agent_unpresented`).

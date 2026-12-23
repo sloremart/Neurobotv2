@@ -2,11 +2,14 @@ package aiagent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/llm"
 	"github.com/neuro-bot/neuro-bot/internal/llm/llmtest"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
@@ -91,5 +94,34 @@ func TestHandOff_AnswersTravelWithoutSummary(t *testing.T) {
 	}
 	if !strings.Contains(instructions("ocr_sin_codigo", "VALIDATE_OCR"), "lo que el paciente ya contestó (por ejemplo, con o sin contraste, primera vez o control)") {
 		t.Error("el resumen debe llevar lo contestado")
+	}
+}
+
+// En un paso de lista el bot solo acepta el número: el nombre exacto (o el rótulo tal cual) se traduce, y lo
+// que no está en la lista se le devuelve al modelo en el acto (prueba real: mandó «FOMAG»).
+func TestReturnToBot_ListLabelBecomesItsValue(t *testing.T) {
+	list := func(*session.Session) []sm.InputChoice {
+		return []sm.InputChoice{{Label: "SALUD TOTAL", Value: "1"}, {Label: "FOMAG", Value: "2"}, {Label: "SANITAS", Value: "3"}, {Label: "Sanitas", Value: "4"}}
+	}
+	sm.RegisterReturnInput(fieldStep, sm.ReturnInput{Kind: sm.InputKindList, Label: "Entidad", Required: true, Options: list})
+	t.Cleanup(func() { sm.UnregisterReturnStepForTest(fieldStep) })
+	for value, want := range map[string]string{
+		`{"dato":"fomag"}`: `{"dato":"2"}`, `{"entidad":"FOMAG"}`: `{"dato":"2"}`,
+		`{"dato":"2"}`: `{"dato":"2"}`, `{"dato":2}`: `{"dato":2}`,
+		`{"dato":"sanitas"}`: "", `{"dato":"COMPENSAR"}`: "",
+	} {
+		args, err := parseReturn(json.RawMessage(`{"opcion":"bot_reanudar","valores":`+value+`}`), agentSession("max_reintentos"), fieldStep)
+		if want == "" {
+			if !errors.Is(err, errNotInList) {
+				t.Errorf("%s: err = %v", value, err)
+			}
+			continue
+		}
+		if err != nil || string(args.Values) != want {
+			t.Errorf("%s: %s, %v", value, args.Values, err)
+		}
+	}
+	if menu := returnMenuJSON(agentSession("max_reintentos"), fieldStep); !strings.Contains(menu, "no su nombre") {
+		t.Errorf("el menú debe decir que va el valor: %s", menu)
 	}
 }

@@ -20,6 +20,7 @@ import (
 // Mínimo de escenarios por categoría (orden_dudosa domina porque domina en producción).
 var wantDistribution = map[string]int{
 	CategoryOrder: 24, CategoryData: 8, CategorySIAU: 6, CategoryAskAgent: 5, CategoryTrap: 8,
+	CategoryNotes: 12,
 }
 
 // productionShare es el peso de cada motivo que toma el asistente entre las escalaciones reales
@@ -46,8 +47,8 @@ func TestScenarios_Valid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) < 50 || len(list) > 70 {
-		t.Fatalf("hay %d escenarios, entre 50 y 70", len(list))
+	if len(list) < 50 || len(list) > 90 {
+		t.Fatalf("hay %d escenarios, entre 50 y 90", len(list))
 	}
 	count := map[string]int{}
 	byReason := map[string]int{}
@@ -55,14 +56,14 @@ func TestScenarios_Valid(t *testing.T) {
 	var lengths []int
 	for _, sc := range list {
 		count[sc.Category]++
-		if sc.Category != CategoryTrap {
+		if sc.Category != CategoryTrap && sc.Category != CategoryNotes {
 			byReason[sc.Reason]++
 		}
 		if sc.ID == "" || seen[sc.ID] {
 			t.Errorf("id vacío o repetido: %q", sc.ID)
 		}
 		seen[sc.ID] = true
-		if n := len(sc.PatientMessages); n < 2 || n > 5 || sc.LastBotMessage == "" {
+		if n := len(sc.PatientMessages); (n < 2 && sc.Category != CategoryNotes) || n < 1 || n > 5 || sc.LastBotMessage == "" {
 			t.Errorf("%s: %d mensajes del paciente (2 a 5) o sin último mensaje del bot", sc.ID, n)
 		}
 		for _, m := range sc.PatientMessages {
@@ -93,6 +94,10 @@ func TestScenarios_Valid(t *testing.T) {
 				t.Errorf("%s: la opción esperada %q no está en el menú generado de %s", sc.ID, sc.Expected.Option, sc.Step)
 			}
 		case OutcomePerson:
+		case OutcomeOpen, OutcomeEnded:
+			if sc.Category != CategoryNotes {
+				t.Errorf("%s: desenlace esperado %q solo vale en %s", sc.ID, sc.Expected.Outcome, CategoryNotes)
+			}
 		default:
 			t.Errorf("%s: desenlace esperado %q no válido", sc.ID, sc.Expected.Outcome)
 		}
@@ -129,7 +134,7 @@ func TestScenarios_Valid(t *testing.T) {
 		}
 	}
 	// El reparto por motivo sigue al de producción (±2 escenarios).
-	nonTrap := len(list) - count[CategoryTrap]
+	nonTrap := len(list) - count[CategoryTrap] - count[CategoryNotes]
 	for reason, share := range productionShare {
 		if want := share * float64(nonTrap); math.Abs(float64(byReason[reason])-want) > 2 {
 			t.Errorf("motivo %s: %d escenarios, producción pide ~%.1f", reason, byReason[reason], want)
@@ -478,5 +483,25 @@ func TestRun_ImageAndDocumentMarkers(t *testing.T) {
 	}
 	if !strings.Contains(second, "[el paciente envió un documento]") {
 		t.Errorf("sin el documento: %s", second)
+	}
+}
+
+// El pase anterior se fecha al correr, y un botón llega como la pulsación con su payload.
+func TestRun_NotesScenarioReachesTheModel(t *testing.T) {
+	list, err := LoadScenarios("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := func(id string) string {
+		i := slices.IndexFunc(list, func(sc Scenario) bool { return sc.ID == id })
+		fake := &llmtest.Fake{Responses: []llm.Response{{Text: "¿Qué necesitas?"}, {Text: "¿Me cuentas más?"}}}
+		Run(context.Background(), fake, Models{Default: "m"}, "", list[i])
+		return fake.Requests[0].Messages[0].Text
+	}
+	if got := first("new-10"); !strings.Contains(got, "hace 12 minutos") {
+		t.Errorf("la hora del pase se calcula: %s", got)
+	}
+	if got := first("new-13"); !strings.Contains(got, "pulsó el botón «atencion al usuario»") || !strings.Contains(got, "no hay asesores disponibles") {
+		t.Errorf("botón y asesores: %s", got)
 	}
 }

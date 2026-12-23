@@ -75,6 +75,9 @@ func tools(reason string) []llm.Tool {
 // errUnknownOption es una opción que no está en el menú de retorno del paso.
 var errUnknownOption = errors.New("la opción no está en el menú de retorno; consúltalo con ver_menu_retorno")
 
+// listValueHint dice qué va en un campo de lista: el paso no acepta el nombre.
+const listValueHint = "el dato es el valor (el número) de una opción de la lista que vio el paciente, no su nombre"
+
 // notUsableError explica por qué una opción del menú no sirve tal cual y qué hacer; no cuenta como acción
 // inválida: el modelo la corrige en la misma vuelta.
 type notUsableError string
@@ -84,6 +87,7 @@ func (e notUsableError) Error() string { return string(e) }
 const (
 	errPersonOnlyOption = notUsableError("esa opción solo la puede elegir una persona: usa terminar para dejar al paciente en el menú principal, o pasar_a_persona")
 	errMissingValue     = notUsableError(`esa opción exige un dato: ponlo en valores como {"dato":"…"}; si no lo sabes, pregúntaselo al paciente`)
+	errNotInList        = notUsableError(listValueHint + ". Consúltalo con ver_menu_retorno o pregúntaselo al paciente")
 )
 
 // returnArgs son los argumentos de devolver_al_bot.
@@ -108,8 +112,43 @@ func parseReturn(raw json.RawMessage, sess *session.Session, step string) (retur
 		return a, errPersonOnlyOption
 	case needsValue(opt, step) && !hasValue(a.Values):
 		return a, errMissingValue
+	case needsValue(opt, step):
+		var err error
+		a.Values, err = listValue(sess, step, a.Values)
+		return a, err
 	}
 	return a, nil
+}
+
+// listValue traduce, en un paso de lista, el nombre exacto de una opción a su valor, que es lo único que el
+// paso acepta; un nombre repetido o que no está es errNotInList. Lo demás pasa tal cual y lo juzga el bot.
+func listValue(sess *session.Session, step string, raw json.RawMessage) (json.RawMessage, error) {
+	field, _ := sm.ReturnInputField(sess, step)
+	var fields map[string]any
+	if len(field.Options) == 0 || json.Unmarshal(raw, &fields) != nil || len(fields) != 1 {
+		return raw, nil //nolint:nilerr // otra forma: la juzga el bot
+	}
+	var written string
+	for _, v := range fields {
+		text, ok := v.(string)
+		if !ok {
+			return raw, nil
+		}
+		written = strings.TrimSpace(text)
+	}
+	value, matches := "", 0
+	for _, o := range field.Options {
+		if o.Value == written {
+			return raw, nil
+		}
+		if sm.NormalizeButtonTitle(o.Label) == sm.NormalizeButtonTitle(written) {
+			value, matches = o.Value, matches+1
+		}
+	}
+	if matches != 1 {
+		return nil, errNotInList
+	}
+	return json.Marshal(map[string]string{sm.InputFieldKey: value})
 }
 
 // assistantCanUse: reiniciar la conversación y cerrar el caso son decisiones de una persona.
@@ -193,6 +232,9 @@ func returnMenuJSON(sess *session.Session, step string) string {
 		}
 	}
 	if field, ok := sm.ReturnInputField(sess, step); ok {
+		if field.Kind == sm.InputKindList && field.Help == "" {
+			field.Help = listValueHint
+		}
 		menu.Field = &field
 	}
 	data, err := json.Marshal(menu)

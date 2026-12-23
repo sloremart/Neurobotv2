@@ -542,7 +542,7 @@ func TestEscalate_EntryKnowsIfThereAreAgents(t *testing.T) {
 				return r, nil
 			})
 			sess := stuckSession()
-			res := processOrFail(t, m, sess)
+			res := processMsg(t, m, sess, nectarText("hola"))
 			if got != c.want || nb.availableCalls != c.calls {
 				t.Fatalf("asesores = %q (%d consultas), quiero %q (%d)", got, nb.availableCalls, c.want, c.calls)
 			}
