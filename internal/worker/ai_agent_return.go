@@ -54,9 +54,10 @@ const (
 )
 
 // AIAgentReturnHook es lo que el worker avisa al asistente virtual con IA: su devolución al bot se
-// aplicó (la bitácora se cierra como «devuelta al bot» recién entonces, no al pedirla).
+// aplicó (la bitácora se cierra como «devuelta al bot» recién entonces, no al pedirla). message es la frase
+// del asistente que sale con ella.
 type AIAgentReturnHook interface {
-	ReturnApplied(ctx context.Context, sess *session.Session, convID, step string)
+	ReturnApplied(ctx context.Context, sess *session.Session, convID, step, message string)
 }
 
 // SetAIAgentReturnHook conecta el asistente (nil = sin asistente).
@@ -261,6 +262,7 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 		cmd.FreshTurn = false
 	}
 	convID := sess.GetContext(statemachine.CtxAIAgentConvID)
+	message := statemachine.AIAgentReturnMessage(sess, cmd.ReturnV1.Option)
 	clearKeys := slices.Concat(cmd.ClearCtx, statemachine.AIAgentFlowKeys(), statemachine.EscalationCaseKeys(), []string{"escalation_note"})
 	if err := p.sessionManager.SaveState(ctx, sess, target, update, clearKeys); err != nil {
 		// La sesión sigue con el asistente: el siguiente mensaje del paciente le llega a él.
@@ -268,8 +270,13 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
 		return
 	}
-	if p.aiAgentReturnHook != nil {
-		p.aiAgentReturnHook.ReturnApplied(ctx, sess, convID, target)
+	// La bitácora se cierra cuando el paso ya corrió: solo entonces se sabe si la frase sale.
+	applied := func(said string) {
+		if p.aiAgentReturnHook != nil {
+			markCtx, cancel := utils.MarkContext(ctx) // el paso pudo gastar el plazo del turno
+			defer cancel()
+			p.aiAgentReturnHook.ReturnApplied(markCtx, sess, convID, target, said)
+		}
 	}
 
 	virtualMsg := bird.InboundMessage{
@@ -300,7 +307,16 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 	if err != nil {
 		slog.Error("ai agent return: process failed", "error", err,
 			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+		applied("")
+		_, _ = p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, stepErrorText)
 		return
+	}
+	if result != nil && message != nil {
+		// La frase del asistente sale aquí y no al pedir la devolución: descartada, prometería algo que no pasa.
+		result.Messages = append([]statemachine.OutboundMessage{message}, result.Messages...)
+		applied(message.Text)
+	} else {
+		applied("")
 	}
 	if result != nil && p.sendAndSave(ctx, sess, sess.PhoneNumber, result) {
 		slog.Warn("ai agent return: 24 h window closed, the step did not reach the patient",

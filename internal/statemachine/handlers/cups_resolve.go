@@ -59,6 +59,9 @@ const (
 	// deja quien leyó la orden en el mismo paso encadenado y VALIDATE_OCR la borra al salir: vive solo
 	// en memoria y nunca se usa para CUPS de otra imagen (ni los que escribe un agente).
 	ctxOCROrderURL = "ocr_order_url"
+	// ctxOrderFileRead marca que VALIDATE_OCR valida un archivo recién leído: solo esas pasadas cuentan como
+	// lectura de la orden (sm.NoteOrderReading), no los CUPS que escribió un asesor.
+	ctxOrderFileRead = "_order_file_read"
 	// ctxOCRSource es de dónde salió la lectura de la orden (services.OCRSource*), para el evento
 	// ocr_rejected; se borra con la orden (withFreshOrderURL, rechazo).
 	ctxOCRSource = "ocr_source"

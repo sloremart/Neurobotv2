@@ -121,12 +121,9 @@ func TestLeerOrden_NotConfidentAsksForAnotherPhoto(t *testing.T) {
 		if r.NextState != sm.StateAIAgent || !hasEvent(r, sm.EventAIAgentReturnRequested) {
 			t.Fatalf("estado %s, eventos %v", r.NextState, r.Events)
 		}
-		got := assistantTexts(t, r)
-		if len(got) != 1 || got[0] != orderPhotoAgainText {
-			t.Fatalf("mensajes = %v", got)
-		}
-		if !strings.Contains(r.UpdateCtx[sm.CtxAIAgentTranscript], orderPhotoAgainText) {
-			t.Fatal("la frase no está en la transcripción")
+		// La frase sale cuando la devolución se aplica.
+		if got := returnMessage(r, "pedir_orden"); got != orderPhotoAgainText || len(r.Messages) != 0 {
+			t.Fatalf("mensaje = %q, enviados %d", got, len(r.Messages))
 		}
 	})
 	t.Run("segunda vez en el paso", func(t *testing.T) {
@@ -134,6 +131,21 @@ func TestLeerOrden_NotConfidentAsksForAnotherPhoto(t *testing.T) {
 		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":2,"_total":2}`)
 		r, ports, sink := leerOrden(t, so, notConfident, nil)
 		assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_not_confident")
+	})
+	t.Run("la orden ya se leyó dos veces igual: otra foto daría lo mismo", func(t *testing.T) {
+		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
+		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":1,"_total":1}`)
+		so.SetContext(sm.CtxOrderReading, `{"r":"en_duda","n":2}`)
+		r, ports, sink := leerOrden(t, so, notConfident, nil)
+		assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_not_confident")
+	})
+	t.Run("ilegible: una más clara sí sirve", func(t *testing.T) {
+		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
+		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":1,"_total":1}`)
+		so.SetContext(sm.CtxOrderReading, `{"r":"ilegible","n":3}`)
+		if r, _, _ := leerOrden(t, so, notConfident, nil); returnMessage(r, "pedir_orden") != orderPhotoAgainText {
+			t.Fatal("se pide una foto más clara")
+		}
 	})
 	t.Run("otra causa sigue a una persona", func(t *testing.T) {
 		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")

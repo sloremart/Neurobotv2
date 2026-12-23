@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 )
 
@@ -49,7 +50,7 @@ func SleepPlacesFree(sleep []domain.SleepBooking, videos []domain.VideoBooking, 
 		}
 	}
 	for _, v := range videos {
-		if videoSpendsNight(v, day) {
+		if (excludeApptID == "" || v.AppointmentID != excludeApptID) && videoSpendsNight(v, day) {
 			beds--
 		}
 	}
@@ -86,18 +87,19 @@ func (s *SlotService) SetSleepBookingSource(src SleepBookingSource) {
 	s.sleepSource = src
 }
 
-// sleepNights es lo que ocupa camas en un rango de noches.
-type sleepNights struct {
-	sleep  []domain.SleepBooking
-	videos []domain.VideoBooking
+// occupancy es lo que ocupa camas y equipos de video en un rango de días.
+type occupancy struct {
+	sleep    []domain.SleepBooking
+	videos   []domain.VideoBooking
+	holidays *config.BusinessHours // solo para los videos de 24 horas: sin ella no cabe ninguno
 }
 
-func (n *sleepNights) placesFree(night time.Time, cpap bool, excludeApptID string) int {
+func (n *occupancy) placesFree(night time.Time, cpap bool, excludeApptID string) int {
 	return SleepPlacesFree(n.sleep, n.videos, night, cpap, excludeApptID)
 }
 
 // sleepNightsFor lee las citas de sueño y los videos que pueden pasar esas noches. Sin caché, como videoBookingsFor.
-func (s *SlotService) sleepNightsFor(ctx context.Context, from, to time.Time) (*sleepNights, error) {
+func (s *SlotService) sleepNightsFor(ctx context.Context, from, to time.Time) (*occupancy, error) {
 	if s == nil || s.sleepSource == nil {
 		return nil, errNoSleepSource
 	}
@@ -109,7 +111,7 @@ func (s *SlotService) sleepNightsFor(ctx context.Context, from, to time.Time) (*
 	if err != nil {
 		return nil, err
 	}
-	return &sleepNights{sleep: sleep, videos: videos}, nil
+	return &occupancy{sleep: sleep, videos: videos}, nil
 }
 
 // SleepNightFull dice si esa noche ya no recibe a otro paciente de ese estudio, sin contar excludeApptID (la cita que

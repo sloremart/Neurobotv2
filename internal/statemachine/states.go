@@ -416,6 +416,10 @@ const (
 	// las de los ciclos del paciente (EscalationCountsTowardCap).
 	CtxEscalationCount = "escalation_count"
 
+	// CtxNoAgentsPasses cuenta los pases frenados por falta de asesores EN HORARIO que no sumaron al tope
+	// (handlers.noAgentsFreePasses): no los causa el paciente.
+	CtxNoAgentsPasses = "no_agents_passes"
+
 	// CtxEscalationCapped marca la sesión cortada por ese tope: en FALLBACK_MENU el bot ya solo
 	// atiende los botones del corte y la palabra de reinicio (EscalationCapInterceptor).
 	CtxEscalationCapped = "escalation_capped"

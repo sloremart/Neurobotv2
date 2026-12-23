@@ -167,26 +167,57 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
-// TryReserveMonth reserva un cupo del mes calendario actual de forma atómica. limit<=0 = sin tope: siempre
-// permite y no escribe.
-func (r *AIAgentRepo) TryReserveMonth(ctx context.Context, limit int) (bool, error) {
+// TryReserveMonth reserva un cupo del mes calendario actual de forma atómica y devuelve cuántos van con
+// este (cada número lo recibe una sola reserva). limit<=0 = sin tope: siempre permite y no escribe.
+func (r *AIAgentRepo) TryReserveMonth(ctx context.Context, limit int) (used int, ok bool, err error) {
 	if limit <= 0 {
-		return true, nil
+		return 0, true, nil
 	}
 	month := time.Now().Format("2006-01")
 	if _, err := r.db.ExecContext(ctx, "INSERT IGNORE INTO ai_agent_monthly (month, `count`) VALUES (?, 0)", month); err != nil {
-		return false, err
+		return 0, false, err
 	}
 	res, err := r.db.ExecContext(ctx,
-		"UPDATE ai_agent_monthly SET `count` = `count` + 1 WHERE month = ? AND `count` < ?", month, limit)
+		"UPDATE ai_agent_monthly SET `count` = LAST_INSERT_ID(`count` + 1) WHERE month = ? AND `count` < ?", month, limit)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
 	n, err := res.RowsAffected()
+	if err != nil || n != 1 {
+		return 0, false, err
+	}
+	last, err := res.LastInsertId()
+	if err != nil {
+		// El cupo ya quedó reservado: sin el número solo se pierde el aviso.
+		return 0, true, nil //nolint:nilerr // la reserva vale
+	}
+	return int(last), true, nil
+}
+
+// monthFullNoticeKey es la fila de ai_agent_monthly que recuerda el aviso de cupo agotado del mes (no choca con
+// los contadores, que son 'AAAA-MM'); su `count` es el tope que se avisó.
+func monthFullNoticeKey() string { return "F" + time.Now().Format("06-01") }
+
+// ClaimMonthFullNotice dice si toca avisar que se agotó este tope en el mes: true una sola vez por mes y tope.
+func (r *AIAgentRepo) ClaimMonthFullNotice(ctx context.Context, limit int) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		"INSERT INTO ai_agent_monthly (month, `count`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `count` = VALUES(`count`)",
+		monthFullNoticeKey(), limit)
 	if err != nil {
 		return false, err
 	}
-	return n == 1, nil
+	n, err := res.RowsAffected() // 1 = nueva, 2 = otro tope, 0 = ya avisado
+	return n > 0, err
+}
+
+// MonthUsed son los cupos gastados en el mes calendario actual.
+func (r *AIAgentRepo) MonthUsed(ctx context.Context) (int, error) {
+	var used int
+	err := r.db.QueryRowContext(ctx, "SELECT `count` FROM ai_agent_monthly WHERE month = ?", time.Now().Format("2006-01")).Scan(&used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return used, err
 }
 
 // Summary cuenta las conversaciones iniciadas en [from, to) por motivo y por desenlace, y suma sus turnos.

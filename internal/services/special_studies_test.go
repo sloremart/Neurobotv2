@@ -259,14 +259,14 @@ func TestCatalogCode(t *testing.T) {
 	}
 }
 
-// Un video es agendable con 4, 6 o 12 horas y la casilla en su fila BASE activa; nada más cuenta.
+// Un video es agendable con 4, 6, 12 o 24 horas y la casilla en su fila BASE activa; nada más cuenta.
 func TestSpecialStudyBookable_Video(t *testing.T) {
 	ctx := context.Background()
 	on := &domain.Procedure{IsActive: true, BotSchedules: true}
 	marked := &mockProcRepo{procs: map[string]*domain.Procedure{"891901": on}}
 	for code, want := range map[string]bool{
-		"891901-4": true, "891901-6": true, "891901-12": true,
-		"891901-24": false, "891901-48": false, "891901-72": false,
+		"891901-4": true, "891901-6": true, "891901-12": true, "891901-24": true,
+		"891901-48": false, "891901-72": false,
 		"891901": false, "891901-1": false, "891901PED": false, "891901-8": false,
 	} {
 		if got := SpecialStudyBookable(ctx, marked, code); got != want {
@@ -308,6 +308,7 @@ func TestMRCGroupDemands_Video(t *testing.T) {
 		want int
 	}{
 		{CUPSEntry{Code: "891901-12", Quantity: 1}, 12},
+		{CUPSEntry{Code: "891901-24", Quantity: 1}, 24},
 		{CUPSEntry{Code: "891901-6", Quantity: 1}, 6},
 		{CUPSEntry{Code: "891901", Quantity: 1}, 1},
 		{CUPSEntry{Code: "891402", Quantity: 1}, 1},

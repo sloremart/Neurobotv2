@@ -101,7 +101,7 @@ func (m *NotificationManager) runCapacity(ctx context.Context, cupsCode string) 
 	if err != nil {
 		return waitingCapacity{}, err
 	}
-	return waitingCapacity{units: m.waitingUnits(ctx, slots, video)}, nil
+	return m.slotCapacity(ctx, slots, video), nil
 }
 
 // CheckWaitingListForSlot empareja un SLOT liberado (médico + agenda) contra la lista de espera. Un
@@ -223,14 +223,20 @@ type waitingFamily struct {
 	video, sleep   bool // sueño no usa reps: sus camas se cuentan por noche (SleepFreeUnits)
 }
 
-// waitingCapacity es lo que queda por ofrecer en una corrida: cupos (camas, en sueño) y cuántos de ellos con equipo de
-// CPAP, que solo cuenta para quien espera uno.
+// waitingCapacity es lo que queda por ofrecer en una corrida: cupos (camas, en sueño), cuántos de ellos con equipo de
+// CPAP, que solo cuenta para quien espera uno, y en video los lugares de cada día.
 type waitingCapacity struct {
 	units, cpap int
+	videos      *services.VideoPlaces // nil si la corrida no es de video
 }
 
 // use descuenta lo que ocupa una entrada avisada.
 func (c *waitingCapacity) use(e domain.WaitingListEntry) {
+	if c.videos != nil {
+		c.videos.Take(services.VideoCodeHours(e.CupsCode))
+		c.units = c.videos.Units()
+		return
+	}
 	c.units -= e.Espacios
 	if services.IsCPAP(e.CupsCode) {
 		c.cpap--
@@ -253,18 +259,18 @@ func (m *NotificationManager) sleepCapacity(ctx context.Context) waitingCapacity
 	return waitingCapacity{units: beds, cpap: cpap}
 }
 
-// waitingUnits es cuántos avisos aguantan esos cupos: uno por cupo y, si son de video, sin pasar de los
-// equipos libres. Sin poder contarlos, ninguno.
-func (m *NotificationManager) waitingUnits(ctx context.Context, slots []services.AvailableSlot, video bool) int {
+// slotCapacity es cuántos avisos aguantan esos cupos: uno por cupo y, si son de video, sin pasar de los equipos (y
+// las camas, los de 24 horas). Sin poder contarlos, ninguno.
+func (m *NotificationManager) slotCapacity(ctx context.Context, slots []services.AvailableSlot, video bool) waitingCapacity {
 	if !video {
-		return len(slots)
+		return waitingCapacity{units: len(slots)}
 	}
-	units, err := m.slotSearcher.VideoFreeUnits(ctx, slots)
+	places, err := m.slotSearcher.VideoPlaces(ctx, slots)
 	if err != nil {
 		slog.Error("wl_check: video capacity", "error", err)
-		return 0
+		return waitingCapacity{}
 	}
-	return units
+	return waitingCapacity{units: places.Units(), videos: places}
 }
 
 // freeSlotCapacity cuenta los slots-unidad libres del médico codMedi a través de los CUPS
@@ -291,7 +297,7 @@ func (m *NotificationManager) freeSlotCapacity(ctx context.Context, codMedi int,
 			free = append(free, s)
 		}
 	}
-	return waitingCapacity{units: m.waitingUnits(ctx, free, f.video)}
+	return m.slotCapacity(ctx, free, f.video)
 }
 
 // entryQueryKey identifica una consulta de slots por los campos de la entrada que la determinan
@@ -358,8 +364,14 @@ func (m *NotificationManager) notifyWaitingEntries(ctx context.Context, entries 
 		if !m.entryCovered(ctx, entry, trace) {
 			continue
 		}
-		if services.IsSleepStudy(entry.CupsCode) {
-			entry.Espacios = 1 // una cama es un cupo, aunque la cita que se canceló ocupara varios
+		if services.IsSleepStudy(entry.CupsCode) || services.IsVideo(entry.CupsCode) {
+			entry.Espacios = 1 // una cama o un video es un cupo, aunque la cita que se canceló ocupara varios
+		}
+		// Igual con el video de 24 horas que ya no cabe: el siguiente puede ser uno corto.
+		if remaining.videos != nil && !remaining.videos.Fits(services.VideoCodeHours(entry.CupsCode)) {
+			observability.Emit(trace, "lista_espera", "skipped",
+				observability.EmitOpts{Phone: entry.PhoneNumber, Reason: "no_video_day"})
+			continue
 		}
 		// Sin CPAP libre, quien lo espera sigue en la fila y se mira al siguiente, que puede necesitar solo la cama.
 		if services.IsCPAP(entry.CupsCode) && remaining.cpap < 1 {

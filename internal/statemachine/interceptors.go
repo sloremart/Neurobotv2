@@ -102,7 +102,7 @@ func EscalationCapInterceptor() Interceptor {
 // un agente que atendió el caso (fue una persona, no un lazo del bot); un no-show o una cola
 // vencida no las tocan.
 func EscalationCapKeys() []string {
-	return []string{CtxEscalationCount, CtxEscalationCapped}
+	return []string{CtxEscalationCount, CtxNoAgentsPasses, CtxEscalationCapped}
 }
 
 // fileStepDocument son los pasos que esperan una foto o PDF y el documento que piden.

@@ -29,10 +29,27 @@ const escalationSessionCap = 3
 // pone en el resultado: escrito solo en la sesión en memoria, se perdía al recargarla de la BD en el
 // mensaje siguiente y el tope nunca saltaba entre mensajes.
 func bumpEscalationCount(sess *session.Session) string {
-	n, _ := strconv.Atoi(sess.GetContext(sm.CtxEscalationCount))
+	return bumpCounter(sess, sm.CtxEscalationCount)
+}
+
+func bumpCounter(sess *session.Session, key string) string {
+	n, _ := strconv.Atoi(sess.GetContext(key))
 	v := strconv.Itoa(n + 1)
-	sess.SetContext(sm.CtxEscalationCount, v)
+	sess.SetContext(key, v)
 	return v
+}
+
+// noAgentsFreePasses son los pases frenados por falta de asesores en horario que no suman al tope: el paciente
+// insiste porque nadie lo atiende, no por un lazo. Tiene límite porque cada aviso se cobra y un contestador
+// automático insistiría sin fin.
+const noAgentsFreePasses = 6
+
+// divertCounterKey es el contador al que suma un pase desviado.
+func divertCounterKey(cfg *config.Config, sess *session.Session, gate string) string {
+	if n, _ := strconv.Atoi(sess.GetContext(sm.CtxNoAgentsPasses)); gate == "no_agents" && businessHoursOpen(cfg) && n < noAgentsFreePasses {
+		return sm.CtxNoAgentsPasses
+	}
+	return sm.CtxEscalationCount
 }
 
 // escalateMaxRetries: intentos totales para EscalateToAgent ante errores transitorios de la API.
@@ -206,16 +223,15 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// persona en el acto (Néctar lo apagó, mes lleno, modelo caído), deja su marca en la sesión
 		// y la escalación sigue aquí mismo como hoy: la cadena de la máquina no vuelve a correr este
 		// handler.
-		if taken, handoff := offerAIAgent(ctx, m, birdClient, sess, msg, preState, detail, askedForAgent); taken != nil {
+		if taken, handoff := offerAIAgent(ctx, m, cfg, birdClient, sess, msg, preState, detail, askedForAgent); taken != nil {
 			return taken, nil
 		} else if handoff != nil {
 			defer func() { result = mergeAIAgentHandoff(handoff, result) }()
 		}
-		// El caso viene del asistente: la cola para la apertura solo vale si la apertura cae dentro de
-		// la ventana de 24 h de la conversación en Néctar (si no, nadie podría contestarle). Sin dato de
-		// la ventana no se encola; el desvío le ofrece seguir con el asistente.
+		// El caso viene del asistente: la cola para la apertura solo vale si aiAgentCaseQueued; si no, el
+		// desvío le ofrece seguir con el asistente.
 		fromAIAgent := sess.GetContext(sm.CtxAIAgentHandoff) != ""
-		if queuedNextDay && fromAIAgent && !openWithinWindow(ctx, birdClient, msg.Phone, queuedWaitEnd(cfg.Hours(), nowFunc())) {
+		if queuedNextDay && fromAIAgent && !aiAgentCaseQueued(ctx, birdClient, cfg, msg.Phone) {
 			queue.queue = false
 			queuedNextDay = false
 			slog.Info("escalación del asistente: la apertura no cabe en la ventana de 24 h; no se encola",
@@ -282,7 +298,8 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 					Phone: sess.PhoneNumber, Reason: preState,
 					Attrs: attrs,
 				})
-			// El desvío también suma al tope anti-bucle (guard (2)): sin asesores, un contestador
+			// El desvío también suma al tope anti-bucle (guard (2)), con un margen aparte en horario
+			// (divertCounterKey): sin asesores, un contestador
 			// automático que re-escala sin fin recibía este aviso y el menú en cada vuelta. Al paciente
 			// que pide un asesor una o dos veces de noche le sigue llegando igual.
 			// Sin asesores conectados (en horario) y con un reintento que sirve, el paciente elige:
@@ -316,8 +333,13 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 				r.Messages = append(r.Messages, buildMainMenuList(cfg, sess))
 			}
 			r.WithEvent("escalation_no_agents", map[string]interface{}{"pre_state": preState, "gate": gate})
+			// El caso venía del asistente y nadie lo tomó: si el paciente vuelve con él, sabe qué se habló.
+			if pass := sess.GetContext(sm.CtxAIAgentHandoffTalk); pass != "" {
+				r.WithContext(sm.CtxAIAgentPriorHandoff, pass)
+			}
 			if countsTowardCap {
-				r.WithContext(sm.CtxEscalationCount, bumpEscalationCount(sess))
+				key := divertCounterKey(cfg, sess, gate)
+				r.WithContext(key, bumpCounter(sess, key))
 			}
 			sm.DivertPendingPreEscalation(ctx)
 			return escalationDiverted(preState, detail, r), nil
@@ -666,6 +688,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		}
 		return escalationExit(r).
 			WithClearCtx(recovery.CtxRecoveryActive, recovery.CtxRecoveryAttempts, "escalation_note").
+			WithClearCtx(session.AIAgentMemoryKeys...).
 			WithContext("pre_escalation_state", preState).
 			WithContext("escalation_team", teamID).
 			WithEvent("escalated_to_agent", map[string]interface{}{

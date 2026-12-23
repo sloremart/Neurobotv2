@@ -22,6 +22,13 @@ var (
 	nonDigitRe        = regexp.MustCompile(`\D`)
 	// «valor» solo como palabra entera: «valoración» (preanestésica) es habitual y no es un precio.
 	guardValorRe = regexp.MustCompile(`\bvalor\b`)
+	// guardInternalRe delata una acción escrita como texto en vez de usarla: etiquetas, JSON o un nombre
+	// interno con guion bajo (pasar_a_persona, pedir_orden).
+	guardInternalRe = regexp.MustCompile(`(?i)</?[a-z]|\{\s*"|\b[a-z]+_[a-z_]+\b`)
+	// guardContactRe delata la promesa de que el caso queda guardado o de que alguien lo contactará: sin
+	// asesores nadie lo guarda. En minúsculas y sin tildes.
+	guardContactRe = regexp.MustCompile(`\b(?:caso|solicitud)\b[^.?!]{0,20}\bqueda(?:ra)? (?:pendiente|guardad[oa]|en (?:cola|espera))\b|` +
+		`\bte (?:contactar|llamar|escribir)(?:a|an|emos)\b|\bte (?:va|van|vamos) a (?:contactar|llamar|escribir)\b`)
 	// guardNarrationRe delata un texto que el modelo escribe para sí mismo (lo que entiende o lo que va a
 	// hacer) y no para el paciente. Se busca en minúsculas y sin tildes; al paciente se le tutea, así que
 	// «le hago», «le pregunto» o «el paciente» nunca van dirigidos a él.
@@ -50,6 +57,8 @@ func guardReply(text string, tr transcript) string {
 		return "enlace"
 	case guardMailRe.MatchString(text):
 		return "correo"
+	case guardInternalRe.MatchString(text):
+		return "formato interno"
 	}
 	known := longNumbers(tr.render())
 	for _, n := range longNumbers(guardDateRe.ReplaceAllString(text, " ")) {
@@ -72,6 +81,21 @@ func guardReply(text string, tr transcript) string {
 	return ""
 }
 
+// contactPromise es el rechazo de guardContactRe.
+const contactPromise = "promesa de que el caso queda guardado o de que lo contactarán"
+
+// blockReason es guardReply más la promesa de contacto, que solo es cierta si el caso queda para el próximo
+// día hábil.
+func (st *stay) blockReason(text string) string {
+	if why := guardReply(text, st.tr); why != "" {
+		return why
+	}
+	if !st.queuedNextDay && guardContactRe.MatchString(foldAccents(strings.ToLower(text))) {
+		return contactPromise
+	}
+	return ""
+}
+
 // priceWords son las palabras del guard que delatan un precio; las demás de «promesa o precio» son
 // una promesa (agendar, confirmar, cancelar, reservar…).
 var priceWords = []string{"$", "precio", "pesos", "tarifa", "costo", "cuesta", "valor"}
@@ -80,6 +104,9 @@ var priceWords = []string{"$", "precio", "pesos", "tarifa", "costo", "cuesta", "
 // «precio» o el motivo tal cual (vacío, demasiado largo, enlace, correo, número que no está en la
 // conversación). Es el detalle de la acción «bloqueado» de la bitácora y la categoría del banco.
 func GuardCategory(why string) string {
+	if why == contactPromise {
+		return "promesa"
+	}
 	word, ok := strings.CutPrefix(why, "promesa o precio («")
 	if !ok {
 		return why

@@ -136,7 +136,7 @@ func askDocumentTypeHandler() sm.StateHandler {
 		}
 		if parseDocType(input) == "" && looksLikeDocNumber(input) {
 			sess.RetryCount = 0
-			return sm.NewResult(sm.StatePatientLookup).
+			return forgetOtherPatient(sess, input, sm.NewResult(sm.StatePatientLookup)).
 				WithContext("patient_doc_type", "CC").
 				WithContext("reg_document_type", "CC").
 				WithContext("patient_doc", input).
@@ -158,11 +158,19 @@ func askDocumentTypeHandler() sm.StateHandler {
 	}
 }
 
+// forgetOtherPatient borra lo que recordaba el asistente si el documento cambia: es otra persona.
+func forgetOtherPatient(sess *session.Session, doc string, r *sm.StateResult) *sm.StateResult {
+	if prev := sess.GetContext("patient_doc"); prev != "" && prev != doc {
+		r.WithClearCtx(session.AIAgentMemoryKeys...)
+	}
+	return r
+}
+
 // ASK_DOCUMENT — solo lógica de negocio (validación declarativa en RegisterWithConfig).
 func askDocumentHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		input := strings.TrimSpace(msg.Text)
-		return sm.NewResult(sm.StatePatientLookup).
+		return forgetOtherPatient(sess, input, sm.NewResult(sm.StatePatientLookup)).
 			WithContext("patient_doc", input).
 			WithEvent("document_entered", map[string]interface{}{"doc_length": len(input)}), nil
 	}
@@ -270,6 +278,7 @@ func confirmIdentityHandler() sm.StateHandler {
 			return sm.NewResult(sm.StateAskDocument).
 				WithText("Entendido. Por favor ingresa tu número de documento correcto.").
 				WithClearCtx("patient_id", "patient_name", "patient_age", "patient_gender", "patient_entity", "patient_contract", "patient_phone", "patient_email").
+				WithClearCtx(session.AIAgentMemoryKeys...).
 				WithEvent("patient_identity_rejected", nil), nil
 		}
 

@@ -91,13 +91,14 @@ func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 	// la clave permitida de la traza para códigos CUPS.
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "code_decided",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Attrs: map[string]interface{}{"cups": code}})
-	return a.returned(ctx, st, sm.ReturnResume)
+	return a.returned(ctx, st, sm.ReturnResume, "")
 }
 
 // askOrderPhotoAgain: la segunda lectura no salió segura, así que otra foto puede resolverlo. La
 // primera vez que pasa en el paso, el asistente se lo explica al paciente y lo devuelve al bot con la
 // salida que pide de nuevo la foto (la que leerá como una orden nueva). Devuelve nil —y el caso va a
-// una persona, como antes— si ya pasó una vez en este paso, si el paso no tiene esa salida o si la
+// una persona, como antes— si ya pasó una vez en este paso, si la orden ya se leyó dos veces con el mismo
+// resultado, si el paso no tiene esa salida o si la
 // devolución falla.
 func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResult {
 	stays, _ := sm.AIAgentEntryCount(st.sess, st.step)
@@ -105,7 +106,8 @@ func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResul
 		stays++ // la entrada de este turno aún no está en la sesión
 	}
 	option := orderPhotoAgainOption(st.sess, st.step)
-	if stays > 1 || option == "" {
+	last, _ := sm.LastOrderReading(st.sess)
+	if stays > 1 || last.AnotherPhotoIsUseless() || option == "" {
 		return nil
 	}
 	if err := a.ports.ReturnToBot(ctx, st.sess, option, nil); err != nil {
@@ -115,11 +117,7 @@ func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResul
 		slog.Warn("ai agent: return to ask for the order photo failed", "session_id", st.sess.ID, "error", err)
 		return nil
 	}
-	a.logMessage(ctx, st, roleAssistant, orderPhotoAgainText)
-	st.tr = st.tr.add(roleAssistant, orderPhotoAgainText)
-	r := a.returned(ctx, st, option)
-	r.Messages = append(r.Messages, signed(orderPhotoAgainText))
-	return r
+	return a.returned(ctx, st, option, orderPhotoAgainText)
 }
 
 // orderPhotoAgainOption es el valor de la salida del paso que pide de nuevo la foto de la orden (la

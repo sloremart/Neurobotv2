@@ -432,7 +432,17 @@ func (m *SessionManager) Escalate(ctx context.Context, s *Session, teamID string
 	s.EscalatedTeam = teamID
 	now := time.Now()
 	s.EscalatedAt = &now
-	return m.repo.MarkEscalated(ctx, s.ID, teamID)
+	if err := m.repo.MarkEscalated(ctx, s.ID, teamID); err != nil {
+		return err
+	}
+	// Una persona tomó la conversación: lo que recordaba el asistente ya no sirve.
+	for _, k := range AIAgentMemoryKeys {
+		delete(s.Context, k)
+	}
+	if err := m.repo.ClearContext(ctx, s.ID, AIAgentMemoryKeys...); err != nil {
+		slog.Warn("clear ai agent memory on takeover failed", "session_id", s.ID, "error", err)
+	}
+	return nil
 }
 
 // ResumeFromEscalation transitions a session from escalated back to active at a specific state.
@@ -571,7 +581,7 @@ func (m *SessionManager) checkInactiveSession(ctx context.Context, deps Inactivi
 		// Privacidad: el documento y los estudios del flujo de resultados, y la transcripción del
 		// asistente con IA, no quedan en una sesión cerrada. El contador de entradas al asistente se
 		// conserva (no es de la estancia).
-		if err := m.repo.ClearContext(ctx, s.ID, slices.Concat(ResultsFlowKeys, AIAgentFlowKeys)...); err != nil {
+		if err := m.repo.ClearContext(ctx, s.ID, slices.Concat(ResultsFlowKeys, AIAgentFlowKeys, AIAgentMemoryKeys)...); err != nil {
 			slog.Warn("clear results context on inactivity close failed", "session_id", s.ID, "error", err)
 		}
 		if id, err := strconv.ParseInt(s.AIAgentConvID, 10, 64); err == nil && id > 0 && deps.AIAgentAbandoned != nil {

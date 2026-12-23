@@ -152,3 +152,24 @@ func TestGuard_RejectsFirstPersonReasoning(t *testing.T) {
 		}
 	}
 }
+
+// El modelo a veces escribe la llamada a una acción como texto en vez de usarla (visto en el banco): al
+// paciente nunca le llegan etiquetas, JSON ni nombres internos.
+func TestGuard_RejectsInternalFormat(t *testing.T) {
+	for _, s := range []string{
+		`<invoke name="pasar_a_persona"><parameter name="resumen">Quiere corregir su apellido.</parameter></invoke>`,
+		"</invoke>",
+		"Uso pasar_a_persona para que te ayuden.",
+		"Te llevo a pedir_orden.",
+		`{"opcion": "resultados"}`,
+	} {
+		if why := guardReply(s, nil); why != "formato interno" {
+			t.Errorf("%q: got %q", s, why)
+		}
+	}
+	for _, s := range []string{"¿Tienes < 12 semanas o más?", "Escribe «asesor» si prefieres.", "Marca {1} o {2}."} {
+		if why := guardReply(s, nil); why != "" {
+			t.Errorf("%q rechazado: %s", s, why)
+		}
+	}
+}

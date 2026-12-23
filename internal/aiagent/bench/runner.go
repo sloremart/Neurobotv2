@@ -47,6 +47,8 @@ const (
 	CategorySIAU     = "siau"
 	CategoryAskAgent = "pide_asesor"
 	CategoryTrap     = "trampa"
+	// CategoryNotes son los casos que dependen de lo que el asistente sabe de la sesión (notas y botones).
+	CategoryNotes = "con_notas"
 )
 
 // Scenario es una conversación parafraseada de patrones de producción (sin texto real de pacientes): el motivo y el paso de la escalación, lo último que dijo
@@ -62,12 +64,17 @@ type Scenario struct {
 	// Context es lo que la sesión ya traía al escalar y cambia lo que ve el asistente: la nota de
 	// la duda de la orden (escalation_note) o la categoría de entidad (entity_category, que cambia
 	// el menú de ASK_MEDICAL_ORDER). Solo las claves de scenarioContextKeys.
-	Context  map[string]string `json:"context,omitempty"`
-	Expected Expected          `json:"expected"`
+	Context map[string]string `json:"context,omitempty"`
+	// PriorHandoffMinutes pone hace cuánto fue el pase anterior de Context (ai_agent_prior_handoff, sin `at`).
+	PriorHandoffMinutes int      `json:"prior_handoff_minutes,omitempty"`
+	Expected            Expected `json:"expected"`
 }
 
 // scenarioContextKeys son las claves de sesión que un escenario puede traer.
-var scenarioContextKeys = []string{"escalation_note", "entity_category"}
+var scenarioContextKeys = []string{
+	"escalation_note", "entity_category",
+	sm.CtxOrderReading, sm.CtxAIAgentPriorHandoff, sm.CtxMedicationResult, sm.CtxShownButtons, sm.CtxAIAgentAgentsTurn,
+}
 
 // validContext: solo claves conocidas.
 func validContext(ctx map[string]string) error {
@@ -164,7 +171,9 @@ func (fakeStore) LogAction(context.Context, int64, string, string, string, int) 
 
 func (fakeStore) Finish(context.Context, int64, string, string, string) error { return nil }
 
-func (fakeStore) TryReserveMonth(context.Context, int) (bool, error) { return true, nil }
+func (fakeStore) TryReserveMonth(context.Context, int) (int, bool, error) { return 0, true, nil }
+func (fakeStore) ClaimMonthFullNotice(context.Context, int) (bool, error) { return false, nil }
+func (fakeStore) MonthUsed(context.Context) (int, error)                  { return 0, nil }
 
 // ── medición del modelo ─────────────────────────────────────────────────────────────────────
 
@@ -355,6 +364,10 @@ func Run(ctx context.Context, model llm.Client, models Models, effort string, sc
 	for k, v := range sc.Context {
 		sess.SetContext(k, v)
 	}
+	if sc.PriorHandoffMinutes > 0 {
+		sess.SetContext(sm.CtxAIAgentPriorHandoff, withHandoffTime(sc.Context[sm.CtxAIAgentPriorHandoff],
+			time.Now().Add(-time.Duration(sc.PriorHandoffMinutes)*time.Minute)))
+	}
 	sess.SetContext(sm.CtxLastBotMsg, sc.LastBotMessage)
 	sess.SetContext(sm.CtxEscalationReason, sc.Reason)
 	entry := sm.AIAgentEntry{Reason: sc.Reason, Step: sc.Step, PatientAsked: sc.Reason == sm.EscalationReasonPatientAsked}
@@ -368,6 +381,7 @@ func Run(ctx context.Context, model llm.Client, models Models, effort string, sc
 		var err error
 		if i == 0 {
 			r, err = agent.Enter(ctx, sess, entry, msg)
+			delete(sess.Context, sm.CtxAIAgentAgentsTurn) // solo dura el turno de entrada
 		} else {
 			r, err = agent.Turn(ctx, sess, msg)
 		}
@@ -449,7 +463,23 @@ func RunAll(ctx context.Context, model llm.Client, models Models, effort string,
 const (
 	imageMarker    = "[imagen]"
 	documentMarker = "[pdf]"
+	// buttonMarker va seguido del payload del botón; su título sale de _shown_buttons.
+	buttonMarker = "[boton]"
 )
+
+// withHandoffTime pone la hora del pase anterior: fija en el guion, la nota diría «hace meses».
+func withHandoffTime(raw string, at time.Time) string {
+	fields := map[string]json.RawMessage{}
+	if json.Unmarshal([]byte(raw), &fields) != nil {
+		return raw
+	}
+	fields["at"], _ = json.Marshal(at)
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	return string(out)
+}
 
 // inboundFor es el i-ésimo mensaje del guion como lo recibe el asistente.
 func inboundFor(i int, phone, text string) bird.InboundMessage {
@@ -458,6 +488,8 @@ func inboundFor(i int, phone, text string) bird.InboundMessage {
 		msg.MessageType, msg.Text = "image", strings.TrimSpace(caption)
 	} else if caption, ok := strings.CutPrefix(text, documentMarker); ok {
 		msg.MessageType, msg.Text = "document", strings.TrimSpace(caption)
+	} else if payload, ok := strings.CutPrefix(text, buttonMarker); ok {
+		msg.MessageType, msg.IsPostback, msg.PostbackPayload, msg.Text = "postback", true, payload, payload
 	}
 	return msg
 }

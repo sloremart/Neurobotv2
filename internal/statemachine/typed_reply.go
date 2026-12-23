@@ -50,6 +50,23 @@ func typedReplyAsPostback(sess *session.Session, msg bird.InboundMessage) bird.I
 	return msg
 }
 
+// ShownButtonTitle es el título normalizado de la opción mostrada con ese payload en el último mensaje
+// interactivo, o "" si no se conoce (un botón de un mensaje más viejo).
+func ShownButtonTitle(sess *session.Session, payload string) string {
+	var shown shownButtons
+	if payload == "" || json.Unmarshal([]byte(sess.GetContext(CtxShownButtons)), &shown) != nil {
+		return ""
+	}
+	title := ""
+	for t, p := range shown.Buttons {
+		// Dos títulos con el mismo payload: el menor, para que no dependa del orden del mapa.
+		if p == payload && (title == "" || t < title) {
+			title = t
+		}
+	}
+	return title
+}
+
 // rememberShownReplies anota en el resultado las opciones del último mensaje interactivo del turno
 // (botones o filas de lista), o las borra si el turno lleva a otro paso sin opciones nuevas.
 func rememberShownReplies(sess *session.Session, result *StateResult) {
@@ -72,7 +89,8 @@ func rememberShownReplies(sess *session.Session, result *StateResult) {
 		}
 	}
 	if !found {
-		if result.NextState != sess.CurrentState && sess.GetContext(CtxShownButtons) != "" {
+		// Al entrar al asistente se conservan: puede llegar la pulsación de un botón de ese mensaje.
+		if result.NextState != sess.CurrentState && result.NextState != StateAIAgent && sess.GetContext(CtxShownButtons) != "" {
 			result.WithClearCtx(CtxShownButtons)
 		}
 		return

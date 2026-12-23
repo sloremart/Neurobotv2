@@ -6,8 +6,10 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
@@ -39,7 +41,7 @@ func hasEvent(res *sm.StateResult, typ string) bool {
 }
 
 // B-06: sin asesores, cada desvío suma al tope de escalaciones de la sesión. Un contestador que
-// re-escala sin fin recibe a lo sumo escalationSessionCap avisos de «no hay asesores» y después el
+// re-escala sin fin recibe a lo sumo noAgentsFreePasses + escalationSessionCap avisos de «no hay asesores» y después el
 // mismo corte de siempre del tope.
 func TestEscalationDiversions_AreBounded(t *testing.T) {
 	cfg := testEscalationConfig()
@@ -62,11 +64,12 @@ func TestEscalationDiversions_AreBounded(t *testing.T) {
 			t.Fatalf("turno %d: salida inesperada %+v", i, res.Events)
 		}
 	}
-	if noAgents != escalationSessionCap {
-		t.Errorf("avisos de «no hay asesores» = %d, quería %d", noAgents, escalationSessionCap)
+	want := noAgentsFreePasses + escalationSessionCap
+	if noAgents != want {
+		t.Errorf("avisos de «no hay asesores» = %d, quería %d", noAgents, want)
 	}
-	if capped != 50-escalationSessionCap {
-		t.Errorf("cortes del tope = %d, quería %d", capped, 50-escalationSessionCap)
+	if capped != 50-want {
+		t.Errorf("cortes del tope = %d, quería %d", capped, 50-want)
 	}
 }
 
@@ -92,6 +95,33 @@ func TestEscalationDiversions_PatientAskingTwiceStillGetsNoAgentsNotice(t *testi
 		if _, ok := res.Messages[1].(*sm.ListMessage); !ok {
 			t.Errorf("pedido %d: el menú principal acompaña el aviso, got %T", i, res.Messages[1])
 		}
+	}
+}
+
+// En horario y sin nadie conectado, los primeros pases frenados no gastan el tope: no es un lazo del paciente, es
+// que no hay quien lo atienda (22-dic-2026: dos pacientes quedaron sin respuesta tras pedir asesor tres veces).
+// Pasado el margen vuelven a sumar, así que un contestador automático se corta igual; de noche, desde el primero.
+func TestEscalationDiversions_NoAgentsInHoursHasAMargin(t *testing.T) {
+	m := sm.NewMachine()
+	RegisterEscalationHandlers(m, bird.NewClientForTest(noAgentsServer(t).URL), &config.Config{}, nil)
+	for name, c := range map[string]struct{ hour, notices int }{
+		"en horario": {10, noAgentsFreePasses + escalationSessionCap},
+		"de noche":   {4, escalationSessionCap},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old := nowFunc
+			nowFunc = func() time.Time { return time.Date(2026, 12, 22, c.hour, 0, 0, 0, time.Local) }
+			t.Cleanup(func() { nowFunc = old })
+			stored := map[string]string{}
+			for i := 1; i <= c.notices; i++ {
+				if res := escalateTurn(t, m, stored); !hasEvent(res, "escalation_no_agents") {
+					t.Fatalf("pedido %d: esperaba el aviso de «no hay asesores», got %+v", i, res.Events)
+				}
+			}
+			if res := escalateTurn(t, m, stored); !hasEvent(res, "escalation_cap_reached") {
+				t.Fatalf("tras %d avisos se corta, got %+v", c.notices, res.Events)
+			}
+		})
 	}
 }
 
@@ -329,7 +359,7 @@ func TestEscalationCap_BotTriggeredEscalationNotCutByFullCounter(t *testing.T) {
 }
 
 // Los ciclos del paciente sí suman: tres desvíos por entradas inválidas repetidas, o tres pedidos de
-// asesor, y el cuarto recibe el corte del tope.
+// asesor, y el cuarto recibe el corte del tope (sin asesores en horario, tras gastar el margen).
 func TestEscalationCap_PatientCyclesCut(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -343,7 +373,7 @@ func TestEscalationCap_PatientCyclesCut(t *testing.T) {
 			m := sm.NewMachine()
 			RegisterEscalationHandlers(m, bird.NewClientForTest(noAgentsServer(t).URL), testEscalationConfig(), nil)
 
-			stored := map[string]string{}
+			stored := map[string]string{sm.CtxNoAgentsPasses: strconv.Itoa(noAgentsFreePasses)} // margen ya gastado
 			for i := 1; i <= escalationSessionCap; i++ {
 				if res := escalateTurnWith(t, m, stored, tc.reason, tc.asked); !hasEvent(res, "escalation_no_agents") {
 					t.Fatalf("vuelta %d: esperaba el aviso de «no hay asesores», got %s %+v", i, res.NextState, res.Events)

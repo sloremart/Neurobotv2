@@ -497,6 +497,7 @@ func mainMenuHandler(cfg *config.Config) sm.StateHandler {
 // desde el menú (opción "agendar") y desde PhotoIntentInterceptor (una foto en el menú = intención de agendar).
 func startAgendarFlow(r *sm.StateResult) *sm.StateResult {
 	return r.
+		WithClearCtx(sm.CtxOrderReading). // otra orden: lo que pasó con la anterior no es suyo
 		WithContext("menu_option", "agendar").
 		WithList("Selecciona el tipo de entidad a la que perteneces", "Tipo de entidad",
 			sm.ListSection{
@@ -516,6 +517,7 @@ func medicationCheckSanitasHandler(cfg *config.Config) sm.StateHandler {
 			list.Body = "Por ahora el servicio de *Aplicación de medicamentos* está disponible para afiliados a *SANITAS*, *CAPITAL SALUD* y *FOMAG*.\n\n" + list.Body
 			r := sm.NewResult(sm.StateMainMenu).
 				WithClearCtx("medication_flow").
+				WithContext(sm.CtxMedicationResult, sm.MedicationNotCovered).
 				WithEvent("medication_not_sanitas", map[string]interface{}{"contract": sess.GetContext("patient_contract")})
 			r.Messages = append(r.Messages, list)
 			return r, nil

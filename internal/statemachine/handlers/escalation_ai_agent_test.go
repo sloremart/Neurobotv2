@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -508,5 +509,95 @@ func TestEscalate_EntryKeepsEscalationKeysForLaterHandOff(t *testing.T) {
 		if !strings.Contains(esc.Summary, want) {
 			t.Errorf("el resumen lleva %q:\n%s", want, esc.Summary)
 		}
+	}
+}
+
+// El asistente sabe al entrar si hay asesores: por lo que la escalación ya consultó o, en SIAU, por la misma
+// pregunta que hará el gate. Solo dura ese turno, y no se consulta de más en los demás motivos.
+func TestEscalate_EntryKnowsIfThereAreAgents(t *testing.T) {
+	for name, c := range map[string]struct {
+		reason      string
+		asked       bool
+		unavailable bool
+		want        string
+		calls       int
+	}{
+		"siau con asesores":        {sm.EscalationReasonSIAU, true, false, "1", 1},
+		"siau sin asesores":        {sm.EscalationReasonSIAU, true, true, "0", 1},
+		"pidió asesor y no hay":    {sm.EscalationReasonPatientAsked, true, true, "0", 0},
+		"atascado: no se consulta": {sm.EscalationReasonMaxRetries, false, true, "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := "sin entrar"
+			agent := &fakeAIAgent{enterFn: func(sess *session.Session, e sm.AIAgentEntry) (*sm.StateResult, error) {
+				got = sess.GetContext(sm.CtxAIAgentAgentsTurn)
+				return enteredResult(e), nil
+			}}
+			m, nb := handoffMachine(t, testEscalationConfig(), agent)
+			nb.unavailable = c.unavailable
+			m.Register(sm.StateAskDocument, func(context.Context, *session.Session, bird.InboundMessage) (*sm.StateResult, error) {
+				r := sm.NewResult(sm.StateEscalateToAgent).WithContext(sm.CtxEscalationReason, c.reason)
+				if c.asked {
+					r.WithContext(sm.CtxPatientAskedForAgent, "1")
+				}
+				return r, nil
+			})
+			sess := stuckSession()
+			res := processMsg(t, m, sess, nectarText("hola"))
+			if got != c.want || nb.availableCalls != c.calls {
+				t.Fatalf("asesores = %q (%d consultas), quiero %q (%d)", got, nb.availableCalls, c.want, c.calls)
+			}
+			if _, saved := res.UpdateCtx[sm.CtxAIAgentAgentsTurn]; saved || sess.GetContext(sm.CtxAIAgentAgentsTurn) != "" {
+				t.Fatal("el dato es solo de ese turno")
+			}
+		})
+	}
+}
+
+// Cerca del cierre o con el centro cerrado, el gate encola el caso para el próximo día hábil: el asistente lo
+// sabe con la misma decisión del gate, para pasarlo en vez de decir que no hay asesores (22-dic, 17:54).
+func TestEscalate_EntryKnowsTheCaseWillBeQueued(t *testing.T) {
+	bogota := time.FixedZone("America/Bogota", -5*3600)
+	margin := time.Date(2026, 12, 22, 17, 54, 0, 0, bogota) // martes, 6 minutos antes de cerrar
+	night := time.Date(2026, 12, 22, 20, 0, 0, 0, bogota)   // martes, cerrado
+	weekend := time.Date(2026, 12, 26, 15, 0, 0, 0, bogota) // sábado, cerrado hasta el lunes
+	for name, c := range map[string]struct {
+		now         time.Time
+		reason      string
+		unavailable bool
+		windowOpen  bool
+		want        string
+	}{
+		"siau en el margen":                         {margin, sm.EscalationReasonSIAU, true, true, sm.AIAgentAgentsNextDay},
+		"siau de noche":                             {night, sm.EscalationReasonSIAU, false, true, sm.AIAgentAgentsNextDay},
+		"pidió asesor y no hay":                     {margin, sm.EscalationReasonPatientAsked, true, true, sm.AIAgentAgentsNextDay},
+		"botón de la orden":                         {margin, sm.EscalationReasonOCRAskedForAgent, true, true, sm.AIAgentAgentsNextDay},
+		"la ventana de 24 h no alcanza":             {margin, sm.EscalationReasonSIAU, true, false, sm.AIAgentAgentsNone},
+		"asesores conectados, sin apertura cercana": {weekend, sm.EscalationReasonSIAU, false, true, sm.AIAgentAgentsNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := "sin entrar"
+			agent := &fakeAIAgent{enterFn: func(sess *session.Session, e sm.AIAgentEntry) (*sm.StateResult, error) {
+				got = sess.GetContext(sm.CtxAIAgentAgentsTurn)
+				return handOffResult(e), nil
+			}}
+			m, nb := handoffMachine(t, nextDayConfig(), agent)
+			nb.unavailable, nb.windowOpen = c.unavailable, c.windowOpen
+			expires := c.now.Add(23 * time.Hour)
+			nb.windowExpires = &expires
+			m.Register(sm.StateAskDocument, func(context.Context, *session.Session, bird.InboundMessage) (*sm.StateResult, error) {
+				return sm.NewResult(sm.StateEscalateToAgent).
+					WithContext(sm.CtxEscalationReason, c.reason).
+					WithContext(sm.CtxPatientAskedForAgent, "1"), nil
+			})
+			withTime(c.now, func() { processMsg(t, m, stuckSession(), nectarText("hola")) })
+			if got != c.want {
+				t.Fatalf("asesores = %q, quiero %q", got, c.want)
+			}
+			// Lo que se le dijo es lo que pasa: el asistente lo pasó en el acto y el gate decidió igual.
+			if queued := len(nb.escalations) == 1; queued != (c.want == sm.AIAgentAgentsNextDay) {
+				t.Fatalf("encolado = %v con la nota %q", queued, got)
+			}
+		})
 	}
 }
