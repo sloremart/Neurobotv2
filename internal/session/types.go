@@ -172,6 +172,9 @@ const (
 	// CtxAIAgentReturnMessage es la frase para el paciente de la devolución pedida (JSON con su opción): la
 	// envía el worker al aplicarla.
 	CtxAIAgentReturnMessage = "ai_agent_return_message"
+	// CtxAIAgentUnpresented ("1") dice que al paciente aún no le llegó la presentación del asistente: su primer
+	// turno fue una devolución al bot, que pudo no aplicarse.
+	CtxAIAgentUnpresented = "ai_agent_unpresented"
 	// CtxAIAgentHandoffTalk es lo hablado en la estancia que acaba de pasar a una persona (resumen y últimos
 	// mensajes, JSON): vive hasta que la escalación decide en ese mismo turno.
 	CtxAIAgentHandoffTalk = "ai_agent_handoff_talk"
@@ -196,7 +199,7 @@ var AIAgentFlowKeys = []string{
 	CtxAIAgentReason, CtxAIAgentStep, CtxAIAgentTranscript, CtxAIAgentStartedAt, CtxAIAgentTurns,
 	CtxAIAgentConvID, CtxAIAgentOrderURL, CtxAIAgentOrderCandidates, CtxAIAgentHandoff, CtxAIAgentReturnRejected,
 	CtxAIAgentReturnRejections, CtxAIAgentNote, CtxAIAgentLastTurnAt, CtxAIAgentHandoffTalk,
-	CtxAIAgentReturnMessage,
+	CtxAIAgentReturnMessage, CtxAIAgentUnpresented,
 }
 
 // ContactPhoneOf devuelve el teléfono del paciente de una sesión de Néctar en la forma de

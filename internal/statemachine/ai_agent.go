@@ -104,6 +104,8 @@ const (
 	CtxAIAgentReturnRejections = session.CtxAIAgentReturnRejections
 	// CtxAIAgentReturnMessage es la frase para el paciente de la devolución pedida (WithAIAgentReturnMessage).
 	CtxAIAgentReturnMessage = session.CtxAIAgentReturnMessage
+	// CtxAIAgentUnpresented dice que al paciente aún no le llegó la presentación del asistente.
+	CtxAIAgentUnpresented = session.CtxAIAgentUnpresented
 	// CtxAIAgentHandoffTalk lleva lo hablado en la estancia hasta que la escalación decide; CtxAIAgentPriorHandoff
 	// lo conserva cuando no había asesores, para la estancia siguiente.
 	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
@@ -153,30 +155,36 @@ const aiAgentEntriesTotal = "_total"
 // aiAgentReturnMessage es la frase de una devolución con la opción a la que pertenece.
 type aiAgentReturnMessage struct {
 	Option string `json:"option"`
+	Intro  string `json:"intro,omitempty"`
 	Text   string `json:"text"`
 }
 
 // WithAIAgentReturnMessage deja en el resultado la frase para el paciente de una devolución al bot. No sale
 // en este turno: el worker la envía al aplicar la devolución, así una que se descarta (el paciente escribió
-// entretanto) o que el paso rechaza no deja una promesa sin cumplir. Vacía = sin frase.
-func (r *StateResult) WithAIAgentReturnMessage(option, text string) *StateResult {
+// entretanto) o que el paso rechaza no deja una promesa sin cumplir. Vacía = sin frase. intro es la presentación, si
+// el paciente aún no la leyó.
+func (r *StateResult) WithAIAgentReturnMessage(option, intro, text string) *StateResult {
 	if text == "" {
 		return r.WithClearCtx(CtxAIAgentReturnMessage)
 	}
-	data, err := json.Marshal(aiAgentReturnMessage{Option: option, Text: text})
+	data, err := json.Marshal(aiAgentReturnMessage{Option: option, Intro: intro, Text: text})
 	if err != nil {
 		return r
 	}
 	return r.WithContext(CtxAIAgentReturnMessage, string(data))
 }
 
-// AIAgentReturnMessage es la frase pendiente de la devolución con esa opción, o "".
-func AIAgentReturnMessage(sess *session.Session, option string) string {
+// AIAgentReturnMessage es la frase firmada pendiente de la devolución con esa opción, o nil.
+func AIAgentReturnMessage(sess *session.Session, option string) *TextMessage {
 	var m aiAgentReturnMessage
-	if json.Unmarshal([]byte(sess.GetContext(CtxAIAgentReturnMessage)), &m) != nil || m.Option != option {
-		return ""
+	if json.Unmarshal([]byte(sess.GetContext(CtxAIAgentReturnMessage)), &m) != nil || m.Option != option || m.Text == "" {
+		return nil
 	}
-	return m.Text
+	msg := &TextMessage{Text: m.Text, Author: AuthorAssistant}
+	if m.Intro != "" {
+		msg.Text, msg.UnsignedText = m.Intro+"\n\n"+m.Text, m.Text
+	}
+	return msg
 }
 
 // AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries.

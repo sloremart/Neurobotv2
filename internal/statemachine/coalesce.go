@@ -39,6 +39,10 @@ func CoalesceMessages(msgs []OutboundMessage) []OutboundMessage {
 		switch v := m.(type) {
 		case *TextMessage:
 			switch {
+			case v.UnsignedText != "":
+				// Lleva un texto alterno propio: fusionado lo perdería.
+				flush()
+				out = append(out, m)
 			case pending == "":
 				pending, pendingAuthor = v.Text, v.Author
 			case v.Author == pendingAuthor && len([]rune(pending))+len([]rune(v.Text))+2 <= coalesceTextMax:

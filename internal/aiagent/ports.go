@@ -79,6 +79,8 @@ type Store interface {
 	Finish(ctx context.Context, id int64, outcome, cause, summary string) error
 	// TryReserveMonth reserva un cupo del mes y devuelve los gastados con este (0 sin tope); ok=false = lleno.
 	TryReserveMonth(ctx context.Context, limit int) (used int, ok bool, err error)
+	// ClaimMonthFullNotice dice si toca avisar que se agotó este tope en el mes: true una sola vez.
+	ClaimMonthFullNotice(ctx context.Context, limit int) (bool, error)
 	// MonthUsed son los cupos gastados en el mes, sin reservar.
 	MonthUsed(ctx context.Context) (int, error)
 }

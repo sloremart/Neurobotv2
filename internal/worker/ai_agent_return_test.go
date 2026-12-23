@@ -598,3 +598,33 @@ func TestAIAgentReturn_MessageOnlyWhenApplied(t *testing.T) {
 		t.Fatalf("una devolución descartada no envía nada: %q", got)
 	}
 }
+
+// Una frase guardada para otra opción no es de esta devolución: no sale.
+func TestAIAgentReturn_MessageOfAnotherOptionNotSent(t *testing.T) {
+	f := aiAgentFixture(t, "ASK_DOCUMENT")
+	f.sess.SetContext(statemachine.CtxAIAgentReturnMessage, `{"option":"pedir_orden","text":"Envíame la foto."}`)
+	f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnResume, ""))
+	if got := sentTexts(f.sender.mockMessageSender); len(got) != 0 || f.hook.calls[0].message != "" {
+		t.Fatalf("enviados = %q, bitácora %+v", got, f.hook.calls)
+	}
+}
+
+// Si el paso falla, el paciente recibe el aviso de error de siempre (nunca silencio) y la bitácora no dice
+// que se le envió la frase.
+func TestAIAgentReturn_StepErrorTellsThePatient(t *testing.T) {
+	f := aiAgentFixture(t, "ASK_DOCUMENT")
+	f.sess.SetContext(statemachine.CtxAIAgentReturnMessage, `{"option":"bot_reanudar","text":"Sigamos con tu documento."}`)
+	f.machine.processFn = func(context.Context, *session.Session, bird.InboundMessage) (*statemachine.StateResult, error) {
+		if len(f.hook.calls) != 0 {
+			t.Error("la bitácora se cierra después del turno del paso")
+		}
+		return nil, errors.New("siesa caída")
+	}
+	f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnResume, ""))
+	if got := sentTexts(f.sender.mockMessageSender); !slices.Equal(got, []string{stepErrorText}) {
+		t.Fatalf("enviados = %q", got)
+	}
+	if len(f.hook.calls) != 1 || f.hook.calls[0].message != "" {
+		t.Fatalf("bitácora: %+v", f.hook.calls)
+	}
+}

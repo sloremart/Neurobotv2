@@ -50,6 +50,29 @@ func TestMonthlyLimit_WarnsOnceAtEachMark(t *testing.T) {
 	}
 }
 
+// El cupo ya estaba lleno (al desplegar, o el tope bajó por debajo de lo usado): un aviso, sin repetirse aunque
+// el bot se reinicie. Otro tope que también se llena es otro aviso.
+func TestMonthlyLimit_WarnsOnceWhenAlreadyFull(t *testing.T) {
+	store := &fakeStore{used: 30}
+	offer := func(limit int) string {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+		defer slog.SetDefault(prev)
+		cfg := testConfig()
+		cfg.MonthlyLimit = limit
+		New(cfg, &llmtest.Fake{}, &fakePorts{}, store).Offerable(context.Background(),
+			&session.Session{ID: "s", PhoneNumber: "nectar:42"}, sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep})
+		return buf.String()
+	}
+	if !strings.Contains(offer(20), "agotado") || offer(20) != "" {
+		t.Fatal("un aviso, y no se repite")
+	}
+	if !strings.Contains(offer(25), "agotado") {
+		t.Fatal("el tope nuevo también se llenó")
+	}
+}
+
 // Con el cupo lleno no se ofrece un asistente que no va a entrar; si no se puede leer el contador, sí (la
 // reserva de Enter decide).
 func TestOfferable_MonthFull(t *testing.T) {

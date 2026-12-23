@@ -46,6 +46,7 @@ func (takeoverStore) AddMessage(context.Context, int64, string, string) error   
 func (takeoverStore) LogAction(context.Context, int64, string, string, string, int) error { return nil }
 func (takeoverStore) Finish(context.Context, int64, string, string, string) error         { return nil }
 func (takeoverStore) TryReserveMonth(context.Context, int) (int, bool, error)             { return 0, true, nil }
+func (takeoverStore) ClaimMonthFullNotice(context.Context, int) (bool, error)             { return false, nil }
 func (takeoverStore) MonthUsed(context.Context) (int, error)                              { return 0, nil }
 
 // Una persona toma la conversación del asistente: la sesión queda REALMENTE escalada (estado,

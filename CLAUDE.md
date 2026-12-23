@@ -912,11 +912,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Cita para aplicarse un medicamento: el asistente lo lleva a la opción `medicamentos` (o al menú principal con `terminar`), sin pedir la orden. Si en la
   sesión ya pasó por ahí y no está en el listado, no tiene autorización o su entidad no tiene el servicio (`medication_result`), va a una persona con ese dato.
 - Cupo mensual: al llegar al 80 % de `AI_AGENT_MONTHLY_LIMIT` y al agotarlo sale un ERROR (Telegram), una vez cada uno por mes aunque el bot se reinicie
-  (el contador `ai_agent_monthly` da cada número a una sola reserva). Con el cupo lleno `Offerable` es falso: no se ofrece el asistente.
+  (el contador `ai_agent_monthly` da cada número a una sola reserva; el de agotado queda en la fila `FAA-MM`, por mes y tope, y también sale si ya estaba lleno). Con el cupo lleno `Offerable` es falso: no se ofrece el asistente.
 - Menú de retorno del asistente (`returnMenuJSON`): solo lo que puede usar (sin `bot_reiniciar` ni `bot_cerrar`), con el campo del dato; una opción sin su dato
   obligatorio se le corrige en la misma vuelta. Lo que el paciente contestó viaja a la persona aunque el pase salga sin resumen del modelo.
 - `devolver_al_bot` acepta `mensaje` (opcional): una frase firmada que pasa el mismo guard. La envía el worker al APLICAR la devolución
-  (`ai_agent_return_message`), antes de lo que envíe el bot: si se descarta (`stale_turn`) o el paso la rechaza, no sale.
+  (`ai_agent_return_message`), antes de lo que envíe el bot: si se descarta (`stale_turn`) o el paso la rechaza, no sale; si el
+  paso falla, el paciente recibe el error de siempre. La presentación sale con lo primero que le llega (`ai_agent_unpresented`).
 - Al pasar a una persona el asistente no promete que alguien atiende ya (puede no haber asesores); en SIAU, si piden una persona, pasa de una vez.
 - Prompt (2026-12-21): una sola pregunta por mensaje; al pedir asesor, si lo que quiere está en el menú principal y el paso no deja devolverlo (o el bot rechaza la devolución; el rechazo de «reiniciar», `aiReturnResetProblem`, se lo recuerda), el asistente usa `terminar`, que lo deja en el menú principal, en vez de pasarlo a una persona (no en `OUT_OF_HOURS_MENU`: ese menú no ofrece citas); en los motivos de orden, frase fija sin «agendar», que el guard frena («no logré identificar los procedimientos de tu orden» con `ocr_sin_codigo`/`ocr_lecturas_fallidas`; «lo que trae tu orden no lo puedo tramitar por aquí» con `cups_no_validos`) y ante una línea genérica sin examen ni especialidad («Consulta Externa») no pide otra foto: una pregunta y, si no se aclara, persona; a quien no sabe escribir un dato se le explica con palabras, sin correo ni dominio de ejemplo (el guard los frena).
 - Costo (`internal/llm/anthropic`, HTTP sin SDK, `anthropic-version: 2026-10-21`): el sistema va como bloques con `cache_control` efímero en el último (cachea herramientas +

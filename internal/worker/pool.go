@@ -1020,7 +1020,7 @@ func (p *MessageWorkerPool) processMessage(parentCtx context.Context, msg bird.I
 	prevState := sess.CurrentState
 	result, err := p.machine.Process(parentCtx, sess, msg)
 	if err != nil {
-		errMsg := "Lo sentimos, ocurrió un error. Por favor intenta de nuevo."
+		errMsg := stepErrorText
 		eventType := "state_machine_error"
 		if errors.Is(err, context.DeadlineExceeded) {
 			errMsg = "Tardó demasiado procesar tu solicitud. Por favor intenta de nuevo."
@@ -1912,6 +1912,9 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 			}
 			unsigned := *signedText
 			unsigned.Author = ""
+			if unsigned.UnsignedText != "" {
+				unsigned.Text = unsigned.UnsignedText
+			}
 			outMsg = &unsigned
 			result.Messages[i] = outMsg
 			sendCtx, sendCancel = context.WithDeadline(nectar.MarkTurnSend(context.WithoutCancel(ctx)), p.sendDeadline(ctx))
@@ -2409,6 +2412,9 @@ func (p *MessageWorkerPool) TouchAgentActivity(phone string) {
 		slog.Warn("touch agent activity failed", "phone", utils.MaskPhone(phone), "error", err)
 	}
 }
+
+// stepErrorText es el aviso al paciente cuando el paso del bot falla.
+const stepErrorText = "Lo sentimos, ocurrió un error. Por favor intenta de nuevo."
 
 // botInterstitialPrefixes son los textos que el PROPIO bot envía al paciente alrededor de la
 // escalación (transferir / retomar / cerrar). Se excluyen de la detección de "respuesta del agente"

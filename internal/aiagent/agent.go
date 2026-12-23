@@ -122,6 +122,8 @@ type stay struct {
 	notes        string // notas de la sesión para el modelo (sessionNotes)
 	// firstTurn es el turno de Enter: su respuesta sale tras la presentación, que también se registra.
 	firstTurn bool
+	// unpresented: al paciente aún no le llegó la presentación (CtxAIAgentUnpresented).
+	unpresented bool
 	// errCause es la causa del fallo del modelo (modelError): manda sobre la de handOff en Finish.
 	errCause string
 }
@@ -160,25 +162,40 @@ func (a *Agent) monthFull(ctx context.Context) bool {
 		slog.Warn("ai agent: monthly usage check failed", "error", err)
 		return false
 	}
-	return used >= a.cfg.MonthlyLimit
+	if used < a.cfg.MonthlyLimit {
+		return false
+	}
+	a.noticeMonthFull(ctx)
+	return true
+}
+
+// noticeMonthFull avisa (ERROR = Telegram) que el cupo del mes está agotado: una vez por mes y por tope, también
+// si ya estaba lleno al arrancar o el tope bajó. La base guarda que ya se avisó, así que un reinicio no repite.
+func (a *Agent) noticeMonthFull(ctx context.Context) {
+	limit := a.cfg.MonthlyLimit
+	first, err := a.store.ClaimMonthFullNotice(ctx, limit)
+	if err != nil {
+		slog.Warn("ai agent: monthly notice claim failed", "error", err)
+		return
+	}
+	if first {
+		slog.Error("asistente virtual: cupo mensual agotado; las conversaciones nuevas van directo a una persona hasta el mes siguiente",
+			"limit", limit, "action_required", "subir AI_AGENT_MONTHLY_LIMIT si debe seguir atendiendo")
+	}
 }
 
 // monthlyWarnPercent es el consumo del cupo mensual con que se avisa antes de agotarlo.
 const monthlyWarnPercent = 80
 
-// warnMonthlyLimit avisa (ERROR = Telegram) al llegar al 80 % del cupo y al agotarlo. used sale del
-// contador de la base, que da cada número a una sola reserva: cada aviso sale una vez al mes aunque el bot
-// se reinicie. Si el tope cambia a mitad de mes, los avisos son los del tope nuevo.
-func (a *Agent) warnMonthlyLimit(used int) {
+// warnMonthlyLimit avisa (ERROR = Telegram) al llegar al 80 % del cupo y al agotarlo. used sale del contador de
+// la base, que da cada número a una sola reserva: el del 80 % sale una vez al mes aunque el bot se reinicie.
+func (a *Agent) warnMonthlyLimit(ctx context.Context, used int) {
 	limit := a.cfg.MonthlyLimit
-	if limit <= 0 {
-		return
-	}
-	switch used {
-	case limit:
-		slog.Error("asistente virtual: cupo mensual agotado; las conversaciones nuevas van directo a una persona hasta el mes siguiente",
-			"used", used, "limit", limit, "action_required", "subir AI_AGENT_MONTHLY_LIMIT si debe seguir atendiendo")
-	case (limit*monthlyWarnPercent + 99) / 100:
+	switch {
+	case limit <= 0:
+	case used >= limit:
+		a.noticeMonthFull(ctx)
+	case used == (limit*monthlyWarnPercent+99)/100:
 		slog.Error("asistente virtual: va en el 80 % del cupo mensual", "used", used, "limit", limit,
 			"action_required", "revisar AI_AGENT_MONTHLY_LIMIT antes de que se agote")
 	}
@@ -199,14 +216,14 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 		}
 		return a.handOff(ctx, st, "month_full", "", ""), nil
 	}
-	a.warnMonthlyLimit(used)
+	a.warnMonthlyLimit(ctx, used)
 	convID, err := a.store.Start(ctx, sess.ID, conversationIDOf(sess), st.reason, st.step, a.cfg.ModelFor(st.reason))
 	if err != nil {
 		slog.Warn("ai agent: store start failed", "session_id", sess.ID, "error", err)
 	}
 	st.convID = convID
 	st.startedAt = a.now()
-	st.firstTurn = true
+	st.firstTurn, st.unpresented = true, true
 	if last := sess.GetContext(sm.CtxLastBotMsg); last != "" {
 		st.tr = st.tr.add(roleBot, last)
 		a.logMessage(ctx, st, roleBot, last)
@@ -240,9 +257,6 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 		})
 		if st.note != "" {
 			r.WithContext(sm.CtxAIAgentNote, st.note)
-		}
-		if len(r.Messages) > 0 {
-			r.Messages = append([]sm.OutboundMessage{signed(PresentationText)}, r.Messages...)
 		}
 	}
 	return r, nil
@@ -496,8 +510,9 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 		return a.takeover(ctx, st)
 	}
 	text = strings.TrimSpace(text)
-	if st.firstTurn {
-		// Enter antepone la presentación a esta respuesta: sale primero y se registra primero.
+	present := st.unpresented
+	if present {
+		// La presentación sale antes de la primera respuesta que le llega, y se registra antes.
 		a.logMessage(ctx, st, roleBot, PresentationText)
 	}
 	a.logMessage(ctx, st, roleAssistant, text)
@@ -507,10 +522,14 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
 		WithContext(sm.CtxAIAgentTurns, strconv.Itoa(st.turns)).
 		WithContext(sm.CtxAIAgentLastTurnAt, a.now().Format(time.RFC3339)).
+		WithClearCtx(sm.CtxAIAgentUnpresented).
 		WithClearCtx(sm.CtxAIAgentReturnMessage) // esta respuesta deja sin efecto una devolución en cola
 	if !st.startedAt.IsZero() {
 		// Se guarda en cada respuesta: restartClockAfterSilence pudo moverla.
 		r.WithContext(sm.CtxAIAgentStartedAt, st.startedAt.Format(time.RFC3339))
+	}
+	if present {
+		r.Messages = append(r.Messages, signed(PresentationText))
 	}
 	r.Messages = append(r.Messages, signed(text))
 	return r
@@ -521,15 +540,20 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 // frase para el paciente (WithAIAgentReturnMessage). La bitácora sigue abierta: se cierra como devuelta en
 // ReturnApplied, cuando el worker la aplica.
 func (a *Agent) returned(_ context.Context, st *stay, option, message string) *sm.StateResult {
-	if message != "" && st.firstTurn {
-		message = PresentationText + "\n\n" + message
+	intro := ""
+	if st.unpresented {
+		intro = PresentationText
 	}
 	observability.Emit(observability.TraceSession(st.sess.ID), "asistente", "return_requested",
 		observability.EmitOpts{Phone: st.sess.PhoneNumber, Reason: option})
 	r := sm.NewResult(sm.StateAIAgent).
 		WithContext(sm.CtxAIAgentTranscript, st.tr.encode()).
-		WithAIAgentReturnMessage(option, message).
+		WithAIAgentReturnMessage(option, intro, message).
 		WithEvent(sm.EventAIAgentReturnRequested, map[string]interface{}{"option": option, "step": st.step})
+	if st.unpresented {
+		// Si la devolución no se aplica, la presentación sale con la siguiente respuesta.
+		r.WithContext(sm.CtxAIAgentUnpresented, "1")
+	}
 	if !st.startedAt.IsZero() {
 		// restartClockAfterSilence pudo moverla: si el paso rechaza la devolución, el tramo sigue.
 		r.WithContext(sm.CtxAIAgentStartedAt, st.startedAt.Format(time.RFC3339))
@@ -753,6 +777,7 @@ func (a *Agent) load(sess *session.Session) *stay {
 		note:   sess.GetContext(sm.CtxAIAgentNote),
 		// La marca de la escalación que trajo al asistente sigue en la sesión durante la estancia.
 		patientAsked: sess.GetContext(sm.CtxPatientAskedForAgent) == "1",
+		unpresented:  sess.GetContext(sm.CtxAIAgentUnpresented) == "1",
 	}
 	st.notes = sessionNotes(sess, st.reason, st.step, a.now())
 	st.convID, _ = strconv.ParseInt(sess.GetContext(sm.CtxAIAgentConvID), 10, 64)

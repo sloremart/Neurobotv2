@@ -270,8 +270,11 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
 		return
 	}
-	if p.aiAgentReturnHook != nil {
-		p.aiAgentReturnHook.ReturnApplied(ctx, sess, convID, target, message)
+	// La bitácora se cierra cuando el paso ya corrió: solo entonces se sabe si la frase sale.
+	applied := func(said string) {
+		if p.aiAgentReturnHook != nil {
+			p.aiAgentReturnHook.ReturnApplied(ctx, sess, convID, target, said)
+		}
 	}
 
 	virtualMsg := bird.InboundMessage{
@@ -302,13 +305,16 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 	if err != nil {
 		slog.Error("ai agent return: process failed", "error", err,
 			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+		applied("")
+		_, _ = p.birdClient.SendText(sess.PhoneNumber, sess.ConversationID, stepErrorText)
 		return
 	}
-	if result != nil && message != "" {
+	if result != nil && message != nil {
 		// La frase del asistente sale aquí y no al pedir la devolución: descartada, prometería algo que no pasa.
-		result.Messages = append([]statemachine.OutboundMessage{
-			&statemachine.TextMessage{Text: message, Author: statemachine.AuthorAssistant},
-		}, result.Messages...)
+		result.Messages = append([]statemachine.OutboundMessage{message}, result.Messages...)
+		applied(message.Text)
+	} else {
+		applied("")
 	}
 	if result != nil && p.sendAndSave(ctx, sess, sess.PhoneNumber, result) {
 		slog.Warn("ai agent return: 24 h window closed, the step did not reach the patient",

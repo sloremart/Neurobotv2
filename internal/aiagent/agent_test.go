@@ -112,6 +112,7 @@ type fakeStore struct {
 	full     bool
 	used     int // cupo gastado del mes
 	usedErr  error
+	noticed  int // tope del último aviso de cupo agotado
 	reserved int
 	started  int
 	// noID hace que Start devuelva 0 (la bitácora no abrió).
@@ -195,6 +196,12 @@ func (s *fakeStore) TryReserveMonth(context.Context, int) (int, bool, error) {
 	s.reserved++
 	s.used++
 	return s.used, true, nil
+}
+
+func (s *fakeStore) ClaimMonthFullNotice(_ context.Context, limit int) (bool, error) {
+	first := s.noticed != limit
+	s.noticed = limit
+	return first, nil
 }
 
 func (s *fakeStore) MonthUsed(context.Context) (int, error) { return s.used, s.usedErr }
@@ -1633,7 +1640,40 @@ func TestTurn_ReturnToBotMessage(t *testing.T) {
 func returnMessage(r *sm.StateResult, option string) string {
 	s := &session.Session{}
 	s.SetContext(sm.CtxAIAgentReturnMessage, r.UpdateCtx[sm.CtxAIAgentReturnMessage])
-	return sm.AIAgentReturnMessage(s, option)
+	if m := sm.AIAgentReturnMessage(s, option); m != nil {
+		return m.Text
+	}
+	return ""
+}
+
+// Si la devolución de la entrada no se aplicó, el paciente aún no sabe con quién habla: la presentación sale
+// con la primera respuesta que sí le llega, y solo con esa.
+func TestTurn_PresentationNotLostWithDroppedReturn(t *testing.T) {
+	fake := &llmtest.Fake{Responses: []llm.Response{
+		toolCall(actionReturnToBot, `{"opcion":"bot_reanudar"}`), {Text: "¿Qué examen es?"}, {Text: "Listo."},
+	}}
+	a, _, _ := newTestAgent(fake)
+	sess := &session.Session{ID: "s", PhoneNumber: "nectar:42"}
+	step := func(r *sm.StateResult, err error) *sm.StateResult {
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range r.ClearCtx {
+			delete(sess.Context, k)
+		}
+		for k, v := range r.UpdateCtx {
+			sess.SetContext(k, v)
+		}
+		sess.CurrentState = r.NextState
+		return r
+	}
+	step(a.Enter(context.Background(), sess, sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}, textMsg("hola")))
+	if got := assistantTexts(t, step(a.Turn(context.Background(), sess, textMsg("Ex")))); len(got) != 2 || got[0] != PresentationText {
+		t.Fatalf("falta la presentación: %q", got)
+	}
+	if got := assistantTexts(t, step(a.Turn(context.Background(), sess, textMsg("cerebro")))); len(got) != 1 {
+		t.Fatalf("la presentación sale una vez: %q", got)
+	}
 }
 
 // En el turno de entrada la frase lleva delante la presentación: es lo primero que el paciente lee de él.

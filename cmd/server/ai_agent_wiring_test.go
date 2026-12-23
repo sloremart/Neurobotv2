@@ -243,6 +243,7 @@ func (nopAIAgentStore) LogAction(context.Context, int64, string, string, string,
 }
 func (nopAIAgentStore) Finish(context.Context, int64, string, string, string) error { return nil }
 func (nopAIAgentStore) TryReserveMonth(context.Context, int) (int, bool, error)     { return 0, true, nil }
+func (nopAIAgentStore) ClaimMonthFullNotice(context.Context, int) (bool, error)     { return false, nil }
 func (nopAIAgentStore) MonthUsed(context.Context) (int, error)                      { return 0, nil }
 
 // Encendido sin clave (o sin modelo): apagado y UN error que nombra la variable, nunca un valor.

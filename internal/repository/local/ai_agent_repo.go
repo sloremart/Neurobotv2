@@ -194,6 +194,22 @@ func (r *AIAgentRepo) TryReserveMonth(ctx context.Context, limit int) (used int,
 	return int(last), true, nil
 }
 
+// monthFullNoticeKey es la fila de ai_agent_monthly que recuerda el aviso de cupo agotado del mes (no choca con
+// los contadores, que son 'AAAA-MM'); su `count` es el tope que se avisó.
+func monthFullNoticeKey() string { return "F" + time.Now().Format("06-01") }
+
+// ClaimMonthFullNotice dice si toca avisar que se agotó este tope en el mes: true una sola vez por mes y tope.
+func (r *AIAgentRepo) ClaimMonthFullNotice(ctx context.Context, limit int) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		"INSERT INTO ai_agent_monthly (month, `count`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `count` = VALUES(`count`)",
+		monthFullNoticeKey(), limit)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected() // 1 = nueva, 2 = otro tope, 0 = ya avisado
+	return n > 0, err
+}
+
 // MonthUsed son los cupos gastados en el mes calendario actual.
 func (r *AIAgentRepo) MonthUsed(ctx context.Context) (int, error) {
 	var used int

@@ -100,6 +100,18 @@ func TestAIAgentRepo_TryReserveMonth(t *testing.T) {
 			t.Fatalf("reserve %d = %d, %v, %v; want %v", i+1, used, ok, err, want)
 		}
 	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, "DELETE FROM ai_agent_monthly WHERE month = ?", monthFullNoticeKey())
+	})
+	_, _ = db.ExecContext(ctx, "DELETE FROM ai_agent_monthly WHERE month = ?", monthFullNoticeKey())
+	for i, c := range []struct {
+		limit int
+		want  bool
+	}{{2, true}, {2, false}, {3, true}} {
+		if ok, err := repo.ClaimMonthFullNotice(ctx, c.limit); err != nil || ok != c.want {
+			t.Fatalf("notice %d = %v, %v; want %v", i, ok, err, c.want)
+		}
+	}
 	if used, err := repo.MonthUsed(ctx); err != nil || used != 2 {
 		t.Fatalf("used = %d, %v", used, err)
 	}

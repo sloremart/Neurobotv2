@@ -259,3 +259,20 @@ func TestSend_AssistantNotMineOnExitNoNotice(t *testing.T) {
 		t.Fatalf("processed=%v estado=%s", *processed, sess.CurrentState)
 	}
 }
+
+// Con el asistente apagado, la frase de una devolución aplicada sale sin firma y sin la presentación «Soy el
+// asistente virtual», que ya no sería cierta.
+func TestSend_AssistantDisabledDropsPresentation(t *testing.T) {
+	n := &nectarMessages{disabled: true}
+	pool, sess, _, _ := aiAgentSendFixture(t, n)
+	sess.SetContext(statemachine.CtxAIAgentReturnMessage, `{"option":"x","intro":"Soy el asistente virtual.","text":"Sigamos."}`)
+	msg := statemachine.AIAgentReturnMessage(sess, "x")
+	result := statemachine.NewResult(statemachine.StateMainMenu)
+	result.Messages = []statemachine.OutboundMessage{msg, &statemachine.TextMessage{Text: "Menú"}}
+	pool.sendAndSave(context.Background(), sess, sess.PhoneNumber, result)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.bodies) != 3 || n.bodies[0]["text"] != "Soy el asistente virtual.\n\nSigamos." || n.bodies[1]["text"] != "Sigamos." || n.bodies[1]["author"] != nil {
+		t.Fatalf("envíos: %v", n.bodies)
+	}
+}
