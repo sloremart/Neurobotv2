@@ -22,6 +22,9 @@ var (
 	nonDigitRe        = regexp.MustCompile(`\D`)
 	// «valor» solo como palabra entera: «valoración» (preanestésica) es habitual y no es un precio.
 	guardValorRe = regexp.MustCompile(`\bvalor\b`)
+	// guardInternalRe delata una acción escrita como texto en vez de usarla: etiquetas, JSON o un nombre
+	// interno con guion bajo (pasar_a_persona, pedir_orden).
+	guardInternalRe = regexp.MustCompile(`(?i)</?[a-z]|\{\s*"|\b[a-z]+_[a-z_]+\b`)
 	// guardNarrationRe delata un texto que el modelo escribe para sí mismo (lo que entiende o lo que va a
 	// hacer) y no para el paciente. Se busca en minúsculas y sin tildes; al paciente se le tutea, así que
 	// «le hago», «le pregunto» o «el paciente» nunca van dirigidos a él.
@@ -50,6 +53,8 @@ func guardReply(text string, tr transcript) string {
 		return "enlace"
 	case guardMailRe.MatchString(text):
 		return "correo"
+	case guardInternalRe.MatchString(text):
+		return "formato interno"
 	}
 	known := longNumbers(tr.render())
 	for _, n := range longNumbers(guardDateRe.ReplaceAllString(text, " ")) {
