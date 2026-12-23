@@ -108,6 +108,9 @@ const (
 	// lo conserva cuando no había asesores, para la estancia siguiente.
 	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
 	CtxAIAgentPriorHandoff = session.CtxAIAgentPriorHandoff
+	// CtxAIAgentAgentsTurn dice, SOLO en memoria y en el turno de entrada, si hay asesores ("1" o "0"; vacía =
+	// no se sabe). Nunca va en UpdateCtx.
+	CtxAIAgentAgentsTurn = "_ai_agent_agents_turn"
 	// CtxMedicationResult es por qué el paciente no pudo seguir por la opción de medicamentos en esta
 	// sesión (uno de los Medication*).
 	CtxMedicationResult     = session.CtxMedicationResult

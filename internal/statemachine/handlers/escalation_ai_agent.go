@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
+	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
@@ -26,7 +27,7 @@ import (
 // agente (CtxAgentInputRejection), si el paciente eligió «Seguir esperando» (CtxRetakeWaitTurn) o
 // «Esperar a un asesor» (CtxAskedPersonTurn), sin un paso real al que volver, o si el asistente no
 // lo admite.
-func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, sess *session.Session,
+func offerAIAgent(ctx context.Context, m *sm.Machine, cfg *config.Config, birdClient *bird.Client, sess *session.Session,
 	msg bird.InboundMessage, preState, reason string, patientAsked bool,
 ) (taken, handoff *sm.StateResult) {
 	// La foto de la orden y los candidatos de la duda que VALIDATE_OCR dejó para este turno (solo en
@@ -52,7 +53,8 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, s
 	if !agent.Offerable(ctx, sess, entry) {
 		return nil, nil
 	}
-	if choice := askChoiceResult(ctx, birdClient, sess, msg, entry); choice != nil {
+	choice, noAgents := askChoiceResult(ctx, birdClient, sess, msg, entry)
+	if choice != nil {
 		sm.DropPendingPreEscalation(ctx)
 		return choice, nil
 	}
@@ -63,7 +65,17 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, birdClient *bird.Client, s
 			sess.SetContext(k, v)
 		}
 	}
+	// Si hay asesores, para que el asistente no ofrezca lo que no hay (solo en este turno).
+	switch {
+	case noAgents:
+		sess.SetContext(sm.CtxAIAgentAgentsTurn, "0")
+	case reason == sm.EscalationReasonSIAU && birdClient != nil:
+		// La pregunta que hará el gate si el asistente lo pasa.
+		available := agentsAvailable(birdClient, cfg, sess) && businessHoursOpen(cfg) //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
+		sess.SetContext(sm.CtxAIAgentAgentsTurn, map[bool]string{true: "1", false: "0"}[available])
+	}
 	res := enterAIAgent(ctx, agent, sess, entry, msg)
+	delete(sess.Context, sm.CtxAIAgentAgentsTurn)
 	if res.NextState != sm.StateEscalateToAgent {
 		sm.DropPendingPreEscalation(ctx)
 		if res.NextState == sm.StateAIAgent {
@@ -139,20 +151,20 @@ var patientChoiceReasons = map[string]bool{
 // askChoiceResult es la elección del paciente que pidió una persona, o nil si debe entrar directo al
 // asistente (sin asesores) o no aplica (no lo pidió el paciente, sesión de Bird). Si Néctar no
 // contesta la disponibilidad se ofrece la elección: el paciente pidió una persona y la escalación de
-// siempre vuelve a mirar el gate.
+// siempre vuelve a mirar el gate. noAgents = Néctar contestó que no hay asesores.
 func askChoiceResult(ctx context.Context, birdClient *bird.Client, sess *session.Session,
 	msg bird.InboundMessage, entry sm.AIAgentEntry,
-) *sm.StateResult {
+) (choice *sm.StateResult, noAgents bool) {
 	if !entry.PatientAsked || !patientChoiceReasons[entry.Reason] || !session.IsNectarSession(msg.Phone) ||
 		birdClient == nil {
-		return nil
+		return nil, false
 	}
 	avail, err := birdClient.NectarAvailability(ctx, msg.Phone)
 	if err != nil {
 		slog.Warn("ai agent: no se pudo leer la disponibilidad; se ofrece la elección",
 			"session_id", sess.ID, "error", err)
 	} else if !avail.Available {
-		return nil
+		return nil, true
 	}
 	free := ""
 	if avail.HasFreeCapacity != nil {
@@ -166,7 +178,7 @@ func askChoiceResult(ctx context.Context, birdClient *bird.Client, sess *session
 		WithContext(sm.CtxRetakeReason, entry.Reason).
 		WithContext(sm.CtxRetakeAsked, "1").
 		WithEvent("ai_agent_choice_offered", map[string]interface{}{"step": entry.Step, "free_capacity": free})
-	return aiAgentEntryExit(r)
+	return aiAgentEntryExit(r), false
 }
 
 // askChoiceQuestion arma la pregunta. has_free_capacity (Plan 63 de Néctar) solo cambia el aviso:

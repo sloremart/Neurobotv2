@@ -3,6 +3,7 @@ package aiagent
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -20,6 +21,12 @@ var orderReadingTexts = map[sm.OrderReadingResult]string{
 	sm.OrderRejected:      "el bot leyó unos procedimientos, pero el paciente dijo que no eran los correctos",
 }
 
+// quoted deja un texto ajeno listo para ir entre «» en una nota: en una línea y sin «» propias, para que
+// nada de lo que trae parezca fuera de la cita.
+func quoted(text string) string {
+	return strings.NewReplacer("«", "\"", "»", "\"").Replace(oneLine(text))
+}
+
 // orderInPlay dice si la estancia va de la orden: por el motivo o porque el paciente está en el paso de
 // subirla.
 func orderInPlay(reason, step string) bool {
@@ -27,10 +34,16 @@ func orderInPlay(reason, step string) bool {
 }
 
 // sessionNotes son las notas internas que van antes de la conversación, en el mensaje al modelo (nunca
-// en el prompt de sistema, que se cachea por motivo y paso): el pase que nadie tomó, la última lectura
-// de la orden y si ya pasó por medicamentos.
+// en el prompt de sistema, que se cachea por motivo y paso): el pase que nadie tomó, si hay
+// asesores, la última lectura de la orden y si ya pasó por medicamentos.
 func sessionNotes(sess *session.Session, reason, step string, now time.Time) string {
 	notes := priorHandoffNote(sess, now)
+	switch sess.GetContext(sm.CtxAIAgentAgentsTurn) {
+	case "1":
+		notes += "Asesores: en este momento hay asesores disponibles.\n\n"
+	case "0":
+		notes += "Asesores: en este momento no hay asesores disponibles.\n\n"
+	}
 	if o, ok := sm.LastOrderReading(sess); ok && orderInPlay(reason, step) && orderReadingTexts[o.Result] != "" {
 		times := "una vez"
 		if o.Times > 1 {

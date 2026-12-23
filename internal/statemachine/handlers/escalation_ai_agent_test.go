@@ -510,3 +510,45 @@ func TestEscalate_EntryKeepsEscalationKeysForLaterHandOff(t *testing.T) {
 		}
 	}
 }
+
+// El asistente sabe al entrar si hay asesores: por lo que la escalación ya consultó o, en SIAU, por la misma
+// pregunta que hará el gate. Solo dura ese turno, y no se consulta de más en los demás motivos.
+func TestEscalate_EntryKnowsIfThereAreAgents(t *testing.T) {
+	for name, c := range map[string]struct {
+		reason      string
+		asked       bool
+		unavailable bool
+		want        string
+		calls       int
+	}{
+		"siau con asesores":        {sm.EscalationReasonSIAU, true, false, "1", 1},
+		"siau sin asesores":        {sm.EscalationReasonSIAU, true, true, "0", 1},
+		"pidió asesor y no hay":    {sm.EscalationReasonPatientAsked, true, true, "0", 0},
+		"atascado: no se consulta": {sm.EscalationReasonMaxRetries, false, true, "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := "sin entrar"
+			agent := &fakeAIAgent{enterFn: func(sess *session.Session, e sm.AIAgentEntry) (*sm.StateResult, error) {
+				got = sess.GetContext(sm.CtxAIAgentAgentsTurn)
+				return enteredResult(e), nil
+			}}
+			m, nb := handoffMachine(t, testEscalationConfig(), agent)
+			nb.unavailable = c.unavailable
+			m.Register(sm.StateAskDocument, func(context.Context, *session.Session, bird.InboundMessage) (*sm.StateResult, error) {
+				r := sm.NewResult(sm.StateEscalateToAgent).WithContext(sm.CtxEscalationReason, c.reason)
+				if c.asked {
+					r.WithContext(sm.CtxPatientAskedForAgent, "1")
+				}
+				return r, nil
+			})
+			sess := stuckSession()
+			res := processOrFail(t, m, sess)
+			if got != c.want || nb.availableCalls != c.calls {
+				t.Fatalf("asesores = %q (%d consultas), quiero %q (%d)", got, nb.availableCalls, c.want, c.calls)
+			}
+			if _, saved := res.UpdateCtx[sm.CtxAIAgentAgentsTurn]; saved || sess.GetContext(sm.CtxAIAgentAgentsTurn) != "" {
+				t.Fatal("el dato es solo de ese turno")
+			}
+		})
+	}
+}

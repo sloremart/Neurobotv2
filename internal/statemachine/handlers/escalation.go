@@ -223,7 +223,7 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		// persona en el acto (Néctar lo apagó, mes lleno, modelo caído), deja su marca en la sesión
 		// y la escalación sigue aquí mismo como hoy: la cadena de la máquina no vuelve a correr este
 		// handler.
-		if taken, handoff := offerAIAgent(ctx, m, birdClient, sess, msg, preState, detail, askedForAgent); taken != nil {
+		if taken, handoff := offerAIAgent(ctx, m, cfg, birdClient, sess, msg, preState, detail, askedForAgent); taken != nil {
 			return taken, nil
 		} else if handoff != nil {
 			defer func() { result = mergeAIAgentHandoff(handoff, result) }()
