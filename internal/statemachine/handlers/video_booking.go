@@ -9,9 +9,9 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 )
 
-// videoCapacity dice si un día ya tiene todos los equipos de videotelemetría ocupados (services.SlotService).
+// videoCapacity dice si un día ya no recibe otro video de la duración de ese código (services.SlotService).
 type videoCapacity interface {
-	VideoDayFull(ctx context.Context, day time.Time, excludeApptID string) (bool, error)
+	VideoDayFull(ctx context.Context, code string, day time.Time, excludeApptID string) (bool, error)
 }
 
 // sleepCapacity dice si una noche ya no recibe a otro paciente de ese estudio de sueño (services.SlotService).
@@ -31,12 +31,13 @@ const videoLockWait = 20 * time.Second
 // errCapacityUnknown: no se pudo saber si queda lugar; el estudio no se graba y va al asesor.
 var errCapacityUnknown = errors.New("no se pudo contar los lugares del estudio")
 
-// bookVideo graba un video con create solo si ese día queda un equipo.
-func bookVideo(ctx context.Context, capacity videoCapacity, day time.Time, excludeApptID string, create func() (string, error)) (string, error) {
+// bookVideo graba un video con create solo si ese día queda un equipo y, si es de 24 horas, también al día
+// siguiente y una cama esa noche.
+func bookVideo(ctx context.Context, capacity videoCapacity, code string, day time.Time, excludeApptID string, create func() (string, error)) (string, error) {
 	if capacity == nil || day.IsZero() {
 		return "", errCapacityUnknown
 	}
-	return bookIfFree(ctx, func() (bool, error) { return capacity.VideoDayFull(ctx, day, excludeApptID) }, create)
+	return bookIfFree(ctx, func() (bool, error) { return capacity.VideoDayFull(ctx, code, day, excludeApptID) }, create)
 }
 
 // bookSleep graba un estudio de sueño con create solo si esa noche queda cama (y equipo, si es de CPAP).

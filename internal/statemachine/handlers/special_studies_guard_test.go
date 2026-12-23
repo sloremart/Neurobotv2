@@ -58,7 +58,7 @@ func TestCheckSpecialCups_BookableEEG_Proceeds(t *testing.T) {
 func TestCheckSpecialCups_SpecialNotBookable_Escalates(t *testing.T) {
 	// La casilla está puesta en un estudio de sueño y en el video: el otro de sueño, y el video de varios días
 	// o sin horas, igual van al asesor.
-	for _, code := range []string{"891402-1", "891402PED", "891704", "891901-24", "891901", "891401"} {
+	for _, code := range []string{"891402-1", "891402PED", "891704", "891901-48", "891901", "891401"} {
 		t.Run(code, func(t *testing.T) {
 			repo, _ := specialCatalog("891703", "891901")
 			res, err := checkSpecialCupsHandler(repo)(context.Background(), specialSess(sm.StateCheckSpecialCups, code), textM(""))

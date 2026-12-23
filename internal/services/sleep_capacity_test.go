@@ -54,6 +54,7 @@ func TestSleepPlacesFree(t *testing.T) {
 			videoAt("2027-03-05 05:30", 4), videoAt("2027-03-05 05:35", 12), videoAt("2027-03-05 05:40", 72),
 		}, beds: 8, cpap: 2},
 		"video sin hora":                  {videos: []domain.VideoBooking{noClock}, beds: 7, cpap: 2},
+		"24 h que se mueve":               {sleep: sleepOn(night, 7, 0), videos: []domain.VideoBooking{videoAt(night+" 05:30", 24)}, exclude: "v-" + night + " 05:30", beds: 1, cpap: 1},
 		"la noche llena por la que mueve": {sleep: sleepOn(night, 8, 2), exclude: night + "-0", beds: 1, cpap: 1},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -26,10 +26,31 @@ type waitingClinic struct {
 	catalog    []string       // CUPS del médico en el asunto 14
 	slots      map[string]int // cupos libres por código base
 	videoUnits int            // equipos de video libres
+	beds       int            // camas libres esa noche
 	videoErr   error
 	waiting    []domain.WaitingListEntry // en FIFO
 	notified   []string
 	pools      [][]string // CUPS pedidos en cada corrida
+}
+
+// capacity cuenta los equipos y las camas del lunes 2027-03-01 con el servicio real.
+func (c *waitingClinic) capacity() *services.SlotService {
+	svc := services.NewSlotService(nil, nil)
+	svc.SetHolidaySource(func() config.BusinessHours {
+		return config.DefaultBusinessHours().WithHolidays(map[string]bool{"2020-01-01": true})
+	})
+	svc.SetVideoBookingSource(c)
+	svc.SetSleepBookingSource(c)
+	return svc
+}
+
+func (c *waitingClinic) FindVideoBookings(context.Context, time.Time, time.Time) ([]domain.VideoBooking, error) {
+	monday := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	return slices.Repeat([]domain.VideoBooking{{Date: monday, Start: monday.Add(5 * time.Hour), Hours: 12}}, services.VideoEquipment-c.videoUnits), c.videoErr
+}
+
+func (c *waitingClinic) FindSleepBookings(context.Context, time.Time, time.Time) ([]domain.SleepBooking, error) {
+	return slices.Repeat([]domain.SleepBooking{{Date: time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)}}, services.SleepBeds-c.beds), nil
 }
 
 func (c *waitingClinic) manager(client *bird.Client) *NotificationManager {
@@ -60,7 +81,7 @@ func (c *waitingClinic) manager(client *bird.Client) *NotificationManager {
 				}
 				return out, nil
 			},
-			videoUnitsFn: func(slots []services.AvailableSlot) (int, error) { return min(len(slots), c.videoUnits), c.videoErr },
+			videos: c.capacity(),
 		},
 		&mockFutureApptChecker{},
 		&mockWLChecker{
@@ -140,6 +161,39 @@ func TestWaitingList_OneFreeEquipmentOneNotice(t *testing.T) {
 			t.Fatalf("una sola fila FIFO: %v", c.pools)
 		}
 	})
+}
+
+// Los de 24 h esperan en la misma fila, pero solo reciben aviso mientras quede cama; quien no cabe no gasta nada.
+func TestWaitingList_DayLongVideo(t *testing.T) {
+	long1, short2, long3, short4 := waitingFor("long1", "891901-24"), waitingFor("short2", "891901-12"), waitingFor("long3", "891901-24"), waitingFor("short4", "891901-6")
+	long1.Espacios = 3 // la cita de un asesor que se canceló ocupaba tres cupos
+	for name, c := range map[string]struct {
+		slots, equipment, beds int
+		want                   []string
+	}{
+		"una cama":              {6, 6, 1, []string{"long1", "short2", "short4"}},
+		"noche llena":           {6, 6, 0, []string{"short2", "short4"}},
+		"camas de sobra":        {6, 6, 8, []string{"long1", "short2", "long3", "short4"}},
+		"un equipo":             {6, 1, 8, []string{"long1"}},
+		"un equipo y sin camas": {6, 1, 0, []string{"short2"}},
+		"dos cupos":             {2, 6, 8, []string{"long1", "short2"}},
+	} {
+		for path, run := range map[string]func(*NotificationManager) int{
+			"cupo liberado": func(m *NotificationManager) int { return m.CheckWaitingListForSlot(context.Background(), 24, 7) },
+			"tarea diaria": func(m *NotificationManager) int {
+				n, _ := m.CheckWaitingListForCupsInRun(context.Background(), "891901-24", "891901-12", "891901-6")
+				return n
+			},
+		} {
+			clinic := &waitingClinic{
+				catalog: []string{"891901"}, slots: map[string]int{"891901": c.slots}, videoUnits: c.equipment, beds: c.beds,
+				waiting: []domain.WaitingListEntry{long1, short2, long3, short4},
+			}
+			if n := run(clinic.manager(wlTestBird(t))); n != len(c.want) || !slices.Equal(clinic.notified, c.want) {
+				t.Errorf("%s/%s: avisó a %v (%d), want %v", name, path, clinic.notified, n, c.want)
+			}
+		}
+	}
 }
 
 // Lo demás del médico sigue en una sola corrida FIFO con la capacidad de todos.

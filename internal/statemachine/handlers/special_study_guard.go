@@ -30,7 +30,7 @@ const (
 
 // blockedSpecialResult es la guarda única de los estudios especiales: si el grupo actual trae un
 // especial que el bot no agenda (services.SpecialStudyBookable: todo lo que no sea un EEG, un estudio de sueño
-// o un video de 4, 6 o 12 horas, con su fila base activa y con la casilla agenda_bot), devuelve la escalación al asesor
+// o un video de 4, 6, 12 o 24 horas, con su fila base activa y con la casilla agenda_bot), devuelve la escalación al asesor
 // con motivo estudio_sueno; si no, nil. Corre en CHECK_SPECIAL_CUPS, a la entrada de SEARCH_SLOTS (reprogramaciones y lista de espera entran ahí
 // directo) y antes de grabar en CREATE_APPOINTMENT, así que apagar la casilla corta cualquier camino.
 // reschedule elige el texto y la nota de un cambio de cita: el de reprogramar, o el de agendar si viene

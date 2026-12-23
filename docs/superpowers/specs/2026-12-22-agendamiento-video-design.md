@@ -131,3 +131,25 @@ termina el sábado a las 6:00.
 1. En un `891901` la cantidad son siempre las horas: cantidad 12 = `891901-12`, en un solo espacio.
 2. Tope MRC: un video de 12 h cuenta 12.
 3. Llegada: 30 minutos antes, como los demás estudios; ya está así en la preparación. El texto del bot no cambia.
+
+## Adenda: videos de 24 horas (22-dic)
+
+El bot agenda también `891901-24`, con la misma casilla, franja y grabación. 48 y 72 h siguen con el asesor.
+- **Un día D sirve** si es de lunes a viernes, ni D ni D+1 son festivos, hay equipo libre D **y** D+1 (el paciente sale esa mañana,
+  cuando llegan los de D+1) y queda una cama la noche de D (`SleepPlacesFree`).
+- **Una sola regla** (`occupancy.videoFits`) para buscar, grabar y repartir la espera. 4, 6 y 12 h solo miran el equipo de D, como hoy.
+- **Lectura** hasta D+1, sin caché. Si falla, o no hay festivos: cero cupos y, al grabar, asesor. No afecta a los de 4, 6 y 12 h.
+- **Lista de espera:** la fila de video reparte los lugares día a día (`VideoPlaces`): cada aviso toma un cupo y un equipo; el de 24 h, también
+  el equipo de D+1 y la cama. Si no cabe, sigue en la fila y se mira al siguiente.
+
+| Escenario refutado | Resultado |
+|---|---|
+| Seis de 12 h el martes y uno de 24 h el lunes | No cabe: el martes serían 7 |
+| Uno de 12 h el martes con seis de 24 h del lunes | No cabe: `VideosConnected` ya cuenta la mañana de salida |
+| Víspera de festivo, o viernes con sábado festivo | No se ofrece |
+| Ocho en sueño, o siete y otro video esa noche | No se ofrece ni se graba |
+| Mover una cita de 24 h, también al día vecino | Se descuentan su equipo de los dos días y su cama (la cama faltaba) |
+| Dos sesiones a la vez, video y video o video y sueño | El candado ya es uno solo |
+| Lista vista antes de medianoche, confirmada después | Al grabar, hoy ya no vale (faltaba en todos los videos) |
+| Una cama libre y esperas de sueño y de 24 h | **Aceptado:** la tarea diaria corre cada familia aparte y puede avisar a las dos; graba solo una |
+| Un paciente de sueño cancela | **Aceptado:** la espera de 24 h la recoge la tarea diaria, no el aviso inmediato |

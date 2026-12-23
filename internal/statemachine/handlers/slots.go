@@ -2181,7 +2181,7 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 		switch {
 		case videoCode != "":
 			espacios = 1
-			apptID, err = bookVideo(ctx, capacity, date, rescheduleApptID, create)
+			apptID, err = bookVideo(ctx, capacity, videoCode, date, rescheduleApptID, create)
 		case sleepCode != "":
 			espacios = 1
 			beds, _ := capacity.(sleepCapacity)

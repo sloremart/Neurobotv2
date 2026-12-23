@@ -98,8 +98,8 @@ func catalogCodes(codes []string) []string {
 	return out
 }
 
-// BookableVideoHours son las duraciones de video que agenda el bot; las de varios días van con un asesor.
-func BookableVideoHours() []int { return []int{4, 6, 12} }
+// BookableVideoHours son las duraciones de video que agenda el bot; las de 48 y 72 horas van con un asesor.
+func BookableVideoHours() []int { return []int{4, 6, 12, 24} }
 
 // SpecialStudyBookable indica si el bot puede agendar el código: agenda un especial solo si es un EEG, un estudio de
 // sueño o un video de BookableVideoHours, y su fila BASE del catálogo está activa con agenda_bot. Nunca lee la fila con sufijo; error o fila
