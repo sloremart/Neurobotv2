@@ -666,10 +666,7 @@ func capFailedOrderReads(sess *session.Session, res *sm.StateResult) *sm.StateRe
 	if res == nil || res.NextState != sess.CurrentState || res.UpdateCtx[sm.CtxOCRFailureCause] == "" {
 		return res
 	}
-	reading := sm.OrderUnreadable
-	if c := res.UpdateCtx[sm.CtxOCRFailureCause]; c == sm.OCRFailureNoProcedures || c == "no_table_detected" {
-		reading = sm.OrderNoProcedures
-	}
+	noteFailedReading(sess, res)
 	n := failedOrderReads(sess) + 1
 	if n < maxFailedOrderReads {
 		if n == maxFailedOrderReads-1 {
@@ -683,7 +680,7 @@ func capFailedOrderReads(sess *session.Session, res *sm.StateResult) *sm.StateRe
 				}
 			}
 		}
-		return sm.NoteOrderReading(sess, res.WithContext(sm.CtxOCRFailedReads, strconv.Itoa(n)), reading)
+		return res.WithContext(sm.CtxOCRFailedReads, strconv.Itoa(n))
 	}
 	cause := res.UpdateCtx[sm.CtxOCRFailureCause]
 	observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_failed_reads_cap",
@@ -695,7 +692,22 @@ func capFailedOrderReads(sess *session.Session, res *sm.StateResult) *sm.StateRe
 		WithEvent("ocr_failed_reads_cap", map[string]interface{}{"reads": n, "cause": cause})
 	// Los eventos de la lectura fallida (ocr_error, ocr_failed…) se conservan.
 	esc.Events = append(res.Events, esc.Events...)
-	return sm.NoteOrderReading(sess, esc, reading)
+	if reading, ok := res.UpdateCtx[sm.CtxOrderReading]; ok {
+		esc.WithContext(sm.CtxOrderReading, reading)
+	}
+	return esc
+}
+
+// noteFailedReading anota la lectura fallida según su causa. Un error del servicio o el tiempo agotado no
+// dicen nada de la orden: no se anotan.
+func noteFailedReading(sess *session.Session, res *sm.StateResult) {
+	switch res.UpdateCtx[sm.CtxOCRFailureCause] {
+	case "ocr_error", "ocr_timeout":
+	case sm.OCRFailureNoProcedures, "no_table_detected":
+		sm.NoteOrderReading(sess, res, sm.OrderNoProcedures)
+	default:
+		sm.NoteOrderReading(sess, res, sm.OrderUnreadable)
+	}
 }
 
 // minBudgetForExtraPage es lo que debe quedarle al mensaje para intentar OTRA hoja del stash. El
@@ -804,6 +816,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 	r := sm.NewResult(sm.StateValidateOCR).
 		WithContext("ocr_cups_json", string(cupsJSON)).
 		WithContext(ctxOCROrderURL, mediaURL). // para la segunda lectura del código en VALIDATE_OCR
+		WithContext(ctxOrderFileRead, "1").
 		WithContext(ctxOCRSource, ocrSourceLabel(ocrResult)).
 		// Orden nueva: las correcciones y asignaciones de la anterior no son suyas (las anota VALIDATE_OCR).
 		WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames, sm.CtxOCRFailedReads, ctxCupsCorrections, ctxCupsNameAssignments).
@@ -977,7 +990,14 @@ var medicationCommonWords = map[string]bool{
 // sirvió. Un «no es correcto» del paciente se conserva hasta que confirme: si no, cada lectura nueva lo
 // borraría y nunca se sabría que lleva dos.
 func noteValidatedOrder(sess *session.Session, res *sm.StateResult, onlyDiagnosis bool) {
-	switch res.UpdateCtx[sm.CtxEscalationReason] {
+	reason := res.UpdateCtx[sm.CtxEscalationReason]
+	switch reason {
+	case sm.EscalationReasonOCRNoCode, sm.EscalationReasonNoValidCups, sm.EscalationReasonCupsPossibleMisread:
+		if sess.GetContext(ctxOrderFileRead) == "" {
+			return // no se leyó ningún archivo en esta pasada
+		}
+	}
+	switch reason {
 	case sm.EscalationReasonOCRNoCode:
 		if onlyDiagnosis {
 			sm.NoteOrderReading(sess, res, sm.OrderOnlyDiagnosis)
@@ -1031,7 +1051,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					sess.SetContext(sm.CtxAIAgentOrderCandidatesTurn, string(raw))
 				}
 			}
-			res.WithClearCtx(ctxOCROrderURL)
+			res.WithClearCtx(ctxOCROrderURL, ctxOrderFileRead)
 			noteValidatedOrder(sess, res, onlyDiagnosis)
 			if notProvidedNotice != "" {
 				res.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: notProvidedNotice}}, res.Messages...)

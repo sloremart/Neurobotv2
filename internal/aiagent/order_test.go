@@ -139,6 +139,14 @@ func TestLeerOrden_NotConfidentAsksForAnotherPhoto(t *testing.T) {
 		r, ports, sink := leerOrden(t, so, notConfident, nil)
 		assertOrderHandOff(t, r, ports, sink, sm.EscalationReasonCupsPossibleMisread, "order_not_confident")
 	})
+	t.Run("ilegible: una más clara sí sirve", func(t *testing.T) {
+		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
+		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":1,"_total":1}`)
+		so.SetContext(sm.CtxOrderReading, `{"r":"ilegible","n":3}`)
+		if r, _, _ := leerOrden(t, so, notConfident, nil); returnMessage(r, "pedir_orden") != orderPhotoAgainText {
+			t.Fatal("se pide una foto más clara")
+		}
+	})
 	t.Run("otra causa sigue a una persona", func(t *testing.T) {
 		so := orderSession(t, sm.EscalationReasonCupsPossibleMisread, misreadCode, lumbarName, "883210")
 		so.SetContext(sm.CtxAIAgentEntries, `{"VALIDATE_OCR":1,"_total":1}`)

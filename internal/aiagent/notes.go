@@ -41,6 +41,8 @@ func sessionNotes(sess *session.Session, reason, step string, now time.Time) str
 	switch sess.GetContext(sm.CtxMedicationResult) {
 	case sm.MedicationNotListed:
 		notes += "Medicamentos: el paciente ya pasó por la opción de medicamentos y el suyo no está en el listado.\n\n"
+	case sm.MedicationNotCovered:
+		notes += "Medicamentos: el paciente ya pasó por la opción de medicamentos y su entidad no tiene ese servicio aquí.\n\n"
 	case sm.MedicationNotAuthorized:
 		notes += "Medicamentos: el paciente ya pasó por la opción de medicamentos y el suyo no tiene autorización vigente.\n\n"
 	}

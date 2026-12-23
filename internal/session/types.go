@@ -181,11 +181,14 @@ const (
 	// CtxOrderReading es el resultado de la última lectura de la orden que no sirvió y cuántas seguidas
 	// dieron ese resultado (statemachine.OrderReading, JSON).
 	CtxOrderReading = "order_reading"
+	// CtxMedicationResult es por qué el paciente no pudo seguir por la opción de medicamentos.
+	CtxMedicationResult = "medication_result"
 )
 
 // AIAgentMemoryKeys es lo que el asistente recuerda entre estancias de la misma sesión. Se borra cuando
-// una persona atiende el caso y al terminar la sesión (lleva texto del paciente).
-var AIAgentMemoryKeys = []string{CtxAIAgentPriorHandoff, CtxOrderReading}
+// una persona atiende el caso, si el paciente resulta ser otro (documento) y al terminar la sesión: lleva
+// texto del paciente.
+var AIAgentMemoryKeys = []string{CtxAIAgentPriorHandoff, CtxOrderReading, CtxMedicationResult}
 
 // AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries
 // (el contador que limita las entradas). Se borran al salir de AI_AGENT y al cerrar la sesión.

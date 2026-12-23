@@ -35,6 +35,12 @@ type OrderReading struct {
 	Times  int                `json:"n"`
 }
 
+// AnotherPhotoIsUseless dice si otra foto de la misma orden daría lo mismo: ya van dos lecturas iguales. Si
+// no se pudo leer, no: una más clara o el PDF sí pueden servir.
+func (o OrderReading) AnotherPhotoIsUseless() bool {
+	return o.Times > 1 && o.Result != OrderUnreadable
+}
+
 // LastOrderReading lee la última lectura fallida de la sesión; ok=false si no hay.
 func LastOrderReading(sess *session.Session) (OrderReading, bool) {
 	var o OrderReading

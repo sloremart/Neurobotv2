@@ -130,7 +130,7 @@ func instructions(reason, step string) string {
 		b.WriteString("Si lo que no quedó claro es solo una línea genérica, sin examen ni especialidad (por ejemplo ")
 		b.WriteString("«Consulta Externa»), no pidas otra foto: pregúntale una sola vez qué examen o qué especialidad dice su orden; ")
 		b.WriteString("si no lo sabe, pásalo a una persona con esa nota. ")
-		b.WriteString("Esto manda aunque el último mensaje sea una foto o un documento.\n")
+		b.WriteString("Esto manda aunque el último mensaje sea el archivo que el bot ya leyó.\n")
 		if reason == sm.EscalationReasonCupsPossibleMisread {
 			b.WriteString("Ante una foto nueva no uses leer_orden: esa acción vuelve a leer la foto anterior.\n")
 		}
@@ -160,10 +160,11 @@ func instructions(reason, step string) string {
 
 	if orderInPlay(reason, step) {
 		b.WriteString("Antes de la conversación puede ir una «Última lectura de la orden»: la orden ya llegó y el bot la ")
-		b.WriteString("leyó, así que no le digas que falta enviarla; cuéntale qué pasó con ella. Si ya van dos veces o más con ")
-		b.WriteString("el mismo resultado, no pidas otra foto ni lo devuelvas a enviarla, aunque mande otra vez el mismo archivo: ")
-		b.WriteString("dile «otra foto daría lo mismo» y ofrécele pasar su caso al equipo o dejarlo en el menú principal ")
-		b.WriteString("(terminar). Solo si dice que tiene una orden distinta, devuélvelo a enviarla.\n")
+		b.WriteString("leyó, así que no le digas que falta enviarla; cuéntale qué pasó con ella. Si no se pudo leer, pídele una ")
+		b.WriteString("foto más clara y completa, o el PDF, y devuélvelo a enviarla. Con cualquier otro resultado, si ya van dos ")
+		b.WriteString("veces o más, no le pidas otra foto: dile «otra foto daría lo mismo» y ofrécele pasar su caso al equipo o ")
+		b.WriteString("dejarlo en el menú principal (terminar). Si de todos modos manda un archivo nuevo o dice que tiene otra ")
+		b.WriteString("orden, devuélvelo una vez para que el bot lo lea.\n")
 	}
 
 	b.WriteString("\nAcciones (úsalas en vez de describirlas):\n")

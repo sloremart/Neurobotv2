@@ -197,6 +197,7 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client,
 				WithContext("ocr_cups_json", mergedJSON).
 				// Los dependientes llegan validados: lo que no se pueda agendar sale de esta orden.
 				WithContext(ctxOCROrderURL, mediaURL).
+				WithContext(ctxOrderFileRead, "1").
 				WithClearCtx("emg_dep_cups_json", sm.CtxOCRFailureCause, sm.CtxOCRFailedReads).
 				WithEvent("emg_order_merged", map[string]interface{}{"emg_cups": emgN, "dep_cups": depN}), nil
 

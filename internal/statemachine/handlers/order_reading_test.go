@@ -23,6 +23,7 @@ func validateReading(t *testing.T, sess *session.Session, cups ...services.CUPSE
 	t.Helper()
 	raw, _ := json.Marshal(cups)
 	sess.SetContext("ocr_cups_json", string(raw))
+	sess.SetContext(ctxOrderFileRead, "1") // la deja quien lee el archivo
 	calls := 0
 	repo := catalogRepo(dxCatalog, &calls)
 	repo.subjectTypeFn = func(context.Context, string) (int, error) { return 4, nil }
@@ -51,23 +52,124 @@ func TestOrderReading_CountsSameResult(t *testing.T) {
 	}
 }
 
-func TestOrderReading_UnreadableAndRejected(t *testing.T) {
+// Un fallo nuestro (error del servicio, tiempo agotado) no dice nada de la orden: no cuenta como lectura.
+func TestOrderReading_FailedReads(t *testing.T) {
+	failed := func(cause string) *sm.StateResult {
+		return sm.NewResult(sm.StateUploadMedicalOrder).WithContext(sm.CtxOCRFailureCause, cause)
+	}
+	sess := testSess(sm.StateUploadMedicalOrder)
+	persist(sess, capFailedOrderReads(sess, failed("ocr_error")))
+	persist(sess, capFailedOrderReads(sess, failed("ocr_timeout")))
+	wantReading(t, sess, "", 0)
+	persist(sess, capFailedOrderReads(sess, failed("imagen_borrosa"))) // la 3.ª escala y también la anota
+	wantReading(t, sess, sm.OrderUnreadable, 1)
+
+	sess = testSess(sm.StateUploadMedicalOrder)
+	persist(sess, capFailedOrderReads(sess, failed("imagen_borrosa")))
+	persist(sess, capFailedOrderReads(sess, failed("formato_no_soportado")))
+	wantReading(t, sess, sm.OrderUnreadable, 2)
+	persist(sess, capFailedOrderReads(sess, failed(sm.OCRFailureNoProcedures)))
+	wantReading(t, sess, sm.OrderNoProcedures, 1)
+}
+
+// La foto marca que hubo lectura; validar otra vez sin archivo (CUPS de un asesor, retorno) no suma.
+func TestOrderReading_OnlyCountsFiles(t *testing.T) {
 	var calls int32
-	ocrSrv := scriptedOCRServer(t, &calls, "error")
+	ocrSrv := scriptedOCRServer(t, &calls, ocrCupsResponse("999999", "OTRA COSA"))
 	fileSrv := newMockFileServer()
 	defer fileSrv.Close()
-	upload := uploadMedicalOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)
 	sess := testSess(sm.StateUploadMedicalOrder)
-	for i := 1; i <= 3; i++ {
-		res, err := upload(context.Background(), sess, imageMsg(fileSrv.URL+"/orden.jpg"))
+	res, err := uploadMedicalOrderHandler(services.NewOCRServiceForTest(ocrSrv.URL), nil, nil)(context.Background(), sess, imageMsg(fileSrv.URL+"/orden.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	persist(sess, res)
+	repoCalls := 0
+	for range 2 {
+		res, err = validateOCRHandler(catalogRepo(dxCatalog, &repoCalls), nil, nil)(context.Background(), sess, textM(""))
 		if err != nil {
 			t.Fatal(err)
 		}
 		persist(sess, res)
-		wantReading(t, sess, sm.OrderUnreadable, i)
+		wantReading(t, sess, sm.OrderNotHandled, 1)
 	}
+}
 
-	sess = testSess(sm.StateConfirmOCRResult)
+// «Sí, correcto» cierra la orden: lo que pasó con ella no pasa a la siguiente (los dos caminos).
+func TestOrderReading_ClearedWhenConfirmed(t *testing.T) {
+	for name, cups := range map[string]string{
+		"orden normal":                 `[{"cups_code":"883141","cups_name":"RM","quantity":1}]`,
+		"solo dependientes de una EMG": `[{"cups_code":"891509","cups_name":"NEUROCONDUCCION","quantity":4}]`,
+	} {
+		sess := testSess(sm.StateConfirmOCRResult)
+		sess.SetContext("ocr_cups_json", cups)
+		sess.SetContext(sm.CtxOrderReading, `{"r":"rechazada","n":1}`)
+		res, err := confirmOCRResultHandler(activeCatalogRepo(), nil, nil)(context.Background(), sess, postbackM("ocr_correct"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasClear(res, sm.CtxOrderReading) {
+			t.Errorf("%s: %s no borra la última lectura", name, res.NextState)
+		}
+	}
+}
+
+// Al terminar la sesión no queda nada de lo que recordaba el asistente.
+func TestTerminated_ClearsAIAgentMemory(t *testing.T) {
+	res, err := terminatedHandler()(context.Background(), testSess(sm.StateTerminated), textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range session.AIAgentMemoryKeys {
+		if !hasClear(res, k) {
+			t.Errorf("falta borrar %s", k)
+		}
+	}
+}
+
+// Agendar es otra orden, y otro documento es otra persona: lo recordado no se le puede contar.
+func TestAIAgentMemory_NotCarriedToAnotherOrderOrPatient(t *testing.T) {
+	if !hasClear(startAgendarFlow(sm.NewResult(sm.StateAskClientType)), sm.CtxOrderReading) {
+		t.Error("empezar a agendar borra la última lectura")
+	}
+	clearsAll := func(r *sm.StateResult) bool {
+		for _, k := range session.AIAgentMemoryKeys {
+			if !hasClear(r, k) {
+				return false
+			}
+		}
+		return true
+	}
+	doc := func(prev, next string) *sm.StateResult {
+		sess := testSess(sm.StateAskDocument)
+		if prev != "" {
+			sess.SetContext("patient_doc", prev)
+		}
+		r, err := askDocumentHandler()(context.Background(), sess, textM(next))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if !clearsAll(doc("1111", "2222")) {
+		t.Error("otro documento borra la memoria")
+	}
+	if clearsAll(doc("1111", "1111")) || clearsAll(doc("", "1111")) {
+		t.Error("el mismo documento, o el primero, la conserva")
+	}
+	sess := testSess(sm.StateAskDocumentType)
+	sess.SetContext("patient_doc", "1111111111")
+	if r, err := askDocumentTypeHandler()(context.Background(), sess, textM("2222222222")); err != nil || !clearsAll(r) {
+		t.Errorf("el número escrito en el tipo también: %v", err)
+	}
+	sess = testSess(sm.StateConfirmIdentity)
+	if r, err := confirmIdentityHandler()(context.Background(), sess, postbackM("identity_no")); err != nil || !clearsAll(r) {
+		t.Errorf("«No soy yo» borra la memoria: %v", err)
+	}
+}
+
+func TestOrderReading_Rejected(t *testing.T) {
+	sess := testSess(sm.StateConfirmOCRResult)
 	good := services.CUPSEntry{Code: "883230", Name: "RESONANCIA NUCLEAR MAGNETICA DE COLUMNA LUMBOSACRA SIMPLE", Quantity: 1}
 	for i := 1; i <= 2; i++ {
 		validateReading(t, sess, good)

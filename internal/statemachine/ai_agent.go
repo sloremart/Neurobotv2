@@ -109,10 +109,11 @@ const (
 	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
 	CtxAIAgentPriorHandoff = session.CtxAIAgentPriorHandoff
 	// CtxMedicationResult es por qué el paciente no pudo seguir por la opción de medicamentos en esta
-	// sesión (MedicationNotListed o MedicationNotAuthorized).
-	CtxMedicationResult     = "medication_result"
+	// sesión (uno de los Medication*).
+	CtxMedicationResult     = session.CtxMedicationResult
 	MedicationNotListed     = "no_en_listado"
 	MedicationNotAuthorized = "sin_autorizacion"
+	MedicationNotCovered    = "entidad_sin_servicio"
 	// CtxOrderReading es la última lectura de la orden que no sirvió (order_reading.go).
 	CtxOrderReading = session.CtxOrderReading
 )

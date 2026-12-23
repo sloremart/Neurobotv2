@@ -107,7 +107,7 @@ func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResul
 	}
 	option := orderPhotoAgainOption(st.sess, st.step)
 	last, _ := sm.LastOrderReading(st.sess)
-	if stays > 1 || last.Times > 1 || option == "" {
+	if stays > 1 || last.AnotherPhotoIsUseless() || option == "" {
 		return nil
 	}
 	if err := a.ports.ReturnToBot(ctx, st.sess, option, nil); err != nil {

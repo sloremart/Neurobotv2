@@ -74,7 +74,10 @@ func TestInstructions_NoMorePhotosAfterSameReading(t *testing.T) {
 		{"paciente_pidio_asesor", sm.StateUploadMedicalOrder},
 	} {
 		got := instructions(c[0], c[1])
-		for _, want := range []string{"Última lectura de la orden", "no le digas que falta enviarla", "dos veces o más con el mismo resultado, no pidas otra foto", "«otra foto daría lo mismo»"} {
+		for _, want := range []string{
+			"Última lectura de la orden", "no le digas que falta enviarla", "ya van dos veces o más, no le pidas otra foto", "«otra foto daría lo mismo»",
+			"Si no se pudo leer, pídele una foto más clara y completa, o el PDF", "manda un archivo nuevo o dice que tiene otra orden, devuélvelo una vez",
+		} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%v: falta %q", c, want)
 			}
@@ -83,7 +86,7 @@ func TestInstructions_NoMorePhotosAfterSameReading(t *testing.T) {
 	if strings.Contains(instructions("max_reintentos", "ASK_DOCUMENT"), "Última lectura de la orden") {
 		t.Error("la regla es de la orden")
 	}
-	if !strings.Contains(instructions("ocr_sin_codigo", "VALIDATE_OCR"), "Esto manda aunque el último mensaje sea una foto o un documento") {
+	if !strings.Contains(instructions("ocr_sin_codigo", "VALIDATE_OCR"), "Esto manda aunque el último mensaje sea el archivo que el bot ya leyó") {
 		t.Error("la línea genérica manda sobre la foto nueva")
 	}
 	if why := guardReply("Ya leímos tu orden dos veces y otra foto daría lo mismo. ¿Quieres que pase tu caso al equipo?", nil); why != "" {
@@ -118,6 +121,7 @@ func TestSessionNotes_MedicationAlreadyTried(t *testing.T) {
 	}
 	for result, want := range map[string]string{
 		sm.MedicationNotListed: "no está en el listado", sm.MedicationNotAuthorized: "no tiene autorización vigente",
+		sm.MedicationNotCovered: "su entidad no tiene ese servicio aquí",
 	} {
 		sess.SetContext(sm.CtxMedicationResult, result)
 		if got := sessionNotes(sess, "ocr_sin_codigo", "VALIDATE_OCR", time.Now()); !strings.Contains(got, "ya pasó por la opción de medicamentos") || !strings.Contains(got, want) {

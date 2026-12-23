@@ -19,7 +19,11 @@ import (
 // medRepo puede ser nil (el bot informará que no hay listado disponible).
 // ocrSvc puede ser nil (la orden se acepta sin validación de nombre).
 func RegisterMedicationHandlers(m *sm.Machine, medRepo *local.MedicationPendingRepo, ocrSvc *services.OCRService) {
-	m.Register(sm.StateMedicationCheckExcel, medicationCheckExcelHandler(medRepo))
+	var finder medicationFinder // un *MedicationPendingRepo nil no debe pasar por presente
+	if medRepo != nil {
+		finder = medRepo
+	}
+	m.Register(sm.StateMedicationCheckExcel, medicationCheckExcelHandler(finder))
 	// Paso automático sin campo que escala con la vía endovenosa: reanudarlo tal cual repetiría la
 	// misma consulta y la misma escalación (P1-5).
 	sm.HidePlainResume(sm.StateMedicationCheckExcel)
@@ -83,7 +87,7 @@ func RegisterMedicationHandlers(m *sm.Machine, medRepo *local.MedicationPendingR
 }
 
 // MEDICATION_CHECK_EXCEL (automático) — busca al paciente en el listado de medicamentos pendientes.
-func medicationCheckExcelHandler(medRepo *local.MedicationPendingRepo) sm.StateHandler {
+func medicationCheckExcelHandler(medRepo medicationFinder) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
 		doc := sess.GetContext("patient_doc")
 
@@ -92,8 +96,13 @@ func medicationCheckExcelHandler(medRepo *local.MedicationPendingRepo) sm.StateH
 		}
 
 		rec, err := medRepo.FindByDocument(ctx, doc)
-		if err != nil || rec == nil {
+		if err != nil {
+			// El mismo menú de siempre, pero no se sabe si está en el listado: no se anota como respuesta.
+			slog.Error("medication lookup failed", "session_id", sess.ID, "error", err)
 			return backToMenuNoRecord(sess), nil
+		}
+		if rec == nil {
+			return backToMenuNoRecord(sess).WithContext(sm.CtxMedicationResult, sm.MedicationNotListed), nil
 		}
 
 		// Vía endovenosa/intravenosa: requiere gestión manual → escalar a agente.
@@ -198,7 +207,6 @@ func backToMenuNoRecord(sess *session.Session) *sm.StateResult {
 	}
 	r := sm.NewResult(sm.StateMainMenu).
 		WithClearCtx("medication_flow").
-		WithContext(sm.CtxMedicationResult, sm.MedicationNotListed).
 		WithEvent("medication_not_in_list", map[string]interface{}{"doc": utils.MaskDocument(sess.GetContext("patient_doc"))})
 	r.Messages = append(r.Messages, list)
 	return r

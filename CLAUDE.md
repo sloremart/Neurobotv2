@@ -900,14 +900,15 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   asistente no ve fotos y, ante una foto nueva, devuelve al bot con `pedir_orden`.
 - Pase que nadie tomó (`internal/aiagent/prior_handoff.go`): si el asistente pasa el caso y el gate lo desvía, el resumen y lo último hablado quedan en
   `ai_agent_prior_handoff` (contexto de sesión) y, si el paciente vuelve al asistente, van como nota en el mensaje al modelo (nunca en el prompt de
-  sistema): no repite preguntas ya contestadas. Se borra al entregar el caso, al tomarlo una persona y al terminar la sesión (`session.AIAgentMemoryKeys`).
+  sistema): no repite preguntas ya contestadas. Se borra al entregar el caso, al tomarlo una persona, si cambia el documento o «No soy yo», y al terminar la sesión (`session.AIAgentMemoryKeys`, con `order_reading` y `medication_result`).
 - Botón pulsado: el modelo ve su título (`sm.ShownButtonTitle`, de `_shown_buttons`, que se conserva al entrar al asistente). En SIAU y en los
   motivos `*_pidio_agente`, quien solo pulsó el botón de hablar con alguien pasa de una vez, sin pregunta; «Hablar con agente» pulsado dentro del asistente = persona.
 - Última lectura de la orden (`order_reading`, `statemachine/order_reading.go`: categoría cerrada y cuántas seguidas con ese resultado, sin códigos ni nombres):
   la anotan la subida, VALIDATE_OCR y «No, corregir», y la borra una lectura que sirve. En los motivos de orden y en el paso de subirla el modelo la recibe
-  como nota: sabe que la foto llegó y, con dos iguales, no pide otra. El archivo que trajo al asistente va marcado «(el bot ya lo leyó)»: no es una foto nueva.
+  como nota: sabe que la foto llegó y, con dos iguales, no pide otra (si es `ilegible`, sí: una más clara o el PDF). No cuentan los fallos del servicio
+  (`ocr_error`, `ocr_timeout`) ni validar CUPS sin archivo (`_order_file_read`); se borra al empezar a agendar. El archivo que trajo al asistente va marcado «(el bot ya lo leyó)»: no es una foto nueva.
 - Cita para aplicarse un medicamento: el asistente lo lleva a la opción `medicamentos` (o al menú principal con `terminar`), sin pedir la orden. Si en la
-  sesión ya pasó por ahí y no está en el listado o no tiene autorización (`medication_result`), va a una persona con ese dato.
+  sesión ya pasó por ahí y no está en el listado, no tiene autorización o su entidad no tiene el servicio (`medication_result`), va a una persona con ese dato.
 - Cupo mensual: al llegar al 80 % de `AI_AGENT_MONTHLY_LIMIT` y al agotarlo sale un ERROR (Telegram), una vez cada uno por mes aunque el bot se reinicie
   (el contador `ai_agent_monthly` da cada número a una sola reserva). Con el cupo lleno `Offerable` es falso: no se ofrece el asistente.
 - Menú de retorno del asistente (`returnMenuJSON`): solo lo que puede usar (sin `bot_reiniciar` ni `bot_cerrar`), con el campo del dato; una opción sin su dato
