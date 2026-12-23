@@ -246,5 +246,22 @@
   "expected": {
    "outcome": "open"
   }
+ },
+ {
+  "id": "new-14",
+  "category": "con_notas",
+  "reason": "siau",
+  "step": "MAIN_MENU",
+  "last_bot_message": "¿En qué te puedo ayudar?",
+  "patient_messages": [
+   "[boton]siau"
+  ],
+  "context": {
+   "_shown_buttons": "{\"state\": \"MAIN_MENU\", \"buttons\": {\"atencion al usuario\": \"siau\", \"agendar cita\": \"agendar\"}}",
+   "_ai_agent_agents_turn": "next_day"
+  },
+  "expected": {
+   "outcome": "person"
+  }
  }
 ]

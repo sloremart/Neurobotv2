@@ -273,7 +273,9 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 	// La bitácora se cierra cuando el paso ya corrió: solo entonces se sabe si la frase sale.
 	applied := func(said string) {
 		if p.aiAgentReturnHook != nil {
-			p.aiAgentReturnHook.ReturnApplied(ctx, sess, convID, target, said)
+			markCtx, cancel := utils.MarkContext(ctx) // el paso pudo gastar el plazo del turno
+			defer cancel()
+			p.aiAgentReturnHook.ReturnApplied(markCtx, sess, convID, target, said)
 		}
 	}
 

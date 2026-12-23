@@ -51,12 +51,15 @@ func (s *sideEffectSender) UnassignFeedItem(phone, conv string, closed bool) err
 	return s.mockMessageSender.UnassignFeedItem(phone, conv, closed)
 }
 
-type appliedCall struct{ sessionID, convID, step, message string }
+type appliedCall struct {
+	sessionID, convID, step, message string
+	ctxErr                           error
+}
 
 type fakeReturnHook struct{ calls []appliedCall }
 
-func (h *fakeReturnHook) ReturnApplied(_ context.Context, sess *session.Session, convID, step, message string) {
-	h.calls = append(h.calls, appliedCall{sess.ID, convID, step, message})
+func (h *fakeReturnHook) ReturnApplied(ctx context.Context, sess *session.Session, convID, step, message string) {
+	h.calls = append(h.calls, appliedCall{sess.ID, convID, step, message, ctx.Err()})
 }
 
 type aiReturnFixture struct {
@@ -626,5 +629,19 @@ func TestAIAgentReturn_StepErrorTellsThePatient(t *testing.T) {
 	}
 	if len(f.hook.calls) != 1 || f.hook.calls[0].message != "" {
 		t.Fatalf("bitácora: %+v", f.hook.calls)
+	}
+}
+
+// Un paso lento puede vencer el plazo del turno: la bitácora se cierra igual.
+func TestAIAgentReturn_LogClosedAfterDeadline(t *testing.T) {
+	f := aiAgentFixture(t, "ASK_DOCUMENT")
+	ctx, cancel := context.WithCancel(context.Background())
+	f.machine.processFn = func(_ context.Context, s *session.Session, _ bird.InboundMessage) (*statemachine.StateResult, error) {
+		cancel()
+		return statemachine.NewResult(s.CurrentState), nil
+	}
+	f.pool.processAIAgentReturn(ctx, f.sess, aiReturn(statemachine.ReturnResume, ""))
+	if len(f.hook.calls) != 1 || f.hook.calls[0].ctxErr != nil {
+		t.Fatalf("cierre con el plazo vencido: %+v", f.hook.calls)
 	}
 }

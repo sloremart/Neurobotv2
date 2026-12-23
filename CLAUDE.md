@@ -904,7 +904,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Botón pulsado: el modelo ve su título (`sm.ShownButtonTitle`, de `_shown_buttons`, que se conserva al entrar al asistente). En SIAU, quien
   solo pulsó el botón pasa de una vez si hay asesores; si no, el asistente pregunta una vez qué necesita. Si hay asesores lo dice la nota «Asesores» del turno
   de entrada (`_ai_agent_agents_turn`: lo que ya consultó la escalación o, en SIAU, la pregunta del gate). «Hablar con agente» pulsado dentro del asistente = persona.
-- Nunca promete que el caso queda pendiente, en cola o que lo contactarán: sin asesores no se guarda. Lo citado en las notas va sin «» propias (`quoted`).
+  Si el gate lo encolaría para el próximo día hábil (`aiAgentCaseQueued`, la misma función en los dos sitios), la nota lo dice y el asistente lo pasa.
+- Nunca promete que el caso queda pendiente, en cola o que lo contactarán (también lo frena el guard, `guardContactRe`), salvo en ese caso. Lo citado en las notas va sin «» propias (`quoted`).
 - Última lectura de la orden (`order_reading`, `statemachine/order_reading.go`: categoría cerrada y cuántas seguidas con ese resultado, sin códigos ni nombres):
   la anotan la subida, VALIDATE_OCR y «No, corregir», y la borra una lectura que sirve. En los motivos de orden y en el paso de subirla el modelo la recibe
   como nota: sabe que la foto llegó y, con dos iguales, no pide otra (si es `ilegible`, sí: una más clara o el PDF). No cuentan los fallos del servicio

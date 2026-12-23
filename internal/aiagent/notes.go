@@ -39,10 +39,12 @@ func orderInPlay(reason, step string) bool {
 func sessionNotes(sess *session.Session, reason, step string, now time.Time) string {
 	notes := priorHandoffNote(sess, now)
 	switch sess.GetContext(sm.CtxAIAgentAgentsTurn) {
-	case "1":
+	case sm.AIAgentAgentsAvailable:
 		notes += "Asesores: en este momento hay asesores disponibles.\n\n"
-	case "0":
+	case sm.AIAgentAgentsNone:
 		notes += "Asesores: en este momento no hay asesores disponibles.\n\n"
+	case sm.AIAgentAgentsNextDay:
+		notes += "Asesores: a esta hora, si pasas el caso, queda registrado y un asesor lo atiende el próximo día hábil.\n\n"
 	}
 	if o, ok := sm.LastOrderReading(sess); ok && orderInPlay(reason, step) && orderReadingTexts[o.Result] != "" {
 		times := "una vez"

@@ -124,6 +124,8 @@ type stay struct {
 	firstTurn bool
 	// unpresented: al paciente aún no le llegó la presentación (CtxAIAgentUnpresented).
 	unpresented bool
+	// queuedNextDay: lo que se pase en este turno queda para el próximo día hábil (CtxAIAgentAgentsTurn).
+	queuedNextDay bool
 	// errCause es la causa del fallo del modelo (modelError): manda sobre la de handOff en Finish.
 	errCause string
 }
@@ -224,6 +226,7 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 	st.convID = convID
 	st.startedAt = a.now()
 	st.firstTurn, st.unpresented = true, true
+	st.queuedNextDay = sess.GetContext(sm.CtxAIAgentAgentsTurn) == sm.AIAgentAgentsNextDay
 	if last := sess.GetContext(sm.CtxLastBotMsg); last != "" {
 		st.tr = st.tr.add(roleBot, last)
 		a.logMessage(ctx, st, roleBot, last)
@@ -385,7 +388,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 		}
 
 		if len(resp.ToolCalls) == 0 {
-			why := guardReply(resp.Text, st.tr)
+			why := st.blockReason(resp.Text)
 			if why == "" {
 				return a.reply(ctx, st, resp.Text)
 			}
@@ -860,7 +863,7 @@ func (a *Agent) actionMessage(ctx context.Context, st *stay, message string) boo
 // passesGuard dice si el «mensaje» de una acción se le puede enviar al paciente; el que no pasa y no venía
 // vacío queda en la bitácora como bloqueado.
 func (a *Agent) passesGuard(ctx context.Context, st *stay, message string) bool {
-	why := guardReply(message, st.tr)
+	why := st.blockReason(message)
 	if why != "" && strings.TrimSpace(message) != "" {
 		a.logBlocked(ctx, st, why, message)
 	}

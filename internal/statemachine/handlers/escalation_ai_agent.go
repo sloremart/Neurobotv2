@@ -67,12 +67,14 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, cfg *config.Config, birdCl
 	}
 	// Si hay asesores, para que el asistente no ofrezca lo que no hay (solo en este turno).
 	switch {
+	case aiAgentCaseQueued(ctx, birdClient, cfg, msg.Phone):
+		sess.SetContext(sm.CtxAIAgentAgentsTurn, sm.AIAgentAgentsNextDay)
 	case noAgents:
-		sess.SetContext(sm.CtxAIAgentAgentsTurn, "0")
+		sess.SetContext(sm.CtxAIAgentAgentsTurn, sm.AIAgentAgentsNone)
 	case reason == sm.EscalationReasonSIAU && birdClient != nil:
 		// La pregunta que hará el gate si el asistente lo pasa.
 		available := agentsAvailable(birdClient, cfg, sess) && businessHoursOpen(cfg) //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
-		sess.SetContext(sm.CtxAIAgentAgentsTurn, map[bool]string{true: "1", false: "0"}[available])
+		sess.SetContext(sm.CtxAIAgentAgentsTurn, map[bool]string{true: sm.AIAgentAgentsAvailable, false: sm.AIAgentAgentsNone}[available])
 	}
 	res := enterAIAgent(ctx, agent, sess, entry, msg)
 	delete(sess.Context, sm.CtxAIAgentAgentsTurn)
@@ -102,6 +104,14 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, cfg *config.Config, birdCl
 	sess.SetContext(sm.CtxAIAgentHandoff, "1")
 	sess.SetContext(sm.CtxAIAgentEnterHandoff, "1")
 	return nil, res
+}
+
+// aiAgentCaseQueued dice si lo que el asistente pase AHORA a una persona queda en Néctar para el próximo día
+// hábil: el horario lo encola y la apertura cabe en la ventana de 24 h de la conversación (si no, nadie podría
+// contestarle; sin dato de la ventana, no). La usan el gate y la nota que recibe el asistente.
+func aiAgentCaseQueued(ctx context.Context, birdClient *bird.Client, cfg *config.Config, phone string) bool {
+	return nextBusinessDayQueue(cfg).queue &&
+		openWithinWindow(ctx, birdClient, phone, queuedWaitEnd(cfg.Hours(), nowFunc()))
 }
 
 // enterAIAgent hace la entrada al asistente. Un fallo de Enter (o un resultado vacío) es un hand-off

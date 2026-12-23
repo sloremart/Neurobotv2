@@ -110,8 +110,8 @@ const (
 	// lo conserva cuando no había asesores, para la estancia siguiente.
 	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
 	CtxAIAgentPriorHandoff = session.CtxAIAgentPriorHandoff
-	// CtxAIAgentAgentsTurn dice, SOLO en memoria y en el turno de entrada, si hay asesores ("1" o "0"; vacía =
-	// no se sabe). Nunca va en UpdateCtx.
+	// CtxAIAgentAgentsTurn dice, SOLO en memoria y en el turno de entrada, si hay asesores (uno de
+	// los AIAgentAgents*; vacía = no se sabe). Nunca va en UpdateCtx.
 	CtxAIAgentAgentsTurn = "_ai_agent_agents_turn"
 	// CtxMedicationResult es por qué el paciente no pudo seguir por la opción de medicamentos en esta
 	// sesión (uno de los Medication*).
@@ -121,6 +121,14 @@ const (
 	MedicationNotCovered    = "entidad_sin_servicio"
 	// CtxOrderReading es la última lectura de la orden que no sirvió (order_reading.go).
 	CtxOrderReading = session.CtxOrderReading
+)
+
+// Valores de CtxAIAgentAgentsTurn.
+const (
+	AIAgentAgentsAvailable = "1"
+	AIAgentAgentsNone      = "0"
+	// AIAgentAgentsNextDay: no hay quien lo atienda ahora, pero la escalación lo encola para el próximo día hábil.
+	AIAgentAgentsNextDay = "next_day"
 )
 
 // AIAgentReturnRejectedText es el texto del mensaje virtual con que el worker le entrega al

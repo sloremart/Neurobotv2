@@ -228,11 +228,10 @@ func escalateHandler(m *sm.Machine, birdClient *bird.Client, cfg *config.Config,
 		} else if handoff != nil {
 			defer func() { result = mergeAIAgentHandoff(handoff, result) }()
 		}
-		// El caso viene del asistente: la cola para la apertura solo vale si la apertura cae dentro de
-		// la ventana de 24 h de la conversación en Néctar (si no, nadie podría contestarle). Sin dato de
-		// la ventana no se encola; el desvío le ofrece seguir con el asistente.
+		// El caso viene del asistente: la cola para la apertura solo vale si aiAgentCaseQueued; si no, el
+		// desvío le ofrece seguir con el asistente.
 		fromAIAgent := sess.GetContext(sm.CtxAIAgentHandoff) != ""
-		if queuedNextDay && fromAIAgent && !openWithinWindow(ctx, birdClient, msg.Phone, queuedWaitEnd(cfg.Hours(), nowFunc())) {
+		if queuedNextDay && fromAIAgent && !aiAgentCaseQueued(ctx, birdClient, cfg, msg.Phone) {
 			queue.queue = false
 			queuedNextDay = false
 			slog.Info("escalación del asistente: la apertura no cabe en la ventana de 24 h; no se encola",

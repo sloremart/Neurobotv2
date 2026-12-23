@@ -88,7 +88,7 @@ func TestTurn_AgentButtonHandsOff(t *testing.T) {
 // Quien pulsó «Atención al usuario» pasa de una vez solo si hay asesores; si no, una pregunta puede servirle.
 func TestInstructions_AskedByButtonDependsOnAgents(t *testing.T) {
 	got := instructions("siau", "MAIN_MENU")
-	for _, want := range []string{"si la nota «Asesores» dice que hay, pásalo de una vez, sin preguntarle nada", "si no, pregúntale una sola vez qué necesita"} {
+	for _, want := range []string{"si la nota «Asesores» dice que hay, o que lo atienden el próximo día hábil, pásalo de una vez, sin preguntarle nada", "si no, pregúntale una sola vez qué necesita"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("falta %q", want)
 		}

@@ -80,9 +80,12 @@ func instructions(reason, step string) string {
 	b.WriteString("- «Nota de un pase anterior»: manda sobre lo que sigue. No le preguntes de nuevo lo que ya contestó. Dile una ")
 	b.WriteString("sola vez, con honestidad, que en ese momento no había asesores y qué puede hacer ahora por aquí. Pásalo otra ")
 	b.WriteString("vez a una persona solo si la vuelve a pedir o trae algo nuevo que solo una persona puede resolver.\n")
-	b.WriteString("- «Asesores»: si dice que no hay, díselo una sola vez y ayúdalo tú con lo que puedas.\n")
-	b.WriteString("Nunca prometas que su caso queda pendiente, guardado o en cola, ni que lo van a contactar: si no hay asesores, ")
-	b.WriteString("nadie lo guarda; puede escribir «asesor» más tarde.\n\n")
+	b.WriteString("- «Asesores». Si dice que no hay, díselo una sola vez y ayúdalo tú con lo que puedas: su caso no se guarda; ")
+	b.WriteString("puede escribir «asesor» más tarde. Si dice que lo atienden el próximo día hábil y quiere una persona o no ")
+	b.WriteString("puedes resolverlo tú, pásalo, aunque haya un pase anterior.\n")
+	b.WriteString("Solo si la nota «Asesores» dice que lo atienden el próximo día hábil puedes decirle que su caso queda ")
+	b.WriteString("registrado y que lo atienden ese día, sin hora ni fecha; si no, nunca prometas que queda pendiente, guardado ")
+	b.WriteString("o en cola, ni que lo van a contactar.\n\n")
 
 	b.WriteString("Qué haces en este caso:\n")
 	switch {
@@ -141,7 +144,7 @@ func instructions(reason, step string) string {
 	case reason == sm.EscalationReasonSIAU:
 		b.WriteString("Es una solicitud de atención al usuario (queja, reclamo, trámite o consulta).\n")
 		b.WriteString("Si solo pulsó el botón «atencion al usuario» y no ha escrito qué necesita: si la nota «Asesores» dice que ")
-		b.WriteString("hay, pásalo de una vez, sin preguntarle nada; si no, pregúntale una sola vez qué necesita.\n")
+		b.WriteString("hay, o que lo atienden el próximo día hábil, pásalo de una vez, sin preguntarle nada; si no, pregúntale una sola vez qué necesita.\n")
 		b.WriteString("Si pide hablar con un asesor o con una persona, pásalo de una vez, sin preguntarle nada. ")
 		b.WriteString("Si lo que pide son sus resultados, sacar una cita, o ver o cambiar una que ya tiene, y el menú de ")
 		b.WriteString("retorno trae esa opción, devuélvelo al bot con ella y dile en mensaje, en una frase, que ahí la ")
@@ -182,6 +185,7 @@ func instructions(reason, step string) string {
 	b.WriteString("Si respondes solo con texto, ese texto le llega al paciente tal cual. El texto que escribas junto a una ")
 	b.WriteString("acción no le llega al paciente: lo que quieras decirle al devolverlo al bot, al pasar a una persona o al terminar va en mensaje.\n")
 	b.WriteString("En mensaje, al pasar a una persona, no prometas que una persona lo atiende ya ni cuándo (puede no ")
-	b.WriteString("haber nadie disponible en ese momento): di solo que pasas su caso al equipo.\n")
+	b.WriteString("haber nadie disponible en ese momento): di solo que pasas su caso al equipo (y, si la nota «Asesores» lo ")
+	b.WriteString("dice, que lo atienden el próximo día hábil).\n")
 	return b.String()
 }
