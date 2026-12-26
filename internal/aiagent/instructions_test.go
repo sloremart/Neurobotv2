@@ -4,7 +4,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
@@ -413,5 +415,27 @@ func TestInstructions_PatientAskedMidFlow(t *testing.T) {
 	}
 	if strings.Contains(instructions("siau", "MAIN_MENU"), want) {
 		t.Error("la regla es de pedir asesor")
+	}
+}
+
+// Un código que pudo leerse mal no es una orden que no se tramite: se pide una foto más cerca (26-dic).
+func TestInstructions_MisreadCodeAsksForCloserPhoto(t *testing.T) {
+	got := instructions("cups_no_validos", "VALIDATE_OCR")
+	for _, want := range []string{
+		"Si no se pudo leer, o si el código pudo leerse mal, pídele una foto más clara y completa",
+		"salvo que la «Última lectura de la orden» diga que el código pudo leerse mal",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("falta %q", want)
+		}
+	}
+	sess := &session.Session{}
+	sess.SetContext(sm.CtxOrderReading, `{"r":"codigo_mal_leido","n":2}`)
+	if note := sessionNotes(sess, "cups_no_validos", "VALIDATE_OCR", time.Now()); !strings.Contains(note, "pudo leerse mal") {
+		t.Errorf("la nota no lo dice: %q", note)
+	}
+	sess.SetContext(sm.CtxOrderReading, `{"r":"codigo_mal_leido","n":3}`)
+	if note := sessionNotes(sess, "cups_no_validos", "VALIDATE_OCR", time.Now()); strings.Contains(note, "pudo leerse mal") {
+		t.Errorf("a la tercera lectura igual ya no se pide otra foto: %q", note)
 	}
 }

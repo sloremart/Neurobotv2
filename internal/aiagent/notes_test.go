@@ -76,7 +76,7 @@ func TestInstructions_NoMorePhotosAfterSameReading(t *testing.T) {
 		got := instructions(c[0], c[1])
 		for _, want := range []string{
 			"Última lectura de la orden", "no le digas que falta enviarla", "ya van dos veces o más, no le pidas otra foto", "«otra foto daría lo mismo»",
-			"Si no se pudo leer, pídele una foto más clara y completa, o el PDF", "manda un archivo nuevo o dice que tiene otra orden, devuélvelo una vez",
+			"Si no se pudo leer, o si el código pudo leerse mal, pídele una foto más clara y completa, o el PDF", "manda un archivo nuevo o dice que tiene otra orden, devuélvelo una vez",
 		} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%v: falta %q", c, want)

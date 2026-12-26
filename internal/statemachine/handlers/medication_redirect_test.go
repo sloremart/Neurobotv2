@@ -73,3 +73,56 @@ func TestValidateOCR_DoubtBeatsMedicationRedirect(t *testing.T) {
 		})
 	}
 }
+
+// Catálogo del 26-dic: el código de «otra sustancia» se leyó 992909 y 999290 (dos cifras trocadas), la segunda
+// lectura lo confirmó y la orden se descartó aunque el nombre decía que era una inyección.
+var misreadMedicationCatalog = []domain.Procedure{
+	{ID: 1, Code: "992990", Name: "INYECCIÓN O INFUSIÓN DE OTRA SUSTANCIA TERAPÉUTICA O PROFILÁCTICA", IsActive: true},
+	{ID: 2, Code: "883232", Name: "RESONANCIA MAGNETICA DE ARTICULACIONES SACROILIACAS SIMPLE", IsActive: true},
+	{ID: 3, Code: "992100", Name: "INYECCION DE UN SERVICIO CERRADO", IsActive: false},
+}
+
+func TestValidateOCR_MisreadMedicationCodeGoesByName(t *testing.T) {
+	med := services.CUPSEntry{Code: "992909", Name: "INFUSION DE MEDICAMENTO", Quantity: 1}
+	cases := []struct {
+		name     string
+		cups     []services.CUPSEntry
+		noList   bool // sin el listado de medicamentos (medRepo nil)
+		redirect bool
+	}{
+		{"código desconocido con nombre de aplicación", []services.CUPSEntry{med}, false, true},
+		{"aplicación sin código", []services.CUPSEntry{{Name: "INFUSION DE MEDICAMENTO", Quantity: 1}}, false, true},
+		{"con un diagnóstico al lado", []services.CUPSEntry{med, {Code: "M518", Name: "TRASTORNO DE LOS DISCOS", Quantity: 1}}, false, true},
+		{"con otro procedimiento desconocido no", []services.CUPSEntry{med, {Code: "777777", Name: "OTRA COSA", Quantity: 1}}, false, false},
+		{"un código real que Neuro no atiende no", []services.CUPSEntry{{Code: "992100", Name: "INYECCION DE UN SERVICIO CERRADO", Quantity: 1}}, false, false},
+		{"nombre que no es de aplicación no", []services.CUPSEntry{{Code: "992909", Name: "OTRA COSA", Quantity: 1}}, false, false},
+		{"un medio de contraste no es un medicamento", []services.CUPSEntry{{Code: "777777", Name: "INYECCION DE MEDIO DE CONTRASTE", Quantity: 1}}, false, false},
+		{"sin listado de medicamentos no", []services.CUPSEntry{med}, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			var meds medicationFinder
+			if !tc.noList {
+				meds = noMedication{}
+			}
+			raw, _ := json.Marshal(tc.cups)
+			sess := testSess(sm.StateValidateOCR)
+			sess.SetContext("ocr_cups_json", string(raw))
+			res, err := validateOCRHandler(catalogRepo(misreadMedicationCatalog, &calls), nil, meds)(context.Background(), sess, textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := res.NextState == sm.StateMedicationCheckExcel; got != tc.redirect {
+				t.Fatalf("redirigida = %v, quería %v (%s / %q)", got, tc.redirect, res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+			}
+		})
+	}
+}
+
+// noMedication es un listado donde el paciente no está.
+type noMedication struct{}
+
+func (noMedication) FindByDocument(context.Context, string) (*local.MedicationPendingRecord, error) {
+	return nil, nil
+}
