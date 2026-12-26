@@ -532,6 +532,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Fechas escritas por el paciente (`handlers/birth_date.go`, registro, resultados y fecha del examen): siempre día/mes (nunca mes/día), con cualquier
   separador o mezcla, 8 dígitos pegados (DDMMAAAA, o AAAAMMDD), mes en letras y año de dos dígitos solo si no puede ser de este siglo; futura o de más de
   120 años, no. En el registro, si el formato no es el pedido, el paso siguiente muestra la fecha entendida.
+- Creatinina escrita por el paciente (`handlers/creatinine_text.go`): además del número solo, vale un único número entre palabras de una lista cerrada
+  («Creatividad 0.83»), y el paso siguiente muestra lo entendido; otra palabra, otro número u otra unidad se vuelve a preguntar. A quien dice que no tiene
+  el resultado se le explica qué hacer (una vez, sin gastar intento, evento `creatinine_missing`); nunca se agenda sin el dato.
+- `ocr_failed` y `emg_ocr_failed` llevan `file_type` y `file_bytes` del archivo cuando la lectura no trajo procedimientos.
 - Topes: cantidad por CUPS >100 → agente (`cantidad_fuera_de_rango`; EMG/NC sin cambios; `/bot cups` de Bird y el
   campo de CUPS de Néctar se le rechazan al asesor con `services.AgentCupsQuantityProblem`); 3 lecturas fallidas
   seguidas de la orden (también la de la EMG, UPLOAD_EMG_ORDER) → agente (`ocr_lecturas_fallidas`); al tope de 3

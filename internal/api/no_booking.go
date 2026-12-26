@@ -52,6 +52,7 @@ var noBookingEventKeys = map[string]bool{
 	"gate": true, "pre_state": true, "from_state": true, "state": true, "idle_minutes": true, "count": true,
 	"unassigned": true, "motivo": true, "cups_count": true, "skipped_count": true, "corrected_count": true,
 	"name_assigned_count": true, "source": true, "attempt": true, "wl_offer_reason": true, "appointment_id": true,
+	"file_type": true, "file_bytes": true,
 }
 
 type noBookingEventJSON struct {

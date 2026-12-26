@@ -388,7 +388,18 @@ func askBabyWeightHandler() sm.StateHandler {
 // GFR_CREATININE (interactivo) — pide valor de creatinina.
 func gfrCreatinineHandler() sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		if r := withoutCreatinineResult(sess, msg); r != nil {
+			return r, nil
+		}
+
+		question := examDateQuestion
 		value, ok := parseCreatinine(msg.Text)
+		if !ok {
+			// Escrito con más texto: se le muestra lo que se entendió.
+			if value, ok = creatinineFromText(msg.Text); ok {
+				question = fmt.Sprintf("Creatinina: *%.2f mg/dL*.\n\n%s", value, examDateQuestion)
+			}
+		}
 		if !ok {
 			retryResult := sm.ValidateWithRetry(sess, "", func(string) bool { return false },
 				"Valor no válido. Escribe solo el número de creatinina en mg/dL.\n\n_Ejemplo: si tu resultado dice Creatinina 0.96 mg/dL, escribe *0.96*_")
@@ -398,7 +409,8 @@ func gfrCreatinineHandler() sm.StateHandler {
 		// Tras el valor, pedir la FECHA de toma del examen (vigencia de 30 días).
 		return sm.NewResult(sm.StateGfrExamDate).
 			WithContext("gfr_creatinine", fmt.Sprintf("%.2f", value)).
-			WithText(examDateQuestion), nil
+			WithClearCtx(ctxCreatinineHelpShown).
+			WithText(question), nil
 	}
 }
 

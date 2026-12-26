@@ -1382,3 +1382,27 @@ func TestValidateOCR_EEGQuantityOver1_Escalates(t *testing.T) {
 		t.Errorf("texto: %q", got)
 	}
 }
+
+// Una lectura sin procedimientos deja en el evento qué archivo era, para poder saber por qué salió vacía.
+func TestProcessOrderMedia_EmptyReadingSaysWhichFile(t *testing.T) {
+	fileSrv := newMockFileServer()
+	defer fileSrv.Close()
+	ocrSrv := newMockOCRServer(`{"choices":[{"message":{"content":"{\"cups\":[]}"}}]}`)
+	defer ocrSrv.Close()
+
+	res, err := processOrderMedia(context.Background(), testSess(sm.StateUploadMedicalOrder), services.NewOCRServiceForTest(ocrSrv.URL), nil, fileSrv.URL+"/p1.jpg", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range res.Events {
+		if e.Type == "ocr_failed" {
+			fileType, _ := e.Data["file_type"].(string)
+			size, _ := e.Data["file_bytes"].(int)
+			if !strings.HasPrefix(fileType, "image/") || size == 0 {
+				t.Errorf("evento = %v", e.Data)
+			}
+			return
+		}
+	}
+	t.Error("falta el evento ocr_failed")
+}
