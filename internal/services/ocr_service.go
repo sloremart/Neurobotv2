@@ -196,6 +196,10 @@ type OCRResult struct {
 	Document string // Documento del paciente extraído (solo dígitos)
 	// Source dice de dónde salió la lectura: OCRSourcePDFText o OCRSourceVision (vacío = visión).
 	Source string
+	// FileType y FileBytes son el tipo y el tamaño del archivo leído (AnalyzeDocument): con ellos se
+	// puede saber qué tienen en común las lecturas vacías.
+	FileType  string
+	FileBytes int
 }
 
 // Origen de la lectura de la orden (OCRResult.Source).
@@ -750,6 +754,15 @@ func (s *OCRService) AnalyzeDocument(ctx context.Context, documentURL string) (*
 	// 2. Detect MIME type from magic bytes
 	mimeType := http.DetectContentType(fileData)
 
+	res, err := s.analyzeFile(ctx, fileData, mimeType)
+	if res != nil {
+		res.FileType, res.FileBytes = mimeType, len(fileData)
+	}
+	return res, err
+}
+
+// analyzeFile lee un archivo ya descargado según su tipo.
+func (s *OCRService) analyzeFile(ctx context.Context, fileData []byte, mimeType string) (*OCRResult, error) {
 	// If it's already an image, send directly as base64
 	if strings.HasPrefix(mimeType, "image/") {
 		dataURI := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(fileData)

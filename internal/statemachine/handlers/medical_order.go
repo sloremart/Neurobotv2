@@ -754,6 +754,11 @@ func processStashedOrder(ctx context.Context, sess *session.Session, ocrSvc *ser
 	return res, nil
 }
 
+// emptyReadingData describe una lectura sin procedimientos: la causa y qué archivo era.
+func emptyReadingData(r *services.OCRResult) map[string]interface{} {
+	return map[string]interface{}{"error": r.Error, "file_type": r.FileType, "file_bytes": r.FileBytes}
+}
+
 // processOrderMedia corre el OCR sobre una imagen/PDF de orden médica y decide el siguiente paso.
 // Extraído de uploadMedicalOrderHandler SIN cambios de lógica para poder reutilizarlo con la orden
 // GUARDADA del primer mensaje (stash, §8.1 #1): mismo código para foto recién enviada o guardada.
@@ -786,7 +791,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 				ocrRetryButtons(birdClient, sess, cfg)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 			).
 			WithContext(sm.CtxOCRFailureCause, cause).
-			WithEvent("ocr_failed", map[string]interface{}{"error": ocrResult.Error}), nil
+			WithEvent("ocr_failed", emptyReadingData(ocrResult)), nil
 	}
 
 	// GUARDA (el CÓDIGO CUPS es prioridad para agendar): un CUP sin código NO debe llegar al gate de

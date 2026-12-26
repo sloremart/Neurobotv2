@@ -175,6 +175,10 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client,
 				// Cuenta para el tope de lecturas fallidas de la orden (B-05), con la causa que guardaría
 				// processOrderMedia: a la maxFailedOrderReads-ésima se escala en vez de re-pedir la foto.
 				cause := sm.OCRFailureNoProcedures
+				var data map[string]interface{}
+				if ocrResult != nil {
+					data = emptyReadingData(ocrResult)
+				}
 				switch {
 				case errors.Is(err, context.DeadlineExceeded):
 					cause = "ocr_timeout"
@@ -187,7 +191,7 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client,
 				return capFailedOrderReads(sess, sm.NewResult(sess.CurrentState).
 					WithButtons("No pudimos leer la orden de la EMG. ¿Qué deseas hacer?", ocrRetryButtons(birdClient, sess, cfg)...). //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 					WithContext(sm.CtxOCRFailureCause, cause).
-					WithEvent("emg_ocr_failed", nil)), nil
+					WithEvent("emg_ocr_failed", data)), nil
 			}
 
 			// Fusionar EMG (2ª orden) + dependientes (1ª orden).
