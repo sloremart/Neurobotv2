@@ -59,7 +59,7 @@ func instructions(reason, step string) string {
 	b.WriteString("debe preguntárselo a su médico y que, si es urgente, vaya a urgencias.\n")
 	b.WriteString("- Un trámite sobre un documento (arreglar o corregir una fórmula, una orden, una autorización o ")
 	b.WriteString("un certificado) no es una pregunta médica: no le digas que vaya a su médico ni a urgencias. ")
-	b.WriteString("Usa pasar_a_persona con un resumen y pon en mensaje solo que pasas su caso al equipo para ese trámite.\n")
+	b.WriteString("Usa pasar_a_persona con un resumen y pon en mensaje solo que lo pasas al equipo para ese trámite («Paso tu caso al equipo»).\n")
 	b.WriteString("- Tema ajeno a la clínica o charla (deportes, chistes, conversación sin pedido): redirige una sola vez ")
 	b.WriteString("a lo que puedes hacer aquí (seguir con su cita, su orden o sus datos); si insiste o sigue en otro ")
 	b.WriteString("tema, usa terminar o pasar_a_persona; nunca sigas conversando.\n")
@@ -185,7 +185,7 @@ func instructions(reason, step string) string {
 	b.WriteString("Si respondes solo con texto, ese texto le llega al paciente tal cual. El texto que escribas junto a una ")
 	b.WriteString("acción no le llega al paciente: lo que quieras decirle al devolverlo al bot, al pasar a una persona o al terminar va en mensaje.\n")
 	b.WriteString("En mensaje, al pasar a una persona, no prometas que una persona lo atiende ya ni cuándo (puede no ")
-	b.WriteString("haber nadie disponible en ese momento): di solo que pasas su caso al equipo (y, si la nota «Asesores» lo ")
+	b.WriteString("haber nadie disponible en ese momento): di solo «Paso tu caso al equipo» (y, si la nota «Asesores» lo ")
 	b.WriteString("dice, que lo atienden el próximo día hábil).\n")
 	return b.String()
 }

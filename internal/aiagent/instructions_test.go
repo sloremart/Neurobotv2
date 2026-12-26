@@ -336,3 +336,15 @@ func TestInstructions_SIAUReturnsResultsAndAppointments(t *testing.T) {
 		t.Error("la regla es de Atención al usuario")
 	}
 }
+
+// «di que pasas su caso» lo copiaba el modelo en segunda persona («Pasas tu consulta…», id 316, 23-dic):
+// las dos reglas de la frase dan el ejemplo ya conjugado.
+func TestInstructions_HandoffPhraseInFirstPerson(t *testing.T) {
+	got := instructions("siau", "MAIN_MENU")
+	if n := strings.Count(got, "«Paso tu caso al equipo»"); n != 2 {
+		t.Errorf("el ejemplo en primera persona aparece %d veces, quería 2", n)
+	}
+	if strings.Contains(got, "que pasas su caso") {
+		t.Error("queda la redacción que el modelo copiaba")
+	}
+}
