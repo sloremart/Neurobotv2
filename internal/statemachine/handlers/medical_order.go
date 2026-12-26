@@ -941,6 +941,27 @@ func isMedicationApplicationProcedure(name string) bool {
 	return false
 }
 
+// onlyMedicationApplications dice si cada línea leída es, por su nombre, la aplicación de un medicamento, salvo los
+// diagnósticos que la lectura tomó por procedimientos. La inyección de un medio de contraste es parte de un examen.
+func onlyMedicationApplications(readNames, diagnoses []string) bool {
+	found := false
+	for _, name := range readNames {
+		switch {
+		case isMedicationApplicationProcedure(name) && !mentionsContrastMedium(name):
+			found = true
+		case !slices.Contains(diagnoses, strings.TrimSpace(name)):
+			return false
+		}
+	}
+	return found
+}
+
+// mentionsContrastMedium dice si el nombre habla de un medio de contraste.
+func mentionsContrastMedium(name string) bool {
+	folded := services.FoldText(name)
+	return strings.Contains(folded, "CONTRAST") || strings.Contains(folded, "GADOLIN")
+}
+
 // medicationFinder busca el medicamento autorizado de un paciente (local.MedicationPendingRepo).
 type medicationFinder interface {
 	FindByDocument(ctx context.Context, document string) (*local.MedicationPendingRecord, error)
@@ -994,7 +1015,7 @@ var medicationCommonWords = map[string]bool{
 // noteValidatedOrder anota para el asistente qué pasó con la orden leída (sm.OrderReading), o lo borra si
 // sirvió. Un «no es correcto» del paciente se conserva hasta que confirme: si no, cada lectura nueva lo
 // borraría y nunca se sabría que lleva dos.
-func noteValidatedOrder(sess *session.Session, res *sm.StateResult, onlyDiagnosis bool) {
+func noteValidatedOrder(sess *session.Session, res *sm.StateResult, onlyDiagnosis, codesMisread bool) {
 	reason := res.UpdateCtx[sm.CtxEscalationReason]
 	switch reason {
 	case sm.EscalationReasonOCRNoCode, sm.EscalationReasonNoValidCups, sm.EscalationReasonCupsPossibleMisread:
@@ -1010,6 +1031,10 @@ func noteValidatedOrder(sess *session.Session, res *sm.StateResult, onlyDiagnosi
 		}
 		sm.NoteOrderReading(sess, res, sm.OrderNoCode)
 	case sm.EscalationReasonNoValidCups:
+		if codesMisread {
+			sm.NoteOrderReading(sess, res, sm.OrderCodeMisread)
+			return
+		}
 		sm.NoteOrderReading(sess, res, sm.OrderNotHandled)
 	case sm.EscalationReasonCupsPossibleMisread:
 		sm.NoteOrderReading(sess, res, sm.OrderDoubtful)
@@ -1035,6 +1060,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		validated := false
 		// onlyDiagnosis: todos los códigos de la orden eran de diagnóstico.
 		onlyDiagnosis := false
+		// Códigos descartados: reales (Neuro no los atiende), fuera del catálogo pero iguales a uno
+		// activo con dos cifras trocadas (pudieron leerse mal) y ajenos del todo.
+		var realCodes, swappedCodes, foreignCodes int
 		// notProvidedNotice: el paciente lee que un servicio de su orden no se realiza (notProvidedService);
 		// va antes de lo que sigue, sea cual sea la salida.
 		var notProvidedNotice string
@@ -1057,7 +1085,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				}
 			}
 			res.WithClearCtx(ctxOCROrderURL, ctxOrderFileRead)
-			noteValidatedOrder(sess, res, onlyDiagnosis)
+			noteValidatedOrder(sess, res, onlyDiagnosis, swappedCodes > 0 && realCodes+foreignCodes == 0)
 			if notProvidedNotice != "" {
 				res.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: notProvidedNotice}}, res.Messages...)
 			}
@@ -1223,6 +1251,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				// Un código real del catálogo que no está activo: Neuro no lo agenda. Se descarta como
 				// siempre, sin resolución (sus hermanos a un dígito son otros estudios reales).
 				if proc == nil && exists {
+					realCodes++
 					skipped = append(skipped, code)
 					continue
 				}
@@ -1261,6 +1290,14 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 						doubtCandidates = append(doubtCandidates, codes...)
 						continue
 					default:
+						switch {
+						case exists:
+							realCodes++
+						case resolver.swappedActiveCode(ctx, code):
+							swappedCodes++
+						default:
+							foreignCodes++
+						}
 						skipped = append(skipped, code)
 						continue
 					}
@@ -1407,6 +1444,17 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "medicamento_sin_codigo"})
 			return medicationRedirectResult().
 				WithEvent("medication_order_redirected", map[string]interface{}{"reason": "medicamento_sin_codigo"}), nil
+		}
+
+		// Lo mismo si todo lo leído son aplicaciones de medicamento por su nombre y solo falló el código (ausente o
+		// desconocido): el flujo de medicamentos comprueba la autorización y elige el código. Con una duda de lectura o un
+		// código real, no.
+		if medRepo != nil && len(cups) == 0 && len(doubts) == 0 && realCodes == 0 &&
+			onlyMedicationApplications(readNames, dxNames) {
+			observability.Emit(trace, "agendar", "medication_order_redirected",
+				observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "aplicacion_por_nombre"})
+			return medicationRedirectResult().
+				WithEvent("medication_order_redirected", map[string]interface{}{"reason": "aplicacion_por_nombre"}), nil
 		}
 
 		// Procedimientos sin código con candidatos que no se pudieron asignar: un agente los lee de la

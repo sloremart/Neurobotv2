@@ -181,3 +181,25 @@ func TestOrderReading_Rejected(t *testing.T) {
 		wantReading(t, sess, sm.OrderRejected, i)
 	}
 }
+
+// Un código que no está en el catálogo pero es uno que sí con dos cifras vecinas trocadas pudo leerse mal: otra foto
+// sirve (sesiones 2d60475c y 15751b5a, 26-dic), hasta la tercera lectura igual. Con otro código ajeno al lado, no; ni
+// con una sola cifra distinta: así se parecen demasiados exámenes que Neuro no hace.
+func TestOrderReading_LikelyMisreadCode(t *testing.T) {
+	near := services.CUPSEntry{Code: "883203", Name: "OTRA COSA", Quantity: 1} // 883230 con dos cifras trocadas
+	sess := testSess(sm.StateValidateOCR)
+	validateReading(t, sess, near)
+	validateReading(t, sess, near)
+	wantReading(t, sess, sm.OrderCodeMisread, 2)
+	if last, _ := sm.LastOrderReading(sess); last.AnotherPhotoIsUseless() {
+		t.Fatal("si el código pudo leerse mal, otra foto sí sirve")
+	}
+	validateReading(t, sess, near)
+	if last, _ := sm.LastOrderReading(sess); !last.AnotherPhotoIsUseless() {
+		t.Fatal("a la tercera lectura igual no se piden más fotos")
+	}
+	validateReading(t, sess, services.CUPSEntry{Code: "883239", Name: "OTRA COSA", Quantity: 1})
+	wantReading(t, sess, sm.OrderNotHandled, 1)
+	validateReading(t, sess, near, services.CUPSEntry{Code: "999999", Name: "UNA MAS", Quantity: 1})
+	wantReading(t, sess, sm.OrderNotHandled, 2)
+}

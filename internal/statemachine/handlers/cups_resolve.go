@@ -321,6 +321,15 @@ func (r *cupsResolver) sameByName(ctx context.Context, cup services.CUPSEntry, r
 	return out
 }
 
+// swappedActiveCode dice si un código que no está en el catálogo es uno activo con dos cifras vecinas trocadas. Con una
+// sola cifra distinta no basta: así se parecen a uno activo muchos exámenes reales que Neuro no hace.
+func (r *cupsResolver) swappedActiveCode(ctx context.Context, code string) bool {
+	read := utils.BaseCupCode(strings.TrimSpace(code))
+	return slices.ContainsFunc(r.activeCatalog(ctx), func(p domain.Procedure) bool {
+		return services.CupsDigitsSwapped(read, utils.BaseCupCode(p.Code))
+	})
+}
+
 // activeCatalog es el catálogo activo, pedido una vez por pasada y solo si algún código lo necesita.
 func (r *cupsResolver) activeCatalog(ctx context.Context) []domain.Procedure {
 	if !r.loaded {

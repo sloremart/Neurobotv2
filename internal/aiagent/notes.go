@@ -17,6 +17,7 @@ var orderReadingTexts = map[sm.OrderReadingResult]string{
 	sm.OrderNoCode:        "trae procedimientos sin un código que el bot pueda identificar con seguridad",
 	sm.OrderOnlyDiagnosis: "trae solo códigos que no son de procedimientos",
 	sm.OrderNotHandled:    "no trae ningún procedimiento que el bot pueda tramitar",
+	sm.OrderCodeMisread:   "su código no está en el listado, pero se parece mucho a uno que sí está: el código pudo leerse mal",
 	sm.OrderDoubtful:      "el código de un procedimiento quedó en duda",
 	sm.OrderRejected:      "el bot leyó unos procedimientos, pero el paciente dijo que no eran los correctos",
 }
@@ -47,6 +48,9 @@ func sessionNotes(sess *session.Session, reason, step string, now time.Time) str
 		notes += "Asesores: a esta hora, si pasas el caso, queda registrado y un asesor lo atiende el próximo día hábil.\n\n"
 	}
 	if o, ok := sm.LastOrderReading(sess); ok && orderInPlay(reason, step) && orderReadingTexts[o.Result] != "" {
+		if o.Result == sm.OrderCodeMisread && o.AnotherPhotoIsUseless() {
+			o.Result = sm.OrderNotHandled // ya se intentó con otra foto: no era la lectura
+		}
 		times := "una vez"
 		if o.Times > 1 {
 			times = fmt.Sprintf("%d veces seguidas con el mismo resultado", o.Times)

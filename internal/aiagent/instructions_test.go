@@ -4,7 +4,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
@@ -94,7 +96,7 @@ func TestInstructions_SIAUAsksAtMostOneQuestionThenHandsOff(t *testing.T) {
 		"No resuelvas quejas",
 		// Quien solo quiere un asesor no pasa por la pregunta (casi la mitad de los de SIAU de un día).
 		"Si pide hablar con un asesor o con una persona, pásalo de una vez, sin preguntarle nada",
-		"dile que, si prefiere, lo pasas de una vez con una persona",
+		"en esa misma pregunta dile que, si prefiere, lo pasas de una vez con una persona",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("falta %q", want)
@@ -346,5 +348,94 @@ func TestInstructions_HandoffPhraseInFirstPerson(t *testing.T) {
 	}
 	if strings.Contains(got, "que pasas su caso") {
 		t.Error("queda la redacción que el modelo copiaba")
+	}
+}
+
+// Quien pulsó «No tengo orden» ya contestó: el prompt de las dudas de la orden mandaba aclararla y el asistente
+// se lo volvía a preguntar (ids 407 a 409, 26-dic). La foto nueva y el «sí la tengo» siguen teniendo salida.
+func TestInstructions_ParticularWithoutOrderIsNotAskedAgain(t *testing.T) {
+	got := instructions(sm.EscalationReasonParticularNoOrder, sm.StateAskMedicalOrder)
+	for _, want := range []string{
+		"ya contestó que no tiene orden médica: no se lo vuelvas a preguntar ni le pidas una foto",
+		"Si la nota «Asesores» dice que no hay, usa terminar",
+		"en cualquier otro caso, pásalo a una persona de una vez",
+		"Si después dice que sí la tiene, o manda una foto o un documento, devuélvelo al bot",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("falta %q", want)
+		}
+	}
+	for _, no := range []string{"Aclárala con el paciente", "foto más clara, devuélvelo"} {
+		if strings.Contains(got, no) {
+			t.Errorf("sobra %q: no hay orden que aclarar", no)
+		}
+	}
+	if strings.Contains(instructions("cups_no_validos", "VALIDATE_OCR"), "ya contestó que no tiene orden") {
+		t.Error("la regla es solo del particular sin orden")
+	}
+	const reply = "En este momento no hay asesores; puedes escribir «asesor» más tarde. Si consigues la orden médica, puedes sacar tu cita por aquí."
+	if why := guardReply(reply, nil); why != "" {
+		t.Errorf("la frase que se le pide debe pasar el guard: %s", why)
+	}
+}
+
+// La presentación fija ya le llegó: el modelo se volvía a presentar (ids 397, 399 y 409, 26-dic).
+func TestInstructions_DoesNotIntroduceItselfAgain(t *testing.T) {
+	for _, c := range stabilityCases {
+		if !strings.Contains(instructions(c[0], c[1]), "No saludes ni te presentes: el sistema ya lo hace por ti") {
+			t.Errorf("%v: falta no presentarse", c)
+		}
+	}
+}
+
+// Sin asesores, en Atención al usuario no se ofrece una persona ni se repite la pregunta (ids 405, 406 y 410, 26-dic).
+func TestInstructions_SIAUWithoutAgents(t *testing.T) {
+	got := instructions(sm.EscalationReasonSIAU, "MAIN_MENU")
+	for _, want := range []string{
+		"si dice que no hay, no le preguntes qué necesita",
+		"si además hay una «Nota de un pase anterior», díselo con terminar",
+		"y, salvo que la nota «Asesores» diga que no hay, en esa misma pregunta dile que, si prefiere, lo pasas de una vez con una persona",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("falta %q", want)
+		}
+	}
+	const reply = "En este momento no hay asesores; puedes escribir «asesor» más tarde. Si buscas tus resultados o una cita, dímelo y te llevo."
+	if why := guardReply(reply, nil); why != "" {
+		t.Errorf("la frase que se le pide debe pasar el guard: %s", why)
+	}
+}
+
+// Quien pide asesor cuando el bot le pedía un dato ya va a mitad de su cita: se le pregunta qué le impide
+// contestar y no qué necesita (id 411, 26-dic, paso de la creatinina).
+func TestInstructions_PatientAskedMidFlow(t *testing.T) {
+	const want = "Si el último mensaje del bot le pedía un dato, una respuesta o un documento para su cita, no le preguntes qué necesita: pregúntale una sola vez qué le impide contestar eso"
+	if !strings.Contains(instructions("paciente_pidio_asesor", "ASK_CREATININE"), want) {
+		t.Error("falta la pregunta de quien va a mitad de su cita")
+	}
+	if strings.Contains(instructions("siau", "MAIN_MENU"), want) {
+		t.Error("la regla es de pedir asesor")
+	}
+}
+
+// Un código que pudo leerse mal no es una orden que no se tramite: se pide una foto más cerca (26-dic).
+func TestInstructions_MisreadCodeAsksForCloserPhoto(t *testing.T) {
+	got := instructions("cups_no_validos", "VALIDATE_OCR")
+	for _, want := range []string{
+		"Si no se pudo leer, o si el código pudo leerse mal, pídele una foto más clara y completa",
+		"salvo que la «Última lectura de la orden» diga que el código pudo leerse mal",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("falta %q", want)
+		}
+	}
+	sess := &session.Session{}
+	sess.SetContext(sm.CtxOrderReading, `{"r":"codigo_mal_leido","n":2}`)
+	if note := sessionNotes(sess, "cups_no_validos", "VALIDATE_OCR", time.Now()); !strings.Contains(note, "pudo leerse mal") {
+		t.Errorf("la nota no lo dice: %q", note)
+	}
+	sess.SetContext(sm.CtxOrderReading, `{"r":"codigo_mal_leido","n":3}`)
+	if note := sessionNotes(sess, "cups_no_validos", "VALIDATE_OCR", time.Now()); strings.Contains(note, "pudo leerse mal") {
+		t.Errorf("a la tercera lectura igual ya no se pide otra foto: %q", note)
 	}
 }

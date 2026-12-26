@@ -23,6 +23,9 @@ const (
 	OrderOnlyDiagnosis OrderReadingResult = "solo_diagnostico"
 	// OrderNotHandled dice que ningún procedimiento de la orden lo puede tramitar el bot.
 	OrderNotHandled OrderReadingResult = "no_agendable"
+	// OrderCodeMisread dice que sus códigos no están en el catálogo, pero son uno que sí con dos cifras
+	// trocadas: pudieron leerse mal.
+	OrderCodeMisread OrderReadingResult = "codigo_mal_leido"
 	// OrderDoubtful dice que el código de un procedimiento quedó en duda.
 	OrderDoubtful OrderReadingResult = "en_duda"
 	// OrderRejected dice que el paciente dijo que lo leído no era correcto.
@@ -36,9 +39,15 @@ type OrderReading struct {
 }
 
 // AnotherPhotoIsUseless dice si otra foto de la misma orden daría lo mismo: ya van dos lecturas iguales. Si
-// no se pudo leer, no: una más clara o el PDF sí pueden servir.
+// no se pudo leer, no: una más clara o el PDF sí pueden servir. Si el código pudo leerse mal, a la tercera.
 func (o OrderReading) AnotherPhotoIsUseless() bool {
-	return o.Times > 1 && o.Result != OrderUnreadable
+	switch o.Result {
+	case OrderUnreadable:
+		return false
+	case OrderCodeMisread:
+		return o.Times > 2
+	}
+	return o.Times > 1
 }
 
 // LastOrderReading lee la última lectura fallida de la sesión; ok=false si no hay.

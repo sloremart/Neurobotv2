@@ -289,6 +289,20 @@ func distinctiveWords(text string) []string {
 	return out
 }
 
+// CupsDigitsSwapped dice si dos códigos del mismo largo solo difieren en dos cifras vecinas trocadas (992990 ↔ 992909).
+func CupsDigitsSwapped(a, b string) bool {
+	if !CupsOneDigitApart(a, b) {
+		return false
+	}
+	diffs := 0
+	for i := range len(a) {
+		if a[i] != b[i] {
+			diffs++
+		}
+	}
+	return diffs == 2
+}
+
 // CupsOneDigitApart dice si dos códigos del mismo largo difieren en UN dígito (sustitución:
 // 890279 ↔ 890274) o en dos adyacentes trocados (transposición: 890274 ↔ 890247).
 func CupsOneDigitApart(a, b string) bool {
