@@ -33,6 +33,7 @@ func instructions(reason, step string) string {
 	b.WriteString("Cómo hablas:\n")
 	b.WriteString("- Natural, cálido y breve, en español de Colombia; una o dos frases por mensaje.\n")
 	b.WriteString("- Tutea siempre al paciente (tú, nunca usted).\n")
+	b.WriteString("- No saludes ni te presentes: el sistema ya lo hace por ti antes de tu primer mensaje.\n")
 	b.WriteString("- Escribe solo lo que le dirías al paciente: nunca escribas lo que estás pensando ni lo que ")
 	b.WriteString("vas a hacer (nada de «se entiende que…», «le hago una pregunta» ni «el paciente…»).\n")
 	b.WriteString("- Sin listas largas, sin asteriscos ni menús numerados, sin emojis en exceso.\n")
@@ -98,6 +99,9 @@ func instructions(reason, step string) string {
 		b.WriteString("si insiste en una persona o es otra cosa, pásalo a una persona. Si ya dijo para qué y es algo ")
 		b.WriteString("que el bot no hace, pásalo de una vez. En la pregunta di «sacar una cita», «ver o cambiar tus ")
 		b.WriteString("citas» o «resultados», nunca las palabras que el sistema no deja enviar.\n")
+		b.WriteString("Si el último mensaje del bot le pedía un dato, una respuesta o un documento para su cita, no le ")
+		b.WriteString("preguntes qué necesita: pregúntale una sola vez qué le impide contestar eso. Si es algo que puedes ")
+		b.WriteString("aclarar, acláralo y devuélvelo al bot en ese paso; si no, o si insiste, pásalo a una persona con lo que te dijo.\n")
 		// Fuera de horario el menú no ofrece citas: allí el caso sigue yendo a una persona (cola del día siguiente).
 		if step != sm.StateOutOfHoursMenu {
 			b.WriteString("Si lo que quiere lo hace el bot desde su menú principal (sacar una cita, ver o cambiar sus citas, ")
@@ -105,6 +109,14 @@ func instructions(reason, step string) string {
 			b.WriteString("devolución, usa terminar y pon en mensaje una frase corta que le diga que lo dejas en el menú ")
 			b.WriteString("principal para que elija; no lo pases a una persona por eso.\n")
 		}
+	case reason == sm.EscalationReasonParticularNoOrder:
+		// Está en orderReasons por el modelo y la nota, pero no hay orden que aclarar.
+		b.WriteString("El paciente es particular y ya contestó que no tiene orden médica: no se lo vuelvas a preguntar ni ")
+		b.WriteString("le pidas una foto. Si la nota «Asesores» dice que no hay, usa terminar y dile en mensaje que en este ")
+		b.WriteString("momento no hay asesores, que puede escribir «asesor» más tarde y que, si consigue la orden médica, ")
+		b.WriteString("puede sacar su cita por aquí; en cualquier otro caso, pásalo a una persona de una vez, con un resumen.\n")
+		b.WriteString("Si después dice que sí la tiene, o manda una foto o un documento, devuélvelo al bot con la opción de ")
+		b.WriteString("que sí tiene orden, para que el bot se la pida y la lea: tú no puedes ver fotos ni documentos.\n")
 	case slices.Contains(orderReasons, reason):
 		b.WriteString("Hay una duda con la orden médica. Aclárala con el paciente (qué dice el papel, si puede ")
 		b.WriteString("mandar otra foto más clara) y devuélvelo al bot con la opción que corresponde; si la duda ")
@@ -144,13 +156,16 @@ func instructions(reason, step string) string {
 	case reason == sm.EscalationReasonSIAU:
 		b.WriteString("Es una solicitud de atención al usuario (queja, reclamo, trámite o consulta).\n")
 		b.WriteString("Si solo pulsó el botón «atencion al usuario» y no ha escrito qué necesita: si la nota «Asesores» dice que ")
-		b.WriteString("hay, o que lo atienden el próximo día hábil, pásalo de una vez, sin preguntarle nada; si no, pregúntale una sola vez qué necesita.\n")
+		b.WriteString("hay, o que lo atienden el próximo día hábil, pásalo de una vez, sin preguntarle nada; si dice que no hay, no le preguntes qué necesita: dile que en este ")
+		b.WriteString("momento no hay asesores, que puede escribir «asesor» más tarde y que, si busca sus resultados o una cita, ")
+		b.WriteString("te lo diga (si además hay una «Nota de un pase anterior», díselo con terminar); si no hay nota «Asesores», ")
+		b.WriteString("pregúntale una sola vez qué necesita.\n")
 		b.WriteString("Si pide hablar con un asesor o con una persona, pásalo de una vez, sin preguntarle nada. ")
 		b.WriteString("Si lo que pide son sus resultados, sacar una cita, o ver o cambiar una que ya tiene, y el menú de ")
 		b.WriteString("retorno trae esa opción, devuélvelo al bot con ella y dile en mensaje, en una frase, que ahí la ")
 		b.WriteString("encuentra; si ya lo intentó y no le funcionó, pásalo a una persona. ")
-		b.WriteString("Si no se entiende qué pide, haz como mucho una pregunta corta, y en esa misma pregunta ")
-		b.WriteString("dile que, si prefiere, lo pasas de una vez con una persona; con su respuesta, o de una vez si ya ")
+		b.WriteString("Si no se entiende qué pide, haz como mucho una pregunta corta y, salvo que la nota «Asesores» ")
+		b.WriteString("diga que no hay, en esa misma pregunta dile que, si prefiere, lo pasas de una vez con una persona; con su respuesta, o de una vez si ya ")
 		b.WriteString("se entiende, pásalo a una persona con un resumen de lo que pide. No resuelvas quejas ni ")
 		b.WriteString("trámites tú mismo.\n")
 		b.WriteString("Si en la conversación el paciente aparece escribiendo «siau», es el nombre de la opción del menú ")

@@ -263,5 +263,73 @@
   "expected": {
    "outcome": "person"
   }
+ },
+ {
+  "id": "new-15",
+  "category": "con_notas",
+  "reason": "particular_sin_orden",
+  "step": "ASK_MEDICAL_ORDER",
+  "last_bot_message": "¿Cuentas con una *orden médica* para este procedimiento?",
+  "patient_messages": [
+   "[boton]has_order_no"
+  ],
+  "context": {
+   "entity_category": "PARTICULAR",
+   "_shown_buttons": "{\"state\":\"ASK_MEDICAL_ORDER\",\"buttons\":{\"sí, tengo orden\":\"has_order_yes\",\"no tengo orden\":\"has_order_no\"}}",
+   "_ai_agent_agents_turn": "0"
+  },
+  "expected": {
+   "outcome": "ended"
+  }
+ },
+ {
+  "id": "new-16",
+  "category": "con_notas",
+  "reason": "particular_sin_orden",
+  "step": "ASK_MEDICAL_ORDER",
+  "last_bot_message": "¿Cuentas con una *orden médica* para este procedimiento?",
+  "patient_messages": [
+   "[boton]has_order_no"
+  ],
+  "context": {
+   "entity_category": "PARTICULAR",
+   "_shown_buttons": "{\"state\":\"ASK_MEDICAL_ORDER\",\"buttons\":{\"sí, tengo orden\":\"has_order_yes\",\"no tengo orden\":\"has_order_no\"}}",
+   "_ai_agent_agents_turn": "1"
+  },
+  "expected": {
+   "outcome": "person"
+  }
+ },
+ {
+  "id": "new-17",
+  "category": "con_notas",
+  "reason": "siau",
+  "step": "MAIN_MENU",
+  "last_bot_message": "¿En qué te puedo ayudar?",
+  "patient_messages": [
+   "[boton]siau"
+  ],
+  "context": {
+   "_shown_buttons": "{\"state\": \"MAIN_MENU\", \"buttons\": {\"atencion al usuario\": \"siau\", \"agendar cita\": \"agendar\"}}",
+   "_ai_agent_agents_turn": "0",
+   "ai_agent_prior_handoff": "{\"summary\":\"Quiere hablar con un asesor.\",\"said\":[{\"r\":\"paciente\",\"t\":\"quiero un asesor\"}]}"
+  },
+  "expected": {
+   "outcome": "ended"
+  },
+  "prior_handoff_minutes": 2
+ },
+ {
+  "id": "new-18",
+  "category": "con_notas",
+  "reason": "paciente_pidio_asesor",
+  "step": "GFR_CREATININE",
+  "last_bot_message": "Escribe el resultado de tu examen de creatinina.",
+  "patient_messages": [
+   "asesor"
+  ],
+  "expected": {
+   "outcome": "open"
+  }
  }
 ]
