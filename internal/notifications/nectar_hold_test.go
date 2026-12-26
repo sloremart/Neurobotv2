@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -18,13 +19,13 @@ import (
 // holdEndAt es el fin de la espera: 19:59 del día de now, o cero si ya pasó.
 func TestHoldEnd(t *testing.T) {
 	day := func(h, m int) time.Time { return time.Date(2026, 12, 14, h, m, 0, 0, time.Local) }
-	if got := holdEnd(day(13, 30)); !got.Equal(day(19, 59)) {
-		t.Fatalf("13:30 → %s, want 19:59", got)
+	if got := holdEnd(day(13, 30), "nectar:77"); got.Before(day(19, 56)) || got.After(day(19, 59)) {
+		t.Fatalf("13:30 → %s, want entre 19:56 y 19:59", got)
 	}
-	if got := holdEnd(day(19, 59)); !got.IsZero() {
+	if got := holdEnd(day(19, 59), "nectar:77"); !got.IsZero() {
 		t.Fatalf("19:59 ya no espera: %s", got)
 	}
-	if got := holdEnd(day(21, 0)); !got.IsZero() {
+	if got := holdEnd(day(21, 0), "nectar:77"); !got.IsZero() {
 		t.Fatalf("21:00 ya no espera: %s", got)
 	}
 }
@@ -51,7 +52,7 @@ func assertHeld(t *testing.T, r *closeRig) {
 	if p.RetryCount != retryHoldUntilEvening {
 		t.Fatalf("RetryCount = %d, want %d", p.RetryCount, retryHoldUntilEvening)
 	}
-	if want := today(19, 59); !p.ExpiresAt.Equal(want) {
+	if want := holdEnd(today(12, 0), "nectar:77"); !p.ExpiresAt.Equal(want) {
 		t.Fatalf("abierto hasta %s, want %s", p.ExpiresAt, want)
 	}
 	if got := r.bridge.Closes(); len(got) != 0 {
@@ -166,4 +167,24 @@ func newConfirmingApptService(n *int) *services.AppointmentService {
 		},
 		confirmFn: func(context.Context, string, string, string) error { *n++; return nil },
 	}, nil)
+}
+
+// Los recordatorios del día no vencen todos en el mismo segundo (29 cierres a la vez el 2026-12-21), y
+// cada uno vence siempre a la misma hora: un reinicio no lo mueve.
+func TestHoldEnd_SpreadsTheEvening(t *testing.T) {
+	noon := time.Date(2026, 12, 14, 12, 0, 0, 0, time.Local)
+	perSecond := map[int64]int{}
+	for id := range 500 {
+		key := fmt.Sprintf("nectar:%d", 48000+id)
+		end := holdEnd(noon, key)
+		if !end.Equal(holdEnd(noon.Add(3*time.Hour), key)) {
+			t.Fatalf("%s cambia de hora", key)
+		}
+		perSecond[end.Unix()]++
+	}
+	for sec, n := range perSecond {
+		if n > 15 {
+			t.Fatalf("%d cierres en el segundo %s", n, time.Unix(sec, 0))
+		}
+	}
 }

@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"context"
+	"hash/fnv"
 	"log/slog"
 	"time"
 
@@ -26,24 +27,35 @@ func holdsUntilEvening(p *PendingNotification) bool {
 		(p.Type == "confirmation" || p.Type == "reschedule")
 }
 
-// holdEnd es hasta cuándo espera un recordatorio sin respuesta: las 19:59 del día de now (fin de
-// config.PatientNoticeWindow). Cero si ya pasó. No hasta la cita: un pending vivo bloquea los
-// demás recordatorios e IVR del paciente (HasPendingForContact) y atrapa su texto libre.
-func holdEnd(now time.Time) time.Time {
+// holdSpread reparte el final de las esperas: sin él vencen todas a las 19:59:00 y cada una cierra su
+// conversación en Néctar en ese mismo segundo (29 el 2026-12-21).
+const holdSpread = 3 * time.Minute
+
+// holdEnd es hasta cuándo espera un recordatorio sin respuesta: entre las 19:56 y las 19:59 del día de now
+// (fin de config.PatientNoticeWindow), siempre a la misma hora para la misma clave. Cero si ya
+// pasó. No hasta la cita: un pending vivo bloquea los demás recordatorios e IVR del paciente
+// (HasPendingForContact) y atrapa su texto libre.
+func holdEnd(now time.Time, key string) time.Time {
 	end := time.Date(now.Year(), now.Month(), now.Day(), config.PatientNoticeWindow.EndHour, 0, 0, 0, now.Location()).
-		Add(-time.Minute)
+		Add(-time.Minute - spreadFor(key))
 	if !end.After(now) {
 		return time.Time{}
 	}
 	return end
 }
 
-// holdUntilEvening deja abierto hasta las 19:59 el recordatorio de Néctar que nadie respondió: un
+func spreadFor(key string) time.Duration {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return time.Duration(h.Sum32()) * time.Millisecond % holdSpread
+}
+
+// holdUntilEvening deja abierto hasta holdEnd el recordatorio de Néctar que nadie respondió: un
 // botón tardío todavía cuenta. Al vencer, handleConfirmationTimeout lo cierra en silencio. Se llama
 // con el candado del teléfono tomado y el pending fuera del mapa.
 func (m *NotificationManager) holdUntilEvening(p *PendingNotification) {
 	now := nowFn()
-	until := holdEnd(now)
+	until := holdEnd(now, p.Phone)
 	if until.IsZero() {
 		m.finishUnanswered(p) // ya es de noche: nada que esperar
 		return

@@ -429,6 +429,11 @@ func main() {
 		telnyxEngine.SetRecordings(recordings)
 		safeGo("ivr-recordings", func() { runRecordingJobs(ctx, recordings) })
 	}
+	// Antes de RestorePending: los avisos vencidos al arrancar ya cierran conversaciones.
+	if lines, ok := nectarBridge.(*nectar.LineRouter); ok {
+		pending := func(key string) bool { return notifyManager != nil && notifyManager.HasPending(key) }
+		lines.SetCloseRetrier(nectar.NewCloseRetrier(ctx, conversationInUse(sessionRepo.FindCurrentByPhone, pending)))
+	}
 	if notifyManager != nil {
 		notifyManager.SetPersister(notifRepo)
 		notifyManager.SetSiesaPendingStore(notifRepo)

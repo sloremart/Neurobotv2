@@ -21,7 +21,12 @@ var ErrTemplateOnLegacy = errors.New("nectar: plantilla por la línea vieja: las
 type LineRouter struct {
 	reg     *LineRegistry
 	bridges map[Line]*Bridge
+
+	closeRetry *CloseRetrier // nil = un cierre fallido no se reintenta
 }
+
+// SetCloseRetrier activa el reintento de los cierres que fallan. Se llama al arrancar, antes de atender.
+func (r *LineRouter) SetCloseRetrier(cr *CloseRetrier) { r.closeRetry = cr }
 
 var (
 	_ bird.NectarBridge              = (*LineRouter)(nil)
@@ -148,13 +153,18 @@ func (r *LineRouter) Escalate(ctx context.Context, conversationID int64, esc bir
 	return b.Escalate(ctx, conversationID, esc)
 }
 
-// Close cierra por la línea de la conversación.
+// Close cierra por la línea de la conversación. Un fallo pasajero se devuelve igual que siempre y además
+// se reintenta en segundo plano (CloseRetrier).
 func (r *LineRouter) Close(ctx context.Context, conversationID int64) error {
 	b, err := r.bridgeFor(ctx, conversationID)
 	if err != nil {
 		return err
 	}
-	return b.Close(ctx, conversationID)
+	err = b.Close(ctx, conversationID)
+	if r.closeRetry != nil {
+		r.closeRetry.Schedule(conversationID, err, b.Close) //nolint:contextcheck // vive más que quien cerró
+	}
+	return err
 }
 
 // ConversationState lee el estado en la línea de la conversación.

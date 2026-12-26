@@ -1122,7 +1122,7 @@ func (m *NotificationManager) expireIVRGrace(phone string) {
 		pp.CallID = ""
 	}
 	if holdsUntilEvening(pp) {
-		m.holdUntilEvening(pp) // Néctar: sigue abierto hasta las 19:59 (Upsert reemplaza la fila)
+		m.holdUntilEvening(pp) // Néctar: sigue abierto hasta holdEnd (Upsert reemplaza la fila)
 		return
 	}
 	if m.persister != nil {

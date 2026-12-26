@@ -112,13 +112,7 @@ func closeUnansweredVoice(ctx context.Context, store voiceagent.HandoffStore, cl
 		pass, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		err := voiceagent.CloseUnanswered(pass, store,
 			func(key string) error { return closeConv(key, "") },
-			func(ctx context.Context, key string) (bool, error) {
-				if pending(key) {
-					return true, nil
-				}
-				s, err := active(ctx, key)
-				return s != nil, err
-			}, time.Now())
+			conversationInUse(active, pending), time.Now())
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			slog.Error("voz entrante: cerrar los WhatsApp de llamadas sin respuesta", "error", err)
