@@ -315,6 +315,8 @@ var catalog = map[string]stepSpec{
 	// send_rate_limited_undelivered: un mensaje que recibió algún 429 no sale porque se agotaron los reintentos o ya
 	// empezó un turno posterior, y queda este rastro.
 	"infra/send_rate_limited_undelivered": {LvOutcome, "error", ""}, // trace sess:<id>
+	// nectar_close_undelivered: agotados los reintentos, la conversación queda abierta en Néctar (nectar.CloseRetrier).
+	"infra/nectar_close_undelivered": {LvOutcome, "error", ""}, // trace nectar:<id>
 	// send_undelivered: un mensaje del bot no le llegó al paciente (error permanente, reintentos agotados,
 	// turno posterior o apagado); reason = motivo, attrs state + msg_type.
 	"infra/send_undelivered": {LvOutcome, "error", ""}, // trace sess:<id>

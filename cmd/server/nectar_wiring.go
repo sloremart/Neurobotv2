@@ -13,6 +13,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
 	"github.com/neuro-bot/neuro-bot/internal/nectarreports"
 	localrepo "github.com/neuro-bot/neuro-bot/internal/repository/local"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	tg "github.com/neuro-bot/neuro-bot/internal/telegram"
 )
 
@@ -193,4 +194,16 @@ func startNectarReports(ctx context.Context, cfg *config.Config, bridgeClient, l
 		safeGo("nectar-reports-legacy", func() { legacy.Run(ctx) })
 	}
 	return true
+}
+
+// conversationInUse dice si alguien usa la conversación de esa clave: un aviso esperando respuesta o una
+// sesión activa o escalada.
+func conversationInUse(active func(ctx context.Context, phone string) (*session.Session, error), pending func(key string) bool) nectar.ConversationInUse {
+	return func(ctx context.Context, key string) (bool, error) {
+		if pending(key) {
+			return true, nil
+		}
+		s, err := active(ctx, key)
+		return s != nil, err
+	}
 }

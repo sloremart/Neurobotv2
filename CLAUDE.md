@@ -356,12 +356,17 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   (evento `notification_in_doubt`); en esos casos el recordatorio del día antes deja un pending `Unsent` para el IVR (abajo) y lo
   demás (mismo día incluido) no deja pending; solo el 503 o el 429 con `Retry-After` se reintentan (máx. 2, misma clave).
 - Recordatorio del día antes SIN respuesta (ni WhatsApp ni IVR) en Néctar (decisión del dueño 2026-12-14, `notifications/nectar_hold.go`):
-  no se escala al asesor (no puede llamar y la ventana de 24 h está cerrada) ni se limpia tras la gracia del IVR; queda abierto hasta las
-  19:59 del mismo día (fin de `config.PatientNoticeWindow`; `RetryCount` = `retryHoldUntilEvening`, 4, persistido) para que un botón tardío
+  no se escala al asesor (no puede llamar y la ventana de 24 h está cerrada) ni se limpia tras la gracia del IVR; queda abierto hasta
+  entre las 19:56 y las 19:59 del mismo día (hora fija por conversación, `holdSpread`, para no cerrar todas a la vez; fin de `config.PatientNoticeWindow`; `RetryCount` = `retryHoldUntilEvening`, 4, persistido) para que un botón tardío
   cuente, y luego se cierra en silencio (`notif_recordatorio/no_response_closed`, historial `expired`). NO hasta la hora de la cita: un
   pending vivo bloquea los demás recordatorios e IVR del paciente (`HasPendingForContact`) y atrapa su texto libre. Con o sin
   `CONFIRMATION_FOLLOWUP_ENABLED`. El que no salió por WhatsApp (`Unsent`, solo IVR) y nadie contestó tampoco se escala ni se le escribe.
   Bird (recordatorio que sí salió), el del mismo día y las demás escalaciones de avisos (SIESA falló o caída, texto libre >3) no cambian.
+- Cierres hacia Néctar (2026-12-26, `nectar.CloseRetrier`, en `LineRouter.Close`): un `/close` que falla por corte, 5xx o 429 se reintenta en
+  segundo plano a los 5 s, 30 s, 2 min y 5 min (o el `Retry-After` si es mayor; hasta 50 % más al azar), y NUNCA si la conversación volvió a
+  usarse (sesión activa o escalada, o aviso pendiente); si no sale, `infra/nectar_close_undelivered`. En memoria: un reinicio los pierde.
+  `/escalate` espera el `Retry-After` de hasta 10 s de un 429 o 503 y repite una vez. Néctar no frenará al bot hasta que se le confirme
+  por escrito que esto está desplegado y el dueño lo autorice.
 - Datos de plantilla (incidente 2026-12-15: un dato de UN paciente detuvo la corrida y 197 se quedaron sin WhatsApp): el puente limpia
   cada valor antes de enviarlo (`nectar.sanitizeTemplateParam`: saltos de línea → «, », tab/control → espacio, invisibles fuera, espacios
   colapsados, tope 1024); vacío → respaldo (`templateParamFallback`: patient_name, clinic_name, procedures, procedure_name) o, sin respaldo

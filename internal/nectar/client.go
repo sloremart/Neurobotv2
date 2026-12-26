@@ -548,10 +548,27 @@ func (c *Client) Escalate(ctx context.Context, conversationID int64, esc Escalat
 	suggestedTeamID *int64,
 ) (EscalateResult, error) {
 	var out EscalateResult
-	err := c.do(ctx, http.MethodPost, c.convPath(conversationID, "escalate"),
-		escalateBody(esc, suggestedTeamID), &out)
+	err := c.doOnceMoreIfAsked(ctx, c.convPath(conversationID, "escalate"), escalateBody(esc, suggestedTeamID), &out)
 	c.reportEscalation(ctx, err)
 	return out, err
+}
+
+// doOnceMoreIfAsked es un POST que obedece el Retry-After corto de un 429 o un 503: espera lo pedido y repite
+// UNA vez (Néctar lo rechazó sin procesarlo). Sin cabecera, o con una espera larga, el fallo sale tal cual.
+func (c *Client) doOnceMoreIfAsked(ctx context.Context, path string, in, out any) error {
+	resp, err := c.exchange(ctx, http.MethodPost, path, in)
+	if err != nil {
+		return err
+	}
+	if wait, retry := openRetryAfter(resp); retry {
+		if err := c.sleep(ctx, wait); err != nil {
+			return interpretReply(resp, http.MethodPost, path, out)
+		}
+		if resp, err = c.exchange(ctx, http.MethodPost, path, in); err != nil {
+			return err
+		}
+	}
+	return interpretReply(resp, http.MethodPost, path, out)
 }
 
 // EncodeEscalateBody serializa el cuerpo del escalado SIN mandarlo. Es exactamente lo que

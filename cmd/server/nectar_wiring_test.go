@@ -18,6 +18,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/config"
 	"github.com/neuro-bot/neuro-bot/internal/monitor"
 	"github.com/neuro-bot/neuro-bot/internal/nectar"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	tg "github.com/neuro-bot/neuro-bot/internal/telegram"
 )
 
@@ -519,5 +520,33 @@ func TestHealth_LogFileErrorWhileLinesAreLost(t *testing.T) {
 	lost = 0
 	if strings.Contains(get().Body.String(), "log_file") {
 		t.Fatal("al volver el archivo, log_file desaparece")
+	}
+}
+
+// Un cierre pendiente no se reintenta si la conversación tiene sesión viva o un aviso en espera.
+func TestConversationInUse(t *testing.T) {
+	boom := errors.New("bd caída")
+	tests := []struct {
+		name    string
+		pending bool
+		sess    *session.Session
+		err     error
+		want    bool
+	}{
+		{"libre", false, nil, nil, false},
+		{"aviso en espera", true, nil, nil, true},
+		{"sesión viva", false, &session.Session{}, nil, true},
+		{"no se sabe", false, nil, boom, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := conversationInUse(
+				func(context.Context, string) (*session.Session, error) { return tc.sess, tc.err },
+				func(string) bool { return tc.pending },
+			)(context.Background(), "nectar:7")
+			if got != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("got=%v err=%v", got, err)
+			}
+		})
 	}
 }
