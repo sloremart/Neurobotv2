@@ -439,3 +439,28 @@ func TestInstructions_MisreadCodeAsksForCloserPhoto(t *testing.T) {
 		t.Errorf("a la tercera lectura igual ya no se pide otra foto: %q", note)
 	}
 }
+
+// Fuera de horario el menú no saca ni cambia citas: no se ofrecen (ids 432 y 433).
+func TestInstructions_OutOfHoursDoesNotOfferAppointments(t *testing.T) {
+	ooh := instructions("paciente_pidio_asesor", sm.StateOutOfHoursMenu)
+	for _, bad := range []string{"«sacar una cita»", "(agendar, consultar o cancelar una cita, resultados)"} {
+		if strings.Contains(ooh, bad) {
+			t.Errorf("fuera de horario no debe ofrecer %q", bad)
+		}
+	}
+	if !strings.Contains(ooh, "A esta hora el bot no saca, muestra ni cambia citas") {
+		t.Error("falta decir que a esta hora no hay citas")
+	}
+	if day := instructions("paciente_pidio_asesor", sm.StateMainMenu); !strings.Contains(day, "«sacar una cita»") ||
+		strings.Contains(day, "A esta hora el bot no saca") {
+		t.Error("en horario sigue ofreciendo citas")
+	}
+}
+
+// El bot no vuelve a leer la foto que ya llegó: hay que enviarla otra vez (id 427).
+func TestInstructions_PhotoMustBeSentAgain(t *testing.T) {
+	if !strings.Contains(instructions("cups_posible_mala_lectura", "VALIDATE_OCR"),
+		"nunca digas que el bot va a leer de nuevo la que ya mandó") {
+		t.Error("falta la regla de la foto ya enviada")
+	}
+}

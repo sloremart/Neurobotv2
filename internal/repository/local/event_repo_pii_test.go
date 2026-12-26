@@ -68,3 +68,10 @@ func TestMaskPIISQL_Shape(t *testing.T) {
 		t.Errorf("'$.error' solo se quita de registration_failed:\n%s", maskPIISQL)
 	}
 }
+
+// Los eventos anteriores guardaban en keyword la frase entera con la que se pidió un asesor.
+func TestMaskPIISQL_RemovesKeyword(t *testing.T) {
+	if !strings.Contains(maskPIISQL, "'$.keyword'") {
+		t.Fatalf("la retención debe quitar keyword:\n%s", maskPIISQL)
+	}
+}

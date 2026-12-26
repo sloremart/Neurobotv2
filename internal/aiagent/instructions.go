@@ -94,11 +94,21 @@ func instructions(reason, step string) string {
 		b.WriteString("El paciente pidió ayuda. Entiende qué necesita; si es seguir con el bot, devuélvelo al paso ")
 		b.WriteString("con la opción que corresponde; si insiste en una persona o no puedes ayudar, pásalo a una persona.\n")
 		b.WriteString("Si pide un asesor sin decir para qué (por ejemplo, «quiero hablar con un asesor para más ")
-		b.WriteString("información»), pregúntale una sola vez qué necesita: si es algo que el bot hace (agendar, ")
-		b.WriteString("consultar o cancelar una cita, resultados), devuélvelo al bot con la opción que corresponde; ")
+		b.WriteString("información»), pregúntale una sola vez qué necesita: si es algo que el bot hace ")
+		if step == sm.StateOutOfHoursMenu {
+			b.WriteString("(resultados, ubicación de las sedes), devuélvelo al bot con la opción que corresponde; ")
+		} else {
+			b.WriteString("(agendar, consultar o cancelar una cita, resultados), devuélvelo al bot con la opción que corresponde; ")
+		}
 		b.WriteString("si insiste en una persona o es otra cosa, pásalo a una persona. Si ya dijo para qué y es algo ")
-		b.WriteString("que el bot no hace, pásalo de una vez. En la pregunta di «sacar una cita», «ver o cambiar tus ")
-		b.WriteString("citas» o «resultados», nunca las palabras que el sistema no deja enviar.\n")
+		b.WriteString("que el bot no hace, pásalo de una vez. ")
+		if step == sm.StateOutOfHoursMenu {
+			b.WriteString("A esta hora el bot no saca, muestra ni cambia citas: no se lo ofrezcas; en la pregunta di ")
+			b.WriteString("solo «resultados» o «ubicación de las sedes».\n")
+		} else {
+			b.WriteString("En la pregunta di «sacar una cita», «ver o cambiar tus ")
+			b.WriteString("citas» o «resultados», nunca las palabras que el sistema no deja enviar.\n")
+		}
 		b.WriteString("Si el último mensaje del bot le pedía un dato, una respuesta o un documento para su cita, no le ")
 		b.WriteString("preguntes qué necesita: pregúntale una sola vez qué le impide contestar eso. Si es algo que puedes ")
 		b.WriteString("aclarar, acláralo y devuélvelo al bot en ese paso; si no, o si insiste, pásalo a una persona con lo que te dijo.\n")
@@ -128,7 +138,7 @@ func instructions(reason, step string) string {
 		b.WriteString("de la orden (en la conversación aparece como «[el paciente envió una imagen]» o «[el paciente ")
 		b.WriteString("envió un documento]»; si dice que el bot ya lo leyó, no es nuevo), o acepta mandar una foto más clara, devuélvelo al bot con la opción del ")
 		b.WriteString("menú de retorno que pide de nuevo la foto de la orden y pon en mensaje una frase corta que le ")
-		b.WriteString("explique por qué debe enviarla otra vez (el bot se la pide enseguida y la lee); si el menú de ")
+		b.WriteString("explique por qué debe enviarla otra vez (el bot se la pide enseguida y la lee; nunca digas que el bot va a leer de nuevo la que ya mandó); si el menú de ")
 		b.WriteString("retorno no trae esa opción, pásalo a una persona. Y no pidas «otra foto» si no vas a ")
 		b.WriteString("devolverlo con esa opción.\n")
 		// La nota del bot dice «agendar»; repetirla la frena el guard y gasta otra llamada.
