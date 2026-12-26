@@ -12,13 +12,14 @@ import (
 
 func TestCreatinineFromText(t *testing.T) {
 	for text, want := range map[string]float64{
-		"0.96": 0.96, "0,96": 0.96, "1": 1,
+		"0.96 mg/dL": 0.96, "1 mg/dl": 1,
 		"Creatividad 0.83":                        0.83, // id 376, 24-dic
 		"creatinina: 0,83 mg/dL":                  0.83,
 		"Creatinina en sangre 1.1mg/dl":           1.1,
 		"Mi resultado es 0.7":                     0.7,
 		"Creatinina sérica .......... 0.96 mg/dL": 0.96,
-		"Es 0.96.": 0.96,
+		"Es 0.96.":     0.96,
+		"creatinina 1": 1, "me dio 1.2": 1.2,
 	} {
 		if got, ok := creatinineFromText(text); !ok || got != want {
 			t.Errorf("%q = %v, %v; quería %v", text, got, ok, want)
@@ -30,6 +31,7 @@ func TestCreatinineFromText(t *testing.T) {
 		"creatinina 0.83 o 0.93", "0.83 1.2", "creatinina 0.83 tomada el 05/12/2026", "05/12/2026",
 		"peso 1.70", "tengo 45 años", "no es 0.83", "tasa de filtración 0.9", "creatinina en orina 1.2",
 		"depuración de creatinina 1.2", "creatinina 0.8.3", "creatinina 1,000.5", "creatinina 0.5-1.2", "creatinina < 0.5",
+		"el examen es de 15", "El examen es el 28", "Examen el 1", "examen es el 5.12", "creatinina el 5.12", "resultado 1", "creatinuria 1.2",
 	} {
 		if got, ok := creatinineFromText(text); ok {
 			t.Errorf("%q se leyó como %v", text, got)
@@ -99,7 +101,8 @@ func TestGfrCreatinine_WithoutResultHasAnExit(t *testing.T) {
 // Los interceptores no miran los botones: el paso atiende el suyo.
 func TestGfrCreatinine_MenuButton(t *testing.T) {
 	res := creatinineTurn(t, testSess(sm.StateGfrCreatinine), postbackM("menu"))
-	if res.NextState != sm.StateCheckBusinessHours {
-		t.Errorf("next = %s", res.NextState)
+	// Como «menú»: sin borrar todo quedaban la orden y la recuperación IA de este paso.
+	if res.NextState != sm.StateCheckBusinessHours || !hasClear(res, "__all__") {
+		t.Errorf("next = %s, borra %v", res.NextState, res.ClearCtx)
 	}
 }
