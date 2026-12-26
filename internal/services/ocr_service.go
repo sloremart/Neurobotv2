@@ -74,6 +74,22 @@ const gsMaxBitmap = "-dMaxBitmap=10000000"
 // reintentar, y sobra contexto para persistir y responder.
 const defaultAnalyzeTimeout = 75 * time.Second
 
+// Topes de la respuesta del modelo. La lectura de una orden devuelve un objeto por renglón (~90 tokens): con
+// 1.200 una orden de 13 renglones llegaba cortada (id 297, 23-dic). Es un techo, no un gasto: solo se
+// cobra lo que el modelo escribe. Las respuestas de una sola línea (código, elección por nombre)
+// conservan el de siempre.
+const (
+	orderReadMaxTokens = 3000
+	shortReadMaxTokens = 1200
+)
+
+// OCRErrorTruncated es la causa de una lectura que llegó cortada por el tope de tokens: se descarta
+// entera, porque lo que alcanzó a llegar es solo una parte de la orden.
+const OCRErrorTruncated = "respuesta_cortada"
+
+// errResponseTruncated: el modelo se detuvo por el tope de tokens (finish_reason «length»).
+var errResponseTruncated = errors.New("openai response truncated")
+
 type OCRService struct {
 	apiKey string
 	model  string // gpt-4o-mini
@@ -352,7 +368,10 @@ func (s *OCRService) buildSystemPrompt() string {
 // callOpenAI sends a request to OpenAI and parses the OCR-style response.
 // Shared by AnalyzeImage and AnalyzeText.
 func (s *OCRService) callOpenAI(ctx context.Context, messages []map[string]interface{}) (*OCRResult, error) {
-	content, err := s.callOpenAIRaw(ctx, s.model, messages)
+	content, err := s.callOpenAIRaw(ctx, s.model, orderReadMaxTokens, messages)
+	if errors.Is(err, errResponseTruncated) {
+		return &OCRResult{Success: false, Error: OCRErrorTruncated}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -364,12 +383,13 @@ func (s *OCRService) callOpenAI(ctx context.Context, messages []map[string]inter
 
 // callOpenAIRaw hace la llamada con el modelo elegido y devuelve el contenido de la respuesta tal cual
 // ("" si no trajo ninguna opción). Comparte transporte, reintentos y manejo de errores entre la lectura
-// de la orden y la segunda lectura del código, que tienen contratos de salida distintos.
-func (s *OCRService) callOpenAIRaw(ctx context.Context, model string, messages []map[string]interface{}) (string, error) {
+// de la orden y la segunda lectura del código, que tienen contratos de salida distintos. Una respuesta
+// cortada por maxTokens es errResponseTruncated.
+func (s *OCRService) callOpenAIRaw(ctx context.Context, model string, maxTokens int, messages []map[string]interface{}) (string, error) {
 	reqBody := map[string]interface{}{
 		"model":       model,
 		"messages":    messages,
-		"max_tokens":  1200,
+		"max_tokens":  maxTokens,
 		"temperature": 0,
 	}
 
@@ -479,7 +499,8 @@ func (s *OCRService) callOpenAIRaw(ctx context.Context, model string, messages [
 	// Parsear respuesta de OpenAI
 	var apiResp struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
@@ -490,7 +511,12 @@ func (s *OCRService) callOpenAIRaw(ctx context.Context, model string, messages [
 	if len(apiResp.Choices) == 0 {
 		return "", nil
 	}
-	return apiResp.Choices[0].Message.Content, nil
+	choice := apiResp.Choices[0]
+	if choice.FinishReason == "length" {
+		slog.Warn("openai response truncated", "model", model, "max_tokens", maxTokens, "content_len", len(choice.Message.Content))
+		return "", errResponseTruncated
+	}
+	return choice.Message.Content, nil
 }
 
 // parseOrderResponse interpreta el JSON de la lectura de una orden.
@@ -796,6 +822,9 @@ func (s *OCRService) analyzePages(ctx context.Context, uris []string) (*OCRResul
 	res, err := s.AnalyzeImages(ctx, uris)
 	if err == nil && hasValidCUP(res) {
 		return res, nil
+	}
+	if err == nil && res.Error == OCRErrorTruncated {
+		return res, nil // la primera hoja sola parecería la orden completa
 	}
 	slog.Warn("ocr multipágina falló o sin código; se reintenta solo con la primera hoja", "error", err)
 	first, ferr := s.AnalyzeImage(ctx, uris[0])
@@ -1206,7 +1235,7 @@ func (s *OCRService) ReadCupsCode(ctx context.Context, uris []string, procedureN
 	if model == "" {
 		model = s.model
 	}
-	raw, err := s.callOpenAIRaw(ctx, model, []map[string]interface{}{
+	raw, err := s.callOpenAIRaw(ctx, model, shortReadMaxTokens, []map[string]interface{}{
 		{"role": "system", "content": cupsCodePrompt},
 		{"role": "user", "content": content},
 	})
@@ -1232,7 +1261,7 @@ func (s *OCRService) ChooseCupsByName(ctx context.Context, readName string, cand
 	if model == "" {
 		model = s.model
 	}
-	raw, err := s.callOpenAIRaw(ctx, model, []map[string]interface{}{
+	raw, err := s.callOpenAIRaw(ctx, model, shortReadMaxTokens, []map[string]interface{}{
 		{"role": "system", "content": cupsChoicePrompt},
 		{"role": "user", "content": b.String()},
 	})

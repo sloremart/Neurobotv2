@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"regexp"
 	"strings"
 
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
@@ -48,4 +49,28 @@ func normalizeOptionText(s string) string {
 	s = repl.Replace(strings.ToLower(s))
 	s = strings.Join(strings.Fields(s), " ")
 	return strings.TrimRight(s, ".,;:!¡?¿ ")
+}
+
+// bloodTypeText reconoce un grupo sanguíneo escrito a mano ya normalizado: el grupo (el cero vale como
+// la O) y el signo, con «RH» y una entrada como «tipo de sangre» opcionales. Exige el texto completo: lo
+// que traiga algo más o le falte el signo no se reconoce.
+var bloodTypeText = regexp.MustCompile(
+	`^(?:soy )?(?:(?:mi )?(?:tipo|grupo)(?: de sangre| sanguineo)?(?: es)? )?` +
+		`(ab|a|b|o|0|cero) ?(?:rh ?)?\(?(\+|-|positi[bv][oa]|negati[bv][oa]|pos|neg)\)?$`)
+
+// bloodTypeTextToOption es el TextToOption de REG_BLOOD_TYPE: traduce lo escrito («B +», «b positivo»,
+// «0 negativo») al valor del catálogo. Lo dudoso («Bt», «B+,gs») queda vacío y el paso vuelve a preguntar.
+func bloodTypeTextToOption(text string) string {
+	norm := normalizeOptionText(strings.NewReplacer("–", "-", "—", "-", "−", "-").Replace(text))
+	if m := bloodTypeText.FindStringSubmatch(norm); m != nil {
+		group := strings.ToUpper(m[1])
+		if m[1] == "0" || m[1] == "cero" {
+			group = "O"
+		}
+		if m[2] == "+" || strings.HasPrefix(m[2], "pos") {
+			return group + "+"
+		}
+		return group + "-"
+	}
+	return rowsTextToOption(bloodTypeListRows())(text) // «No aplica»
 }

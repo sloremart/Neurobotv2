@@ -71,8 +71,9 @@ func RegisterRegistrationHandlers(
 	})
 	sm.RegisterStaticReturnMenu(sm.StateRegBloodType, optionsFromRows(bloodTypeListRows())...)
 	m.RegisterWithConfig(sm.StateRegBloodType, sm.HandlerConfig{
-		InputType: sm.InputButton,
-		Options:   bloodTypeValues(),
+		InputType:    sm.InputButton,
+		Options:      bloodTypeValues(),
+		TextToOption: bloodTypeTextToOption, // «B +», «b positivo», «0 negativo»
 		RetryPrompt: func(sess *session.Session, result *sm.StateResult) {
 			result.Messages = append(result.Messages, &sm.ListMessage{
 				Body: "Selecciona tu grupo sanguíneo (RH):", Title: "Seleccionar",
