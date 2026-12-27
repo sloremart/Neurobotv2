@@ -467,3 +467,16 @@ func TestEscalationCap_TypedButtonTitleIsNotIgnored(t *testing.T) {
 		t.Error("otro texto sigue ignorado")
 	}
 }
+
+// El evento guarda solo la palabra con la que pidió un asesor, nunca la frase: puede traer datos personales.
+func TestEscalationKeywordsInterceptor_EventHasOnlyTheWord(t *testing.T) {
+	sess := &session.Session{ID: "s1", CurrentState: StateMainMenu, Context: map[string]string{}}
+	res, ok := EscalationKeywordsInterceptor()(context.Background(), sess,
+		bird.InboundMessage{Text: "Soy Fulana de Tal y quiero un Asesor, para la cita de mi papá"})
+	if !ok {
+		t.Fatal("la frase pide un asesor")
+	}
+	if got := res.Events[0].Data["keyword"]; got != "asesor" {
+		t.Fatalf("keyword = %q, quería solo la palabra", got)
+	}
+}

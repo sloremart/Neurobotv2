@@ -306,18 +306,19 @@ var escalationKeywords = map[string]bool{
 // si divergen, la frase escala por el interceptor pero la IA la toma como dato y el paciente recibe
 // el aviso dos veces (E1).
 func IsEscalationKeyword(text string) bool {
-	input := strings.TrimSpace(strings.ToLower(text))
-	if escalationKeywords[input] {
-		return true
-	}
+	return escalationKeyword(text) != ""
+}
+
+// escalationKeyword es la palabra con la que el texto pide un humano, o "" si no lo pide.
+func escalationKeyword(text string) string {
 	// "agente" → sí. "quiero hablar con un agente" → sí. "agentecia" → no.
-	for _, word := range strings.Fields(input) {
+	for _, word := range strings.Fields(strings.ToLower(text)) {
 		// Quitar puntuación final común (,.:!?)
-		if escalationKeywords[strings.TrimRight(word, ".,;:!?")] {
-			return true
+		if word = strings.TrimRight(word, ".,;:!?"); escalationKeywords[word] {
+			return word
 		}
 	}
-	return false
+	return ""
 }
 
 // EscalationKeywordsInterceptor allows users to request a human agent from any state
@@ -336,8 +337,8 @@ func EscalationKeywordsInterceptor() Interceptor {
 			return nil, false
 		}
 
-		input := strings.TrimSpace(strings.ToLower(msg.Text))
-		if !IsEscalationKeyword(input) {
+		keyword := escalationKeyword(msg.Text)
+		if keyword == "" {
 			return nil, false
 		}
 		// En la elección «Asistente virtual / Esperar a un asesor» volver a pedir un asesor es elegir
@@ -355,7 +356,7 @@ func EscalationKeywordsInterceptor() Interceptor {
 			WithContext(CtxEscalationReason, EscalationReasonPatientAsked).
 			WithEvent("escalation_requested", map[string]interface{}{
 				"from_state": sess.CurrentState,
-				"keyword":    input,
+				"keyword":    keyword, // solo la palabra: la frase puede traer datos personales
 			}), true
 	}
 }

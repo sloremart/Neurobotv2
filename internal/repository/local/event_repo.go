@@ -394,6 +394,7 @@ const piiMaskedPhoneSQL = `CASE WHEN %[1]s LIKE 'nectar:%%' OR %[1]s LIKE '***%%
 // PII (p. ej. {"patient": {"name": …}}) no queda cubierto; hoy ningún escritor lo hace.
 var piiEventDataKeys = []string{
 	"name", "email", "phone", "text", "input", "last_input", "doc", "document", "query", "description",
+	"keyword", // hasta el 26-dic-2026 escalation_requested guardaba la frase entera
 }
 
 // piiErrorEventType es el evento cuyo `error` puede traer valores del paciente (el error de SQL
