@@ -53,3 +53,25 @@ func StripConcatenatedModifier(code string) (string, bool) {
 	}
 	return code[:6], true
 }
+
+// noCupCodeTexts es lo que el modelo escribe cuando la orden no trae código, en vez de dejarlo vacío.
+var noCupCodeTexts = map[string]bool{
+	"NULL": true, "NIL": true, "N/A": true, "NA": true, "NONE": true, "-": true,
+	"SIN CÓDIGO": true, "SIN CODIGO": true, "NO REGISTRA": true, "NO APLICA": true,
+}
+
+// spacedCupCode es un CUPS de seis cifras escrito con puntos o espacios («88.3.1.01»), con su cantidad o sin ella.
+var spacedCupCode = regexp.MustCompile(`^((?:\d[. ]*){5}\d)[. ]*(-\d+)?$`)
+
+// CleanReadCupCode deja el código que leyó el OCR (o escribió un asesor) como lo trae el catálogo: sin los puntos
+// con que lo escriben algunas órdenes, y vacío si es un «null». Lo que no tiene esa forma no cambia.
+func CleanReadCupCode(code string) string {
+	code = strings.TrimSpace(code)
+	if noCupCodeTexts[strings.ToUpper(code)] {
+		return ""
+	}
+	if m := spacedCupCode.FindStringSubmatch(code); m != nil {
+		return strings.NewReplacer(".", "", " ", "").Replace(m[1]) + m[2]
+	}
+	return code
+}

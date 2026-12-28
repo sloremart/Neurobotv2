@@ -9,6 +9,7 @@ import (
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	"github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/testutil"
 	"github.com/neuro-bot/neuro-bot/internal/tracking"
 )
 
@@ -412,5 +413,22 @@ func TestAgentCommand_CloseResolved_WithoutQueueExpiredUsesComplete(t *testing.T
 
 	if sm.completeCalls != 1 || sm.completeNoShowCalls != 0 {
 		t.Fatalf("esperaba Complete=1 y CompleteAsNoShow=0, got %d / %d", sm.completeCalls, sm.completeNoShowCalls)
+	}
+}
+
+// Caso real (28-dic): el asesor escribió 811121 por 871121. Se le devuelve a él; al paciente no le llega nada.
+func TestAgentCommand_UnknownCupsIsRejected(t *testing.T) {
+	pool, sm, sender, sess := escalatedPool(t)
+	pool.procedureRepo = &testutil.MockProcedureRepo{}
+	resumed := false
+	sm.resumeFn = func(_ context.Context, _ *session.Session, _ string) error { resumed = true; return nil }
+
+	pool.processAgentCommand(context.Background(), AgentCommand{Action: "cups", Data: "811121", Phone: "+573001234567"})
+
+	if resumed || sess.Context["ocr_cups_json"] != "" || countSent(sender, "text") != 0 {
+		t.Errorf("no se inyecta ni se escribe al paciente: %v %q", resumed, sess.Context["ocr_cups_json"])
+	}
+	if countSent(sender, "internal") == 0 {
+		t.Error("el asesor recibe el motivo")
 	}
 }

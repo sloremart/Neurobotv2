@@ -658,6 +658,19 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   hay mismos nombres sin ese dígito, solo por prefijo, o el código corregido ya está en la orden, agente
   (`cups_posible_mala_lectura`) → si no, se descarta. Las correcciones (`ocr_cups_corrections`, «CUPS corregidos» en
   el resumen del agente, `agendar/cups_corregido`) se borran al leer una orden nueva.
+- Lectura (2026-12-28): los códigos con puntos (`88.3.1.01`) o «null» se limpian al leer y al escribirlos un asesor
+  (`utils.CleanReadCupCode`), y un encabezado sin código («Consulta Externa») se quita si hay algo más en la orden. La
+  cascada compara nombres con las equivalencias de la asignación (`services.CompareReadToCatalog`: RM = RESONANCIA
+  NUCLEAR MAGNETICA, DOPPLER = ECOGRAFIA DOPPLER, CONTROL = CONTROL O DE SEGUIMIENTO). Un código a UNA cifra de uno
+  activo cuyo nombre habla de lo mismo (`CupsNamesAlike`) es posible mala lectura para el asistente, no «no lo tramito».
+- Orden parcial (2026-12-28, `handlers/order_partial.go`): un renglón en duda ya no detiene lo entendido. «¿Es
+  correcto?» lo nombra, dice que no quedará agendado y ofrece otra foto (se suma a la orden) o «asesor»; queda en
+  `ocr_pending_lines` hasta confirmar y en «Procedimientos sin código» del asesor (evento `agendar/ocr_partial_order`,
+  solo conteos). La orden va ENTERA al asesor si no quedó nada entendido, si el renglón puede ser un estudio que ya está
+  en la lista (`MayBeSameStudy`), si es sedación, bloqueo, medicamento, EMG/NC o dependiente, estudio especial,
+  reconstrucción o proyección adicional (`LineHoldsWholeOrder`), o si lo entendido es un medicamento.
+- CUPS escritos por el asesor: uno que no está activo en el catálogo se le rechaza a él (`AgentUnknownCupsProblem`, en
+  `/bot cups` y en el campo de Néctar) y no llega al paciente; un fallo del catálogo o un estudio especial no se rechaza.
 - Sin código en la orden (decisión del dueño, 2026-11-03): el prompt de visión YA NO lleva el catálogo ni elige
   códigos; devuelve `cups_code` vacío con el nombre tal cual (y `is_interconsulta`). VALIDATE_OCR, al inicio,
   asigna por nombre (`handlers/cups_name_assign.go` + `services/cups_name.go`, sobre el nombre canónico: sin

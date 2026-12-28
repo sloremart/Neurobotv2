@@ -220,13 +220,13 @@ func (r *cupsResolver) resolve(ctx context.Context, cup services.CUPSEntry) cups
 	return cupsResolution{doubt: true, candidates: same[:min(len(same), maxCupsCandidates)]}
 }
 
-// compare dice cuánto se parece el procedimiento del catálogo al que leyó el OCR (CompareCupsNames);
+// compare dice cuánto se parece el procedimiento del catálogo al que leyó el OCR (CompareReadToCatalog);
 // con choque de especialidad, nada.
 func (r *cupsResolver) compare(cup services.CUPSEntry, p domain.Procedure) services.CupsNameMatch {
 	if ocrSpecialtyMismatch(cup.Name, p.Name) {
 		return services.CupsNamesDiffer
 	}
-	return services.CompareCupsNames(cup.Name, p.Name)
+	return services.CompareReadToCatalog(cup.Name, p.Name)
 }
 
 // correct corrige al procedimiento, salvo que su código ya esté en la orden: eso es duda.
@@ -321,12 +321,15 @@ func (r *cupsResolver) sameByName(ctx context.Context, cup services.CUPSEntry, r
 	return out
 }
 
-// swappedActiveCode dice si un código que no está en el catálogo es uno activo con dos cifras vecinas trocadas. Con una
-// sola cifra distinta no basta: así se parecen a uno activo muchos exámenes reales que Neuro no hace.
-func (r *cupsResolver) swappedActiveCode(ctx context.Context, code string) bool {
+// looksLikeActiveCode dice si un código que no está en el catálogo pudo ser uno activo mal leído: con dos cifras
+// vecinas trocadas, o con una sola cifra distinta si además el nombre leído habla de lo mismo. La cifra sola no
+// basta: así se parecen a uno activo muchos exámenes reales que Neuro no hace.
+func (r *cupsResolver) looksLikeActiveCode(ctx context.Context, name, code string) bool {
 	read := utils.BaseCupCode(strings.TrimSpace(code))
 	return slices.ContainsFunc(r.activeCatalog(ctx), func(p domain.Procedure) bool {
-		return services.CupsDigitsSwapped(read, utils.BaseCupCode(p.Code))
+		active := utils.BaseCupCode(p.Code)
+		return services.CupsDigitsSwapped(read, active) || services.CupsOneDigitApart(read, active) &&
+			!ocrSpecialtyMismatch(name, p.Name) && services.CupsNamesAlike(name, p.Name)
 	})
 }
 

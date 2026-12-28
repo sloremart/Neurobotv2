@@ -149,6 +149,11 @@ func agentCupsReturnInput(procRepo repository.ProcedureRepository) sm.ReturnInpu
 			if problem := services.AgentVideoHoursProblem(ctx, procRepo, cups); problem != "" {
 				return sm.Reject(problem)
 			}
+			if procRepo != nil {
+				if problem := services.AgentUnknownCupsProblem(ctx, procRepo, cups); problem != "" {
+					return sm.Reject(problem)
+				}
+			}
 			return sm.InputRejection{}
 		},
 	}
@@ -824,7 +829,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 		WithContext(ctxOrderFileRead, "1").
 		WithContext(ctxOCRSource, ocrSourceLabel(ocrResult)).
 		// Orden nueva: las correcciones y asignaciones de la anterior no son suyas (las anota VALIDATE_OCR).
-		WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames, sm.CtxOCRFailedReads, ctxCupsCorrections, ctxCupsNameAssignments).
+		WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames, ctxOCRPendingLines, sm.CtxOCRFailedReads, ctxCupsCorrections, ctxCupsNameAssignments).
 		WithEvent("ocr_success", map[string]interface{}{"cups_count": len(ocrResult.Cups)})
 	observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_ok",
 		observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"n": len(ocrResult.Cups)}})
@@ -1057,6 +1062,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// doubtCandidates: los códigos candidatos de las dudas de la cascada (los mismos de la nota del
 		// agente). La duda del modificador no los da: exige dos procedimientos y leer_orden decide solo uno.
 		var doubtCandidates []string
+		// pending: los renglones en duda de esta pasada (order_partial.go).
+		var pending []pendingLine
 		validated := false
 		// onlyDiagnosis: todos los códigos de la orden eran de diagnóstico.
 		onlyDiagnosis := false
@@ -1156,6 +1163,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			if cup.ReadDoubtWith != "" {
 				unreadNames = append(unreadNames, name)
 				doubts = append(doubts, cupsReadDoubtNote(name, cup.ReadDoubtWith))
+				pending = append(pending, pendingLine{Name: name, holdsOrder: true})
 				continue
 			}
 			r := resolver.assignByName(ctx, cup)
@@ -1169,6 +1177,11 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					}
 				} else {
 					unreadNotes = append(unreadNotes, cupsNameDoubtNote(name, r.Candidates))
+					line := pendingLine{Name: name}
+					for _, c := range r.Candidates {
+						line.Candidates = append(line.Candidates, c.Code)
+					}
+					pending = append(pending, line)
 				}
 				continue
 			}
@@ -1235,6 +1248,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							// es duda para un agente, como una corrección que repite un código.
 							if resolver.inOrder[bcode] {
 								doubts = append(doubts, cupsDoubtNote(cup, []domain.Procedure{*bp}))
+								pending = append(pending, pendingLine{Name: cup.Name, Code: cup.Code, holdsOrder: true})
 								continue
 							}
 							// El evento solo cuando la base se aplica (no cuando queda en duda).
@@ -1288,12 +1302,13 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 						})
 						doubts = append(doubts, cupsDoubtNote(cup, r.candidates))
 						doubtCandidates = append(doubtCandidates, codes...)
+						pending = append(pending, pendingLine{Name: cup.Name, Code: cup.Code, Candidates: codes})
 						continue
 					default:
 						switch {
 						case exists:
 							realCodes++
-						case resolver.swappedActiveCode(ctx, code):
+						case resolver.looksLikeActiveCode(ctx, cup.Name, code):
 							swappedCodes++
 						default:
 							foreignCodes++
@@ -1315,6 +1330,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 						Attrs: map[string]interface{}{"leido": cup.Code},
 					})
 					doubts = append(doubts, note)
+					pending = append(pending, pendingLine{Name: cup.Name, Code: cup.Code, Candidates: []string{code}})
 					continue
 				}
 
@@ -1326,6 +1342,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 						Phone: sess.PhoneNumber, Reason: "sueno_cpap", Attrs: map[string]interface{}{"leido": code},
 					})
 					doubts = append(doubts, sleepConflictNote(cup, code))
+					pending = append(pending, pendingLine{Name: cup.Name, Code: cup.Code, holdsOrder: true})
 					continue
 				}
 
@@ -1457,6 +1474,15 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				WithEvent("medication_order_redirected", map[string]interface{}{"reason": "aplicacion_por_nombre"}), nil
 		}
 
+		// Con algo entendido, los renglones en duda no detienen el resto: el paciente ve cuáles quedaron fuera.
+		partial := len(pending) > 0 && canLeavePending(cups, pending)
+		if partial {
+			observability.Emit(trace, "agendar", "ocr_partial_order", observability.EmitOpts{
+				Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"n": len(cups), "pending": len(pending)},
+			})
+			unreadNotes, doubts = nil, nil
+		}
+
 		// Procedimientos sin código con candidatos que no se pudieron asignar: un agente los lee de la
 		// orden. El nombre es lo único que tiene de ellos; la nota trae además los candidatos y las otras
 		// dudas. Si la orden se quedó sin ningún CUPS por los descartados, escala como siempre la orden
@@ -1546,7 +1572,21 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		confirm := sm.NewResult(sm.StateConfirmOCRResult).
 			WithContext("ocr_cups_json", string(cupsJSON)).
 			WithContext("ocr_skipped_count", strconv.Itoa(len(skipped)))
-		confirm.Messages = append(confirm.Messages, ocrSummaryMessages(cups, len(skipped))...)
+		lines := pending
+		if sess.GetContext(ctxOrderFileRead) != "" {
+			lines = mergePendingLines(pendingLinesOf(sess), pending, cups)
+		}
+		if len(lines) > 0 {
+			raw, _ := json.Marshal(lines)
+			confirm.WithContext(ctxOCRPendingLines, string(raw))
+			unreadNames = withPendingLines(unreadNames, lines)
+		} else {
+			confirm.WithClearCtx(ctxOCRPendingLines)
+			if sess.GetContext(ctxOCRPendingLines) != "" && len(unreadNames) == 0 {
+				confirm.WithClearCtx(sm.CtxOCRUnreadNames) // la foto nueva trajo lo que faltaba
+			}
+		}
+		confirm.Messages = append(confirm.Messages, ocrSummaryMessages(cups, len(skipped), lines...)...)
 		return confirm, nil
 	}
 }
@@ -1556,9 +1596,10 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 // cuerpo de un mensaje con botones (maxButtonBodyRunes) va en uno solo, como siempre; si no, la lista
 // COMPLETA sale antes en texto (en varios si pasa de maxTextRunes) y los botones llevan solo el aviso
 // de omitidos y la pregunta: el paciente confirma lo que vio entero.
-func ocrSummaryMessages(cups []services.CUPSEntry, skipped int) []sm.OutboundMessage {
+// pending son los renglones que no se entendieron: van junto a la pregunta, nunca en silencio.
+func ocrSummaryMessages(cups []services.CUPSEntry, skipped int, pending ...pendingLine) []sm.OutboundMessage {
 	header := "Detectamos los siguientes procedimientos en tu orden:\n\n"
-	question := "¿Es correcto?"
+	question := pendingNotice(pending) + "¿Es correcto?"
 	if skipped > 0 {
 		question = fmt.Sprintf("⚠️ %d procedimiento(s) de tu orden no están disponibles y fueron omitidos.\n\n", skipped) + question
 	}
@@ -1641,7 +1682,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 				var cups []services.CUPSEntry
 				if err := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups); err == nil && len(cups) > 0 {
 					skipped, _ := strconv.Atoi(sess.GetContext("ocr_skipped_count"))
-					result.Messages = ocrSummaryMessages(cups, skipped)
+					result.Messages = ocrSummaryMessages(cups, skipped, pendingLinesOf(sess)...)
 				}
 			}
 			return result, nil
@@ -1728,7 +1769,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 
 			// La orden quedó confirmada: los añadidos que fallaron no cuentan para la siguiente.
 			r := sm.NewResult(sm.StateCheckSpecialCups).
-				WithClearCtx(sm.CtxOCRFailedReads, sm.CtxOrderReading).
+				WithClearCtx(sm.CtxOCRFailedReads, sm.CtxOrderReading, ctxOCRPendingLines).
 				WithContext("procedures_json", string(groupsJSON)).
 				WithContext("total_procedures", fmt.Sprintf("%d", len(groups))).
 				WithContext("current_procedure_idx", "0")
@@ -1797,7 +1838,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 					"Entendido. ¿Qué deseas hacer?",
 					ocrRetryButtons(birdClient, sess, cfg)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				).
-				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource).
+				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource, ctxOCRPendingLines).
 				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), sm.OrderRejected), nil
 		}
 
