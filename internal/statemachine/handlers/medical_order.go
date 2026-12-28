@@ -121,7 +121,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 // con cantidad de 1 a services.MaxCupsQuantity (100), para que la consola de Néctar corte una
 // cantidad mayor antes de enviar. Es más estricto que ParseAgentCups (rechaza una cantidad 0 o no
 // numérica, que el bot leería como 1): el asesor la corrige; nunca deja pasar lo que el bot rechaza.
-const agentCupsPattern = `^\s*[^\s:]+(:(100|[1-9][0-9]?))?(\s+[^\s:]+(:(100|[1-9][0-9]?))?)*\s*$`
+const agentCupsPattern = `^[\s,;]*[^\s:,;]+(:(100|[1-9][0-9]?))?([\s,;]+[^\s:,;]+(:(100|[1-9][0-9]?))?)*[\s,;]*$`
 
 // agentCupsReturnInput es el campo de CUPS que el agente de Néctar llena en los pasos de la orden.
 // Validate lee con services.ParseAgentCups, la MISMA gramática del comando `/bot cups`, para que
@@ -1210,7 +1210,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		cups = services.NormalizeVideoEntries(withCode)
 
 		valid := cups[:0]
-		var validReads []string // cómo decía la orden lo que quedó en valid
+		var validReads []services.CUPSEntry // lo que quedó en valid, con el nombre que traía la orden
 		for _, cup := range cups {
 			readName := cup.Name
 			// Un servicio que Neuro no presta se quita de la orden antes de cualquier lectura o resolución.
@@ -1360,7 +1360,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				}
 			}
 			valid = append(valid, cup)
-			validReads = append(validReads, readName)
+			validReads = append(validReads, services.CUPSEntry{Code: cup.Code, Name: readName})
 		}
 		cups = valid
 		corrections = keptCorrections(sess, ctxCupsCorrections, fresh, cups)
@@ -1851,7 +1851,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 					"Entendido. ¿Qué deseas hacer?",
 					ocrRetryButtons(birdClient, sess, cfg)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				).
-				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource, ctxOCRPendingLines).
+				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource, ctxOCRPendingLines, sm.CtxOCRUnreadNames).
 				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), sm.OrderRejected), nil
 		}
 

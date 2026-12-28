@@ -74,3 +74,40 @@ func MayBeSameStudy(read, catalogName string) bool {
 		return slices.ContainsFunc(specialty, func(c string) bool { return prefixWord(w, c) })
 	})
 }
+
+// SameStudyRead dice si otra lectura más clara es el mismo estudio que un renglón que no se entendió: la región o el
+// segmento que decía el renglón, la misma modalidad y ningún calificador contrario. Un contraste que no se entendió no
+// cuenta: es lo que aclara la otra lectura. Un renglón sin región no se puede reconocer: no.
+func SameStudyRead(unclear, clearer string) bool {
+	a, b := canonicalOrderName(unclear), canonicalOrderName(clearer)
+	if levelsContradictRegion(a + " " + b) {
+		return false
+	}
+	hasRegion := false
+	for _, g := range []qualifierGroup{spineGroup, regionGroup} {
+		bv := g.groupValues(b)
+		for v := range g.groupValues(a) {
+			hasRegion = true
+			if !bv[v] && v != "COLUMNA" { // «RX CERVICAL» y «RX COLUMNA CERVICAL» son lo mismo
+				return false
+			}
+		}
+	}
+	if !hasRegion {
+		return false
+	}
+	if am, bm := modalityGroup.groupValues(a), modalityGroup.groupValues(b); len(am) > 0 && len(bm) > 0 && disjoint(am, bm) {
+		return false
+	}
+	unclearContrast := contrastOf(a) == contrastUnknown
+	for _, g := range qualifierGroups {
+		if !g.exclusive || unclearContrast && g.silentAs == string(contrastSimple) {
+			continue
+		}
+		av, bv := g.groupValues(a), g.groupValues(b)
+		if len(av) > 0 && len(bv) > 0 && disjoint(av, bv) && !contrastCompatible(av, bv) {
+			return false
+		}
+	}
+	return true
+}

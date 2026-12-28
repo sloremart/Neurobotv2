@@ -671,7 +671,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   reconstrucción o proyección adicional (`LineHoldsWholeOrder`; también por la sedación marcada o las observaciones), si
   va en la misma cita (`BookedTogether`: RM de abdomen y pelvis), o si lo entendido es un medicamento o un bloqueo. Lo
   pendiente y lo no leído de una hoja sigue contando en las siguientes, salga por donde salga la orden, hasta que otra
-  hoja traiga ESE renglón (`splitSolvedLines`: parecerse no basta), y el asesor lo ve también tras «Sí, correcto».
+  hoja traiga ESE renglón (`splitSolvedLines`: el mismo nombre, o uno de sus códigos candidatos con la misma región y sin
+  contradecirlo, `SameStudyRead`; parecerse no basta), y el asesor lo ve también tras «Sí, correcto».
 - CUPS escritos por el asesor: uno que no está en el catálogo (o todos inactivos) se le rechaza a él (`AgentUnknownCupsProblem`, en
   `/bot cups` y en el campo de Néctar) y no llega al paciente; un fallo del catálogo o un estudio especial no se rechaza.
 - Sin código en la orden (decisión del dueño, 2026-11-03): el prompt de visión YA NO lleva el catálogo ni elige

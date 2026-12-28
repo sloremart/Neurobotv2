@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -243,5 +244,54 @@ func TestOrderGroup_ShowsUnreadAfterConfirm(t *testing.T) {
 	sess.SetContext(sm.CtxOCRUnreadNames, leftKnee)
 	if text := buildAgentSummary(sess, "890274", ""); !strings.Contains(text, leftKnee) {
 		t.Errorf("%s", text)
+	}
+}
+
+// La foto más clara que pide el bot suele nombrar el estudio de otra forma: el pendiente se cierra igual. El otro lado
+// u otra región no lo cierran.
+func TestSplitSolvedLines_ClearerPhoto(t *testing.T) {
+	for _, c := range []struct {
+		pending, code, read string
+		solved              bool
+	}{
+		{"RM ARTICULACION SACROILIACA CONTRASTE (-)", "883233", "RM SACROILIACA CON CONTRASTE", true},
+		{"RX RODILLA CONTRASTE (-)", "873420", "RX RODILLA IZQUIERDA AP Y LATERAL", true},
+		{"RX MANO CONTRASTE (-)", "873210", "RX MANO IZQUIERDA", true},
+		{"RM CEREBRO CONTRASTE (-) DX CEFALEA", "883101", "RM CEREBRO SIMPLE", true},
+		{leftKnee, "873420", "RX RODILLA DERECHA", false},
+		{"RM CONTRASTE (-)", "883101", "RM CEREBRO", false},
+		{"RX CERVICAL Y LUMBAR CONTRASTE (-)", "871010", "RX COLUMNA CERVICAL", false},
+	} {
+		line := pendingLine{Name: c.pending, Candidates: []string{"999999", c.code}}
+		_, solved := splitSolvedLines([]pendingLine{line}, []services.CUPSEntry{{Code: c.code, Name: c.read}})
+		if (len(solved) == 1) != c.solved {
+			t.Errorf("%q con %q: resuelto=%v", c.pending, c.read, len(solved) == 1)
+		}
+		line.Candidates = nil
+		if _, solved = splitSolvedLines([]pendingLine{line}, []services.CUPSEntry{{Code: c.code, Name: "RM DE OTRA COSA"}}); len(solved) != 0 {
+			t.Errorf("%q: otro estudio no lo resuelve", c.pending)
+		}
+	}
+}
+
+// El separador de la lista dentro de un nombre no lo parte en dos.
+func TestUnreadNames_SeparatorInsideName(t *testing.T) {
+	line := pendingLine{Name: "RX RODILLA; CONTRASTE (-)"}
+	sess := testSess(sm.StateValidateOCR)
+	sess.SetContext(sm.CtxOCRUnreadNames, strings.Join(uniqueNames([]string{line.Name, "MAMOGRAFIA"}), "; "))
+	if kept := keptUnreadNames(sess, []pendingLine{line}); len(kept) != 1 || kept[0] != "MAMOGRAFIA" {
+		t.Errorf("%q", kept)
+	}
+}
+
+func TestAgentCupsPattern_AcceptsCommas(t *testing.T) {
+	re := regexp.MustCompile(agentCupsPattern)
+	for text, want := range map[string]bool{
+		"883101:2,890274:3": true, "883101:2, 890274": true, "883101;890274:1;": true, "883101 890274:2": true,
+		"883101:101": false, "883101:": false, "883101:2:3": false, "": false, ",": false,
+	} {
+		if re.MatchString(text) != want {
+			t.Errorf("%q: quiero %v", text, want)
+		}
 	}
 }

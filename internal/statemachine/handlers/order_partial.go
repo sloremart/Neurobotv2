@@ -84,11 +84,13 @@ func mergePendingLines(carried, fresh []pendingLine) []pendingLine {
 
 // splitSolvedLines separa los pendientes que siguen de los que esta hoja ya trajo bien. Solo lo está el que dice lo
 // mismo que algo válido, sin contar un contraste que no se entendía: parecerse no basta («RODILLA IZQUIERDA» no la
-// resuelve «RODILLA DERECHA»), porque entonces se perdería sin que nadie lo vea.
-func splitSolvedLines(prev []pendingLine, validReads []string) (carried, solved []pendingLine) {
+// resuelve «RODILLA DERECHA»), porque entonces se perdería sin que nadie lo vea. La foto más clara suele nombrarlo de
+// otra forma: también vale si trajo uno de sus códigos candidatos y es el mismo estudio (SameStudyRead).
+func splitSolvedLines(prev []pendingLine, validReads []services.CUPSEntry) (carried, solved []pendingLine) {
 	for _, l := range prev {
-		if slices.ContainsFunc(validReads, func(read string) bool {
-			return services.CompareUncodedReadings(services.CUPSEntry{Name: l.Name}, services.CUPSEntry{Name: read}) != services.CupsNamesDiffer
+		if slices.ContainsFunc(validReads, func(read services.CUPSEntry) bool {
+			return services.CompareUncodedReadings(services.CUPSEntry{Name: l.Name}, services.CUPSEntry{Name: read.Name}) != services.CupsNamesDiffer ||
+				l.hasCandidate(read.Code) && services.SameStudyRead(l.Name, read.Name)
 		}) {
 			solved = append(solved, l)
 			continue
@@ -97,6 +99,13 @@ func splitSolvedLines(prev []pendingLine, validReads []string) (carried, solved 
 	}
 	return carried, solved
 }
+
+func (l pendingLine) hasCandidate(code string) bool {
+	return slices.ContainsFunc(l.Candidates, func(c string) bool { return services.CatalogCode(c) == services.CatalogCode(code) })
+}
+
+// listedName es un nombre como va en CtxOCRUnreadNames, que separa con «; »: sin ese signo dentro.
+func listedName(name string) string { return oneLine(strings.ReplaceAll(name, ";", ",")) }
 
 // keptUnreadNames son los nombres sin leer que la sesión ya tenía de esta orden, menos los resueltos.
 func keptUnreadNames(sess *session.Session, solved []pendingLine) []string {
@@ -128,7 +137,7 @@ func holdsBySedation(cup services.CUPSEntry) bool {
 // withPendingLines suma los pendientes a los nombres que ve el asesor, con el código leído si lo había.
 func withPendingLines(names []string, lines []pendingLine) []string {
 	for _, l := range lines {
-		text := oneLine(l.Name)
+		text := listedName(l.Name)
 		if l.Code != "" {
 			text = strings.TrimSpace(fmt.Sprintf("%s (se leyó %s)", text, l.Code))
 		}
@@ -160,6 +169,7 @@ func pendingNotice(lines []pendingLine) string {
 func uniqueNames(names []string) []string {
 	var out []string
 	for _, n := range names {
+		n = listedName(n)
 		if !slices.Contains(out, n) {
 			out = append(out, n)
 		}
