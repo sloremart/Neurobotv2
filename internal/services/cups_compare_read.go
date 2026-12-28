@@ -12,7 +12,10 @@ func CompareReadToCatalog(read, catalogName string) CupsNameMatch {
 	if match := compareNameWords(r.words, row.words, pair); match != CupsNamesDiffer {
 		return match
 	}
-	if contrastsMayMatch(contrastOf(r.canon), contrastOf(row.canon)) &&
+	rc, cc := contrastOf(r.canon), contrastOf(row.canon)
+	// Callar el contraste y decir «simple» puede ser lo mismo.
+	silentOrSimple := rc == contrastSimple && cc == contrastSilent || rc == contrastSilent && cc == contrastSimple
+	if (silentOrSimple || contrastsMayMatch(rc, cc)) &&
 		compareNameWords(withoutContrast(r.words), withoutContrast(row.words), pair) != CupsNamesDiffer {
 		return CupsNamesByPrefix
 	}

@@ -34,7 +34,7 @@ import (
 //  8. Ese código es uno de los candidatos (el código de OpenAI que falló nunca lo es).
 //  9. Las reglas del catálogo de hoy sobre ESE código: activo, sin contradicción con el nombre leído,
 //     misma especialidad, y el nombre leído es el MISMO procedimiento que el del catálogo
-//     (CompareCupsNames igual, el criterio con que VALIDATE_OCR corrige; solo por prefijo es duda).
+//     (CompareCupsNames igual, más estricto que el de VALIDATE_OCR, que acepta equivalencias; solo por prefijo es duda).
 //
 // Entonces devuelve al bot ese código por el campo de CUPS (el mismo camino del asesor: el worker
 // aplica los validadores, p. ej. AgentCupsQuantityProblem) con la cantidad leída. Si no, pasa a una

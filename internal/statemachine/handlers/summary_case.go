@@ -93,10 +93,11 @@ func writeOrderGroup(doc *summaryDoc, sess *session.Session, read bool) {
 	}
 	g.optional("cups_corregidos", "CUPS corregidos", cupsCorrectionsLine(sess))
 	g.optional("cups_asignados", "CUPS asignados por nombre", cupsAssignmentsLine(sess))
+	// También con la orden ya confirmada: lo que no se leyó bien quedó por fuera (order_partial.go).
+	g.optional("sin_codigo", "Procedimientos sin código", oneLine(sess.GetContext(sm.CtxOCRUnreadNames)))
 	if !read {
 		return
 	}
-	g.optional("sin_codigo", "Procedimientos sin código", oneLine(sess.GetContext(sm.CtxOCRUnreadNames)))
 	g.optional("causa_ocr", "Causa del fallo de lectura", oneLine(sess.GetContext(sm.CtxOCRFailureCause)))
 	g.optional("lista_espera", "Lista de espera", sess.GetContext(sm.CtxEscalationWaitingListID))
 }

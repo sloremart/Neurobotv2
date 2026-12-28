@@ -14,7 +14,7 @@ var wholeOrderWords = []string{
 	"RECONSTRUCCION", "3D", "ADICIONAL", // van con otro estudio de la misma orden (879910, 873444)
 }
 
-// LineHoldsWholeOrder dice si un renglón que no se entendió (su nombre y los códigos que pudo ser) no se puede dejar
+// LineHoldsWholeOrder dice si un renglón que no se entendió (lo que dice y los códigos que pudo ser) no se puede dejar
 // para después: agendar lo demás sin él lo agendaría mal (una resonancia sin su sedación, una EMG sin sus
 // neuroconducciones) o se saltaría una regla de la orden entera.
 func LineHoldsWholeOrder(name string, candidates []string) bool {
@@ -24,6 +24,17 @@ func LineHoldsWholeOrder(name string, candidates []string) bool {
 		}
 	}
 	return slices.ContainsFunc(candidates, func(code string) bool {
-		return IsSpecialStudy(code) || IsBloqueoCups(code) || IsFisiatriaDependentOnly([]CUPSEntry{{Code: code, Quantity: 1}})
+		return IsSpecialStudy(code) || IsBloqueoCups(code) ||
+			strings.HasPrefix(code, "9308") || strings.HasPrefix(code, "8915") // EMG, neuroconducción y dependientes
 	})
+}
+
+// BookedTogether dice si dos estudios de la orden van en UNA cita con sus propios cupos (resonanciaCombinations): la
+// resonancia de abdomen con la de pelvis.
+func BookedTogether(read, catalogName string) bool {
+	a, b := canonicalOrderName(read), canonicalOrderName(catalogName)
+	pair := func(x, y string) bool {
+		return regionGroup.groupValues(x)["ABDOMEN"] && regionGroup.groupValues(y)["PELVIS"]
+	}
+	return modalityGroup.groupValues(a)["RM"] && modalityGroup.groupValues(b)["RM"] && (pair(a, b) || pair(b, a))
 }

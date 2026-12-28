@@ -668,8 +668,11 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   `ocr_pending_lines` hasta confirmar y en «Procedimientos sin código» del asesor (evento `agendar/ocr_partial_order`,
   solo conteos). La orden va ENTERA al asesor si no quedó nada entendido, si el renglón puede ser un estudio que ya está
   en la lista (`MayBeSameStudy`), si es sedación, bloqueo, medicamento, EMG/NC o dependiente, estudio especial,
-  reconstrucción o proyección adicional (`LineHoldsWholeOrder`), o si lo entendido es un medicamento.
-- CUPS escritos por el asesor: uno que no está activo en el catálogo se le rechaza a él (`AgentUnknownCupsProblem`, en
+  reconstrucción o proyección adicional (`LineHoldsWholeOrder`; también por la sedación marcada o las observaciones), si
+  va en la misma cita (`BookedTogether`: RM de abdomen y pelvis), o si lo entendido es un medicamento o un bloqueo. Lo
+  pendiente y lo no leído de una hoja sigue contando en las siguientes, salga por donde salga la orden, hasta que otra
+  hoja traiga ESE renglón (`splitSolvedLines`: parecerse no basta), y el asesor lo ve también tras «Sí, correcto».
+- CUPS escritos por el asesor: uno que no está en el catálogo (o todos inactivos) se le rechaza a él (`AgentUnknownCupsProblem`, en
   `/bot cups` y en el campo de Néctar) y no llega al paciente; un fallo del catálogo o un estudio especial no se rechaza.
 - Sin código en la orden (decisión del dueño, 2026-11-03): el prompt de visión YA NO lleva el catálogo ni elige
   códigos; devuelve `cups_code` vacío con el nombre tal cual (y `is_interconsulta`). VALIDATE_OCR, al inicio,

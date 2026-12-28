@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
@@ -67,7 +68,7 @@ func AgentVideoHoursProblem(ctx context.Context, repo repository.ProcedureReposi
 // pasos de la máquina (validación del campo) lean EXACTAMENTE lo mismo.
 func ParseAgentCups(text string) []CUPSEntry {
 	var cups []CUPSEntry
-	for _, tok := range strings.Fields(text) {
+	for _, tok := range strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == ';' }) {
 		parts := strings.SplitN(tok, ":", 2)
 		code := utils.CleanReadCupCode(parts[0])
 		if code == "" {
@@ -85,13 +86,14 @@ func ParseAgentCups(text string) []CUPSEntry {
 }
 
 // AgentUnknownCupsProblem es el motivo cuando un código que escribió el asesor no está activo en el catálogo: casi
-// siempre es una errata, y sin este freno el bot la trataría como la orden del paciente. "" si todos valen, sin
+// siempre es una errata, y sin este freno el bot la trataría como la orden del paciente. Uno que existe pero está
+// inactivo solo se rechaza si no viene con otro que sirva: con él, se omite como siempre. "" si todos valen, sin
 // catálogo o si no se pudo leer. Un estudio especial no se mira: inactivo, vuelve al asesor por su propio camino.
 func AgentUnknownCupsProblem(ctx context.Context, repo ProcedureFinder, cups []CUPSEntry) string {
 	if repo == nil {
 		return ""
 	}
-	var unknown []string
+	var unknown, inactive []string
 	for _, c := range cups {
 		if IsSpecialStudy(c.Code) {
 			continue
@@ -100,17 +102,25 @@ func AgentUnknownCupsProblem(ctx context.Context, repo ProcedureFinder, cups []C
 		if base, ok := utils.StripConcatenatedModifier(c.Code); ok {
 			codes = append(codes, base)
 		}
-		known := false
+		known, exists := false, false
 		for _, code := range codes {
 			p, err := repo.FindByCode(ctx, code)
 			if err != nil || p != nil && p.IsActive {
 				known = true // si el catálogo no responde no se culpa al asesor
 				break
 			}
+			exists = exists || p != nil
 		}
-		if !known {
+		switch {
+		case known:
+		case exists:
+			inactive = append(inactive, c.Code)
+		default:
 			unknown = append(unknown, c.Code)
 		}
+	}
+	if len(inactive) == len(cups) {
+		unknown = inactive
 	}
 	if len(unknown) == 0 {
 		return ""

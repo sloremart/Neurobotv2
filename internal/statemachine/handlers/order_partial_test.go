@@ -19,6 +19,9 @@ var partialCatalog = append([]domain.Procedure{
 	{Code: "891509", Name: "NEUROCONDUCCION (CADA NERVIO)", IsActive: true},
 	{Code: "998702", Name: "SOPORTE DE SEDACION PARA CONSULTA", IsActive: true},
 	{Code: "861411", Name: "INYECCION DE TOXINA BOTULINICA", IsActive: true},
+	{Code: "883401", Name: "RESONANCIA MAGNETICA DE ABDOMEN", IsActive: true},
+	{Code: "883440", Name: "RESONANCIA MAGNETICA DE PELVIS", IsActive: true},
+	{Code: "873420", Name: "RADIOGRAFIA DE RODILLA (AP, LATERAL)", IsActive: true},
 	{Code: "053105", Name: "BLOQUEO DE UNION MIONEURAL", IsActive: true},
 }, nameAssignCatalog...)
 
@@ -96,12 +99,17 @@ func TestValidateOCR_DoubtfulCodeDoesNotStopTheRest(t *testing.T) {
 func TestValidateOCR_LinkedDoubtStillGoesToAgent(t *testing.T) {
 	valid := services.CUPSEntry{Code: "883511", Name: "RESONANCIA DE RODILLA", Quantity: 1}
 	cases := map[string][]services.CUPSEntry{
-		"sedación":        {valid, noCode("SEDACION PARA RESONANCIA")},
-		"neuroconducción": {{Code: "930860", Name: "ELECTROMIOGRAFIA", Quantity: 4}, noCode("NEUROCONDUCCION DE CARA")},
-		"medicamento":     {valid, noCode("INYECCION TOXINA MUSLO")},
-		"bloqueo":         {valid, noCode("BLOQUEO MIONEURAL FACETARIO")},
-		"ya en la orden":  {valid, noCode("RESONANCIA DE RODILLA CONTRASTE (-)")},
-		"otra hoja":       {valid, {Name: "RM CEREBRO", Quantity: 1, ReadDoubtWith: "RM CEREBROS"}},
+		"sedación":                  {valid, noCode("SEDACION PARA RESONANCIA")},
+		"neuroconducción":           {{Code: "930860", Name: "ELECTROMIOGRAFIA", Quantity: 4}, noCode("NEUROCONDUCCION DE CARA")},
+		"medicamento":               {valid, noCode("INYECCION TOXINA MUSLO")},
+		"bloqueo":                   {valid, noCode("BLOQUEO MIONEURAL FACETARIO")},
+		"ya en la orden":            {valid, noCode("RESONANCIA DE RODILLA CONTRASTE (-)")},
+		"otra hoja":                 {valid, {Name: "RM CEREBRO", Quantity: 1, ReadDoubtWith: "RM CEREBROS"}},
+		"sedación marcada":          {valid, {Name: doubtfulSacro, Quantity: 1, IsSedated: true}},
+		"sedación en observaciones": {valid, {Name: doubtfulSacro, Quantity: 1, Observations: "Bajo sedación"}},
+		"emg partida":               {{Code: "891509", Name: "NEUROCONDUCCION", Quantity: 4}, noCode("ELECTRO MIOGRAFIA")},
+		"rm abdomen y pelvis":       {{Code: "883401", Name: "RM ABDOMEN", Quantity: 1}, noCode("RM PELVIS CONTRASTE (-)")},
+		"bloqueo leído":             {{Code: "053105", Name: "BLOQUEO", Quantity: 1}, noCode(doubtfulSacro)},
 		"lo leído es medicamento": {
 			{Code: "861411", Name: "INYECCION DE TOXINA BOTULINICA", Quantity: 1}, noCode(doubtfulSacro),
 		},
@@ -134,7 +142,7 @@ func TestValidateOCR_PendingLineSurvivesUntilRead(t *testing.T) {
 	if !strings.Contains(messagesText(other), doubtfulSacro) || !strings.Contains(other.UpdateCtx[sm.CtxOCRUnreadNames], doubtfulSacro) {
 		t.Errorf("sigue pendiente: %q %v", messagesText(other), other.UpdateCtx)
 	}
-	solved := again(services.CUPSEntry{Code: "883233", Name: "RM SACROILIACA CON CONTRASTE", Quantity: 1})
+	solved := again(services.CUPSEntry{Code: "883233", Name: "RM ARTICULACION SACROILIACA CON CONTRASTE", Quantity: 1})
 	if solved.NextState != sm.StateConfirmOCRResult || strings.Contains(messagesText(solved), "(-)") {
 		t.Errorf("ya se leyó: %s %q", solved.NextState, messagesText(solved))
 	}
@@ -179,5 +187,61 @@ func TestValidateOCR_OneDigitWithOrderWordingIsCorrected(t *testing.T) {
 	}))
 	if got := validatedCodes(t, res); len(got) != 1 || got[0] != "890374" {
 		t.Fatalf("%s %v", res.NextState, got)
+	}
+}
+
+const leftKnee = "RX RODILLA IZQUIERDA CONTRASTE (-)"
+
+// secondPage valida la hoja 2 sobre lo que dejó la hoja 1.
+func secondPage(t *testing.T, first *sm.StateResult, extra ...services.CUPSEntry) *sm.StateResult {
+	t.Helper()
+	var cups []services.CUPSEntry
+	_ = json.Unmarshal([]byte(first.UpdateCtx["ocr_cups_json"]), &cups)
+	sess := partialSession(append(cups, extra...))
+	for _, k := range []string{ctxOCRPendingLines, sm.CtxOCRUnreadNames} {
+		sess.SetContext(k, first.UpdateCtx[k])
+	}
+	return validatePartial(t, sess)
+}
+
+// Lo que dejó pendiente o descartado la hoja 1 no se pierde por lo que traiga la hoja 2, salga por donde salga.
+func TestValidateOCR_FirstPagePendingIsNeverLost(t *testing.T) {
+	first := validatePartial(t, partialSession([]services.CUPSEntry{
+		{Code: "890274", Name: neuroConsult, Quantity: 1}, noCode(leftKnee), noCode("MAMOGRAFIA BILATERAL"),
+	}))
+	if first.NextState != sm.StateConfirmOCRResult {
+		t.Fatalf("hoja 1: %s", first.NextState)
+	}
+	pages := map[string]services.CUPSEntry{
+		"la otra rodilla": {Code: "873420", Name: "RX RODILLA DERECHA", Quantity: 1},
+		"una duda ligada": noCode("SEDACION PARA CONSULTA EXTERNA RARA"),
+		"un medicamento":  {Code: "861411", Name: "INYECCION DE TOXINA BOTULINICA", Quantity: 1},
+		"cantidad de más": {Code: "883511", Name: "RM RODILLA", Quantity: 150},
+		"otro cualquiera": {Code: "883101", Name: "RM CEREBRO", Quantity: 1},
+	}
+	for name, extra := range pages {
+		res := secondPage(t, first, extra)
+		for _, want := range []string{leftKnee, "MAMOGRAFIA"} {
+			if !strings.Contains(res.UpdateCtx[sm.CtxOCRUnreadNames], want) {
+				t.Errorf("%s: el asesor pierde %q (%s): %q", name, want, res.NextState, res.UpdateCtx[sm.CtxOCRUnreadNames])
+			}
+		}
+		if res.NextState == sm.StateMedicationCheckExcel {
+			t.Errorf("%s: con un renglón pendiente no pasa al flujo de medicamentos", name)
+		}
+	}
+	solved := secondPage(t, first, services.CUPSEntry{Code: "873420", Name: "RX RODILLA IZQUIERDA", Quantity: 1})
+	if got := solved.UpdateCtx[sm.CtxOCRUnreadNames]; strings.Contains(got, "RODILLA") || !strings.Contains(got, "MAMOGRAFIA") {
+		t.Errorf("la rodilla ya se leyó y la mamografía sigue: %q", got)
+	}
+}
+
+// Ya confirmada la orden, el asesor sigue viendo lo que quedó por fuera.
+func TestOrderGroup_ShowsUnreadAfterConfirm(t *testing.T) {
+	sess := testSess(sm.StateSearchSlots)
+	sess.SetContext("cups_code", "890274")
+	sess.SetContext(sm.CtxOCRUnreadNames, leftKnee)
+	if text := buildAgentSummary(sess, "890274", ""); !strings.Contains(text, leftKnee) {
+		t.Errorf("%s", text)
 	}
 }

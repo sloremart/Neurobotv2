@@ -52,7 +52,7 @@ var orderPhrases = strings.NewReplacer(
 	"RAYOS X", " RADIOGRAFIA ",
 	// El catálogo escribe el control de las dos maneras a la vez; las órdenes, de una. Y «externa» es dónde se atiende.
 	"CONTROL O DE SEGUIMIENTO", " CONTROL ", "CONTROL O SEGUIMIENTO", " CONTROL ", "CONTROL Y SEGUIMIENTO", " CONTROL ",
-	"CONSULTA DE SEGUIMIENTO", " CONSULTA CONTROL ", "CONSULTA EXTERNA", " CONSULTA ",
+	"CONSULTA EXTERNA", " CONSULTA ",
 	// El PET es siempre de cuerpo entero (asunto 12): la extensión escrita no lo distingue (R6-M1).
 	"CUERPO ENTERO", " ", "CUERPO COMPLETO", " ",
 )
@@ -88,7 +88,9 @@ var orderAbbreviations = map[string]string{
 	"DORSOLUMBAR": "DORSAL LUMBAR", "TORACOLUMBAR": "DORSAL LUMBAR",
 	"SACROCOXIGEA": "SACRO COXIS", "SACROCOCCIGEA": "SACRO COXIS",
 	"OBSTETRICO": "OBSTETRICA",
-	"PEDIATRICO": "PEDIATRICA", "PEDIATRIA": "PEDIATRICA", "MAMARIA": "MAMA", "MAMAS": "MAMA",
+	// El catálogo escribe «CONTROL O DE SEGUIMIENTO»; las órdenes, cualquiera de los dos.
+	"SEGUIMIENTO": "CONTROL",
+	"PEDIATRICO":  "PEDIATRICA", "PEDIATRIA": "PEDIATRICA", "MAMARIA": "MAMA", "MAMAS": "MAMA",
 	// Sinónimos anatómicos de las órdenes (revisión, ronda 2): sin ellos la guarda de región escalaría
 	// órdenes correctas.
 	"TIBIA": "PIERNA", "PERONE": "PIERNA", "HUMERO": "BRAZO", "FEMUR": "MUSLO",

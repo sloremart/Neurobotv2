@@ -571,22 +571,23 @@ func parseOrderResponse(content string) *OCRResult {
 var orderHeadings = map[string]bool{"CONSULTA EXTERNA": true, "ORDEN MEDICA": true, "ORDENES MEDICAS": true, "PROCEDIMIENTOS": true}
 
 // cleanReadEntries limpia lo leído: los códigos con puntos o «null» (utils.CleanReadCupCode) y los encabezados sin
-// código. Si un encabezado es lo único que se leyó se conserva: así el paciente dice qué examen trae su orden.
+// código ni más datos. Si un encabezado es lo único que se leyó se conserva: así el paciente dice qué examen trae su orden.
 func cleanReadEntries(cups []CUPSEntry) []CUPSEntry {
-	kept := make([]CUPSEntry, 0, len(cups))
+	kept, cleaned := make([]CUPSEntry, 0, len(cups)), make([]CUPSEntry, 0, len(cups))
 	for _, c := range cups {
 		c.Code = utils.CleanReadCupCode(c.Code)
 		if strings.EqualFold(strings.TrimSpace(c.Name), "null") {
 			c.Name = ""
 		}
-		if c.Code != "" || !orderHeadings[strings.Join(strings.Fields(FoldText(c.Name)), " ")] {
+		cleaned = append(cleaned, c)
+		if c.Code != "" || c.IsInterconsulta || strings.TrimSpace(c.Observations) != "" || !orderHeadings[strings.Join(strings.Fields(FoldText(c.Name)), " ")] {
 			kept = append(kept, c)
 			continue
 		}
 		slog.Info("ocr: encabezado de la orden leído como procedimiento")
 	}
 	if len(kept) == 0 {
-		return cups
+		return cleaned
 	}
 	return kept
 }

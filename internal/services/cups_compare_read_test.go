@@ -29,6 +29,9 @@ func TestCompareReadToCatalog(t *testing.T) {
 		{"CONSULTA DE CONTROL CON FISIATRIA", physCtrl, CupsNamesEqual},
 		{"CONSULTA DE SEGUIMIENTO POR NEUROLOGIA", neuCtrl, CupsNamesEqual},
 		{"CONSULTA EXTERNA DE CONTROL NEUROLOGIA", neuCtrl, CupsNamesEqual},
+		{"SEGUIMIENTO POR NEUROLOGIA", neuCtrl, CupsNamesEqual},
+		{"CONSULTA SEGUIMIENTO NEUROLOGIA", neuCtrl, CupsNamesEqual},
+		{"RM CEREBRO SIMPLE", brain, CupsNamesByPrefix}, // el catálogo no dice «simple»: duda, no descarte
 		// Lo que cambia el estudio lo sigue cambiando.
 		{"CONSULTA DE CONTROL NEUROLOGIA", neuFirst, CupsNamesDiffer},
 		{"CONSULTA DE CONTROL NEUROCIRUGIA", neuCtrl, CupsNamesDiffer},
@@ -127,7 +130,7 @@ func (c codeCatalog) FindByCode(_ context.Context, code string) (*domain.Procedu
 // Una errata del asesor se le devuelve a él: no llega al paciente como si fuera su orden.
 func TestAgentUnknownCupsProblem(t *testing.T) {
 	catalog := codeCatalog{"871121": true, "891509": true, "890202": false}
-	ok := []string{"871121", "891509-16", "871121:2", "8711210100", "891402", "000000", "87.1.1.21"}
+	ok := []string{"871121", "891509-16", "871121:2", "8711210100", "891402", "000000", "87.1.1.21", "871121,891509", "871121 890202"}
 	for _, text := range ok {
 		if got := AgentUnknownCupsProblem(context.Background(), catalog, ParseAgentCups(text)); got != "" {
 			t.Errorf("%s se acepta: %q", text, got)
@@ -160,6 +163,29 @@ func TestMayBeSameStudy(t *testing.T) {
 	} {
 		if got := MayBeSameStudy(c.read, c.catalog); got != c.want {
 			t.Errorf("%q y %q = %v", c.read, c.catalog, got)
+		}
+	}
+}
+
+// «SEGUIMIENTO NEUROLOGIA ADULTO» no puede quedarse sin candidatos: se descartaría en silencio.
+func TestResolveCupsByName_FollowUpKeepsCandidates(t *testing.T) {
+	catalog := catalogFromTSV(t, "testdata/cups_catalog_active.tsv")
+	for _, read := range []string{"SEGUIMIENTO NEUROLOGIA ADULTO", "SEGUIMIENTO POR NEUROLOGIA CLINICA", "SEGUIMIENTO NEUROLOGIA PRESENCIAL"} {
+		res := ResolveCupsByName(read, catalog, false, nil)
+		if !containsCode(res.Candidates, "890374") {
+			t.Errorf("%q: %+v", read, res.Candidates)
+		}
+	}
+}
+
+func TestCleanReadEntries_HeadingWithData(t *testing.T) {
+	if got := cleanReadEntries([]CUPSEntry{{Code: "null", Name: "CONSULTA EXTERNA"}}); len(got) != 1 || got[0].Code != "" {
+		t.Errorf("solo el encabezado, ya limpio: %+v", got)
+	}
+	rm := CUPSEntry{Code: "883101", Name: "RM"}
+	for _, c := range []CUPSEntry{{Name: "CONSULTA EXTERNA", Observations: "neurología"}, {Name: "CONSULTA EXTERNA", IsInterconsulta: true}} {
+		if got := cleanReadEntries([]CUPSEntry{rm, c}); len(got) != 2 {
+			t.Errorf("el encabezado con datos se conserva: %+v", got)
 		}
 	}
 }
