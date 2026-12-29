@@ -1313,7 +1313,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				}
 
 				if proc == nil || mismatch {
-					r := resolver.resolve(ctx, cup)
+					r := resolver.resolve(ctx, cup, proc)
 					switch {
 					case r.proc != nil:
 						observability.Emit(trace, "agendar", "cups_corregido", observability.EmitOpts{
@@ -1330,7 +1330,11 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 						observability.Emit(trace, "agendar", "cups_duda", observability.EmitOpts{
 							Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"leido": cup.Code, "candidatos": codes},
 						})
-						doubts = append(doubts, cupsDoubtNote(cup, r.candidates))
+						if mismatch {
+							doubts = append(doubts, cupsMismatchNote(cup, proc, r.candidates))
+						} else {
+							doubts = append(doubts, cupsDoubtNote(cup, r.candidates))
+						}
 						doubtCandidates = append(doubtCandidates, codes...)
 						pending = append(pending, pendingLine{Name: cup.Name, Code: cup.Code, Candidates: codes, holdsOrder: holdsBySedation(cup)})
 						continue

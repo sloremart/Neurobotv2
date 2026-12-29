@@ -442,3 +442,55 @@ func TestProcessOrderMedia_NewOrderClearsPreviousCorrections(t *testing.T) {
 		t.Errorf("una orden nueva borra las correcciones de la anterior: %v", res.ClearCtx)
 	}
 }
+
+// El código y el nombre de la orden son de dos estudios del catálogo y la segunda lectura confirma el código: no se
+// sabe cuál de los dos vale. Es duda, con los dos códigos en la nota.
+func TestValidateOCR_ConfirmedCodeWithAnotherStudyNameIsADoubt(t *testing.T) {
+	catalog := seedCatalog(t)
+	for _, c := range []struct{ code, name, named string }{
+		{"881434", "ECOGRAFIA OBSTETRICA CON TRANSLUCENCIA NUCAL", "881436"},
+		{"881434", "ECOGRAFÍA OBSTÉTRICA CON TRASLUCENCIA NUCAL", "881436"},
+		{"890364", "CONSULTA DE CONTROL O DE SEGUIMIENTO POR ESPECIALISTA EN NEUROLOGÍA", "890374"},
+	} {
+		reader := &fakeCupsReader{code: c.code}
+		res, sink, _ := runValidateWith(t, catalog, []services.CUPSEntry{{Code: c.code, Name: c.name, Quantity: 1}}, testOrderURL, reader)
+		if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonCupsPossibleMisread {
+			t.Errorf("%s «%s»: %s / %q", c.code, c.name, res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+			continue
+		}
+		note := res.UpdateCtx["escalation_note"]
+		for _, want := range []string{c.code + " es «", c.named + " «", oneLine(c.name)} {
+			if !strings.Contains(note, want) {
+				t.Errorf("la nota debe traer %q: %q", want, note)
+			}
+		}
+		if reader.calls != 1 || len(corrections(t, res)) != 0 || sink.FindStep("agendar", "cups_duda") == nil {
+			t.Errorf("%s: lecturas=%d correcciones=%v", c.code, reader.calls, corrections(t, res))
+		}
+	}
+}
+
+// El nombre de una especialidad que Neuro no atiende no es un estudio del catálogo: se descarta como siempre.
+func TestValidateOCR_ConfirmedCodeWithForeignSpecialtyIsDiscarded(t *testing.T) {
+	catalog := seedCatalog(t)
+	for _, specialty := range []string{"OTORRINOLARINGOLOGÍA", "PSIQUIATRÍA", "ORTOPEDIA Y TRAUMATOLOGIA"} {
+		read := domain.Procedure{Code: "890364", Name: "CONSULTA DE CONTROL O DE SEGUIMIENTO POR ESPECIALISTA EN " + specialty}
+		res, sink, _ := runValidateWith(t, append([]domain.Procedure{otherProc}, catalog...), orderWith(read), testOrderURL, &fakeCupsReader{code: "890364"})
+		assertDiscardedAsToday(t, res, sink, read.Code)
+	}
+}
+
+// «OBSTETRICA» sin tilde con 881435 es el estudio del catálogo: sigue, sin segunda lectura.
+func TestValidateOCR_AccentIsNotAnotherSpecialty(t *testing.T) {
+	reader := &fakeCupsReader{}
+	res, _, _ := runValidateWith(t, seedCatalog(t), []services.CUPSEntry{
+		{Code: "881435", Name: "ECOGRAFIA OBSTETRICA CON EVALUACION DE CIRCULACION PLACENTARIA Y FETAL", Quantity: 1},
+		{Code: "881437", Name: "ECOGRAFÍA OBSTÉTRICA CON DETALLE ANATÓMICO [20-24 SEMANAS]//", Quantity: 1},
+	}, testOrderURL, reader)
+	if res.NextState != sm.StateConfirmOCRResult || reader.calls != 0 {
+		t.Fatalf("estado = %s, lecturas = %d", res.NextState, reader.calls)
+	}
+	if got := validatedCodes(t, res); !slices.Equal(got, []string{"881435", "881437"}) {
+		t.Errorf("CUPS = %v", got)
+	}
+}
