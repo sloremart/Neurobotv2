@@ -298,6 +298,13 @@ func ReadsFollowUp(name string) bool {
 	return slices.Contains(strings.Fields(canonicalOrderName(name)), "CONTROL")
 }
 
+// ReadsAssessmentAndFollowUp dice si el nombre leído pide valorar y, además, control o seguimiento.
+func ReadsAssessmentAndFollowUp(name string) bool {
+	return ReadsFollowUp(name) && slices.ContainsFunc(strings.Fields(canonicalOrderName(name)), func(w string) bool {
+		return w == "VALORACION" || w == "VALORAR"
+	})
+}
+
 // compareReadNames compara dos nombres leídos de la misma orden, para decidir si uno se descarta. Es más
 // estricta que la asignación por nombre, porque aquí un error pierde un procedimiento sin que nadie lo vea:
 //   - CupsNamesEqual (se descarta): tras quitar el ruido, las mismas palabras en los dos sentidos, con el

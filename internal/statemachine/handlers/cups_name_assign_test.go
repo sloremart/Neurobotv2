@@ -399,6 +399,24 @@ func TestValidateOCR_InterconsultaOfFollowUpSeesTheWholeCatalog(t *testing.T) {
 	}
 }
 
+// «Valoración y seguimiento» suele ser una primera remisión: no se sabe cuál de las dos es.
+func TestValidateOCR_InterconsultaOfAssessmentAndFollowUpIsADoubt(t *testing.T) {
+	for _, name := range []string{
+		"VALORACION Y SEGUIMIENTO POR NEUROLOGIA", "Valoración y control por neurología", "VALORAR Y CONTROL NEUROLOGIA",
+	} {
+		cup := noCode(name)
+		cup.IsInterconsulta = true
+		reader := &fakeCupsReader{choice: "890374"}
+		res, _ := runNameAssign(t, []services.CUPSEntry{cup}, reader)
+		assertNameDoubt(t, res, name)
+		for _, code := range []string{"890274", "890374"} {
+			if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, code) {
+				t.Errorf("%q: la nota debe traer %s: %q", name, code, note)
+			}
+		}
+	}
+}
+
 // Un «código» de menos de seis cifras que no está en el catálogo es una mala lectura: el procedimiento va por su nombre.
 func TestValidateOCR_ShortCodeIsReadAsNoCode(t *testing.T) {
 	coded := func(code, name string) []services.CUPSEntry {

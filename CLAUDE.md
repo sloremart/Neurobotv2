@@ -688,7 +688,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   que ENCAJA: las mismas palabras de contenido en los dos sentidos (salvo `orderNoise`, `catalogNoise` y lo que
   el catálogo pone entre paréntesis) y lo mismo en cada grupo de calificadores (contraste, primera vez/control,
   pediátrica/adultos, lado, superior/inferior, vía, marcador PET, modalidad, doppler, columna, región,
-  números). Interconsulta → solo consultas de primera vez (asuntos 1, 8, 10), salvo que diga control o seguimiento (`ReadsFollowUp`): todo el catálogo. Con candidatos pero sin asignación
+  números). Interconsulta → solo consultas de primera vez (asuntos 1, 8, 10), salvo que diga control o seguimiento (`ReadsFollowUp`): todo el catálogo; «valoración y seguimiento/control» es duda, con las dos consultas. Con candidatos pero sin asignación
   segura → agente (`ocr_sin_codigo`, nota con nombre y candidatos); SIN candidatos → se descarta como antes
   (cuenta como omitido) y queda en `CtxOCRUnreadNames`; si la orden se queda sin CUPS, escala como la orden sin
   código. `/bot orden` con un procedimiento sin código se le rechaza al agente pidiendo el código. Lo asignado:
