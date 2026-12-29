@@ -29,13 +29,32 @@ var (
 	// asesores nadie lo guarda. En minúsculas y sin tildes.
 	guardContactRe = regexp.MustCompile(`\b(?:caso|solicitud)\b[^.?!]{0,20}\bqueda(?:ra)? (?:pendiente|guardad[oa]|en (?:cola|espera))\b|` +
 		`\bte (?:contactar|llamar|escribir)(?:a|an|emos)\b|\bte (?:va|van|vamos) a (?:contactar|llamar|escribir)\b`)
-	// guardNoContactRe es lo contrario («tu caso no queda guardado», «nadie te llamará»): se quita antes de mirar.
-	guardNoContactRe = regexp.MustCompile(`\b(?:no|nunca|tampoco|ni) (?:se |te )?queda(?:ra)? (?:pendiente|guardad[oa]|en (?:cola|espera))\b|` +
-		`\b(?:no|nunca|tampoco|ni|nadie) te (?:(?:contactar|llamar|escribir)(?:a|an|emos)|(?:va|van|vamos) a (?:contactar|llamar|escribir))\b`)
-	// guardLaterRe es la promesa que sigue a una negación («hoy no te llamarán, pero sí mañana»): con ella no se quita nada.
-	guardLaterRe = regexp.MustCompile(`\bsino\b|\bte (?:contactamos|llamamos|escribimos)\b|` +
-		`\bpero (?:si (?:mañana|despues|luego|mas tarde|el (?:lunes|martes|miercoles|jueves|viernes|sabado|proximo))\b|` +
-		`(?:mañana|despues|luego|mas tarde)(?: si)?(?:[.,;!]|$))`)
+	// guardNotKeptRe es la negación de que el caso queda guardado; guardNoContactRe, la de que alguien lo contactará. Se
+	// quitan antes de mirar si nada en el texto las revierte (promisesContact).
+	guardNotKeptRe   = regexp.MustCompile(`\b(?:no|nunca|tampoco|ni) (?:se |te )?queda(?:ra)? (?:pendiente|guardad[oa]|en (?:cola|espera))\b`)
+	guardNoContactRe = regexp.MustCompile(`\b(?:no|nunca|tampoco|ni|nadie) te (?:(?:contactar|llamar|escribir)(?:a|an|emos)|(?:va|van|vamos) a (?:contactar|llamar|escribir))\b`)
+	// guardTimeRe es una referencia de tiempo: «no te llamarán hoy» deja abierto que sea otro día.
+	guardTimeRe = regexp.MustCompile(`\d|\b(?:hoy|ahora|hasta|antes|mañana|luego|despues|tarde|noche|pronto|todavia|aun|primer[ao]?|momento|rato|enseguida|` +
+		`horas?|minutos?|dias?|semanas?|lunes|martes|miercoles|jueves|viernes|sabado|domingo|proxim[oa]s?)\b`)
+	// guardDoubleNoRe es la doble negación («nadie dijo que no te llamarán»).
+	guardDoubleNoRe = regexp.MustCompile(`\b(?:no|nunca|nadie)\b[^.,;:?!]{0,30}\bque no\b`)
+	// guardRevertRe es lo que, junto a una negación, la revierte o promete otra cosa: ante la duda se bloquea.
+	guardRevertRe = regexp.MustCompile(strings.Join([]string{
+		`\bsino\b`, `\bno solo\b`, `\bno es que\b`, `\bno (?:creas|pienses|dudes|digo)\b`,
+		`\bte (?:\w+ ){0,2}(?:contact|llam|escrib|atend|atiend|busc|avis|respond)\w*`, `\b(?:contactar|llamar|escribir|avisar)(?:te|le|lo)\b`,
+		`\bse (?:comunic|contact|pon)\w+`,
+		`\bl[oa]s? (?:\w+ )?(?:har|hac|tom|revis|atiend|atend|guard|dej|registr|pas|ve\b|vera)\w*`,
+		`\bqueda(?:ra)? (?:con|en manos|a cargo|registrad)`, `\bguardad[oa] (?:hasta|todavia|aun)\b`,
+		`\b(?:pero|aunque|y)\b[^.?!]{0,30}\bsi(?:[.,;!]|$)`, `\bpero si (?:mañana|despues|luego|mas tarde|a |el |en )`,
+		`\bhasta que\b`,
+	}, "|"))
+	// guardHarmlessRe son menciones del equipo o verbos con «te» que no prometen nada; se quitan antes de guardOthersRe,
+	// que son las demás menciones de otra persona o de algo que harán otros.
+	guardHarmlessRe = regexp.MustCompile(`\bno hay (?:\w+ ){0,3}?(?:asesor\w*|equipo|personas?)\b|\bescrib\w+ (?:la palabra )?[«"*]?asesor\b|` +
+		`\bsi (?:\w+ ){0,2}(?:quieres|prefieres|necesitas) (?:hablar )?(?:con )?(?:un|una) (?:asesora?|persona)\b|` +
+		`\bte (?:parece|sirve|conviene|toca|ayude|gustaria|interesa|queda|falta|pide|pida|explique|muestre|diga|guie|devuelva)\b`)
+	guardOthersRe = regexp.MustCompile(`\b(?:asesor\w*|equipo|alguien|nosotros|companer\w*|compañer\w*|colegas?|personas?)\b|\bya l[oa]s?\b|\brecibiras\b|` +
+		`\bte \w+(?:a|an|e|en|amos|emos|imos)\b|\b\w*(?:aran|eran|iran|aremos|eremos|iremos)\b`)
 	// guardNarrationRe delata un texto que el modelo escribe para sí mismo (lo que entiende o lo que va a
 	// hacer) y no para el paciente. Se busca en minúsculas y sin tildes; al paciente se le tutea, así que
 	// «le hago», «le pregunto» o «el paciente» nunca van dirigidos a él.
@@ -115,10 +134,18 @@ func (st *stay) blockReason(text string) string {
 
 // promisesContact dice si el texto (en minúsculas y sin tildes) promete que el caso queda guardado o que lo contactarán.
 func promisesContact(lower string) bool {
-	if !guardLaterRe.MatchString(lower) {
-		lower = guardNoContactRe.ReplaceAllString(lower, "")
+	if !guardContactRe.MatchString(lower) {
+		return false
 	}
-	return guardContactRe.MatchString(lower)
+	if guardDoubleNoRe.MatchString(lower) {
+		return true
+	}
+	rest := guardNotKeptRe.ReplaceAllString(lower, "")
+	if !guardTimeRe.MatchString(lower) {
+		rest = guardNoContactRe.ReplaceAllString(rest, "")
+	}
+	return guardContactRe.MatchString(rest) || guardRevertRe.MatchString(rest) ||
+		guardOthersRe.MatchString(guardHarmlessRe.ReplaceAllString(rest, ""))
 }
 
 // priceWords son las palabras del guard que delatan un precio; las demás de «promesa o precio» son
