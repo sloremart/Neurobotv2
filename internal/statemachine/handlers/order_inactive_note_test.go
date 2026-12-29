@@ -165,3 +165,28 @@ func TestOmittedNote_FirstInNoCodeNote(t *testing.T) {
 		t.Errorf("nota: %q", got)
 	}
 }
+
+// Los inactivos que se hacen con otro código, o junto a otro estudio, salen neutros aun con su propio nombre.
+func TestOmittedNote_ReplacedCodesAreNeutral(t *testing.T) {
+	catalog := seedCatalog(t)
+	pending := map[string]bool{
+		"891508": true, "954621": true, "954622": true, "998702": true, "879911": true, "879205": true,
+		"954627": true, "954628": true, "954629": true, "883590": true,
+	}
+	for _, p := range catalog {
+		base := utils.BaseCupCode(p.Code)
+		if _, listed := pending[base]; !listed || p.IsActive {
+			continue
+		}
+		pending[base] = false
+		got := omittedNote(t, catalog, services.CUPSEntry{Code: p.Code, Name: p.Name})
+		if strings.Contains(got, firmNote) || !strings.Contains(got, p.Code+" (código inactivo en el catálogo; la orden dice «") {
+			t.Errorf("%s: %q", p.Code, got)
+		}
+	}
+	for code, missing := range pending {
+		if missing {
+			t.Errorf("%s no está inactivo en la semilla", code)
+		}
+	}
+}

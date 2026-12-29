@@ -23,9 +23,12 @@ const (
 // plainCupsCode es un CUPS de seis dígitos, con su cantidad o sin ella.
 var plainCupsCode = regexp.MustCompile(`^\d{6}(-\d+)?$`)
 
-// replacedCupsCodes son los códigos inactivos de estudios que Neuro hace con otro código y otro nombre
-// (neuroconducción, 891509; potenciales auditivos, 954626).
-var replacedCupsCodes = map[string]bool{"891508": true, "954621": true, "954622": true}
+// replacedCupsCodes son los códigos base inactivos de estudios que Neuro sí hace: se hacen con otro código o van
+// junto a otro estudio (la sedación).
+var replacedCupsCodes = map[string]bool{
+	"891508": true, "954621": true, "954622": true, "954627": true, "954628": true, "954629": true,
+	"879205": true, "879911": true, "883590": true, "998702": true,
+}
 
 // omittedCode es un código omitido. El porqué se calcula solo si la orden acaba en una nota.
 type omittedCode struct {
