@@ -271,6 +271,11 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 					), nil
 			}
 
+			question := "¿Cuentas con una *orden médica* para este procedimiento?"
+			if sentLink(msg) {
+				question = orderLinkAskText + "\n\n" + question
+				msg.Text = "[el paciente envió un enlace]" // el enlace no va a los eventos
+			}
 			result, selected := sm.ValidateButtonResponse(sess, msg, "has_order_yes", "has_order_no")
 			if result != nil {
 				// Reintentos agotados: el paciente recibe el aviso de la escalación, no la pregunta otra vez.
@@ -278,7 +283,7 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 					return result, nil
 				}
 				result.Messages = []sm.OutboundMessage{&sm.ButtonMessage{
-					Text: "¿Cuentas con una *orden médica* para este procedimiento?",
+					Text: question,
 					Buttons: []sm.Button{
 						{Text: "Sí, tengo orden", Payload: "has_order_yes"},
 						{Text: "No tengo orden", Payload: "has_order_no"},
@@ -874,7 +879,26 @@ func uploadNonMedia(sess *session.Session, birdClient *bird.Client, msg bird.Inb
 		}
 	}
 
-	return sm.RetryOrEscalate(sess, "Estoy esperando una *foto o PDF* de tu orden médica. Por favor envía el archivo."), nil
+	text := "Estoy esperando una *foto o PDF* de tu orden médica. Por favor envía el archivo."
+	if sentLink(msg) {
+		text = orderLinkText
+	}
+	return sm.RetryOrEscalate(sess, text), nil
+}
+
+// Aviso de cada paso que espera la orden cuando el paciente manda un enlace en vez del archivo.
+const (
+	orderLinkText = "No puedo abrir enlaces. Descarga o comparte tu orden médica como *PDF*, o tómale una *foto*, " +
+		"y envía el archivo en este mismo chat."
+	orderLinkEmgText = "No puedo abrir enlaces. Descarga o comparte la orden de la electromiografía como *PDF*, " +
+		"o tómale una *foto*, y envía el archivo en este mismo chat."
+	orderLinkAskText = "No puedo abrir enlaces. Si tienes tu orden, descárgala como *PDF* o tómale una *foto*, " +
+		"oprime *Sí, tengo orden* y envía el archivo en este mismo chat."
+)
+
+// sentLink dice si el paciente escribió un enlace (no un botón).
+func sentLink(msg bird.InboundMessage) bool {
+	return !msg.IsPostback && utils.ContainsLink(msg.Text)
 }
 
 // orderUnprocessableEscalationText es el aviso al paciente cuando VALIDATE_OCR pasa la orden a un

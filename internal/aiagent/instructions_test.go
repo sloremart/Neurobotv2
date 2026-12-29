@@ -476,3 +476,22 @@ func TestInstructions_KnowsTheClinicLegalName(t *testing.T) {
 		}
 	}
 }
+
+// El bot tampoco abre enlaces: se le explica al paciente y el archivo se pide devolviéndolo al bot.
+func TestInstructions_LinksAreNotOpened(t *testing.T) {
+	for _, reason := range []string{"max_reintentos", "cups_no_validos", "paciente_pidio_asesor", "siau"} {
+		got := instructions(reason, sm.StateUploadMedicalOrder)
+		for _, want := range []string{
+			"Ni tú ni el bot pueden abrir enlaces",
+			"si es su orden, devuélvelo al bot con la opción del menú de retorno que pide la foto de la orden",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: falta %q", reason, want)
+			}
+		}
+	}
+	const reply = "No puedo abrir enlaces. Descarga tu orden en PDF o tómale una foto y envíala en este mismo chat."
+	if why := guardReply(reply, nil); why != "" {
+		t.Errorf("el filtro frena la explicación: %s", why)
+	}
+}
