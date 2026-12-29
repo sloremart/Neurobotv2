@@ -1178,6 +1178,14 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					cup.Code, fromDiagnosis = "", true
 				}
 			}
+			// Un «código» de menos de seis cifras que el catálogo no tiene es una mala lectura: también va por su
+			// nombre. Los cortos del catálogo son reales, y sin nombre no hay qué buscar.
+			shortCode := ""
+			if shortCupsCode.MatchString(strings.TrimSpace(cup.Code)) && strings.TrimSpace(cup.Name) != "" {
+				if proc, _, inactive, err := findActiveProcedure(ctx, procedureRepo, strings.TrimSpace(cup.Code)); proc == nil && inactive == nil && err == nil {
+					shortCode, cup.Code = strings.TrimSpace(cup.Code), ""
+				}
+			}
 			if strings.TrimSpace(cup.Code) != "" {
 				withCode = append(withCode, cup)
 				continue
@@ -1195,6 +1203,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			r := resolver.assignByName(ctx, cup)
 			if r.Code == "" {
 				unreadNames = append(unreadNames, name)
+				if shortCode != "" {
+					omitted = append(omitted, omittedCode{shortCode, func() string { return omittedShort }})
+				}
 				if len(r.Candidates) == 0 {
 					skipped = append(skipped, name)
 					discardNotes = append(discardNotes, cupsNameDoubtNote(name, nil))

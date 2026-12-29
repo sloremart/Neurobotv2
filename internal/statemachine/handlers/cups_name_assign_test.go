@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -395,5 +396,71 @@ func TestValidateOCR_InterconsultaOfFollowUpSeesTheWholeCatalog(t *testing.T) {
 		if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, code) {
 			t.Errorf("la nota debe traer %s: %q", code, note)
 		}
+	}
+}
+
+// Un «código» de menos de seis cifras que no está en el catálogo es una mala lectura: el procedimiento va por su nombre.
+func TestValidateOCR_ShortCodeIsReadAsNoCode(t *testing.T) {
+	coded := func(code, name string) []services.CUPSEntry {
+		return []services.CUPSEntry{{Code: code, Name: name, Quantity: 1}}
+	}
+	for _, code := range []string{"87910", "1609", "87910-2", "88.31.0"} {
+		res, _ := runNameAssign(t, coded(code, "RM DE RODILLA"), nil)
+		if res.NextState != sm.StateConfirmOCRResult {
+			t.Errorf("%s: estado %s, nota %q", code, res.NextState, res.UpdateCtx["escalation_note"])
+		} else if got := validatedCodes(t, res); !slices.Equal(got, []string{"883511"}) {
+			t.Errorf("%s: CUPS = %v", code, got)
+		}
+	}
+
+	// Sin asignación segura, el asesor ve el nombre, los candidatos y el código leído.
+	const doubtful = "RM ARTICULACION SACROILIACA CONTRASTE?"
+	res, _ := runNameAssign(t, coded("1609", doubtful), nil)
+	assertNameDoubt(t, res, doubtful)
+	if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, "1609 ("+omittedShort+")") {
+		t.Errorf("la nota debe traer el código leído: %q", note)
+	}
+	res, _ = runNameAssign(t, coded("87910", "COLONOSCOPIA TOTAL"), nil)
+	if res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonOCRNoCode ||
+		!strings.Contains(res.UpdateCtx[sm.CtxOCRUnreadNames], "COLONOSCOPIA TOTAL") {
+		t.Errorf("sin candidatos: %q, nombres %q", res.UpdateCtx[sm.CtxEscalationReason], res.UpdateCtx[sm.CtxOCRUnreadNames])
+	}
+
+	// Seis cifras, o sin nombre que buscar: como siempre.
+	for _, cups := range [][]services.CUPSEntry{coded("170606", "RM DE RODILLA"), coded("87910", "")} {
+		res, _ := runNameAssign(t, cups, nil)
+		note := res.UpdateCtx["escalation_note"]
+		if res.NextState != sm.StateEscalateToAgent || !strings.Contains(note, cups[0].Code+" ("+omittedUnknown+")") && !strings.Contains(note, "POSIBLE MALA LECTURA") {
+			t.Errorf("%s: %s / %q", cups[0].Code, res.NextState, note)
+		}
+	}
+}
+
+// Los códigos cortos del catálogo son reales, activos o no; y si el catálogo no contesta no se sabe si lo son.
+func TestValidateOCR_RealShortCodesAreKept(t *testing.T) {
+	catalog := seedCatalog(t)
+	short := 0
+	for _, p := range catalog {
+		if len(p.Code) >= 6 {
+			continue
+		}
+		short++
+		if p.IsActive {
+			t.Errorf("%s: la semilla trae inactivos los códigos cortos", p.Code)
+		}
+		if got := omittedNote(t, catalog, services.CUPSEntry{Code: p.Code, Name: p.Name}); !strings.Contains(got, p.Code+" (código inactivo en el catálogo") &&
+			!strings.Contains(got, p.Code+" ("+firmNote) {
+			t.Errorf("%s: %q", p.Code, got)
+		}
+	}
+	if short < 7 {
+		t.Errorf("solo %d códigos cortos en la semilla", short)
+	}
+
+	calls := 0
+	repo := catalogRepo(catalog, &calls)
+	repo.findByCodeFn = func(context.Context, string) (*domain.Procedure, error) { return nil, errors.New("caída") }
+	if got := validateNote(t, repo, services.CUPSEntry{Code: "29102", Name: "Neuroconduccion (cada nervio)"}); !strings.Contains(got, "29102") {
+		t.Errorf("sin catálogo: %q", got)
 	}
 }

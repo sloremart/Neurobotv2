@@ -18,10 +18,14 @@ const (
 	omittedInactive       = "existe en el catálogo pero aquí no se agenda"
 	omittedUnknown        = "no está en el catálogo"
 	omittedOtherSpecialty = "el nombre leído es de otra especialidad"
+	omittedShort          = "tiene menos de seis cifras y no está en el catálogo: pudo leerse mal"
 )
 
 // plainCupsCode es un CUPS de seis dígitos, con su cantidad o sin ella.
 var plainCupsCode = regexp.MustCompile(`^\d{6}(-\d+)?$`)
+
+// shortCupsCode es un número de menos de seis cifras: un CUPS tiene seis, salvo unos pocos viejos del catálogo.
+var shortCupsCode = regexp.MustCompile(`^(?:\d[. ]*){1,5}(-\d+)?$`)
 
 // replacedCupsCodes son los códigos base inactivos de estudios que Neuro sí hace: se hacen con otro código o van
 // junto a otro estudio (la sedación).
