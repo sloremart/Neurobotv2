@@ -36,9 +36,9 @@ var (
 	// guardElsewhereRe delata que manda el examen a otro centro: el asistente no puede saberlo (no ve la
 	// autorización) y el paciente se va. Va por frases, en minúsculas y sin tildes (sendsElsewhere). «Hace»
 	// exige el pronombre: «hace un mes te vieron en otra clínica» es tiempo. «Otra sede» no cuenta: hay dos.
-	guardElsewhereRe = regexp.MustCompile(`\bes para otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad)s?\b|\b(?:(?:se|te|lo|la) (?:hacen?|realizan?)|haran?|realizaran?|hacer(?:se|te)\w*|(?:debes|tienes que)|dirigid[oa]|autorizad[oa])\b(?:[^,]{0,40})?\b(?:en|a|para) otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b|\b(?:hacen?|haran?|realizan?|realizaran?) otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b`)
+	guardElsewhereRe = regexp.MustCompile(`(?:\bexamen\b[^,]{0,30}\b|, )(?:es|queda) en otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b|\bes para otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad)s?\b|\b(?:(?:se|te|lo|la) (?:hacen?|realizan?)|haran?|realizaran?|hacer(?:se|te)\w*|(?:debes|tienes que|tendrias que|te toca)|dirigid[oa]|autorizad[oa])\b(?:[^,]{0,40})?\b(?:en|a|para) otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b|\b(?:hacen?|haran?|realizan?|realizaran?) otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b`)
 	// guardNotElsewhereRe es lo contrario («no se hace en otro centro»): se quita antes de mirar.
-	guardNotElsewhereRe = regexp.MustCompile(`\bno (?:(?:(?:se|te|lo|la) )*(?:hacen?|haran?|realizan?|realizaran?|es|debes|tienes que)\b[^,]{0,40}?)?\b(?:en|a|para) otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b`)
+	guardNotElsewhereRe = regexp.MustCompile(`\b(?:no|nunca) (?:(?:(?:se|te|lo|la) )*(?:hacen?|haran?|realizan?|realizaran?|es|esta|debes|tienes que|necesitas)\b[^,]{0,40}?)?\b(?:en|a|para) otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b`)
 	guardSentenceRe     = regexp.MustCompile(`[^.?!;\n]+[.?!;\n]?`)
 )
 
@@ -128,10 +128,15 @@ func GuardCategory(why string) string {
 	return "promesa"
 }
 
-// sendsElsewhere dice si alguna frase manda al paciente a otro centro. Una pregunta no afirma nada.
+// sendsElsewhere dice si alguna frase manda al paciente a otro centro. Una pregunta no afirma nada; lo que va antes del
+// «¿» sí.
 func sendsElsewhere(lower string) bool {
 	for _, s := range guardSentenceRe.FindAllString(lower, -1) {
-		if !strings.HasSuffix(s, "?") && guardElsewhereRe.MatchString(guardNotElsewhereRe.ReplaceAllString(s, "")) {
+		s, _, asks := strings.Cut(s, "¿")
+		if !asks && strings.HasSuffix(s, "?") {
+			continue
+		}
+		if guardElsewhereRe.MatchString(guardNotElsewhereRe.ReplaceAllString(s, "")) {
 			return true
 		}
 	}
