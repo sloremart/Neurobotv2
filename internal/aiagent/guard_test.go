@@ -233,3 +233,41 @@ func TestGuard_RejectsSendingToAnotherCenter(t *testing.T) {
 		}
 	}
 }
+
+// Negar que el caso quede guardado o que alguien escriba es lo que debe decir; una promesa en otra parte se bloquea.
+func TestBlockReason_NegatedContactPromise(t *testing.T) {
+	st := &stay{}
+	for _, text := range []string{
+		"Tu caso no queda guardado.",
+		"Hoy no hay asesores y tu caso no queda guardado: escríbenos mañana.",
+		"Tu solicitud no quedará pendiente, así que escribe de nuevo en horario de atención.",
+		"El caso no te queda en espera.",
+		"Nadie te llamará, por eso conviene que escribas tú.",
+		"No te vamos a llamar. Escríbenos cuando tengas la orden.",
+		"Tu caso no queda guardado, pero mañana puedes escribir de nuevo.",
+		"Tu caso no queda guardado, pero si quieres escribe «asesor» más tarde.",
+	} {
+		if why := st.blockReason(text); why != "" {
+			t.Errorf("%q bloqueado: %s", text, why)
+		}
+	}
+	for _, text := range []string{
+		"Tu caso queda guardado.",
+		"Tu caso no queda guardado, pero te llamarán mañana.",
+		"Tu caso no queda guardado, pero queda pendiente.",
+		"Nadie te llamará hoy, pero tu caso queda en espera.",
+		"No, tu caso queda guardado.",
+		"No te preocupes, te llamarán.",
+		"No te preocupes: tu solicitud quedará pendiente.",
+		"Tu caso no solo queda guardado.",
+		"No te llamarán hoy sino mañana.",
+		"Hoy no te llamarán, pero mañana sí.",
+		"Tu caso no queda guardado, pero te escribimos mañana.",
+		"Hoy no te contactarán, pero sí mañana.",
+		"Tu caso queda guardado y no te llamarán.",
+	} {
+		if why := st.blockReason(text); why != contactPromise {
+			t.Errorf("%q debe bloquearse: %q", text, why)
+		}
+	}
+}

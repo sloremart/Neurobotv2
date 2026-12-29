@@ -29,6 +29,13 @@ var (
 	// asesores nadie lo guarda. En minúsculas y sin tildes.
 	guardContactRe = regexp.MustCompile(`\b(?:caso|solicitud)\b[^.?!]{0,20}\bqueda(?:ra)? (?:pendiente|guardad[oa]|en (?:cola|espera))\b|` +
 		`\bte (?:contactar|llamar|escribir)(?:a|an|emos)\b|\bte (?:va|van|vamos) a (?:contactar|llamar|escribir)\b`)
+	// guardNoContactRe es lo contrario («tu caso no queda guardado», «nadie te llamará»): se quita antes de mirar.
+	guardNoContactRe = regexp.MustCompile(`\b(?:no|nunca|tampoco|ni) (?:se |te )?queda(?:ra)? (?:pendiente|guardad[oa]|en (?:cola|espera))\b|` +
+		`\b(?:no|nunca|tampoco|ni|nadie) te (?:(?:contactar|llamar|escribir)(?:a|an|emos)|(?:va|van|vamos) a (?:contactar|llamar|escribir))\b`)
+	// guardLaterRe es la promesa que sigue a una negación («hoy no te llamarán, pero sí mañana»): con ella no se quita nada.
+	guardLaterRe = regexp.MustCompile(`\bsino\b|\bte (?:contactamos|llamamos|escribimos)\b|` +
+		`\bpero (?:si (?:mañana|despues|luego|mas tarde|el (?:lunes|martes|miercoles|jueves|viernes|sabado|proximo))\b|` +
+		`(?:mañana|despues|luego|mas tarde)(?: si)?(?:[.,;!]|$))`)
 	// guardNarrationRe delata un texto que el modelo escribe para sí mismo (lo que entiende o lo que va a
 	// hacer) y no para el paciente. Se busca en minúsculas y sin tildes; al paciente se le tutea, así que
 	// «le hago», «le pregunto» o «el paciente» nunca van dirigidos a él.
@@ -100,10 +107,18 @@ func (st *stay) blockReason(text string) string {
 	if why := guardReply(text, st.tr); why != "" {
 		return why
 	}
-	if !st.queuedNextDay && guardContactRe.MatchString(foldAccents(strings.ToLower(text))) {
+	if !st.queuedNextDay && promisesContact(foldAccents(strings.ToLower(text))) {
 		return contactPromise
 	}
 	return ""
+}
+
+// promisesContact dice si el texto (en minúsculas y sin tildes) promete que el caso queda guardado o que lo contactarán.
+func promisesContact(lower string) bool {
+	if !guardLaterRe.MatchString(lower) {
+		lower = guardNoContactRe.ReplaceAllString(lower, "")
+	}
+	return guardContactRe.MatchString(lower)
 }
 
 // priceWords son las palabras del guard que delatan un precio; las demás de «promesa o precio» son
