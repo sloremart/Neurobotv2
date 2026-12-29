@@ -75,39 +75,30 @@ func MayBeSameStudy(read, catalogName string) bool {
 	})
 }
 
-// SameStudyRead dice si otra lectura más clara es el mismo estudio que un renglón que no se entendió: la región o el
-// segmento que decía el renglón, la misma modalidad y ningún calificador contrario. Un contraste que no se entendió no
-// cuenta: es lo que aclara la otra lectura. Un renglón sin región no se puede reconocer: no.
+// clearerMayAdd es lo que una lectura más clara puede precisar sin ser otro estudio; el lado (sideValues) también.
+var clearerMayAdd = map[string]bool{"LATERAL": true, "ARTICULACION": true, "COLUMNA": true}
+
+// SameStudyRead dice si otra lectura más clara es el mismo estudio que un renglón que no se entendió. Todo lo que
+// decía el renglón (sin el contraste, si no se entendía, ni el diagnóstico) tiene que estar en la clara, con el lado,
+// el doppler, FUNCIONAL, DINAMICA o COMPARATIVAS; y la clara solo puede añadir el lado o las proyecciones. Un renglón
+// sin región no se puede reconocer. Ante la duda, no: el renglón se perdería sin que nadie lo viera.
 func SameStudyRead(unclear, clearer string) bool {
-	a, b := canonicalOrderName(unclear), canonicalOrderName(clearer)
-	if levelsContradictRegion(a + " " + b) {
+	head, _, _ := splitDiagnosis(foldProcedureText(unclear))
+	clearHead, _, _ := splitDiagnosis(foldProcedureText(clearer))
+	a, b := canonicalOrderName(head), canonicalOrderName(clearHead)
+	if len(regionGroup.groupValues(a))+len(spineGroup.groupValues(a)) == 0 || levelsContradictRegion(a+" "+b) {
 		return false
 	}
-	hasRegion := false
-	for _, g := range []qualifierGroup{spineGroup, regionGroup} {
-		bv := g.groupValues(b)
-		for v := range g.groupValues(a) {
-			hasRegion = true
-			if !bv[v] && v != "COLUMNA" { // «RX CERVICAL» y «RX COLUMNA CERVICAL» son lo mismo
-				return false
-			}
-		}
-	}
-	if !hasRegion {
+	ac, bc := contrastOf(a), contrastOf(b)
+	if ac != contrastUnknown && ac != bc {
 		return false
 	}
-	if am, bm := modalityGroup.groupValues(a), modalityGroup.groupValues(b); len(am) > 0 && len(bm) > 0 && disjoint(am, bm) {
-		return false
+	said, read := withoutContrast(distinctiveWords(a)), withoutContrast(distinctiveWords(b))
+	missing := func(words, from []string, mayAdd func(string) bool) bool {
+		return slices.ContainsFunc(words, func(w string) bool {
+			return !mayAdd(w) && !slices.ContainsFunc(from, func(o string) bool { return pluralWord(w, o) })
+		})
 	}
-	unclearContrast := contrastOf(a) == contrastUnknown
-	for _, g := range qualifierGroups {
-		if !g.exclusive || unclearContrast && g.silentAs == string(contrastSimple) {
-			continue
-		}
-		av, bv := g.groupValues(a), g.groupValues(b)
-		if len(av) > 0 && len(bv) > 0 && disjoint(av, bv) && !contrastCompatible(av, bv) {
-			return false
-		}
-	}
-	return true
+	return !missing(said, read, func(w string) bool { return clearerMayAdd[w] && w != "LATERAL" }) &&
+		!missing(read, said, func(w string) bool { return clearerMayAdd[w] || sideValues[w] != "" })
 }

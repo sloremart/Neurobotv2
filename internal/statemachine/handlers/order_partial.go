@@ -87,11 +87,23 @@ func mergePendingLines(carried, fresh []pendingLine) []pendingLine {
 // resuelve «RODILLA DERECHA»), porque entonces se perdería sin que nadie lo vea. La foto más clara suele nombrarlo de
 // otra forma: también vale si trajo uno de sus códigos candidatos y es el mismo estudio (SameStudyRead).
 func splitSolvedLines(prev []pendingLine, validReads []services.CUPSEntry) (carried, solved []pendingLine) {
+	used := make([]bool, len(validReads)) // una lectura más clara resuelve un solo renglón
 	for _, l := range prev {
 		if slices.ContainsFunc(validReads, func(read services.CUPSEntry) bool {
-			return services.CompareUncodedReadings(services.CUPSEntry{Name: l.Name}, services.CUPSEntry{Name: read.Name}) != services.CupsNamesDiffer ||
-				l.hasCandidate(read.Code) && services.SameStudyRead(l.Name, read.Name)
+			return services.CompareUncodedReadings(services.CUPSEntry{Name: l.Name}, services.CUPSEntry{Name: read.Name}) != services.CupsNamesDiffer
 		}) {
+			solved = append(solved, l)
+			continue
+		}
+		clearer := -1
+		for i, read := range validReads {
+			if !used[i] && l.hasCandidate(read.Code) && services.SameStudyRead(l.Name, read.Name) {
+				clearer = i
+				break
+			}
+		}
+		if clearer >= 0 {
+			used[clearer] = true
 			solved = append(solved, l)
 			continue
 		}

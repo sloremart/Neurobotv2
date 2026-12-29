@@ -274,6 +274,19 @@ func TestSplitSolvedLines_ClearerPhoto(t *testing.T) {
 	}
 }
 
+// Una sola lectura clara no resuelve dos renglones.
+func TestSplitSolvedLines_OneReadingOneLine(t *testing.T) {
+	lines := []pendingLine{
+		{Name: "RX RODILLA CONTRASTE (-)", Candidates: []string{"873420"}},
+		{Name: "RX RODILLA DOLOROSA CONTRASTE (-)", Candidates: []string{"873420"}},
+		{Name: "RX RODILLA CONTRASTE ( ) DX DOLOR", Candidates: []string{"873420"}},
+	}
+	_, solved := splitSolvedLines(lines, []services.CUPSEntry{{Code: "873420", Name: "RX RODILLA IZQUIERDA AP Y LATERAL"}})
+	if len(solved) != 1 {
+		t.Errorf("resueltos = %+v", solved)
+	}
+}
+
 // El separador de la lista dentro de un nombre no lo parte en dos.
 func TestUnreadNames_SeparatorInsideName(t *testing.T) {
 	line := pendingLine{Name: "RX RODILLA; CONTRASTE (-)"}

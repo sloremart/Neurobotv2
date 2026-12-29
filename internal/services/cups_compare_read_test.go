@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -186,6 +187,49 @@ func TestCleanReadEntries_HeadingWithData(t *testing.T) {
 	for _, c := range []CUPSEntry{{Name: "CONSULTA EXTERNA", Observations: "neurología"}, {Name: "CONSULTA EXTERNA", IsInterconsulta: true}} {
 		if got := cleanReadEntries([]CUPSEntry{rm, c}); len(got) != 2 {
 			t.Errorf("el encabezado con datos se conserva: %+v", got)
+		}
+	}
+}
+
+// Otro estudio de la misma región no resuelve el renglón (segunda revisión de la rama: se perdían en silencio).
+func TestSameStudyRead_OtherStudies(t *testing.T) {
+	for read, unclear := range map[string][]string{
+		"RM CEREBRO":              {"RM CEREBRO FUNCIONAL", "RM CEREBRO DIFUSION", "RM CEREBRO PERFUSION", "RM CEREBRO ESPECTROSCOPIA", "RM CEREBRO CON TRACTOGRAFIA", "ANGIO RM CEREBRO"},
+		"TAC CEREBRO SIMPLE":      {"ANGIO TAC CEREBRO"},
+		"TAC TORAX":               {"ANGIOTAC TORAX", "TAC TORAX ALTA RESOLUCION"},
+		"RM ABDOMEN":              {"RM ABDOMEN COLANGIORESONANCIA"},
+		"ECO CUELLO":              {"ECO DOPPLER CUELLO"},
+		"RX COLUMNA LUMBAR":       {"RX COLUMNA TOTAL", "RX COLUMNA DINAMICA", "RX COLUMNA LUMBAR DINAMICA", "RX COLUMNA LUMBAR FLEXION EXTENSION"},
+		"RX RODILLA DERECHA":      {"RX RODILLA DERECHA E IZQUIERDA", "RX AMBAS RODILLAS", "RX RODILLAS COMPARATIVAS", "RX RODILLA IZQUIERDA"},
+		"RX RODILLA AP Y LATERAL": {"RX RODILLA IZQUIERDA", "RX RODILLA DERECHA"},
+		"RX TORAX":                {"RX TORAX Y REJA COSTAL"},
+		"RM CEREBRO FUNCIONAL":    {"RM CEREBRO"},
+	} {
+		for _, u := range unclear {
+			if SameStudyRead(u+" CONTRASTE (-)", read) {
+				t.Errorf("%q no resuelve %q", read, u)
+			}
+		}
+	}
+}
+
+// Ningún código del catálogo resuelve el renglón de otro, salvo si se llaman igual quitando el contraste.
+func TestSameStudyRead_CatalogSweep(t *testing.T) {
+	t.Parallel()
+	catalog := catalogFromTSV(t, "testdata/cups_catalog_active.tsv")
+	bare := func(name string) []string {
+		words := slices.DeleteFunc(withoutContrast(distinctiveWords(canonicalOrderName(name))), func(w string) bool { return clearerMayAdd[w] })
+		slices.Sort(words)
+		return words
+	}
+	for _, a := range catalog {
+		for _, b := range catalog {
+			if a.Code == b.Code || !SameStudyRead(a.Name+" CONTRASTE (-)", b.Name) {
+				continue
+			}
+			if !slices.Equal(bare(a.Name), bare(b.Name)) {
+				t.Errorf("%s %q ← %s %q", a.Code, a.Name, b.Code, b.Name)
+			}
 		}
 	}
 }
