@@ -1920,6 +1920,7 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 			if unsigned.UnsignedText != "" {
 				unsigned.Text = unsigned.UnsignedText
 			}
+			unsigned.Presents = false
 			outMsg = &unsigned
 			result.Messages[i] = outMsg
 			sendCtx, sendCancel = context.WithDeadline(nectar.MarkTurnSend(context.WithoutCancel(ctx)), p.sendDeadline(ctx))
@@ -1976,6 +1977,10 @@ func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Sessi
 				p.retrySend(sess.ID, phone, result.NextState, m, firstErr, turn)
 			}(outMsg, err)
 			continue
+		}
+		// Si este turno olvida lo del asistente (terminó, o lo tomó una persona), también la presentación.
+		if m, ok := outMsg.(*statemachine.TextMessage); ok && m.Presents && !slices.Contains(result.ClearCtx, statemachine.CtxAIAgentPresented) {
+			result.WithContext(statemachine.CtxAIAgentPresented, "1")
 		}
 		slog.Debug("message_sent_ok", "phone", utils.MaskPhone(phone), "type", outMsg.Type(), "bird_msg_id", birdMsgID)
 		if p.tracker != nil {

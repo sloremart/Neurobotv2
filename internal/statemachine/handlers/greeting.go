@@ -21,7 +21,7 @@ var nowFunc = time.Now
 func RegisterGreetingHandlers(m *sm.Machine, cfg *config.Config, locationRepo LocationReader) {
 	m.Register(sm.StateCheckBusinessHours, checkBusinessHoursHandler(cfg))
 	m.Register(sm.StateOutOfHours, outOfHoursHandler(cfg))
-	m.Register(sm.StateOutOfHoursMenu, outOfHoursMenuHandler(cfg, locationRepo))
+	m.Register(sm.StateOutOfHoursMenu, forgetMenuUnread(outOfHoursMenuHandler(cfg, locationRepo)))
 	// Las salidas ofrecidas son las filas del menú: la de imágenes solo existe con IMAGING_RESULTS_URL.
 	oohOptions := []sm.ReturnOption{payloadOption("Resultados de estudios", "ooh_resultados")}
 	if imagingEnabled(cfg) {
@@ -61,7 +61,7 @@ func RegisterGreetingHandlers(m *sm.Machine, cfg *config.Config, locationRepo Lo
 			list.Body = "Por favor selecciona una opción del menú.\n\n" + list.Body
 			result.Messages = append(result.Messages, list)
 		},
-		Handler: mainMenuHandler(cfg),
+		Handler: forgetMenuUnread(mainMenuHandler(cfg)),
 	})
 	// Automático: valida el contrato SANITAS REAL del paciente ya identificado (no autodeclarado) y
 	// bifurca a canal externo (link wa.me) o escalación a agente.
@@ -654,5 +654,17 @@ func showHelpHandler(cfg *config.Config) sm.StateHandler {
 
 		return buildAutoCloseResult(msg1+"\n\n"+msg2).
 			WithEvent("help_shown", nil), nil
+	}
+}
+
+// forgetMenuUnread olvida lo que el menú no entendió (CtxMenuUnread) cuando el paciente ya eligió otra cosa; si
+// escala (SIAU), lo conserva para el asistente.
+func forgetMenuUnread(h sm.StateHandler) sm.StateHandler {
+	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
+		res, err := h(ctx, sess, msg)
+		if res != nil && res.NextState != sm.StateEscalateToAgent && res.UpdateCtx[sm.CtxMenuUnread] == "" {
+			res.WithClearCtx(sm.CtxMenuUnread)
+		}
+		return res, err
 	}
 }
