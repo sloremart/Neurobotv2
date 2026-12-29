@@ -1,6 +1,7 @@
 package services
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -126,7 +127,8 @@ func TestOCRSpecialtyMismatch_ObstetricPairs(t *testing.T) {
 		}
 	}
 	for read, name := range map[string]string{
-		"ECOGRAFIA OBSTETRICA": name881435,
+		"ECOGRAFIA OBSTETRICA":                                                           name881435,
+		"ECOGRAFÍA OBSTÉTRICA CON DOPPLER PLACENTARIO":                                   name881435,
 		"ECOGRAFIA OBSTETRICA TRANSABDOMINAL CON DETALLE ANATOMICO":                      name881437,
 		"ECOGRAFIA OBSTETRICA CON PERFIL BIOFISICO Y DOPPLER":                            name881434,
 		"ECOGRAFIA OBSTETRICA DOPPLER CON EVALUACION DE CIRCULACION PLACENTARIA Y FETAL": name881435,
@@ -137,8 +139,8 @@ func TestOCRSpecialtyMismatch_ObstetricPairs(t *testing.T) {
 	}
 }
 
-// Las especialidades se miran en una consulta: en un examen, el adjetivo o quien lo acompaña no lo hace ajeno.
-func TestOCRSpecialtyMismatch_SpecialtiesOnlyInConsultations(t *testing.T) {
+// En la misma modalidad y región que la fila, el adjetivo o quien pide el examen no lo hace ajeno.
+func TestOCRSpecialtyMismatch_OwnExamNamingASpecialty(t *testing.T) {
 	names := map[string]string{}
 	for _, c := range catalogFromTSV(t, "testdata/cups_catalog_active.tsv") {
 		names[c.Code] = c.Name
@@ -151,7 +153,10 @@ func TestOCRSpecialtyMismatch_SpecialtiesOnlyInConsultations(t *testing.T) {
 		{"RESONANCIA MAGNETICA DE CEREBRO CON SEDACIÓN POR ANESTESIÓLOGO", "883101", false},
 		{"RM CEREBRO PARA VALORACIÓN NEUROLÓGICA", "883101", false},
 		{"RM CEREBRO SOLICITADA POR NEURÓLOGO", "883101", false},
-		{"RM DE COLUMNA ORTOPÉDICA", "883101", false},
+		{"SEGUIMIENTO ONCOLÓGICO RM CEREBRO", "883101", false},
+		{"EMG MMII SOLICITADA POR NEURÓLOGO", "930860", false},
+		{"RM DE COLUMNA ORTOPÉDICA", "883101", true},
+		{"RM CEREBRO CON SEDACIÓN POR ANESTESIÓLOGO", "870001", true},
 		{"RM CEREBRO PACIENTE PSIQUIÁTRICO", "883101", false},
 		{"CONSULTA CONTROL NEUROLOGÍA", "890374", false},
 		{"CONSULTA CON NEURÓLOGO", "890274", false},
@@ -207,6 +212,87 @@ func TestOCRSpecialtyMismatch_CatalogCrossKeepsEveryStop(t *testing.T) {
 	}
 }
 
+// foreignReads son consultas y procedimientos de especialidades que Neuro no atiende: ninguno es el estudio de un código
+// del catálogo activo.
+var foreignReads = []string{
+	"ENDOSCOPIA POR GASTROENTEROLOGIA", "CISTOSCOPIA UROLOGIA", "AUDIOMETRIA OTORRINO", "ESPIROMETRIA NEUMOLOGIA",
+	"ECOCARDIOGRAMA CARDIOLOGIA", "PRIMERA VEZ ORTOPEDIA", "VALORAR POR ORTOPEDIA", "SERVICIO DE UROLOGIA", "ATENCION POR UROLOGIA",
+	"REMITIR A OFTALMOLOGIA",
+	"COLONOSCOPIA GASTROENTEROLOGÍA", "GASTROSCOPIA CON SEDACION", "CONTROL GASTROENTEROLOGÍA", "MANOMETRIA ESOFAGICA GASTRO",
+	"URODINAMIA POR UROLOGÍA", "BIOPSIA DE PROSTATA UROLOGIA", "CONTROL POR UROLOGÍA", "UROLOGO", "ECO CARDIOGRAMA CARDIOLOGÍA",
+	"ECO TRANSESOFAGICA CARDIOLOGIA", "HOLTER CARDIOLOGIA", "PRUEBA DE ESFUERZO CARDIOLOGÍA", "INTERCONSULTA CARDIOLOGÍA",
+	"BRONCOSCOPIA NEUMOLOGÍA", "VALORACIÓN NEUMOLOGÍA", "NASOFIBROSCOPIA OTORRINOLARINGOLOGÍA", "CITA CON OTORRINO",
+	"CAMPO VISUAL OFTALMOLOGÍA", "TOMOGRAFIA DE COHERENCIA OPTICA OFTALMOLOGIA", "ECOGRAFIA OCULAR OFTALMOLOGÍA", "FOTOCOAGULACION OFTALMOLOGO",
+	"INFILTRACION DE RODILLA ORTOPEDIA", "ARTROSCOPIA DE RODILLA ORTOPEDIA", "TRAUMATOLOGÍA CONTROL", "CONSULTA ORTOPEDISTA",
+	"BIOPSIA DE PIEL DERMATOLOGÍA", "CRIOTERAPIA DERMATOLOGIA", "PSICOTERAPIA PSIQUIATRÍA", "VALORACION PSIQUIATRIA", "CONTROL ENDOCRINOLOGÍA",
+	"BIOPSIA DE TIROIDES ENDOCRINOLOGIA", "QUIMIOTERAPIA ONCOLOGÍA", "BIOPSIA DE MAMA ONCOLOGIA", "VALORACIÓN POR ONCOLOGÍA CLÍNICA",
+	"CONTROL REUMATOLOGÍA", "CAPILAROSCOPIA REUMATOLOGIA", "VALORACIÓN PREANESTÉSICA ANESTESIOLOGÍA", "CONTROL INFECTOLOGÍA",
+	"ASPIRADO DE MEDULA OSEA HEMATOLOGÍA", "HEMATOLOGIA", "COLPOSCOPIA GINECOLOGÍA", "CITOLOGIA GINECOLOGIA", "CONSULTA OBSTETRICIA",
+	"PRIMERA VEZ GINECOLOGÍA Y OBSTETRICIA",
+}
+
+// Un nombre ajeno choca con todos los códigos activos (los gineco-obstétricos, con los que no lo son).
+func TestOCRSpecialtyMismatch_ForeignReadsConflictWithEveryCode(t *testing.T) {
+	catalog := catalogFromTSV(t, "testdata/cups_catalog_active.tsv")
+	for _, read := range foreignReads {
+		for _, row := range catalog {
+			if literalNames(read, row.Name, "GINECOLOG") || literalNames(read, row.Name, "OBSTETRIC") {
+				continue // la fila es gineco-obstétrica: nunca se frenó aquí
+			}
+			for _, name := range []string{read, plainName(read)} {
+				if !OCRSpecialtyMismatch(name, row.Name) {
+					t.Errorf("%q con %s %q debe chocar", name, row.Code, row.Name)
+				}
+			}
+		}
+	}
+	neurology := []string{"890274", "890374", "890275", "890375", "891503"}
+	for _, read := range []string{"NEUROLOGIA", "PRIMERA VEZ NEUROLOGIA", "PRIMERA VEZ NEUROLOGÍA"} {
+		for _, row := range catalog {
+			if got, want := OCRSpecialtyMismatch(read, row.Name), !slices.Contains(neurology, row.Code); got != want {
+				t.Errorf("%q con %s = %v, quiero %v", read, row.Code, got, want)
+			}
+		}
+	}
+}
+
+// Lo único que la comparación literal frenaba (con los dos lados sin tildes) y ahora pasa: cada lectura, con sus códigos.
+func TestOCRSpecialtyMismatch_OnlyTheseExceptionsPass(t *testing.T) {
+	pet := []string{"921402"}
+	for _, row := range catalogFromTSV(t, "testdata/cups_catalog_active.tsv") {
+		if strings.Contains(row.Name, "PET-TC") && row.Code != "921402" {
+			pet = append(pet, row.Code) // el marcador lo mira CupsNamesConflict
+		}
+	}
+	good := map[string][]string{
+		"PET CT ONCOLÓGICO":                         pet,
+		"RM CEREBRO CON SEDACIÓN POR ANESTESIÓLOGO": {"883101"},
+		"RM CEREBRO PARA VALORACIÓN NEUROLÓGICA":    {"883101"},
+		"RM CEREBRO SOLICITADA POR NEURÓLOGO":       {"883101"},
+		"SEGUIMIENTO ONCOLÓGICO RM CEREBRO":         {"883101"},
+	}
+	catalog := catalogFromTSV(t, "testdata/cups_catalog_active.tsv")
+	reads := slices.Clone(foreignReads)
+	for read := range good {
+		reads = append(reads, read)
+	}
+	for _, c := range catalog {
+		reads = append(reads, c.Name)
+	}
+	for _, read := range reads {
+		for _, row := range catalog {
+			if !literalSpecialtyMismatch(plainName(read), plainName(row.Name)) {
+				continue
+			}
+			for _, name := range []string{read, plainName(read)} {
+				if passes, want := !OCRSpecialtyMismatch(name, row.Name), slices.Contains(good[read], row.Code); passes != want {
+					t.Errorf("%q con %s %q: pasa = %v, quiero %v", name, row.Code, row.Name, passes, want)
+				}
+			}
+		}
+	}
+}
+
 // literalSpecialtyMismatch es la comparación de antes de plegar las tildes.
 func literalSpecialtyMismatch(read, catalog string) bool {
 	read, catalog = strings.ToUpper(read), strings.ToUpper(catalog)
@@ -224,6 +310,11 @@ func literalSpecialtyMismatch(read, catalog string) bool {
 		}
 	}
 	return false
+}
+
+// literalNames dice si los dos nombres llevan la palabra, sin mirar las tildes.
+func literalNames(a, b, kw string) bool {
+	return strings.Contains(plainName(a), kw) && strings.Contains(plainName(b), kw)
 }
 
 func plainName(name string) string {

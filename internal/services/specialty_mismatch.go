@@ -1,7 +1,6 @@
 package services
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -25,14 +24,13 @@ func OCRSpecialtyMismatch(ocrName, catalogName string) bool {
 	}
 
 	// Especialidades externas: si el OCR las menciona pero el catálogo NO → error de dígito.
-	// Salvo la gineco-obstetricia, solo en una consulta: en un examen «ONCOLÓGICO» o «SEDACIÓN POR ANESTESIÓLOGO» no lo
-	// hacen ajeno.
-	for _, kw := range []string{"GINECOLOG", "OBSTETRIC", "REFLEJO NEUROLOGICO"} {
+	// Salvo la gineco-obstetricia, no cuentan si lo leído es el examen de la fila (namesRowExam).
+	for _, kw := range []string{"GINECOLOG", "OBSTETRIC"} {
 		if strings.Contains(ocr, kw) && !strings.Contains(cat, kw) {
 			return true
 		}
 	}
-	consultKeywords := []string{
+	externalKeywords := []string{
 		"NEUROLOG",
 		"OTORRINOLARING", "OTORRIN",
 		"CARDIOLOG",
@@ -50,11 +48,12 @@ func OCRSpecialtyMismatch(ocrName, catalogName string) bool {
 		"INFECTOLOG",
 		"HEMATOLOG",
 	}
-	if strings.Contains(cat, "CONSULTA") || readsConsultation(ocr, consultKeywords) {
-		for _, kw := range consultKeywords {
-			if mentionsSpecialty(ocr, kw) && !mentionsSpecialty(cat, kw) {
+	for _, kw := range externalKeywords {
+		if mentionsSpecialty(ocr, kw) && !mentionsSpecialty(cat, kw) {
+			if !namesRowExam(ocr, catalogName) {
 				return true
 			}
+			break
 		}
 	}
 	if strings.Contains(cat, "OBSTETRIC") && otherObstetricStudy(ocr, cat) {
@@ -87,13 +86,25 @@ func foldSpecialtyText(text string) string {
 	return strings.ReplaceAll(strings.Join(strings.Fields(FoldText(text)), " "), "TRASLUCENCIA", "TRANSLUCENCIA")
 }
 
-// consultationStartRe es como empieza una remisión a un especialista que no dice «consulta».
-var consultationStartRe = regexp.MustCompile(`^(?:VALORACION|CONTROL|SEGUIMIENTO|CITA|REMISION)\b`)
-
-// readsConsultation dice si el nombre leído es de una consulta: lo dice, o empieza por la remisión o la especialidad.
-func readsConsultation(ocr string, specialties []string) bool {
-	return strings.Contains(ocr, "CONSULTA") || strings.Contains(ocr, "ESPECIALISTA") || consultationStartRe.MatchString(ocr) ||
-		slices.ContainsFunc(specialties, func(kw string) bool { return strings.HasPrefix(ocr, kw) })
+// namesRowExam dice si lo leído es el examen de la fila, con la misma modalidad y las mismas regiones: ahí la
+// especialidad es quien lo pide o para qué («RM CEREBRO CON SEDACIÓN POR ANESTESIÓLOGO», «PET CT ONCOLÓGICO»). Ante la
+// duda, no: una imagen sin región reconocida puede ser de otro servicio («ECOGRAFIA OCULAR OFTALMOLOGIA»), y la región
+// sola no basta («BIOPSIA DE MAMA ONCOLOGIA»).
+func namesRowExam(ocr, catalogName string) bool {
+	row := rowOf(catalogName)
+	if strings.Contains(ocr, "CONSULTA") || strings.Contains(row.canon, "CONSULTA") {
+		return false
+	}
+	read := canonicalOrderName(ocr)
+	modality := modalityGroup.groupValues(read)
+	if disjoint(modality, modalityGroup.groupValues(row.canon)) {
+		return false
+	}
+	region := regionGroup.groupValues(read)
+	if len(region) == 0 && (modality["RM"] || modality["TC"] || modality["ECO"] || modality["RX"]) {
+		return false
+	}
+	return sameSet(region, regionGroup.groupValues(row.canon)) && sameSet(spineGroup.groupValues(read), spineGroup.groupValues(row.canon))
 }
 
 // mentionsSpecialty busca la especialidad; UROLOG no cuenta dentro de NEUROLOGÍA.
@@ -117,6 +128,8 @@ func otherObstetricStudy(ocr, cat string) bool {
 		return true
 	case only("FETAL") && strings.Contains(cat, "DOPPLER"):
 		return !strings.Contains(ocr, "DOPPLER")
+	case only("DOPPLER") && same("PLACENTARI") && !strings.Contains(ocr, "CIRCULACION"):
+		return false // «CON DOPPLER PLACENTARIO» es la de la circulación placentaria
 	case only("DOPPLER") && !same("BIOFISICO", "TRANSLUCENCIA", "DETALLE ANATOMICO", "FETAL"):
 		return true
 	case only("TRANSABDOMINAL"), only("TRANSVAGINAL"):

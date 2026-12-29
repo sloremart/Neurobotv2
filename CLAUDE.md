@@ -655,7 +655,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - VALIDATE_OCR (`handlers/cups_resolve.go`): un código inactivo del catálogo se descarta sin más (es real). Uno
   fuera del catálogo o con otra especialidad pasa por la cascada: segunda lectura (con `ocr_order_url`, que vive solo
   en el paso encadenado; sin ella, sin nombre o con <25 s de mensaje se salta; si confirma el mismo código, se
-  descarta, salvo que el nombre leído sea el de otro estudio del catálogo: duda con los dos códigos; la especialidad (`OCRSpecialtyMismatch`) solo cuenta en una consulta, y entre obstétricas choca nombrar otro estudio; se compara
+  descarta, salvo que el nombre leído sea el de otro estudio del catálogo: duda con los dos códigos; la especialidad (`OCRSpecialtyMismatch`) choca siempre, salvo que lo leído sea el examen de la fila (misma modalidad y mismas regiones, `namesRowExam`), y entre obstétricas choca nombrar otro estudio; se compara
   sin tildes) → el MISMO procedimiento por nombre (`services.CompareCupsNames`: palabras distintivas IGUALES en los dos
   sentidos tras quitar tildes, números incluidos; región, lateralidad, contraste, primera vez/control… cuentan; si
   solo coinciden por prefijo —singular/plural, bilateral/unilateral— es duda) con código a UN dígito (único) → si
