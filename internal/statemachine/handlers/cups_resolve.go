@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -156,24 +157,27 @@ func withFreshOrderURL(h sm.StateHandler) sm.StateHandler {
 
 // findActiveProcedure busca el código en el catálogo y, si no está activo y trae sufijo numérico
 // (ej "891509-16"), su código base. Devuelve el procedimiento activo (nil si no hay), el código con el
-// que se encontró y, si solo existe inactivo (él o su base), esa fila del catálogo.
-func findActiveProcedure(ctx context.Context, repo repository.ProcedureRepository, code string) (active *domain.Procedure, found string, inactive *domain.Procedure) {
-	p, _ := repo.FindByCode(ctx, code)
+// que se encontró y, si solo existe inactivo (él o su base), esa fila del catálogo. err dice que alguna
+// consulta falló: que no aparezca no prueba que no exista.
+func findActiveProcedure(ctx context.Context, repo repository.ProcedureRepository, code string) (active *domain.Procedure, found string, inactive *domain.Procedure, err error) {
+	p, err := repo.FindByCode(ctx, code)
 	if p != nil && p.IsActive {
-		return p, code, nil
+		return p, code, nil, nil
 	}
 	inactive = p
 	if base := utils.BaseCupCode(code); base != code {
-		if bp, err := repo.FindByCode(ctx, base); err == nil && bp != nil {
+		bp, baseErr := repo.FindByCode(ctx, base)
+		if baseErr == nil && bp != nil {
 			if bp.IsActive {
-				return bp, base, nil
+				return bp, base, nil, nil
 			}
 			if inactive == nil {
 				inactive = bp
 			}
 		}
+		err = errors.Join(err, baseErr)
 	}
-	return nil, code, inactive
+	return nil, code, inactive, err
 }
 
 // resolve aplica la cascada a un código que no se puede agendar tal cual (no está en el catálogo o
@@ -195,7 +199,7 @@ func (r *cupsResolver) resolve(ctx context.Context, cup services.CUPSEntry) cups
 	if code := r.secondReading(ctx, cup.Name); code == read {
 		return cupsResolution{} // confirmado: el código es el que dice la orden
 	} else if code != "" {
-		if proc, _, _ := findActiveProcedure(ctx, r.repo, code); proc != nil {
+		if proc, _, _, _ := findActiveProcedure(ctx, r.repo, code); proc != nil {
 			switch r.compare(cup, *proc) {
 			case services.CupsNamesEqual:
 				return r.correct(*proc, cupsCorrectedBySecondReading)

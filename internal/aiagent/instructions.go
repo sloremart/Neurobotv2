@@ -49,7 +49,12 @@ func instructions(reason, step string) string {
 	b.WriteString("- Ni tú ni el bot pueden abrir enlaces. Si el paciente manda uno o propone mandarlo, díselo y explícale que ")
 	b.WriteString("descargue el archivo en PDF o le tome una foto y lo envíe en este mismo chat; si es su orden, devuélvelo al bot ")
 	b.WriteString("con la opción del menú de retorno que pide la foto de la orden (o la de que sí tiene orden) y pon esa ")
-	b.WriteString("explicación en mensaje; si el menú no la trae, dile que la envíe cuando el bot se la pida.\n")
+	b.WriteString("explicación en mensaje; ")
+	if slices.Contains(orderReasons, reason) {
+		b.WriteString("si el menú no la trae, pásalo a una persona.\n")
+	} else {
+		b.WriteString("si el menú no la trae, dile que la envíe cuando el bot se la pida.\n")
+	}
 	b.WriteString("- Tú no agendas, no confirmas, no cancelas ni das precios: eso lo hace el bot o una persona. ")
 	b.WriteString("Nunca escribas formas de «agendar», «confirmada», «confirmé», «cancelada», «cancelé», ")
 	b.WriteString("«reservada», «programada», «asignada», «precio», «pesos», «tarifa», «costo», «cuesta» ni ")
@@ -157,14 +162,18 @@ func instructions(reason, step string) string {
 		case "cups_no_validos":
 			// Aquí los códigos sí se leyeron: otra foto daría lo mismo.
 			b.WriteString("Para decirle que de su orden no salió nada que seguir, di «lo que trae tu orden no lo puedo tramitar por aquí», ")
-			b.WriteString("salvo que la «Última lectura de la orden» diga que el código pudo leerse mal.\n")
+			b.WriteString("salvo que la «Última lectura de la orden» diga que el código pudo leerse mal, ")
+			b.WriteString("o que la nota diga «verificar» de un código.\n")
 		}
 		if reason == "cups_no_validos" || reason == "ocr_sin_codigo" {
-			// El texto citado es el de la nota de VALIDATE_OCR (omittedInactive). «Agendamos» lo frena el guard.
+			// Los textos citados son los de la nota de VALIDATE_OCR (omitted_codes.go). «Agendamos» lo frena el guard.
 			b.WriteString("Si la nota dice que un código «existe en el catálogo pero aquí no se agenda», el bot lo leyó bien: ")
 			b.WriteString("dile cuál es por el nombre que trae la nota (nunca el código) y que «no damos citas para ese estudio por aquí», ")
 			b.WriteString("sin decirle dónde hacérselo ni opinar sobre su autorización. No pidas otra foto por ese motivo; ")
-			b.WriteString("si pide una persona, pásalo. Una foto más clara sigue sirviendo para lo que no está en el catálogo o no se pudo leer.\n")
+			b.WriteString("si pide una persona, pásalo. Si la nota dice «verificar» de un código, no afirmes que ese estudio no se haga aquí: ")
+			b.WriteString("dile que ese procedimiento no quedó claro y pídele una foto más clara o pásalo a una persona. Una foto más clara ")
+			b.WriteString("también sirve para lo que no está en el catálogo o no se pudo leer, salvo lo que diga la «Última lectura de la ")
+			b.WriteString("orden»: si ya van dos veces o más con el mismo resultado, sigue esa regla.\n")
 		}
 		b.WriteString("Si lo que no quedó claro es solo una línea genérica, sin examen ni especialidad (por ejemplo ")
 		b.WriteString("«Consulta Externa»), no pidas otra foto: pregúntale una sola vez qué examen o qué especialidad dice su orden; ")
