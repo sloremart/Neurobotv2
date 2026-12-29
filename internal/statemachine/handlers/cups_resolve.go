@@ -415,7 +415,7 @@ func cupsMismatchNote(cup services.CUPSEntry, active *domain.Procedure, candidat
 	for _, c := range candidates {
 		parts = append(parts, fmt.Sprintf("%s «%s»", c.Code, oneLine(c.Name)))
 	}
-	return fmt.Sprintf("POSIBLE MALA LECTURA DEL CUPS: el OCR leyó %s «%s», pero en el catálogo %s es «%s» y ese nombre es "+
-		"el de %s. Verifica la orden y devuelve los CUPS correctos.",
+	return fmt.Sprintf("POSIBLE MALA LECTURA DEL CUPS: el OCR leyó %s «%s», pero en el catálogo %s es «%s» y ese nombre se "+
+		"parece al de %s. Verifica la orden y devuelve los CUPS correctos.",
 		cup.Code, oneLine(cup.Name), cup.Code, oneLine(active.Name), strings.Join(parts, "; "))
 }

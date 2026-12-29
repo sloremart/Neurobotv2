@@ -459,7 +459,7 @@ func TestValidateOCR_ConfirmedCodeWithAnotherStudyNameIsADoubt(t *testing.T) {
 			continue
 		}
 		note := res.UpdateCtx["escalation_note"]
-		for _, want := range []string{c.code + " es «", c.named + " «", oneLine(c.name)} {
+		for _, want := range []string{c.code + " es «", c.named + " «", oneLine(c.name), "ese nombre se parece al de "} {
 			if !strings.Contains(note, want) {
 				t.Errorf("la nota debe traer %q: %q", want, note)
 			}
