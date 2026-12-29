@@ -645,3 +645,15 @@ func TestAIAgentReturn_LogClosedAfterDeadline(t *testing.T) {
 		t.Fatalf("cierre con el plazo vencido: %+v", f.hook.calls)
 	}
 }
+
+// La frase que llevaba la presentación cuenta como presentado; sin ella, no.
+func TestAIAgentReturn_MarksPresented(t *testing.T) {
+	for intro, want := range map[string]string{`"intro":"Soy el asistente virtual.",`: "1", "": ""} {
+		f := aiAgentFixture(t, "ASK_DOCUMENT")
+		f.sess.SetContext(statemachine.CtxAIAgentReturnMessage, `{"option":"bot_reanudar",`+intro+`"text":"Sigamos."}`)
+		f.pool.processAgentCommand(context.Background(), aiReturn(statemachine.ReturnResume, ""))
+		if got := f.sess.GetContext(statemachine.CtxAIAgentPresented); got != want {
+			t.Errorf("con %q: presentado = %q", intro, got)
+		}
+	}
+}

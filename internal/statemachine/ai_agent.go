@@ -116,6 +116,8 @@ const (
 	// CtxMedicationResult es por qué el paciente no pudo seguir por la opción de medicamentos en esta
 	// sesión (uno de los Medication*).
 	CtxMedicationResult     = session.CtxMedicationResult
+	CtxAIAgentPresented     = session.CtxAIAgentPresented // el paciente ya leyó la presentación
+	CtxMenuUnread           = session.CtxMenuUnread       // lo que un menú no entendió
 	MedicationNotListed     = "no_en_listado"
 	MedicationNotAuthorized = "sin_autorizacion"
 	MedicationNotCovered    = "entidad_sin_servicio"

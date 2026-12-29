@@ -225,8 +225,12 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 	}
 	st.convID = convID
 	st.startedAt = a.now()
-	st.firstTurn, st.unpresented = true, true
+	st.firstTurn, st.unpresented = true, sess.GetContext(sm.CtxAIAgentPresented) == ""
 	st.queuedNextDay = sess.GetContext(sm.CtxAIAgentAgentsTurn) == sm.AIAgentAgentsNextDay
+	if unread := sess.GetContext(sm.CtxMenuUnread); unread != "" && sm.IsOptionsMenu(st.step) {
+		st.tr = st.tr.add(rolePatient, unread)
+		a.logMessage(ctx, st, rolePatient, unread)
+	}
 	if last := sess.GetContext(sm.CtxLastBotMsg); last != "" {
 		st.tr = st.tr.add(roleBot, last)
 		a.logMessage(ctx, st, roleBot, last)
@@ -250,6 +254,7 @@ func (a *Agent) Enter(ctx context.Context, sess *session.Session, e sm.AIAgentEn
 	r := a.converse(ctx, st)
 	// Las entradas cuentan siempre (no son de la estancia: limitan las siguientes).
 	r.WithContext(sm.CtxAIAgentEntries, bumpEntries(sess, st.step)).
+		WithClearCtx(sm.CtxMenuUnread). // ya está en la conversación
 		WithEvent("ai_agent_entered", map[string]interface{}{"reason": st.reason, "step": st.step})
 	if r.NextState == sm.StateAIAgent {
 		r.WithContextMap(map[string]string{
@@ -533,6 +538,7 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 	}
 	if present {
 		r.Messages = append(r.Messages, signed(PresentationText))
+		r.WithContext(sm.CtxAIAgentPresented, "1")
 	}
 	r.Messages = append(r.Messages, signed(text))
 	return r

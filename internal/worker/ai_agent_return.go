@@ -314,6 +314,9 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 	if result != nil && message != nil {
 		// La frase del asistente sale aquí y no al pedir la devolución: descartada, prometería algo que no pasa.
 		result.Messages = append([]statemachine.OutboundMessage{message}, result.Messages...)
+		if message.UnsignedText != "" && result.NextState != statemachine.StateTerminated {
+			result.WithContext(statemachine.CtxAIAgentPresented, "1") // la frase llevaba la presentación
+		}
 		applied(message.Text)
 	} else {
 		applied("")

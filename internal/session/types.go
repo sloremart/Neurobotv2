@@ -186,12 +186,17 @@ const (
 	CtxOrderReading = "order_reading"
 	// CtxMedicationResult es por qué el paciente no pudo seguir por la opción de medicamentos.
 	CtxMedicationResult = "medication_result"
+	// CtxAIAgentPresented ("1") dice que al paciente ya le llegó la presentación del asistente.
+	CtxAIAgentPresented = "ai_agent_presented"
+	// CtxMenuUnread es lo último que el paciente escribió en un menú y el menú no entendió: el asistente lo ve al
+	// entrar desde ese menú (el botón que pulsa después no dice qué necesita).
+	CtxMenuUnread = "menu_unread"
 )
 
 // AIAgentMemoryKeys es lo que el asistente recuerda entre estancias de la misma sesión. Se borra cuando
 // una persona atiende el caso, si el paciente resulta ser otro (documento) y al terminar la sesión: lleva
 // texto del paciente.
-var AIAgentMemoryKeys = []string{CtxAIAgentPriorHandoff, CtxOrderReading, CtxMedicationResult}
+var AIAgentMemoryKeys = []string{CtxAIAgentPriorHandoff, CtxOrderReading, CtxMedicationResult, CtxAIAgentPresented, CtxMenuUnread}
 
 // AIAgentFlowKeys son las claves de una estancia en el asistente: todas menos CtxAIAgentEntries
 // (el contador que limita las entradas). Se borran al salir de AI_AGENT y al cerrar la sesión.

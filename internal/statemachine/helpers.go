@@ -241,14 +241,21 @@ func ValidateButtonResponse(sess *session.Session, msg bird.InboundMessage, vali
 			}), ""
 	}
 
-	return NewResult(sess.CurrentState).
+	retry := NewResult(sess.CurrentState).
 		WithText(SelectOptionText).
 		WithEvent("invalid_input", map[string]interface{}{
 			"state": sess.CurrentState,
 			"retry": sess.RetryCount,
 			"input": eventInput,
-		}), ""
+		})
+	if IsOptionsMenu(sess.CurrentState) && !msg.IsPostback && input != "" && !IsReservedKeyword(input) {
+		retry.WithContext(CtxMenuUnread, lastInputForAgent(sess.CurrentState, input))
+	}
+	return retry, ""
 }
+
+// IsOptionsMenu dice si el paso es uno de los dos menús de entrada (el principal o el de fuera de horario).
+func IsOptionsMenu(state string) bool { return state == StateMainMenu || state == StateOutOfHoursMenu }
 
 // RetryOrEscalate incrementa RetryCount y retorna retry o escalación.
 // Reemplaza el patrón manual de sess.RetryCount++ / if >= 3 { escalate }.
