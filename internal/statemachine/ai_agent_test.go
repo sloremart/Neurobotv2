@@ -3,6 +3,7 @@ package statemachine
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -329,5 +330,42 @@ func TestTextMessage_AuthorZeroValue(t *testing.T) {
 	}
 	if AuthorAssistant != "assistant" {
 		t.Fatalf("AuthorAssistant = %q", AuthorAssistant)
+	}
+}
+
+// Con el asistente, un audio recibe un solo aviso que pide escribir y repite la pregunta que quedó pendiente.
+func TestAIAgentInterceptor_AudioAsksToWriteAndRepeatsTheQuestion(t *testing.T) {
+	const question = "Entiendo. ¿Qué examen dice tu orden?"
+	const audio = "No puedo escuchar audios. Escríbeme tu respuesta en texto, por favor."
+	const other = "No puedo abrir ese tipo de mensaje. Escríbeme tu respuesta en texto, por favor."
+	for _, c := range []struct{ kind, last, want string }{
+		{"audio", question, audio + "\n\n" + question},
+		{"sticker", question, other + "\n\n" + question},
+		// El aviso anterior no se apila.
+		{"audio", audio + "\n\n" + question, audio + "\n\n" + question},
+		{"audio", other + "\n\n" + question, audio + "\n\n" + question},
+		// Sin pregunta, o recortada al guardarla, solo el aviso.
+		{"audio", "", audio},
+		{"audio", audio, audio},
+		{"audio", "Quedo atento.", audio},
+		{"audio", "¿" + strings.Repeat("a", LastBotMsgMaxRunes-2) + "?", audio},
+	} {
+		agent := &fakeAIAgent{}
+		m, _ := aiAgentMachine(agent)
+		sess := newSess(StateAIAgent)
+		sess.SetContext(CtxAIAgentTurns, "3")
+		if c.last != "" {
+			sess.SetContext(CtxLastBotMsg, c.last)
+		}
+		result, err := m.Process(context.Background(), sess, typedMsg(c.kind))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(agent.turns) != 0 || result.NextState != StateAIAgent || result.UpdateCtx[CtxAIAgentTurns] != "" {
+			t.Errorf("%s: no gasta un turno: %s %v", c.kind, result.NextState, result.UpdateCtx)
+		}
+		if len(result.Messages) != 1 || OutboundText(result.Messages[0]) != c.want {
+			t.Errorf("%s tras %.40q: %d mensajes, %q", c.kind, c.last, len(result.Messages), OutboundText(result.Messages[0]))
+		}
 	}
 }
