@@ -129,7 +129,7 @@ func aiAgentFixture(t *testing.T, step string) *aiReturnFixture {
 
 func aiReturn(option string, values string) AgentCommand {
 	cmd := AgentCommand{
-		Action: "resume", Phone: testNectarPhone, Source: SourceAIAgent, AIAgentTurns: "1",
+		Action: "resume", Phone: testNectarPhone, Source: SourceAIAgent, AIAgentTurns: "1", AIAgentConvID: "77",
 		ReturnV1: &nectar.V1Return{Option: option},
 	}
 	if values != "" {
@@ -474,6 +474,28 @@ func TestAIAgentReturn_StaleTurnDropped(t *testing.T) {
 	}
 	if sink.FindStep("asistente", "return_dropped") == nil {
 		t.Fatal("falta la traza return_dropped")
+	}
+}
+
+// Dos mensajes seguidos dejan dos devoluciones de la misma estancia. La primera se aplica; si el caso vuelve al
+// asistente antes de la segunda, esta es de la estancia anterior y no toca la nueva, aunque el número de turnos
+// coincida (conv. 577 y 578, 29-dic-2026).
+func TestAIAgentReturn_FromPreviousStayDropped(t *testing.T) {
+	for _, turns := range []string{"", "1"} {
+		sink := &observability.CaptureSink{}
+		stop := observability.StartCapture(sink)
+		f := aiAgentFixture(t, "ASK_DOCUMENT")
+		f.sess.SetContext(statemachine.CtxAIAgentConvID, "78")
+		f.sess.SetContext(statemachine.CtxAIAgentTurns, turns)
+		cmd := aiReturn(statemachine.ReturnResume, "")
+		cmd.AIAgentTurns = turns
+		f.pool.processAgentCommand(context.Background(), cmd)
+		stop()
+
+		f.assertStillWithAssistant(t)
+		if ev := sink.FindStep("asistente", "return_dropped"); ev == nil || ev.Reason != "previous_stay" {
+			t.Fatalf("falta la traza return_dropped de la estancia anterior: %+v", ev)
+		}
 	}
 }
 

@@ -464,3 +464,15 @@ func TestInstructions_PhotoMustBeSentAgain(t *testing.T) {
 		t.Error("falta la regla de la foto ya enviada")
 	}
 }
+
+// Las autorizaciones nombran a la clínica por su razón social: el asistente debe reconocerla en todos los motivos.
+func TestInstructions_KnowsTheClinicLegalName(t *testing.T) {
+	for _, reason := range []string{"cups_no_validos", "siau", "max_reintentos", sm.EscalationReasonPatientAsked} {
+		got := instructions(reason, "VALIDATE_OCR")
+		for _, want := range []string{"Neuroelectrodiagnóstico S.H. del Llano", "Neuro Electrodiagnóstico del Llano", "médico de otra institución es normal", "Solo si la autorización dice que el examen se debe hacer en otra institución, no opines", "Nunca digas que un examen se hace en otro centro"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: falta %q", reason, want)
+			}
+		}
+	}
+}

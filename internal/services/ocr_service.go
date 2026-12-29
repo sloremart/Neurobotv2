@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -572,12 +573,18 @@ func parseOrderResponse(content string) *OCRResult {
 // orderHeadings son encabezados de la orden que el modelo toma por un procedimiento (forma canónica).
 var orderHeadings = map[string]bool{"CONSULTA EXTERNA": true, "ORDEN MEDICA": true, "ORDENES MEDICAS": true, "PROCEDIMIENTOS": true}
 
-// cleanReadEntries limpia lo leído: los códigos con puntos o «null» (utils.CleanReadCupCode) y los encabezados sin
+// zerosCupCode es un código de solo ceros, con su cantidad o sin ella: relleno del modelo cuando la orden no trae código.
+var zerosCupCode = regexp.MustCompile(`^0+(-\d+)?$`)
+
+// cleanReadEntries limpia lo leído: los códigos con puntos, «null» (utils.CleanReadCupCode) o de solo ceros y los encabezados sin
 // código ni más datos. Si un encabezado es lo único que se leyó se conserva: así el paciente dice qué examen trae su orden.
 func cleanReadEntries(cups []CUPSEntry) []CUPSEntry {
 	kept, cleaned := make([]CUPSEntry, 0, len(cups)), make([]CUPSEntry, 0, len(cups))
 	for _, c := range cups {
 		c.Code = utils.CleanReadCupCode(c.Code)
+		if zerosCupCode.MatchString(c.Code) {
+			c.Code = ""
+		}
 		if strings.EqualFold(strings.TrimSpace(c.Name), "null") {
 			c.Name = ""
 		}

@@ -113,7 +113,7 @@ func TestAIAgentPorts_ReturnToBotEnqueuesAgentCommand(t *testing.T) {
 	q := &fakeAgentQueue{}
 	p := &aiAgentPorts{queue: q}
 	values := json.RawMessage(`{"texto":"890274"}`)
-	if err := p.ReturnToBot(context.Background(), aiSession(), "reanudar", values); err != nil {
+	if err := p.ReturnToBot(context.Background(), aiSession(), 77, "reanudar", values); err != nil {
 		t.Fatal(err)
 	}
 	if len(q.cmds) != 1 {
@@ -121,18 +121,18 @@ func TestAIAgentPorts_ReturnToBotEnqueuesAgentCommand(t *testing.T) {
 	}
 	cmd := q.cmds[0]
 	if cmd.Action != "resume" || cmd.Phone != nectar.SessionKey(42) || cmd.Source != worker.SourceAIAgent ||
-		cmd.AIAgentTurns != "3" || cmd.ReturnV1 == nil || cmd.ReturnV1.Option != "reanudar" ||
+		cmd.AIAgentTurns != "3" || cmd.AIAgentConvID != "77" || cmd.ReturnV1 == nil || cmd.ReturnV1.Option != "reanudar" ||
 		string(cmd.ReturnV1.Values) != string(values) {
 		t.Fatalf("comando = %+v", cmd)
 	}
 	q.full = true
-	if err := p.ReturnToBot(context.Background(), aiSession(), "reanudar", nil); err == nil {
+	if err := p.ReturnToBot(context.Background(), aiSession(), 77, "reanudar", nil); err == nil {
 		t.Fatal("cola llena = error (el asistente pasa a una persona)")
 	}
 	bad := aiSession()
 	bad.PhoneNumber = "+573000000000"
 	q.full = false
-	if err := p.ReturnToBot(context.Background(), bad, "reanudar", nil); err == nil || len(q.cmds) != 1 {
+	if err := p.ReturnToBot(context.Background(), bad, 77, "reanudar", nil); err == nil || len(q.cmds) != 1 {
 		t.Fatalf("una sesión que no es de Néctar no se devuelve: err=%v", err)
 	}
 }

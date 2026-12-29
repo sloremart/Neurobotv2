@@ -78,7 +78,7 @@ func (a *Agent) readOrder(ctx context.Context, st *stay) *sm.StateResult {
 	if err != nil {
 		return a.handOff(ctx, st, "order_return_failed", outcomeError, "")
 	}
-	if err := a.ports.ReturnToBot(ctx, st.sess, sm.ReturnResume, values); err != nil {
+	if err := a.ports.ReturnToBot(ctx, st.sess, st.convID, sm.ReturnResume, values); err != nil {
 		a.logAction(ctx, st, actionReadOrder, "error", "", sinceMs(start))
 		if errors.Is(err, ErrNotMine) {
 			return a.takeover(ctx, st)
@@ -110,7 +110,7 @@ func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResul
 	if stays > 1 || last.AnotherPhotoIsUseless() || option == "" {
 		return nil
 	}
-	if err := a.ports.ReturnToBot(ctx, st.sess, option, nil); err != nil {
+	if err := a.ports.ReturnToBot(ctx, st.sess, st.convID, option, nil); err != nil {
 		if errors.Is(err, ErrNotMine) {
 			return a.takeover(ctx, st)
 		}

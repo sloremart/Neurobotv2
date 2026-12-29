@@ -132,6 +132,13 @@ func TestGuard_RejectsFirstPersonReasoning(t *testing.T) {
 		"No estoy seguro de qué opción elegir, así que voy a preguntar.",
 		"Debo preguntarle qué tipo de usuario es.",
 		"Según las instrucciones, lo paso a una persona.",
+		"Dijo \"una cita\" sin aclarar si quiere sacar una nueva o ver una que ya tiene. Pregunto una sola vez.\n\nClaro. ¿Quieres sacar una cita nueva?",
+		"Claro.\nPidió una cita. ¿Es nueva?",
+		"Pregunto una sola vez qué necesita.",
+		"Claro. Dijo una cita, no sé cuál.",
+		"(Dijo una cita)",
+		"Solo dijo una cita.",
+		"El usuario dijo que quiere una cita.",
 	} {
 		if why := guardReply(text, nil); why != "narración" {
 			t.Errorf("%q: %q, quiero narración", text, why)
@@ -146,6 +153,8 @@ func TestGuard_RejectsFirstPersonReasoning(t *testing.T) {
 		"No estoy segura de entenderte, ¿me lo cuentas de otra forma?",
 		"Para seguir debo preguntarte algo: ¿eres cotizante?",
 		"Para ese trámite debo pasar tu caso al equipo.",
+		"¿Tu médico te dijo qué examen es?",
+		"Te pregunto una cosa: ¿es primera vez o control?",
 	} {
 		if why := guardReply(text, nil); why != "" {
 			t.Errorf("%q no debía frenarse: %s", text, why)
@@ -170,6 +179,57 @@ func TestGuard_RejectsInternalFormat(t *testing.T) {
 	for _, s := range []string{"¿Tienes < 12 semanas o más?", "Escribe «asesor» si prefieres.", "Marca {1} o {2}."} {
 		if why := guardReply(s, nil); why != "" {
 			t.Errorf("%q rechazado: %s", s, why)
+		}
+	}
+}
+
+// El 29-dic-2026 (conv. 583) dijo que una autorización a nombre de esta clínica mandaba el examen a otro centro.
+func TestGuard_RejectsSendingToAnotherCenter(t *testing.T) {
+	for _, text := range []string{
+		"Esa autorización indica que el examen se hace en otro centro, y lo que trae no lo puedo tramitar por aquí.",
+		"Ese examen lo realizan en otra clínica.",
+		"Tu autorización está dirigida a otra IPS.",
+		"Ese examen debes hacértelo en otra clínica.",
+		"Debes ir a otro centro para ese examen.",
+		"Te lo harán en otro centro.",
+		"El examen se realizará en otra clínica.",
+		"Ese examen te lo hace otra clínica.",
+		"La autorización es para otro prestador.",
+		"Eso debes pedirlo en otro lado.",
+		"La autorización dice que el examen se hace en otro centro, ¿quieres que pase tu caso al equipo?",
+		"Ese examen es en otra clínica.",
+		"El examen queda en otro centro.",
+		"Ese examen no es aquí, es en otro centro.",
+		"Te toca ir a otro centro.",
+		"Tendrías que ir a otra clínica.",
+		"Ese examen no lo hacemos aquí, debes ir a otro centro.",
+	} {
+		if why := guardReply(text, nil); why != "examen en otro centro" {
+			t.Errorf("%q: %q", text, why)
+		}
+	}
+	for _, text := range []string{
+		"¿Tu orden es de otra clínica?",
+		"¿Tienes otra orden que quieras enviar?",
+		"El examen es aquí, no en otro centro.",
+		"Ese examen no es en otro centro.",
+		"Tu autorización no está dirigida a otra clínica.",
+		"Ese examen nunca se hace en otro centro.",
+		"No necesitas hacerte el examen en otra clínica.",
+		"Es normal que la orden la escriba un médico de otra clínica.",
+		"Ese examen no se hace en otro centro, es aquí.",
+		"No debes ir a otro centro: es aquí.",
+		"Si la orden es de un médico en otra clínica, también sirve.",
+		"Tu orden es válida aunque la hayan hecho en otro centro.",
+		"¿El examen que necesitas es el mismo que te hicieron en otra clínica?",
+		"¿La autorización está dirigida a otra clínica?",
+		"No importa que hace un mes te vieran en otra clínica.",
+		"Entiendo que es urgente y que estás en otro hospital.",
+		"Este examen se hace en otra sede de la clínica.",
+		"Lo que trae tu orden no lo puedo tramitar por aquí.",
+	} {
+		if why := guardReply(text, nil); why != "" {
+			t.Errorf("%q no debía frenarse: %s", text, why)
 		}
 	}
 }

@@ -17,7 +17,7 @@ import (
 // takeoverPorts: una persona ya tomó la conversación en Néctar.
 type takeoverPorts struct{}
 
-func (takeoverPorts) ReturnToBot(context.Context, *session.Session, string, json.RawMessage) error {
+func (takeoverPorts) ReturnToBot(context.Context, *session.Session, int64, string, json.RawMessage) error {
 	return nil
 }
 
