@@ -41,6 +41,9 @@ type TextMessage struct {
 	// UnsignedText es lo que sale en lugar de Text si Néctar apagó el asistente y hay que enviarlo sin firma
 	// (sin la presentación «soy el asistente»). Vacía = Text.
 	UnsignedText string
+	// Presents: el texto lleva la presentación del asistente; el worker anota que el paciente ya la leyó
+	// (CtxAIAgentPresented) solo si el envío sale.
+	Presents bool
 }
 
 // AuthorAssistant marca un texto escrito por el asistente virtual (`"author":"assistant"` en Néctar).

@@ -192,7 +192,7 @@ func AIAgentReturnMessage(sess *session.Session, option string) *TextMessage {
 	}
 	msg := &TextMessage{Text: m.Text, Author: AuthorAssistant}
 	if m.Intro != "" {
-		msg.Text, msg.UnsignedText = m.Intro+"\n\n"+m.Text, m.Text
+		msg.Text, msg.UnsignedText, msg.Presents = m.Intro+"\n\n"+m.Text, m.Text, true
 	}
 	return msg
 }

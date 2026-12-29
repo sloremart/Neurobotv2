@@ -276,3 +276,28 @@ func TestSend_AssistantDisabledDropsPresentation(t *testing.T) {
 		t.Fatalf("envíos: %v", n.bodies)
 	}
 }
+
+// La presentación cuenta como leída solo si salió: con el asistente apagado o la conversación en manos de una
+// persona no salió, y si el turno olvida lo del asistente tampoco se anota.
+func TestSend_PresentedOnlyWhenDelivered(t *testing.T) {
+	for name, c := range map[string]struct {
+		n     *nectarMessages
+		clear []string
+		want  string
+	}{
+		"sale":       {&nectarMessages{}, nil, "1"},
+		"apagado":    {&nectarMessages{disabled: true}, nil, ""},
+		"de persona": {&nectarMessages{notMine: true}, nil, ""},
+		"se olvida":  {&nectarMessages{}, []string{statemachine.CtxAIAgentPresented}, ""},
+	} {
+		pool, sess, _, _ := aiAgentSendFixture(t, c.n)
+		result := &statemachine.StateResult{NextState: statemachine.StateAIAgent, ClearCtx: c.clear, Messages: []statemachine.OutboundMessage{
+			&statemachine.TextMessage{Text: "Soy el asistente.", Author: statemachine.AuthorAssistant, Presents: true},
+			&statemachine.TextMessage{Text: "¿Qué necesitas?", Author: statemachine.AuthorAssistant},
+		}}
+		pool.sendAndSave(context.Background(), sess, sess.PhoneNumber, result)
+		if got := result.UpdateCtx[statemachine.CtxAIAgentPresented]; got != c.want {
+			t.Errorf("%s: presentado = %q, quiero %q", name, got, c.want)
+		}
+	}
+}

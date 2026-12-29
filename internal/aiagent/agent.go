@@ -537,8 +537,9 @@ func (a *Agent) reply(ctx context.Context, st *stay, text string) *sm.StateResul
 		r.WithContext(sm.CtxAIAgentStartedAt, st.startedAt.Format(time.RFC3339))
 	}
 	if present {
-		r.Messages = append(r.Messages, signed(PresentationText))
-		r.WithContext(sm.CtxAIAgentPresented, "1")
+		presentation := signed(PresentationText)
+		presentation.Presents = true
+		r.Messages = append(r.Messages, presentation)
 	}
 	r.Messages = append(r.Messages, signed(text))
 	return r

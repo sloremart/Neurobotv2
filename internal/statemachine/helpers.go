@@ -249,7 +249,7 @@ func ValidateButtonResponse(sess *session.Session, msg bird.InboundMessage, vali
 			"input": eventInput,
 		})
 	if IsOptionsMenu(sess.CurrentState) && !msg.IsPostback && input != "" && !IsReservedKeyword(input) {
-		retry.WithContext(CtxMenuUnread, lastInputForAgent(sess.CurrentState, input))
+		retry.WithContext(CtxMenuUnread, lastInputForAgent(sess.CurrentState, utils.MaskAIAgentText(input)))
 	}
 	return retry, ""
 }

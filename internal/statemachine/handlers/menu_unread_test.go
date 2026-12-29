@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -25,6 +26,9 @@ func TestMainMenu_KeepsWhatItDidNotUnderstand(t *testing.T) {
 	const question = "Ustedes toman resonancias y qué costo tiene"
 	if got := process(textM(question)).UpdateCtx[sm.CtxMenuUnread]; got != question {
 		t.Errorf("guardado = %q", got)
+	}
+	if got := process(textM("mi cédula es 1000000001 y mi correo ana@example.com, ¿qué hago?")).UpdateCtx[sm.CtxMenuUnread]; strings.Contains(got, "1000000001") || strings.Contains(got, "ana@example.com") || got == "" {
+		t.Errorf("sin enmascarar: %q", got)
 	}
 	if res := process(postbackM("no_existe")); res.UpdateCtx[sm.CtxMenuUnread] != "" {
 		t.Error("un botón ajeno no es algo que el paciente escribió")

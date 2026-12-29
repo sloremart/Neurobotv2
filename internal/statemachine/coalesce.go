@@ -27,11 +27,12 @@ func CoalesceMessages(msgs []OutboundMessage) []OutboundMessage {
 	out := make([]OutboundMessage, 0, len(msgs))
 	pending := ""       // textos acumulados aún no colocados
 	pendingAuthor := "" // su firma (todos la misma)
+	presents := false   // alguno lleva la presentación del asistente
 
 	flush := func() {
 		if pending != "" {
-			out = append(out, &TextMessage{Text: pending, Author: pendingAuthor})
-			pending, pendingAuthor = "", ""
+			out = append(out, &TextMessage{Text: pending, Author: pendingAuthor, Presents: presents})
+			pending, pendingAuthor, presents = "", "", false
 		}
 	}
 
@@ -44,12 +45,13 @@ func CoalesceMessages(msgs []OutboundMessage) []OutboundMessage {
 				flush()
 				out = append(out, m)
 			case pending == "":
-				pending, pendingAuthor = v.Text, v.Author
+				pending, pendingAuthor, presents = v.Text, v.Author, v.Presents
 			case v.Author == pendingAuthor && len([]rune(pending))+len([]rune(v.Text))+2 <= coalesceTextMax:
 				pending += "\n\n" + v.Text
+				presents = presents || v.Presents
 			default:
 				flush()
-				pending, pendingAuthor = v.Text, v.Author
+				pending, pendingAuthor, presents = v.Text, v.Author, v.Presents
 			}
 		case *ButtonMessage:
 			if pending != "" && pendingAuthor == "" && len([]rune(pending))+len([]rune(v.Text))+2 <= coalesceInteractiveMax {

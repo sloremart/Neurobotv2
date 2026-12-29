@@ -35,6 +35,11 @@ func TestEnter_PresentsOncePerSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		applyResult(sess, r)
+		for _, m := range r.Messages { // el worker lo anota al enviarla
+			if tm, ok := m.(*sm.TextMessage); ok && tm.Presents {
+				sess.SetContext(sm.CtxAIAgentPresented, "1")
+			}
+		}
 		for _, k := range sm.AIAgentFlowKeys() { // sale del asistente
 			delete(sess.Context, k)
 		}

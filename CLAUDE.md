@@ -889,7 +889,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   (30), `AI_AGENT_MONTHLY_LIMIT` (0 = sin tope). Encendido a medias (sin clave o sin modelo) = apagado + un error que nombra la variable,
   sin valores; sin puente de Néctar = apagado. Conexión en `cmd/server/ai_agent_wiring.go`; `/health` publica `"ai_agent":"on"|"off"`.
 - Presentación y menú (2026-12-28): la presentación fija sale una vez por sesión (`ai_agent_presented`, en `AIAgentMemoryKeys`: si una persona
-  atiende el caso, vuelve a salir), también si iba en la frase de una devolución. Lo último que el paciente escribió en MAIN_MENU u OUT_OF_HOURS_MENU
+  atiende el caso, vuelve a salir), también si iba en la frase de una devolución;
+  se anota solo si el envío salió. Lo último que el paciente escribió en MAIN_MENU u OUT_OF_HOURS_MENU
   y el menú no entendió (`menu_unread`, ≤120 caracteres, enmascarado) abre la conversación del asistente si entra desde ese menú; elegir otra
   opción lo olvida.
 - Nota de la orden: en los motivos de orden (`orderReasons`) el asistente ve además la `escalation_note` del bot (nombre leído, candidatos), copiada al entrar en `ai_agent_note` (≤600 caracteres, una línea, se borra al salir) como primera línea del mensaje de cada turno, nunca en el prompt de sistema; jamás se registra en logs.
