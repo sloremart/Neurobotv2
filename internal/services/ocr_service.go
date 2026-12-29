@@ -685,7 +685,7 @@ func (s *OCRService) isNectarURL(u *url.URL) bool {
 // Y el 503 con Retry-After: no hay plaza de descarga (las comparten todas las entidades y los
 // asesores). Se espera lo pedido, como mucho maxMediaBusyRetries veces.
 //
-// A los ~17 s sin resolver es un fallo permanente y reintentar más no ayuda. Los demás códigos (un
+// A los ~17 s sin resolver (hasta ~40 s si faltó plaza) es un fallo permanente y reintentar más no ayuda. Los demás códigos (un
 // 401 es de credencial) fallan al primer GET. Bird no cambia: nada suyo se reintenta.
 func (s *OCRService) downloadMedia(ctx context.Context, documentURL string) ([]byte, error) {
 	var delays []time.Duration
