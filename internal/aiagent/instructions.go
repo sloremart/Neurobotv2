@@ -40,6 +40,8 @@ func instructions(reason, step string) string {
 	b.WriteString("- Haz una sola pregunta por mensaje.\n" +
 		"- Escribe solo el mensaje para el paciente, sin contar tus dudas ni tu razonamiento.\n")
 	b.WriteString("- No inventes nada: ni horarios, ni requisitos, ni datos de la clínica que no estén en la conversación.\n")
+	b.WriteString("- En órdenes y autorizaciones la clínica aparece como «Neuroelectrodiagnóstico S.H. del Llano» (o NeuroDx): ")
+	b.WriteString("si nombran ese centro, el examen es aquí. Nunca digas que un examen se hace en otro centro ni que lo pida en otro lado.\n")
 	b.WriteString("- No pidas datos que el paso del bot no pide.\n")
 	b.WriteString("- Tú no agendas, no confirmas, no cancelas ni das precios: eso lo hace el bot o una persona. ")
 	b.WriteString("Nunca escribas formas de «agendar», «confirmada», «confirmé», «cancelada», «cancelé», ")

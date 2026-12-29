@@ -23,8 +23,9 @@ var ErrNotMine = errors.New("aiagent: la conversación ya no es del bot")
 // Ports es lo que el asistente necesita del resto del bot.
 type Ports interface {
 	// ReturnToBot devuelve la conversación al bot por el mismo camino que el asesor: el valor del
-	// menú de retorno y sus valores v1, tal cual.
-	ReturnToBot(ctx context.Context, sess *session.Session, option string, values json.RawMessage) error
+	// menú de retorno y sus valores v1, tal cual. stayID es la bitácora de la estancia que la pide: en el
+	// turno de entrada la sesión aún no la tiene.
+	ReturnToBot(ctx context.Context, sess *session.Session, stayID int64, option string, values json.RawMessage) error
 	// HumanOwns dice si una persona tomó la conversación (o ErrNotMine).
 	HumanOwns(ctx context.Context, sess *session.Session) (bool, error)
 	// Enabled es el interruptor del asistente en Néctar (`assistant_enabled` de GET …/state).

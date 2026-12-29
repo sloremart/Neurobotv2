@@ -135,7 +135,7 @@ type fakePorts struct {
 	returns []returnCall
 }
 
-func (p *fakePorts) ReturnToBot(_ context.Context, _ *session.Session, option string, values json.RawMessage) error {
+func (p *fakePorts) ReturnToBot(_ context.Context, _ *session.Session, _ int64, option string, values json.RawMessage) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.returns = append(p.returns, returnCall{option, values})

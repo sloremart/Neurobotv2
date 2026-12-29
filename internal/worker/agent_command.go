@@ -68,6 +68,9 @@ type AgentCommand struct {
 	// el puerto ReturnToBot). Si al aplicarla el asistente ya hizo otro turno, la devolución es
 	// vieja y se descarta.
 	AIAgentTurns string
+	// AIAgentConvID es la estancia (CtxAIAgentConvID) que la pidió. Si la sesión ya va en otra, la
+	// devolución sobra: aplicarla sacaría al paciente de una conversación recién empezada.
+	AIAgentConvID string
 	// aiFirstLockMiss es el primer intento de una devolución del asistente que no consiguió el
 	// candado del teléfono: acota sus reencolados (no tiene fila del WAL que la rescate).
 	aiFirstLockMiss time.Time

@@ -77,6 +77,15 @@ func (p *MessageWorkerPool) processAIAgentReturn(ctx context.Context, sess *sess
 		}
 		return
 	}
+	// Pedida en una estancia anterior: dos mensajes seguidos dejan dos devoluciones; la primera ya se aplicó y
+	// el caso volvió al asistente. El número de turnos no basta, porque cada estancia lo cuenta desde cero.
+	if cmd.AIAgentConvID != sess.GetContext(statemachine.CtxAIAgentConvID) {
+		slog.Info("ai agent return dropped: it belongs to a previous stay",
+			"phone", utils.MaskPhone(cmd.Phone), "session_id", sess.ID)
+		observability.Emit(observability.TraceSession(sess.ID), "asistente", "return_dropped",
+			observability.EmitOpts{Phone: sess.PhoneNumber, Reason: "previous_stay"})
+		return
+	}
 	// Pedida antes del último turno del asistente: el paciente escribió entretanto y el asistente
 	// ya le respondió otra cosa. Aplicarla contradiría esa respuesta.
 	if cmd.AIAgentTurns != sess.GetContext(statemachine.CtxAIAgentTurns) {

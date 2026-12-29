@@ -427,7 +427,7 @@ func (a *Agent) converse(ctx context.Context, st *stay) *sm.StateResult {
 					fail(call, err)
 					continue
 				}
-				if err := a.ports.ReturnToBot(ctx, st.sess, args.Option, args.Values); err != nil {
+				if err := a.ports.ReturnToBot(ctx, st.sess, st.convID, args.Option, args.Values); err != nil {
 					a.logAction(ctx, st, call.Name, "error", args.Option, sinceMs(callStart))
 					if errors.Is(err, ErrNotMine) {
 						return a.takeover(ctx, st)

@@ -132,6 +132,9 @@ func TestGuard_RejectsFirstPersonReasoning(t *testing.T) {
 		"No estoy seguro de qué opción elegir, así que voy a preguntar.",
 		"Debo preguntarle qué tipo de usuario es.",
 		"Según las instrucciones, lo paso a una persona.",
+		"Dijo \"una cita\" sin aclarar si quiere sacar una nueva o ver una que ya tiene. Pregunto una sola vez.\n\nClaro. ¿Quieres sacar una cita nueva?",
+		"Claro.\nPidió una cita. ¿Es nueva?",
+		"Pregunto una sola vez qué necesita.",
 	} {
 		if why := guardReply(text, nil); why != "narración" {
 			t.Errorf("%q: %q, quiero narración", text, why)
@@ -146,6 +149,8 @@ func TestGuard_RejectsFirstPersonReasoning(t *testing.T) {
 		"No estoy segura de entenderte, ¿me lo cuentas de otra forma?",
 		"Para seguir debo preguntarte algo: ¿eres cotizante?",
 		"Para ese trámite debo pasar tu caso al equipo.",
+		"¿Tu médico te dijo qué examen es?",
+		"Te pregunto una cosa: ¿es primera vez o control?",
 	} {
 		if why := guardReply(text, nil); why != "" {
 			t.Errorf("%q no debía frenarse: %s", text, why)
@@ -170,6 +175,28 @@ func TestGuard_RejectsInternalFormat(t *testing.T) {
 	for _, s := range []string{"¿Tienes < 12 semanas o más?", "Escribe «asesor» si prefieres.", "Marca {1} o {2}."} {
 		if why := guardReply(s, nil); why != "" {
 			t.Errorf("%q rechazado: %s", s, why)
+		}
+	}
+}
+
+// El 29-dic-2026 (conv. 583) dijo que una autorización a nombre de esta clínica mandaba el examen a otro centro.
+func TestGuard_RejectsSendingToAnotherCenter(t *testing.T) {
+	for _, text := range []string{
+		"Esa autorización indica que el examen se hace en otro centro, y lo que trae no lo puedo tramitar por aquí.",
+		"Ese examen lo realizan en otra clínica.",
+		"Tu autorización está dirigida a otra IPS.",
+	} {
+		if why := guardReply(text, nil); why != "examen en otro centro" {
+			t.Errorf("%q: %q", text, why)
+		}
+	}
+	for _, text := range []string{
+		"¿Tu orden es de otra clínica?",
+		"¿Tienes otra orden que quieras enviar?",
+		"Lo que trae tu orden no lo puedo tramitar por aquí.",
+	} {
+		if why := guardReply(text, nil); why != "" {
+			t.Errorf("%q no debía frenarse: %s", text, why)
 		}
 	}
 }

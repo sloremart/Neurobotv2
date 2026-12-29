@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -185,19 +186,20 @@ type aiAgentPorts struct {
 var _ aiagent.Ports = (*aiAgentPorts)(nil)
 
 // ReturnToBot encola la devolución por el MISMO camino que el retorno de un asesor (comando resume con
-// la opción y los valores v1), marcada como del asistente y con los turnos de ese momento: el worker
-// la descarta si el asistente respondió otra cosa entretanto. Cola llena o pool apagándose = error.
-func (p *aiAgentPorts) ReturnToBot(_ context.Context, sess *session.Session, option string, values json.RawMessage) error {
+// la opción y los valores v1), marcada como del asistente, con su estancia y los turnos de ese momento: el
+// worker la descarta si es de otra estancia o si el asistente respondió otra cosa entretanto. Cola llena o pool apagándose = error.
+func (p *aiAgentPorts) ReturnToBot(_ context.Context, sess *session.Session, stayID int64, option string, values json.RawMessage) error {
 	id, ok := nectar.ConversationIDFromSessionKey(sess.PhoneNumber)
 	if !ok {
 		return errors.New("ai agent: la sesión no es de Néctar")
 	}
 	if !p.queue.EnqueueAgentCommand(worker.AgentCommand{
-		Action:       "resume",
-		Phone:        nectar.SessionKey(id),
-		ReturnV1:     &nectar.V1Return{Option: option, Values: values},
-		Source:       worker.SourceAIAgent,
-		AIAgentTurns: sess.GetContext(statemachine.CtxAIAgentTurns),
+		Action:        "resume",
+		Phone:         nectar.SessionKey(id),
+		ReturnV1:      &nectar.V1Return{Option: option, Values: values},
+		Source:        worker.SourceAIAgent,
+		AIAgentTurns:  sess.GetContext(statemachine.CtxAIAgentTurns),
+		AIAgentConvID: strconv.FormatInt(stayID, 10),
 	}) {
 		return errors.New("ai agent: la cola de comandos no aceptó la devolución")
 	}

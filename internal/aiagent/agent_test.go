@@ -36,16 +36,17 @@ type fakePorts struct {
 	enabledErr error
 	returnErr  error
 	returns    []returnCall
+	returnStay int64 // estancia de la última devolución
 	// Segunda lectura de la orden (leer_orden).
 	orderReading OrderReading
 	orderErr     error
 	orderReads   []string
 }
 
-func (p *fakePorts) ReturnToBot(_ context.Context, _ *session.Session, option string, values json.RawMessage) error {
+func (p *fakePorts) ReturnToBot(_ context.Context, _ *session.Session, stayID int64, option string, values json.RawMessage) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.returns = append(p.returns, returnCall{option, values})
+	p.returns, p.returnStay = append(p.returns, returnCall{option, values}), stayID
 	return p.returnErr
 }
 
@@ -436,6 +437,9 @@ func TestTurn_ReturnToBotCallsPort(t *testing.T) {
 	if len(ports.returns) != 1 || ports.returns[0].option != sm.ReturnResume ||
 		string(ports.returns[0].values) != `{"documento":"123"}` {
 		t.Fatalf("devolución = %#v", ports.returns)
+	}
+	if ports.returnStay != 77 {
+		t.Fatalf("la devolución lleva su estancia: %d", ports.returnStay)
 	}
 	if len(r.Messages) != 0 {
 		t.Fatalf("la devolución no envía mensajes: %#v", r.Messages)
