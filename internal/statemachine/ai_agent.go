@@ -110,6 +110,7 @@ const (
 	// lo conserva cuando no había asesores, para la estancia siguiente.
 	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
 	CtxAIAgentPriorHandoff = session.CtxAIAgentPriorHandoff
+	CtxAIAgentUnattended   = session.CtxAIAgentUnattended // unattended_wait.go
 	// CtxAIAgentAgentsTurn dice, SOLO en memoria y en el turno de entrada, si hay asesores (uno de
 	// los AIAgentAgents*; vacía = no se sabe). Nunca va en UpdateCtx.
 	CtxAIAgentAgentsTurn = "_ai_agent_agents_turn"
@@ -220,7 +221,7 @@ func AIAgentEntryCount(sess *session.Session, step string) (inStep, total int) {
 // AIAgentInterceptor entrega al asistente cada mensaje de una sesión en AI_AGENT y corta la cadena:
 // ni las palabras de escalación, ni «ayuda», ni «menú», ni la recuperación IA lo ven (el asistente
 // las atiende). Va después de EscalationCapInterceptor y de UnsupportedMessageInterceptor (un audio
-// recibe el aviso de siempre) y antes del de imágenes fuera de contexto (la foto llega al asistente).
+// recibe un aviso sin gastar turno) y antes del de imágenes fuera de contexto (la foto llega al asistente).
 //
 // Si el asistente no está (apagado tras un reinicio) o su turno falla, la sesión no se queda
 // atascada: escala a una persona como se habría escalado sin el asistente.

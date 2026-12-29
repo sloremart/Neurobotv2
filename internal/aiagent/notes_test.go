@@ -129,3 +129,50 @@ func TestSessionNotes_MedicationAlreadyTried(t *testing.T) {
 		}
 	}
 }
+
+// Quien esperó a un asesor que no llegó: el asistente lo sabe en cada turno, con lo que esperó y la nota del caso.
+func TestSessionNotes_UnattendedWait(t *testing.T) {
+	note := func(reason string, w sm.UnattendedWait) string {
+		sess := &session.Session{ID: "s", PhoneNumber: "nectar:42"}
+		sess.SetContext(sm.CtxAIAgentUnattended, w.Encode())
+		return sessionNotes(sess, reason, "ASK_DOCUMENT", time.Now())
+	}
+	for _, c := range []struct {
+		w    sm.UnattendedWait
+		want string
+	}{
+		{sm.UnattendedWait{Minutes: 47}, "esperó unos 47 minutos a un asesor y ninguno alcanzó a atenderlo."},
+		{sm.UnattendedWait{Minutes: 150}, "esperó unas 3 horas a un asesor"},
+		{sm.UnattendedWait{Minutes: 60}, "esperó cerca de una hora a un asesor"},
+		{sm.UnattendedWait{}, "esperó a un asesor y ninguno alcanzó a atenderlo."},
+	} {
+		if got := note("max_reintentos", c.w); !strings.Contains(got, "Espera sin respuesta: el paciente "+c.want) {
+			t.Errorf("%+v: %q", c.w, got)
+		}
+	}
+	w := sm.UnattendedWait{Minutes: 47, Note: "no se puede «tramitar»\npor aquí"}
+	if got := note("max_reintentos", w); !strings.Contains(got, `Lo que se le dejó al asesor: «no se puede "tramitar" / por aquí».`) {
+		t.Errorf("falta la nota del caso: %q", got)
+	}
+	// En los motivos de la orden la nota ya va aparte.
+	if got := note("cups_no_validos", w); strings.Contains(got, "Lo que se le dejó") {
+		t.Errorf("nota repetida: %q", got)
+	}
+	if got := sessionNotes(&session.Session{ID: "s"}, "max_reintentos", "ASK_DOCUMENT", time.Now()); got != "" {
+		t.Errorf("sin espera no hay nota: %q", got)
+	}
+}
+
+func TestInstructions_UnattendedWait(t *testing.T) {
+	got := instructions("max_reintentos", "ASK_DOCUMENT")
+	if !strings.Contains(got, "«Espera sin respuesta»: ") {
+		t.Error("falta la regla de la espera sin respuesta")
+	}
+}
+
+// El asistente se llama Samuel: «estoy segura» no.
+func TestInstructions_SpeaksOfItselfInMasculine(t *testing.T) {
+	if got := instructions("max_reintentos", "ASK_DOCUMENT"); !strings.Contains(got, "«estoy seguro», nunca «segura»") {
+		t.Error("falta la regla del género al hablar de sí mismo")
+	}
+}

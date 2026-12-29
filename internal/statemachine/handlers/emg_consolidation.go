@@ -212,8 +212,11 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client,
 					WithContext(sm.CtxEscalationReason, sm.EscalationReasonEmgAskedForAgent).
 					WithContext(sm.CtxPatientAskedForAgent, "1"), nil
 			}
-			return sm.NewResult(sess.CurrentState).
-				WithText("Por favor envía una *foto* o *PDF* de la orden de la electromiografía."), nil
+			text := "Por favor envía una *foto* o *PDF* de la orden de la electromiografía."
+			if sentLink(msg) {
+				text = orderLinkEmgText
+			}
+			return sm.NewResult(sess.CurrentState).WithText(text), nil
 		}
 	})
 }

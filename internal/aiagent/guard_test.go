@@ -233,3 +233,92 @@ func TestGuard_RejectsSendingToAnotherCenter(t *testing.T) {
 		}
 	}
 }
+
+// Negar que el caso quede guardado o que alguien escriba es lo que debe decir; una promesa en otra parte se bloquea.
+func TestBlockReason_NegatedContactPromise(t *testing.T) {
+	st := &stay{}
+	for _, text := range []string{
+		"Tu caso no queda guardado.",
+		"Hoy no hay asesores y tu caso no queda guardado: escríbenos mañana.",
+		"Tu solicitud no quedará pendiente, así que escribe de nuevo en horario de atención.",
+		"El caso no te queda en espera.",
+		"Nadie te llamará, por eso conviene que escribas tú.",
+		"No te vamos a llamar. Escríbenos cuando tengas la orden.",
+		"Tu caso no queda guardado, pero mañana puedes escribir de nuevo.",
+		"Tu caso no queda guardado, pero si quieres escribe «asesor» más tarde.",
+	} {
+		if why := st.blockReason(text); why != "" {
+			t.Errorf("%q bloqueado: %s", text, why)
+		}
+	}
+	for _, text := range []string{
+		"Tu caso queda guardado.",
+		"Tu caso no queda guardado, pero te llamarán mañana.",
+		"Tu caso no queda guardado, pero queda pendiente.",
+		"Nadie te llamará hoy, pero tu caso queda en espera.",
+		"No, tu caso queda guardado.",
+		"No te preocupes, te llamarán.",
+		"No te preocupes: tu solicitud quedará pendiente.",
+		"Tu caso no solo queda guardado.",
+		"No te llamarán hoy sino mañana.",
+		"Hoy no te llamarán, pero mañana sí.",
+		"Tu caso no queda guardado, pero te escribimos mañana.",
+		"Hoy no te contactarán, pero sí mañana.",
+		"Tu caso queda guardado y no te llamarán.",
+	} {
+		if why := st.blockReason(text); why != contactPromise {
+			t.Errorf("%q debe bloquearse: %q", text, why)
+		}
+	}
+}
+
+// Ante la duda se bloquea: la negación solo salva un texto que no promete nada más.
+func TestBlockReason_ContactPromiseInDoubt(t *testing.T) {
+	st := &stay{}
+	for _, text := range []string{
+		"No te llamarán hoy, lo harán mañana.", "No te contactarán hasta mañana.", "Nadie te contactará antes del lunes.",
+		"Nadie te llamará hoy, aunque mañana sí.", "No te llamarán hoy, pero el lunes sí.",
+		"No te contactarán hoy, pero sí a primera hora.", "No te llamarán, te escriben por aquí.",
+		"Tu caso no queda en espera: un asesor ya lo toma.", "Tu caso no se queda guardado, te contacta el equipo mañana.",
+		"No es que no te llamarán.", "No creas que no te llamarán.", "No te preocupes, te llamarán.",
+		"No dudes que te contactaremos.", "Tu caso no solo queda guardado, sino que lo revisa el equipo.",
+		// Otras.
+		"No te llamarán esta tarde.", "No te van a llamar todavía.", "Nadie te escribirá en las próximas horas.",
+		"No te llamarán; un compañero te escribirá.", "Tu caso no queda guardado, pero el equipo se comunicará contigo.",
+		"Tu solicitud no queda pendiente: la revisa un asesor.", "Tu caso no queda guardado aquí, queda en manos del equipo.",
+		"No te llamarán, se comunicarán contigo.", "No te preocupes, nadie dijo que no te llamarán.",
+		"Tu caso no queda guardado, pero lo dejo registrado.", "Tu solicitud no queda pendiente, ya la toma una persona.",
+		"Tu caso no queda en cola, enseguida te atienden.", "No te contactarán por teléfono, el equipo lo hará por aquí.",
+		"No te llamarán el 5 de enero.", "Tu caso no queda guardado, aunque mañana sí.", "Tu caso no queda guardado hasta que mandes la orden.",
+		"No pienses que tu caso no queda guardado.",
+		"No te llamarán a ese número, sino por WhatsApp.", "Nadie te llamará, el asesor te contesta aquí mismo.",
+		"Tu caso no queda guardado, pero nosotros te marcamos.", "Tu caso no queda guardado; el equipo ya está avisado.",
+		"Tu caso no queda en cola, ya lo tienen.", "No te llamarán, irán a tu casa.", "No te llamarán, recibirás un mensaje.",
+		"Tu solicitud no queda pendiente porque ya la envié al equipo.", "Tu caso no queda pendiente, un asesor se encarga.",
+		"Tu caso no queda guardado, pero alguien del equipo responde en un rato.",
+		// Hoy se bloquean y así siguen.
+		"Ningún asesor te llamará.", "No puedo prometer que te llamarán.",
+	} {
+		if why := st.blockReason(text); why != contactPromise {
+			t.Errorf("%q debe bloquearse: %q", text, why)
+		}
+	}
+	for _, text := range []string{
+		"Tu caso no queda guardado.", "Tu caso no queda guardado; si quieres seguir, escríbeme.", "Nadie te llamará por este chat.",
+		// Otras.
+		"Tu caso no se queda guardado, así que conviene seguir por aquí.", "Tu solicitud no queda en cola. ¿Quieres intentarlo conmigo?",
+		"No te llamarán: esto se resuelve por este chat.", "Lo siento, no hay asesores y tu caso no queda pendiente.",
+		"Tu caso no queda guardado, puedes escribir «asesor» más tarde.", "Nadie te va a llamar, pero yo puedo ayudarte con la orden.",
+		"No te escribirán. ¿Me cuentas qué necesitas?", "Tu caso no queda en espera; vuelve a escribir en horario de atención.",
+		"Tu solicitud nunca queda guardada en este chat.", "Hoy no hay nadie del equipo y tu caso no queda guardado.",
+		"No te vamos a contactar, sigue tú por aquí.", "Tu caso no quedará guardado. Mándame la foto de la orden.",
+		"Entiendo la molestia: tu caso no queda guardado y toca seguir por aquí.",
+		"Tu caso no queda guardado porque no hay asesores conectados.", "¿Quieres que te ayude con la orden? Tu caso no queda guardado.",
+		"No hay ningún asesor disponible y tu caso no queda en espera; si quieres hablar con una persona, escribe «asesor» en horario de atención.",
+		"Tu caso no queda guardado ni nadie te llamará.", "Tu caso no queda guardado. Si mañana lo prefieres, escribe «asesor».",
+	} {
+		if why := st.blockReason(text); why != "" {
+			t.Errorf("%q bloqueado: %s", text, why)
+		}
+	}
+}

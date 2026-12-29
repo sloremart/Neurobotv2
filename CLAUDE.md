@@ -485,6 +485,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   - Contactos de Bird con nombre de usuario (sin teléfono): la escalación resuelve la conversación por su BSUID (`resolveBsuid` guarda el alias username→BSUID en `bird.Client`; `GetCachedConversationID` lo consulta); `CreateConversationForPhone` declara el participante con la clave `whatsapp_<portfolio>` (409 con `details.conversationId` = la conversación existente), `LookupConversationByPhone` compara exacto; sin la capa `FetchMessageConversationID`; sin BSUID no hay POST, y `ErrEmptyConversationID` ya no se reintenta. Verificado en vivo 2026-11-28.
   - CUPS con modificador pegado (`utils.StripConcatenatedModifier`, p. ej. `8903640100` → `890364`): en VALIDATE_OCR solo si el código no está en el catálogo; evento `cups_modificador_quitado` (`leido`, `base`) solo cuando la base se aplica; la cantidad no se toca; si la base ya está en la orden es duda → agente. `cups_none` deja nota al agente con los códigos omitidos y los nombres no leídos, y texto propio (`orderNoValidCupsEscalationText`, solo para él).
   - Subir la orden: mensajes por causa (`ocrFailureMessage`: timeout y error propios); en la 2.ª lectura fallida seguida el aviso de último intento va en el texto del primer mensaje con botones, antes de «¿Qué deseas hacer?» (el mensaje termina en la pregunta; botones sin cambio; tope de 3 igual); `ocr_rejected` trae `cups_count`, `skipped_count`, `corrected_count`, `name_assigned_count` y `source` (`pdf_text`/`vision`, ctx `ocr_source`).
+  - En la pregunta de ocupación (REG_OCCUPATION), ante la duda las palabras de asesor escalan; son la respuesta solo con una marca clara («soy…», «trabajo como…», «asesora de ventas», «asesor comercial», «talento humano») y sin un verbo de pedido («quiero un asesor de seguros» escala): `IsOccupationAnswer` (`statemachine/occupation.go`), también en el asistente con ese paso (ahí «cuidadora de personas» no pide a nadie). Nunca escala el dato que escribe el asesor al devolver.
   - «ayuda» ya no escala: `HelpWordInterceptor` (tras el de palabras de escalación); sola, en MAIN_MENU/OUT_OF_HOURS_MENU abre la guía y en otros pasos repite `CtxLastBotMsg` + nota de «asesor» sin gastar intento (evento `help_word_repeat`); si `CtxLastBotMsg` llega al tope del worker (`LastBotMsgMaxRunes`, 600: recortado) no lo repite y el paso lo atiende como siempre.
   - Texto libre (`HandlerConfig.TextToOption`, `handlers/free_text_intent.go`): en MAIN_MENU y ASK_CLIENT_TYPE se traduce a la opción por tablas de frases (verbo fuerte gana a «cita» suelta; conflicto o negación «no» = sin traducir; tope de 12 palabras; evento `free_text_translated` solo con estado y opción). En ASK_ENTITY_NUMBER, una sola vez por visita (`entity_help_shown`), la palabra de ayuda muestra la guía + lista sin gastar intento. En estado civil, nivel educativo, tipo de usuario, tipo de afiliación (`rowsTextToOption`), grupo sanguíneo (`bloodTypeTextToOption`: «B +», «b positivo», «0 negativo»; lo dudoso se repregunta) y ASK_EPS_REGIMEN el rótulo escrito (sin mayúsculas, tildes ni puntuación final; «casado»/«casada» por «Casado/a») vale como la fila. SELECT_WAITING_LIST: el número de fila escrito elige esa cita (la siguiente = «cita nueva»); otro texto repite la lista y cuenta el reintento.
   - Páginas de horarios (2026-12-15, conversación 1031): la búsqueda pide 6 y muestra 5; «Ver más» solo si hay un 6.º
@@ -647,14 +648,15 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   de la orden dice que la sección de diagnósticos y los códigos CIE-10 (letra + números) nunca son procedimientos y pide todas las
   filas de la tabla. En VALIDATE_OCR un código con forma CIE-10 (`utils.IsDiagnosisCode`) que NO está en el catálogo se quita y el
   procedimiento va por su nombre (evento `cups_codigo_diagnostico`, sin el código: es dato de salud); `hasValidCUP` no lo cuenta
-  (el PDF sigue a las imágenes). La nota de la orden sin código añade los códigos omitidos y el diagnóstico ignorado. El aviso
+  (el PDF sigue a las imágenes). Igual con un número de menos de seis cifras que no está en el catálogo (`shortCupsCode`): va por su nombre, pero `hasValidCUP` sí lo cuenta como código válido (no se vuelve a leer la orden). La nota de la orden sin código añade los códigos omitidos y el diagnóstico ignorado. El aviso
   de `cups_none` ya no dice «no se pueden agendar por este medio» sino que no se reconocieron.
 - `OPENAI_DOC_MODEL` (por defecto `gpt-4.1`): modelo de la segunda lectura del código (`OCRService.ReadCupsCode`,
   una sola tarea; confianza baja → vacío, nunca adivina).
 - VALIDATE_OCR (`handlers/cups_resolve.go`): un código inactivo del catálogo se descarta sin más (es real). Uno
   fuera del catálogo o con otra especialidad pasa por la cascada: segunda lectura (con `ocr_order_url`, que vive solo
   en el paso encadenado; sin ella, sin nombre o con <25 s de mensaje se salta; si confirma el mismo código, se
-  descarta) → el MISMO procedimiento por nombre (`services.CompareCupsNames`: palabras distintivas IGUALES en los dos
+  descarta, salvo que el nombre leído sea el de otro estudio del catálogo: duda con los dos códigos; la especialidad (`OCRSpecialtyMismatch`) choca siempre, salvo que lo leído sea el examen de la fila (misma modalidad y mismas regiones, `namesRowExam`), y entre obstétricas choca nombrar otro estudio; se compara
+  sin tildes) → el MISMO procedimiento por nombre (`services.CompareCupsNames`: palabras distintivas IGUALES en los dos
   sentidos tras quitar tildes, números incluidos; región, lateralidad, contraste, primera vez/control… cuentan; si
   solo coinciden por prefijo —singular/plural, bilateral/unilateral— es duda) con código a UN dígito (único) → si
   hay mismos nombres sin ese dígito, solo por prefijo, o el código corregido ya está en la orden, agente
@@ -686,7 +688,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   que ENCAJA: las mismas palabras de contenido en los dos sentidos (salvo `orderNoise`, `catalogNoise` y lo que
   el catálogo pone entre paréntesis) y lo mismo en cada grupo de calificadores (contraste, primera vez/control,
   pediátrica/adultos, lado, superior/inferior, vía, marcador PET, modalidad, doppler, columna, región,
-  números). Interconsulta → solo consultas de primera vez (asuntos 1, 8, 10). Con candidatos pero sin asignación
+  números). Interconsulta → solo consultas de primera vez (asuntos 1, 8, 10), salvo que diga control o seguimiento (`ReadsFollowUp`): todo el catálogo; «valoración y seguimiento/control» es duda, con las dos consultas. Con candidatos pero sin asignación
   segura → agente (`ocr_sin_codigo`, nota con nombre y candidatos); SIN candidatos → se descarta como antes
   (cuenta como omitido) y queda en `CtxOCRUnreadNames`; si la orden se queda sin CUPS, escala como la orden sin
   código. `/bot orden` con un procedimiento sin código se le rechaza al agente pidiendo el código. Lo asignado:
@@ -936,11 +938,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Pase que nadie tomó (`internal/aiagent/prior_handoff.go`): si el asistente pasa el caso y el gate lo desvía, el resumen y lo último hablado quedan en
   `ai_agent_prior_handoff` (contexto de sesión) y, si el paciente vuelve al asistente, van como nota en el mensaje al modelo (nunca en el prompt de
   sistema): no repite preguntas ya contestadas. Se borra al entregar el caso, al tomarlo una persona, si cambia el documento o «No soy yo», y al terminar la sesión (`session.AIAgentMemoryKeys`, con `order_reading` y `medication_result`).
+- Quien esperó a un asesor que no llegó y elige el asistente (`ai_agent_unattended`, `statemachine/unattended_wait.go`): la nota «Espera sin respuesta» le dice cuánto esperó y qué se le había dejado al asesor (`retake_note`, que vuelve a `escalation_note`). Solo dura esa estancia.
 - Botón pulsado: el modelo ve su título (`sm.ShownButtonTitle`, de `_shown_buttons`, que se conserva al entrar al asistente). En SIAU, quien
   solo pulsó el botón pasa de una vez si hay asesores; si no, el asistente pregunta una vez qué necesita. Si hay asesores lo dice la nota «Asesores» del turno
   de entrada (`_ai_agent_agents_turn`: lo que ya consultó la escalación o, en SIAU, la pregunta del gate). «Hablar con agente» pulsado dentro del asistente = persona.
   Si el gate lo encolaría para el próximo día hábil (`aiAgentCaseQueued`, la misma función en los dos sitios), la nota lo dice y el asistente lo pasa.
-- Nunca promete que el caso queda pendiente, en cola o que lo contactarán (también lo frena el guard, `guardContactRe`), salvo en ese caso. Lo citado en las notas va sin «» propias (`quoted`).
+- Nunca promete que el caso queda pendiente, en cola o que lo contactarán (también lo frena el guard, `promisesContact`: la forma negada pasa solo si nada más en el texto la revierte, promete otra cosa o, en «no te llamarán», da una referencia de tiempo; ante la duda bloquea), salvo en ese caso. Lo citado en las notas va sin «» propias (`quoted`).
 - Última lectura de la orden (`order_reading`, `statemachine/order_reading.go`: categoría cerrada y cuántas seguidas con ese resultado, sin códigos ni nombres):
   la anotan la subida, VALIDATE_OCR y «No, corregir», y la borra una lectura que sirve. En los motivos de orden y en el paso de subirla el modelo la recibe
   como nota: sabe que la foto llegó y, con dos iguales, no pide otra (si es `ilegible`, sí: una más clara o el PDF). No cuentan los fallos del servicio

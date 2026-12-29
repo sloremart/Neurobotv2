@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -26,7 +27,8 @@ import (
 //  0. Un código que EXISTE en el catálogo pero está inactivo es real y Neuro no lo agenda: se descarta,
 //     sin cascada (revisión de 2026-11-03: sus hermanos a un dígito son otros estudios reales).
 //  1. SEGUNDA LECTURA dedicada del código (OCRService.ReadCupsCode). Si devuelve el MISMO código, la
-//     lectura queda confirmada y se descarta como siempre. Si devuelve otro, activo, que pasa la
+//     lectura queda confirmada y se descarta como siempre, salvo que el código esté activo y el nombre sea el de
+//     otro estudio del catálogo: es DUDA, con los dos códigos. Si devuelve otro, activo, que pasa la
 //     validación de especialidad y cuyo nombre es IGUAL al del procedimiento leído (CompareCupsNames),
 //     se corrige y se sigue; si el nombre coincide solo por prefijo, es duda.
 //  2. BÚSQUEDA POR NOMBRE en el catálogo: un ÚNICO procedimiento a un dígito del leído (sustitución o
@@ -156,27 +158,32 @@ func withFreshOrderURL(h sm.StateHandler) sm.StateHandler {
 
 // findActiveProcedure busca el código en el catálogo y, si no está activo y trae sufijo numérico
 // (ej "891509-16"), su código base. Devuelve el procedimiento activo (nil si no hay), el código con el
-// que se encontró y si el código (o su base) existe en el catálogo aunque esté inactivo.
-func findActiveProcedure(ctx context.Context, repo repository.ProcedureRepository, code string) (*domain.Procedure, string, bool) {
-	p, _ := repo.FindByCode(ctx, code)
+// que se encontró y, si solo existe inactivo (él o su base), esa fila del catálogo. err dice que alguna
+// consulta falló: que no aparezca no prueba que no exista.
+func findActiveProcedure(ctx context.Context, repo repository.ProcedureRepository, code string) (active *domain.Procedure, found string, inactive *domain.Procedure, err error) {
+	p, err := repo.FindByCode(ctx, code)
 	if p != nil && p.IsActive {
-		return p, code, true
+		return p, code, nil, nil
 	}
-	exists := p != nil
+	inactive = p
 	if base := utils.BaseCupCode(code); base != code {
-		if bp, err := repo.FindByCode(ctx, base); err == nil && bp != nil {
+		bp, baseErr := repo.FindByCode(ctx, base)
+		if baseErr == nil && bp != nil {
 			if bp.IsActive {
-				return bp, base, true
+				return bp, base, nil, nil
 			}
-			exists = true
+			if inactive == nil {
+				inactive = bp
+			}
 		}
+		err = errors.Join(err, baseErr)
 	}
-	return nil, code, exists
+	return nil, code, inactive, err
 }
 
 // resolve aplica la cascada a un código que no se puede agendar tal cual (no está en el catálogo o
-// choca con la especialidad; los inactivos no llegan aquí).
-func (r *cupsResolver) resolve(ctx context.Context, cup services.CUPSEntry) cupsResolution {
+// choca con la especialidad; los inactivos no llegan aquí). active es la fila del código, si choca.
+func (r *cupsResolver) resolve(ctx context.Context, cup services.CUPSEntry, active *domain.Procedure) cupsResolution {
 	read := utils.BaseCupCode(strings.TrimSpace(cup.Code))
 
 	// Sin llamadas extra que gastar, el código que pedía la segunda lectura es duda con los candidatos
@@ -191,9 +198,16 @@ func (r *cupsResolver) resolve(ctx context.Context, cup services.CUPSEntry) cups
 
 	// Paso 1: segunda lectura dedicada del código.
 	if code := r.secondReading(ctx, cup.Name); code == read {
-		return cupsResolution{} // confirmado: el código es el que dice la orden
+		// Confirmado: el código es el que dice la orden. Si el nombre es el de otro estudio del catálogo, no se sabe
+		// cuál de los dos vale.
+		if active != nil {
+			if same := r.sameByName(ctx, cup, read); len(same) > 0 {
+				return cupsResolution{doubt: true, candidates: same[:min(len(same), maxCupsCandidates)]}
+			}
+		}
+		return cupsResolution{}
 	} else if code != "" {
-		if proc, _, _ := findActiveProcedure(ctx, r.repo, code); proc != nil {
+		if proc, _, _, _ := findActiveProcedure(ctx, r.repo, code); proc != nil {
 			switch r.compare(cup, *proc) {
 			case services.CupsNamesEqual:
 				return r.correct(*proc, cupsCorrectedBySecondReading)
@@ -392,4 +406,16 @@ func cupsCorrectionsLine(sess *session.Session) string {
 		parts = append(parts, oneLine(fmt.Sprintf("%s leído → %s (%s) · %s", c.Read, c.Used, via, c.Name)))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// cupsMismatchNote es la nota de una duda en que el código leído es de un estudio activo y el nombre, de otro: los
+// dos códigos con su nombre. Sin datos del paciente.
+func cupsMismatchNote(cup services.CUPSEntry, active *domain.Procedure, candidates []domain.Procedure) string {
+	parts := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		parts = append(parts, fmt.Sprintf("%s «%s»", c.Code, oneLine(c.Name)))
+	}
+	return fmt.Sprintf("POSIBLE MALA LECTURA DEL CUPS: el OCR leyó %s «%s», pero en el catálogo %s es «%s» y ese nombre se "+
+		"parece al de %s. Verifica la orden y devuelve los CUPS correctos.",
+		cup.Code, oneLine(cup.Name), cup.Code, oneLine(active.Name), strings.Join(parts, "; "))
 }

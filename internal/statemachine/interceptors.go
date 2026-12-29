@@ -130,6 +130,9 @@ func UnsupportedMessageInterceptor() Interceptor {
 		if doc, ok := fileStepDocument[sess.CurrentState]; ok {
 			text = "⚠️ No puedo procesar ese tipo de mensaje. Por favor, envía una *foto* o *PDF* de tu " + doc + "."
 		}
+		if sess.CurrentState == StateAIAgent {
+			text = aiAgentUnsupportedText(msg.MessageType, sess.GetContext(CtxLastBotMsg))
+		}
 		result := NewResult(sess.CurrentState).
 			WithText(text).
 			WithEvent("unsupported_message", map[string]interface{}{
@@ -139,6 +142,27 @@ func UnsupportedMessageInterceptor() Interceptor {
 
 		return result, true
 	}
+}
+
+// Avisos del asistente ante un mensaje que no puede leer.
+const (
+	aiAgentAudioText      = "No puedo escuchar audios. Escríbeme tu respuesta en texto, por favor."
+	aiAgentUnreadableText = "No puedo abrir ese tipo de mensaje. Escríbeme tu respuesta en texto, por favor."
+)
+
+// aiAgentUnsupportedText es el aviso en AI_AGENT: pide escribir y repite la pregunta pendiente (last, lo último que
+// salió), sin apilar el aviso anterior. Sin pregunta, o recortada al guardarla, solo el aviso.
+func aiAgentUnsupportedText(kind, last string) string {
+	notice := aiAgentUnreadableText
+	if kind == "audio" {
+		notice = aiAgentAudioText
+	}
+	whole := utf8.RuneCountInString(last) < LastBotMsgMaxRunes
+	last = strings.TrimPrefix(strings.TrimPrefix(last, aiAgentAudioText), aiAgentUnreadableText)
+	if last = strings.TrimSpace(last); !whole || !strings.Contains(last, "?") {
+		return notice
+	}
+	return notice + "\n\n" + last
 }
 
 // ImageOutOfContextInterceptor rechaza imágenes y documentos fuera del estado UPLOAD_MEDICAL_ORDER.
@@ -309,6 +333,9 @@ func IsEscalationKeyword(text string) bool {
 	return escalationKeyword(text) != ""
 }
 
+// AgentDataIDPrefix es el prefijo del id del mensaje virtual con el dato que un asesor escribió al devolver el caso.
+const AgentDataIDPrefix = "agent-cmd-"
+
 // escalationKeyword es la palabra con la que el texto pide un humano, o "" si no lo pide.
 func escalationKeyword(text string) string {
 	// "agente" → sí. "quiero hablar con un agente" → sí. "agentecia" → no.
@@ -337,8 +364,10 @@ func EscalationKeywordsInterceptor() Interceptor {
 			return nil, false
 		}
 
-		keyword := escalationKeyword(msg.Text)
-		if keyword == "" {
+		keyword := requestedAgentWord(sess.CurrentState, msg.Text)
+		// La ocupación que escribió un asesor al devolver el caso no es un pedido del paciente.
+		agentData := sess.CurrentState == StateRegOccupation && strings.HasPrefix(msg.ID, AgentDataIDPrefix)
+		if keyword == "" || agentData {
 			return nil, false
 		}
 		// En la elección «Asistente virtual / Esperar a un asesor» volver a pedir un asesor es elegir

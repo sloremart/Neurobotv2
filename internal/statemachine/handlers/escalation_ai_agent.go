@@ -244,6 +244,14 @@ func retakeEnterAIAgent(ctx context.Context, m *sm.Machine, sess *session.Sessio
 	if entry.PatientAsked {
 		caseCtx[sm.CtxPatientAskedForAgent] = "1"
 	}
+	// Esperó y nadie lo atendió: el asistente lo sabe, y la nota que tenía el asesor no se pierde.
+	if kind == sm.RetakeKindUnattended {
+		note := sess.GetContext(sm.CtxRetakeNote)
+		caseCtx[sm.CtxAIAgentUnattended] = sm.UnattendedWaitOf(sess, note).Encode()
+		if note != "" {
+			caseCtx["escalation_note"] = note
+		}
+	}
 	for k, v := range caseCtx {
 		sess.SetContext(k, v)
 	}
@@ -252,6 +260,7 @@ func retakeEnterAIAgent(ctx context.Context, m *sm.Machine, sess *session.Sessio
 	case sm.StateAIAgent:
 		res = aiAgentEntryExit(res).WithClearCtx(sm.RetakeKeys...)
 	case sm.StateEscalateToAgent:
+		delete(caseCtx, sm.CtxAIAgentUnattended) // era para el asistente
 		res.WithClearCtx(sm.RetakeKeys...).
 			WithContext(sm.CtxPreAutoState, entry.Step).
 			WithContext(sm.CtxAIAgentHandoff, "1").

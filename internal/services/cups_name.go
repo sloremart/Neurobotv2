@@ -87,7 +87,7 @@ var orderAbbreviations = map[string]string{
 	"TORACICA": "DORSAL", "LUMBOSACRA": "LUMBAR", "COXOFEMORAL": "CADERA", "HIPOFISIS": "SILLA TURCA",
 	"DORSOLUMBAR": "DORSAL LUMBAR", "TORACOLUMBAR": "DORSAL LUMBAR",
 	"SACROCOXIGEA": "SACRO COXIS", "SACROCOCCIGEA": "SACRO COXIS",
-	"OBSTETRICO": "OBSTETRICA",
+	"OBSTETRICO": "OBSTETRICA", "TRASLUCENCIA": "TRANSLUCENCIA",
 	// El catálogo escribe «CONTROL O DE SEGUIMIENTO»; las órdenes, cualquiera de los dos.
 	"SEGUIMIENTO": "CONTROL",
 	"PEDIATRICO":  "PEDIATRICA", "PEDIATRIA": "PEDIATRICA", "MAMARIA": "MAMA", "MAMAS": "MAMA",
@@ -292,6 +292,18 @@ func foldOrderName(text string) string {
 // CupsNameKey es la forma canónica de un nombre de procedimiento (sin tildes, mayúsculas y abreviaturas
 // expandidas): sirve para reconocer el mismo procedimiento sin código escrito de dos maneras.
 func CupsNameKey(name string) string { return canonicalOrderName(name) }
+
+// ReadsFollowUp dice si el nombre leído habla de un control o seguimiento.
+func ReadsFollowUp(name string) bool {
+	return slices.Contains(strings.Fields(canonicalOrderName(name)), "CONTROL")
+}
+
+// ReadsAssessmentAndFollowUp dice si el nombre leído pide valorar y, además, control o seguimiento.
+func ReadsAssessmentAndFollowUp(name string) bool {
+	return ReadsFollowUp(name) && slices.ContainsFunc(strings.Fields(canonicalOrderName(name)), func(w string) bool {
+		return w == "VALORACION" || w == "VALORAR"
+	})
+}
 
 // compareReadNames compara dos nombres leídos de la misma orden, para decidir si uno se descarta. Es más
 // estricta que la asignación por nombre, porque aquí un error pierde un procedimiento sin que nadie lo vea:

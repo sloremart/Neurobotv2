@@ -8,6 +8,7 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
+	"github.com/neuro-bot/neuro-bot/internal/testutil"
 )
 
 func TestInstructions_SafetyRules(t *testing.T) {
@@ -474,5 +475,91 @@ func TestInstructions_KnowsTheClinicLegalName(t *testing.T) {
 				t.Errorf("%s: falta %q", reason, want)
 			}
 		}
+	}
+}
+
+// El bot tampoco abre enlaces: se le explica al paciente y el archivo se pide devolviéndolo al bot.
+func TestInstructions_LinksAreNotOpened(t *testing.T) {
+	for _, reason := range []string{"max_reintentos", "cups_no_validos", "paciente_pidio_asesor", "siau"} {
+		got := instructions(reason, sm.StateUploadMedicalOrder)
+		for _, want := range []string{
+			"Ni tú ni el bot pueden abrir enlaces",
+			"si es su orden, devuélvelo al bot con la opción del menú de retorno que pide la foto de la orden",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: falta %q", reason, want)
+			}
+		}
+	}
+	const reply = "No puedo abrir enlaces. Descarga tu orden en PDF o tómale una foto y envíala en este mismo chat."
+	if why := guardReply(reply, nil); why != "" {
+		t.Errorf("el filtro frena la explicación: %s", why)
+	}
+}
+
+// Un código inactivo: se niega el estudio solo si la nota es firme; con «verificar», no quedó claro.
+func TestInstructions_InactiveStudy(t *testing.T) {
+	for _, reason := range []string{"cups_no_validos", "ocr_sin_codigo"} {
+		got := instructions(reason, "VALIDATE_OCR")
+		for _, want := range []string{
+			"Si la nota dice que un código «existe en el catálogo pero aquí no se agenda», el bot lo leyó bien",
+			"dile cuál es por el nombre que trae la nota (nunca el código)",
+			"«no damos citas para ese estudio por aquí»",
+			"No pidas otra foto por ese motivo",
+			"si pide una persona, pásalo",
+			"Si la nota dice «verificar» de un código, no afirmes que ese estudio no se haga aquí",
+			"dile que ese procedimiento no quedó claro",
+			"salvo lo que diga la «Última lectura de la orden»: si ya van dos veces o más",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: falta %q", reason, want)
+			}
+		}
+	}
+	if !strings.Contains(instructions("cups_no_validos", "VALIDATE_OCR"), "o que la nota diga «verificar» de un código") {
+		t.Error("«no lo puedo tramitar» no va con un código por verificar")
+	}
+	if strings.Contains(instructions("ocr_lecturas_fallidas", "VALIDATE_OCR"), "no damos citas") {
+		t.Error("sin códigos leídos no aplica")
+	}
+}
+
+// Sin la opción de la foto en el menú, en los motivos de la orden manda la regla de pasar a una persona.
+func TestInstructions_LinkWithoutPhotoOption(t *testing.T) {
+	const toPerson, wait = "si el menú no la trae, pásalo a una persona", "si el menú no la trae, dile que la envíe cuando el bot se la pida"
+	if got := instructions("cups_no_validos", "VALIDATE_OCR"); !strings.Contains(got, toPerson) || strings.Contains(got, wait) {
+		t.Error("motivo de la orden: pasa a una persona")
+	}
+	if got := instructions("siau", "MAIN_MENU"); !strings.Contains(got, wait) || strings.Contains(got, toPerson) {
+		t.Error("los demás motivos esperan a que el bot la pida")
+	}
+}
+
+// Lo que se espera que diga pasa el filtro con cualquier estudio inactivo de las migraciones.
+func TestGuard_InactiveStudyRepliesPass(t *testing.T) {
+	seed, err := testutil.CupsSeed("../../migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, p := range seed {
+		if p.IsActive {
+			continue
+		}
+		checked++
+		for _, reply := range []string{
+			"Tu orden trae «" + p.Name + "» y no damos citas para ese estudio por aquí. ¿Te ayudo con algo más?",
+			"No me quedó claro este procedimiento de tu orden: «" + p.Name + "». ¿Puedes enviar una foto más clara o prefieres hablar con una persona?",
+		} {
+			if why := guardReply(reply, nil); why != "" {
+				t.Errorf("%s: %s", p.Name, why)
+			}
+		}
+	}
+	if checked < 50 {
+		t.Fatalf("solo se revisaron %d estudios", checked)
+	}
+	if guardReply("Ese estudio no lo agendamos por aquí.", nil) == "" {
+		t.Error("si el filtro ya deja «agendamos», las instrucciones pueden usarlo")
 	}
 }
