@@ -233,3 +233,19 @@ func TestSameStudyRead_CatalogSweep(t *testing.T) {
 		}
 	}
 }
+
+// Lo escrito tras el diagnóstico puede ser otro estudio u otro lado: el renglón no se cierra.
+func TestSameStudyRead_StudyAfterDiagnosis(t *testing.T) {
+	for unclear, read := range map[string]string{
+		"RX TORAX DX TRAUMA RX REJA COSTAL":        "RX TORAX",
+		"RM CEREBRO DX ANEURISMA ANGIO RM CEREBRO": "RM CEREBRO",
+		"RX RODILLA DX DOLOR RODILLA IZQUIERDA":    "RX RODILLA DERECHA",
+	} {
+		if SameStudyRead(unclear, read) {
+			t.Errorf("%q no resuelve %q", read, unclear)
+		}
+	}
+	if !SameStudyRead("RX RODILLA DX DOLOR", "RX RODILLA DERECHA") {
+		t.Error("un diagnóstico sin más no estorba")
+	}
+}

@@ -1,6 +1,9 @@
 package services
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // CompareReadToCatalog compara el nombre que leyó el OCR junto a un código que no sirve con el de un procedimiento
 // del catálogo. Es CompareCupsNames sobre las formas canónicas, las mismas de la asignación por nombre: «RM CEREBRO»
@@ -83,7 +86,11 @@ var clearerMayAdd = map[string]bool{"LATERAL": true, "ARTICULACION": true, "COLU
 // el doppler, FUNCIONAL, DINAMICA o COMPARATIVAS; y la clara solo puede añadir el lado o las proyecciones. Un renglón
 // sin región no se puede reconocer. Ante la duda, no: el renglón se perdería sin que nadie lo viera.
 func SameStudyRead(unclear, clearer string) bool {
-	head, _, _ := splitDiagnosis(foldProcedureText(unclear))
+	head, diagnosis, _ := splitDiagnosis(foldProcedureText(unclear))
+	// Tras el diagnóstico puede ir otro estudio u otro lado («RX TORAX DX TRAUMA RX REJA COSTAL»).
+	if d := canonicalOrderName(diagnosis); len(modalityGroup.groupValues(d)) > 0 || slices.ContainsFunc(strings.Fields(d), func(w string) bool { return sideValues[w] != "" }) {
+		return false
+	}
 	clearHead, _, _ := splitDiagnosis(foldProcedureText(clearer))
 	a, b := canonicalOrderName(head), canonicalOrderName(clearHead)
 	if len(regionGroup.groupValues(a))+len(spineGroup.groupValues(a)) == 0 || levelsContradictRegion(a+" "+b) {
