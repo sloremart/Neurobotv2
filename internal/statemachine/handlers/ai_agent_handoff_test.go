@@ -770,3 +770,44 @@ func TestAsesorWord_EmgOrderAgentButton(t *testing.T) {
 		t.Fatal("apagado en Néctar: el asistente no entra")
 	}
 }
+
+// Quien esperó sin que nadie lo atendiera y elige el asistente: este recibe cuánto esperó y la nota que tenía el
+// asesor, que también queda para un pase posterior.
+func TestRetake_UnattendedTellsTheAssistantAboutTheWait(t *testing.T) {
+	const note = "Resumen del asistente: por aquí no se puede tramitar."
+	agent := &fakeAIAgent{admitsFn: nectarOnlyAdmits}
+	var seen sm.UnattendedWait
+	agent.enterFn = func(s *session.Session, _ sm.AIAgentEntry) (*sm.StateResult, error) {
+		seen, _ = sm.LastUnattendedWait(s)
+		return sm.NewResult(sm.StateAIAgent), nil
+	}
+	m, _ := handoffMachine(t, testEscalationConfig(), agent)
+	resumed := time.Now().Add(-5 * time.Minute)
+	escalated := resumed.Add(-47 * time.Minute)
+	sess := unattendedRetakeSess("")
+	sess.SetContext(sm.CtxRetakeNote, note)
+	sess.EscalatedAt, sess.ResumedAt = &escalated, &resumed
+
+	res := processMsg(t, m, sess, nectarPostback(retakeAIAgent))
+	if want := (sm.UnattendedWait{Minutes: 47, Note: note}); seen != want {
+		t.Fatalf("al entrar ve %+v, quiero %+v", seen, want)
+	}
+	if !slices.Contains(sm.AIAgentFlowKeys(), sm.CtxAIAgentUnattended) {
+		t.Fatal("se borra al terminar la estancia: no se repite en la siguiente")
+	}
+	if res.UpdateCtx[sm.CtxAIAgentUnattended] == "" || res.UpdateCtx["escalation_note"] != note {
+		t.Fatalf("la espera y la nota se guardan para los turnos siguientes: %v", res.UpdateCtx)
+	}
+
+	// Sin las horas, sin duración. En las otras preguntas de la retoma nadie esperó.
+	sess = unattendedRetakeSess("")
+	processMsg(t, m, sess, nectarPostback(retakeAIAgent))
+	if w, ok := sm.LastUnattendedWait(sess); !ok || w.Minutes != 0 {
+		t.Fatalf("sin las horas: %+v %v", w, ok)
+	}
+	sess = unattendedRetakeSess("")
+	sess.SetContext(sm.CtxRetakeKind, sm.RetakeKindNoAgents)
+	if res = processMsg(t, m, sess, nectarPostback(retakeAIAgent)); res.UpdateCtx[sm.CtxAIAgentUnattended] != "" {
+		t.Fatal("sin asesores no hubo espera")
+	}
+}

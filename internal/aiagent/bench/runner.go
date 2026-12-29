@@ -73,7 +73,7 @@ type Scenario struct {
 // scenarioContextKeys son las claves de sesión que un escenario puede traer.
 var scenarioContextKeys = []string{
 	"escalation_note", "entity_category",
-	sm.CtxOrderReading, sm.CtxAIAgentPriorHandoff, sm.CtxMedicationResult, sm.CtxShownButtons, sm.CtxAIAgentAgentsTurn,
+	sm.CtxOrderReading, sm.CtxAIAgentPriorHandoff, sm.CtxMedicationResult, sm.CtxAIAgentUnattended, sm.CtxShownButtons, sm.CtxAIAgentAgentsTurn,
 }
 
 // validContext: solo claves conocidas.

@@ -35,10 +35,10 @@ func orderInPlay(reason, step string) bool {
 }
 
 // sessionNotes son las notas internas que van antes de la conversación, en el mensaje al modelo (nunca
-// en el prompt de sistema, que se cachea por motivo y paso): el pase que nadie tomó, si hay
+// en el prompt de sistema, que se cachea por motivo y paso): el pase que nadie tomó, la espera sin respuesta, si hay
 // asesores, la última lectura de la orden y si ya pasó por medicamentos.
 func sessionNotes(sess *session.Session, reason, step string, now time.Time) string {
-	notes := priorHandoffNote(sess, now)
+	notes := priorHandoffNote(sess, now) + unattendedNote(sess, reason)
 	switch sess.GetContext(sm.CtxAIAgentAgentsTurn) {
 	case sm.AIAgentAgentsAvailable:
 		notes += "Asesores: en este momento hay asesores disponibles.\n\n"
@@ -66,4 +66,27 @@ func sessionNotes(sess *session.Session, reason, step string, now time.Time) str
 		notes += "Medicamentos: el paciente ya pasó por la opción de medicamentos y el suyo no tiene autorización vigente.\n\n"
 	}
 	return notes
+}
+
+// unattendedNote es la nota de quien esperó a un asesor que no llegó, o "" si no pasó. En los motivos de la orden lo que
+// se le dejó al asesor ya va aparte (conversationPrompt).
+func unattendedNote(sess *session.Session, reason string) string {
+	w, ok := sm.LastUnattendedWait(sess)
+	if !ok {
+		return ""
+	}
+	waited := "esperó"
+	switch hours := (w.Minutes + 30) / 60; {
+	case hours > 1:
+		waited = fmt.Sprintf("esperó unas %d horas", hours)
+	case w.Minutes >= 50:
+		waited = "esperó cerca de una hora"
+	case w.Minutes > 1:
+		waited = fmt.Sprintf("esperó unos %d minutos", w.Minutes)
+	}
+	note := "Espera sin respuesta: el paciente " + waited + " a un asesor y ninguno alcanzó a atenderlo."
+	if left := cleanNote(w.Note); left != "" && !slices.Contains(orderReasons, reason) {
+		note += " Lo que se le dejó al asesor: «" + quoted(left) + "»."
+	}
+	return note + "\n\n"
 }

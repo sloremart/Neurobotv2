@@ -110,6 +110,7 @@ const (
 	// lo conserva cuando no había asesores, para la estancia siguiente.
 	CtxAIAgentHandoffTalk  = session.CtxAIAgentHandoffTalk
 	CtxAIAgentPriorHandoff = session.CtxAIAgentPriorHandoff
+	CtxAIAgentUnattended   = session.CtxAIAgentUnattended // unattended_wait.go
 	// CtxAIAgentAgentsTurn dice, SOLO en memoria y en el turno de entrada, si hay asesores (uno de
 	// los AIAgentAgents*; vacía = no se sabe). Nunca va en UpdateCtx.
 	CtxAIAgentAgentsTurn = "_ai_agent_agents_turn"
