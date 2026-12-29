@@ -103,6 +103,7 @@ var catalog = map[string]stepSpec{
 	"agendar/photo_first_message":         {LvMilestone, "info", ""},    // foto como 1er mensaje
 	"agendar/photo_intent_scheduling":     {LvMilestone, "info", ""},    // foto = intención de agendar
 	"agendar/ocr_page_appended":           {LvMilestone, "ok", ""},      // página adicional fusionada
+	"agendar/ocr_partial_order":           {LvMilestone, "ok", ""},      // un renglón en duda quedó fuera; sigue lo entendido
 	"agendar/ocr_append_failed":           {LvMilestone, "retry", ""},   // no se pudo anexar → se re-pide
 	"agendar/ocr_no_cups_code":            {LvOutcome, "escalated", ""}, // sin CUPS válidos → agente
 	"agendar/bloqueo_sanitas_escalated":   {LvOutcome, "escalated", ""}, // CUP de bloqueo SANITAS → agente

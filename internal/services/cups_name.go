@@ -50,6 +50,9 @@ var orderPhrases = strings.NewReplacer(
 	"VASOS ARTERIALES", " ARTERIAL ", "VASOS VENOSOS", " VENOSO ", "COXO FEMORAL", " CADERA ",
 	"1A VEZ", " PRIMERA VEZ ", "1RA VEZ", " PRIMERA VEZ ", "1 VEZ", " PRIMERA VEZ ",
 	"RAYOS X", " RADIOGRAFIA ",
+	// El catálogo escribe el control de las dos maneras a la vez; las órdenes, de una. Y «externa» es dónde se atiende.
+	"CONTROL O DE SEGUIMIENTO", " CONTROL ", "CONTROL O SEGUIMIENTO", " CONTROL ", "CONTROL Y SEGUIMIENTO", " CONTROL ",
+	"CONSULTA EXTERNA", " CONSULTA ",
 	// El PET es siempre de cuerpo entero (asunto 12): la extensión escrita no lo distingue (R6-M1).
 	"CUERPO ENTERO", " ", "CUERPO COMPLETO", " ",
 )
@@ -84,7 +87,10 @@ var orderAbbreviations = map[string]string{
 	"TORACICA": "DORSAL", "LUMBOSACRA": "LUMBAR", "COXOFEMORAL": "CADERA", "HIPOFISIS": "SILLA TURCA",
 	"DORSOLUMBAR": "DORSAL LUMBAR", "TORACOLUMBAR": "DORSAL LUMBAR",
 	"SACROCOXIGEA": "SACRO COXIS", "SACROCOCCIGEA": "SACRO COXIS",
-	"PEDIATRICO": "PEDIATRICA", "PEDIATRIA": "PEDIATRICA", "MAMARIA": "MAMA", "MAMAS": "MAMA",
+	"OBSTETRICO": "OBSTETRICA",
+	// El catálogo escribe «CONTROL O DE SEGUIMIENTO»; las órdenes, cualquiera de los dos.
+	"SEGUIMIENTO": "CONTROL",
+	"PEDIATRICO":  "PEDIATRICA", "PEDIATRIA": "PEDIATRICA", "MAMARIA": "MAMA", "MAMAS": "MAMA",
 	// Sinónimos anatómicos de las órdenes (revisión, ronda 2): sin ellos la guarda de región escalaría
 	// órdenes correctas.
 	"TIBIA": "PIERNA", "PERONE": "PIERNA", "HUMERO": "BRAZO", "FEMUR": "MUSLO",
@@ -257,6 +263,10 @@ func canonicalOrderName(text string) string {
 			continue
 		}
 		out = append(out, w)
+	}
+	// Un doppler es una ecografía, aunque el catálogo o la orden no lo escriban (882298 «DOPPLER OBSTETRICO…»).
+	if slices.Contains(out, "DOPPLER") && !slices.Contains(out, "ECOGRAFIA") {
+		out = append([]string{"ECOGRAFIA"}, out...)
 	}
 	return dropVagueWords(strings.Join(out, " "))
 }

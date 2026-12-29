@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/domain"
@@ -158,11 +159,13 @@ func TestValidateOCR_AbsentCodeIsNotCorrectedToARealSibling(t *testing.T) {
 	}
 }
 
-// assertDoubtNotCorrected: el código leído no se corrige; la orden pasa al agente como duda.
+// assertDoubtNotCorrected: el código leído no se corrige; queda pendiente, a la vista del paciente y del asesor, y lo
+// demás de la orden sigue (orden parcial, 2026-12-28).
 func assertDoubtNotCorrected(t *testing.T, res *sm.StateResult, sink *observability.CaptureSink, read string) {
 	t.Helper()
-	if res.NextState != sm.StateEscalateToAgent || res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonCupsPossibleMisread {
-		t.Errorf("%s: coincidencia solo por prefijo → duda: %s / %q", read, res.NextState, res.UpdateCtx[sm.CtxEscalationReason])
+	if res.NextState != sm.StateConfirmOCRResult || !strings.Contains(res.UpdateCtx[ctxOCRPendingLines], read) ||
+		!strings.Contains(res.UpdateCtx[sm.CtxOCRUnreadNames], read) || !strings.Contains(messagesText(res), "no quedará agendado") {
+		t.Errorf("%s: coincidencia solo por prefijo → pendiente: %s / %v", read, res.NextState, res.UpdateCtx)
 	}
 	if sink.FindStep("agendar", "cups_corregido") != nil {
 		t.Errorf("%s: no puede corregirse", read)

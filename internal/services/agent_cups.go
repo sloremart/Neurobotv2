@@ -6,8 +6,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
+	"github.com/neuro-bot/neuro-bot/internal/domain"
 	"github.com/neuro-bot/neuro-bot/internal/repository"
+	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 // MaxCupsQuantity es la cantidad máxima de un CUPS que el bot agenda solo. La cantidad la extrae
@@ -65,9 +68,9 @@ func AgentVideoHoursProblem(ctx context.Context, repo repository.ProcedureReposi
 // pasos de la máquina (validación del campo) lean EXACTAMENTE lo mismo.
 func ParseAgentCups(text string) []CUPSEntry {
 	var cups []CUPSEntry
-	for _, tok := range strings.Fields(text) {
+	for _, tok := range strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || r == ',' || r == ';' }) {
 		parts := strings.SplitN(tok, ":", 2)
-		code := strings.TrimSpace(parts[0])
+		code := utils.CleanReadCupCode(parts[0])
 		if code == "" {
 			continue
 		}
@@ -80,4 +83,53 @@ func ParseAgentCups(text string) []CUPSEntry {
 		cups = append(cups, CUPSEntry{Code: code, Quantity: qty})
 	}
 	return cups
+}
+
+// AgentUnknownCupsProblem es el motivo cuando un código que escribió el asesor no está activo en el catálogo: casi
+// siempre es una errata, y sin este freno el bot la trataría como la orden del paciente. Uno que existe pero está
+// inactivo solo se rechaza si no viene con otro que sirva: con él, se omite como siempre. "" si todos valen, sin
+// catálogo o si no se pudo leer. Un estudio especial no se mira: inactivo, vuelve al asesor por su propio camino.
+func AgentUnknownCupsProblem(ctx context.Context, repo ProcedureFinder, cups []CUPSEntry) string {
+	if repo == nil {
+		return ""
+	}
+	var unknown, inactive []string
+	for _, c := range cups {
+		if IsSpecialStudy(c.Code) {
+			continue
+		}
+		codes := []string{c.Code, utils.BaseCupCode(c.Code)}
+		if base, ok := utils.StripConcatenatedModifier(c.Code); ok {
+			codes = append(codes, base)
+		}
+		known, exists := false, false
+		for _, code := range codes {
+			p, err := repo.FindByCode(ctx, code)
+			if err != nil || p != nil && p.IsActive {
+				known = true // si el catálogo no responde no se culpa al asesor
+				break
+			}
+			exists = exists || p != nil
+		}
+		switch {
+		case known:
+		case exists:
+			inactive = append(inactive, c.Code)
+		default:
+			unknown = append(unknown, c.Code)
+		}
+	}
+	if len(inactive) == len(cups) {
+		unknown = inactive
+	}
+	if len(unknown) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Estos códigos no están activos en el catálogo del bot: %s. Revísalos y escribe de nuevo todos los CUPS de la orden.",
+		strings.Join(unknown, ", "))
+}
+
+// ProcedureFinder es la parte del catálogo que busca un código.
+type ProcedureFinder interface {
+	FindByCode(ctx context.Context, code string) (*domain.Procedure, error)
 }

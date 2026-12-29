@@ -1826,6 +1826,11 @@ func (p *MessageWorkerPool) agentCupsInput(ctx context.Context, sess *session.Se
 	if problem = services.AgentVideoHoursProblem(ctx, p.procedureRepo, cups); problem != "" {
 		return nil, "", false, problem, problem
 	}
+	if p.procedureRepo != nil {
+		if problem = services.AgentUnknownCupsProblem(ctx, p.procedureRepo, cups); problem != "" {
+			return nil, "", false, problem, problem
+		}
+	}
 	depCupsJSON := sess.GetContext("emg_dep_cups_json")
 	mergeEmg = session.IsNectarSession(sess.PhoneNumber) && step == statemachine.StateUploadEmgOrder && depCupsJSON != ""
 	if !mergeEmg {

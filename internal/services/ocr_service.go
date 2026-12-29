@@ -545,6 +545,7 @@ func parseOrderResponse(content string) *OCRResult {
 		return &OCRResult{Success: false, Error: parsed.Error, Entity: parsed.Entity}
 	}
 
+	parsed.Cups = cleanReadEntries(parsed.Cups)
 	// Asegurar quantity >= 1
 	for i := range parsed.Cups {
 		if parsed.Cups[i].Quantity < 1 {
@@ -564,6 +565,31 @@ func parseOrderResponse(content string) *OCRResult {
 		Notes:    parsed.Notes,
 		Document: doc,
 	}
+}
+
+// orderHeadings son encabezados de la orden que el modelo toma por un procedimiento (forma canónica).
+var orderHeadings = map[string]bool{"CONSULTA EXTERNA": true, "ORDEN MEDICA": true, "ORDENES MEDICAS": true, "PROCEDIMIENTOS": true}
+
+// cleanReadEntries limpia lo leído: los códigos con puntos o «null» (utils.CleanReadCupCode) y los encabezados sin
+// código ni más datos. Si un encabezado es lo único que se leyó se conserva: así el paciente dice qué examen trae su orden.
+func cleanReadEntries(cups []CUPSEntry) []CUPSEntry {
+	kept, cleaned := make([]CUPSEntry, 0, len(cups)), make([]CUPSEntry, 0, len(cups))
+	for _, c := range cups {
+		c.Code = utils.CleanReadCupCode(c.Code)
+		if strings.EqualFold(strings.TrimSpace(c.Name), "null") {
+			c.Name = ""
+		}
+		cleaned = append(cleaned, c)
+		if c.Code != "" || c.IsInterconsulta || strings.TrimSpace(c.Observations) != "" || !orderHeadings[strings.Join(strings.Fields(FoldText(c.Name)), " ")] {
+			kept = append(kept, c)
+			continue
+		}
+		slog.Info("ocr: encabezado de la orden leído como procedimiento")
+	}
+	if len(kept) == 0 {
+		return cleaned
+	}
+	return kept
 }
 
 // visionImagePart es la parte image_url de un mensaje a Vision. Pide detail=high: sin él OpenAI elige el
