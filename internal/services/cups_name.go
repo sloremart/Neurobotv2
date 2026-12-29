@@ -293,6 +293,11 @@ func foldOrderName(text string) string {
 // expandidas): sirve para reconocer el mismo procedimiento sin código escrito de dos maneras.
 func CupsNameKey(name string) string { return canonicalOrderName(name) }
 
+// ReadsFollowUp dice si el nombre leído habla de un control o seguimiento.
+func ReadsFollowUp(name string) bool {
+	return slices.Contains(strings.Fields(canonicalOrderName(name)), "CONTROL")
+}
+
 // compareReadNames compara dos nombres leídos de la misma orden, para decidir si uno se descarta. Es más
 // estricta que la asignación por nombre, porque aquí un error pierde un procedimiento sin que nadie lo vea:
 //   - CupsNamesEqual (se descarta): tras quitar el ruido, las mismas palabras en los dos sentidos, con el

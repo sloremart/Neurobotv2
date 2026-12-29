@@ -364,3 +364,36 @@ func TestValidateOCR_ReadDoubtGoesToAgentWithoutAssignment(t *testing.T) {
 		t.Fatalf("no se gasta el modelo: %d llamadas", reader.choiceCalls)
 	}
 }
+
+// Una interconsulta que dice control o seguimiento no es una primera vez: ve todo el catálogo. Si dice las dos
+// cosas, es duda.
+func TestValidateOCR_InterconsultaOfFollowUpSeesTheWholeCatalog(t *testing.T) {
+	interconsulta := func(name string) []services.CUPSEntry {
+		cup := noCode(name)
+		cup.IsInterconsulta = true
+		return []services.CUPSEntry{cup}
+	}
+	for name, want := range map[string]string{
+		"CONSULTA DE CONTROL POR NEUROLOGÍA": "890374",
+		"NEUROLOGIA CONTROL":                 "890374",
+		"Seguimiento por neurología":         "890374",
+		"NEUROLOGIA":                         "890274",
+		"CONSULTA PRIMERA VEZ NEUROLOGIA":    "890274",
+	} {
+		res, _ := runNameAssign(t, interconsulta(name), nil)
+		if res.NextState != sm.StateConfirmOCRResult {
+			t.Errorf("%q: estado %s, nota %q", name, res.NextState, res.UpdateCtx["escalation_note"])
+		} else if got := validatedCodes(t, res); !slices.Equal(got, []string{want}) {
+			t.Errorf("%q: CUPS = %v, quería %s", name, got, want)
+		}
+	}
+
+	const both = "CONSULTA PRIMERA VEZ O CONTROL NEUROLOGIA"
+	res, _ := runNameAssign(t, interconsulta(both), &fakeCupsReader{choice: "890374"})
+	assertNameDoubt(t, res, both)
+	for _, code := range []string{"890274", "890374"} {
+		if note := res.UpdateCtx["escalation_note"]; !strings.Contains(note, code) {
+			t.Errorf("la nota debe traer %s: %q", code, note)
+		}
+	}
+}

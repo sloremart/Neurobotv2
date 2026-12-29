@@ -21,13 +21,15 @@ import (
 // asigna con seguridad va al agente con el motivo de siempre de la orden sin código (ocr_sin_codigo).
 
 // firstVisitSubjects son los asuntos de SIESA de las consultas de primera vez (fisiatría, neurología y
-// neuropediatría): lo único que se le ofrece a una interconsulta.
+// neuropediatría): lo único que se le ofrece a una interconsulta que no dice control.
 var firstVisitSubjects = map[int]bool{1: true, 8: true, 10: true}
 
 // assignByName resuelve el código de un procedimiento leído sin código.
 func (r *cupsResolver) assignByName(ctx context.Context, cup services.CUPSEntry) services.CupsNameResolution {
 	catalog := r.activeCatalog(ctx)
-	if cup.IsInterconsulta {
+	// Una interconsulta es una primera vez, salvo que la orden diga control o seguimiento.
+	firstVisit := cup.IsInterconsulta && !services.ReadsFollowUp(cup.Name)
+	if firstVisit {
 		catalog = r.firstVisitCatalog(ctx)
 	}
 	candidates := make([]services.CupsCandidate, 0, len(catalog))
@@ -56,7 +58,7 @@ func (r *cupsResolver) assignByName(ctx context.Context, cup services.CUPSEntry)
 			return code
 		}
 	}
-	res := services.ResolveCupsByName(cup.Name, candidates, cup.IsInterconsulta, choose)
+	res := services.ResolveCupsByName(cup.Name, candidates, firstVisit, choose)
 	// Un código que ya está en la orden dejaría el procedimiento duplicado: es duda.
 	if res.Code != "" {
 		code := utils.BaseCupCode(res.Code)
