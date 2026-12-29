@@ -431,6 +431,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   desde 2026-12-14. Alimenta el contador que suspende los recordatorios a un teléfono (`recordNectarDelivery`): `delivered`/`read`
   lo reinician y de los fallos cuenta solo Meta 131026 (los demás no dicen nada del número); un mensaje entrante de Néctar también
   lo reinicia. El PDF de resultados rechazado → enlace sigue pendiente.
+- Descarga de adjuntos (`OCRService.downloadMedia`): además del 404 (aún bajando de WhatsApp) y del 500, el 503 con `Retry-After` ≤10 s (sin plaza de descarga en Néctar) se reintenta
+  como mucho 2 veces; el tope deja plazo para leer la orden (75 s por análisis). Vale también para el 503 de la clave de la línea vieja.
 - Sin puente no se procesa nada de Néctar, ni por HTTP ni por el WAL (el replay cierra las filas `nectar_notice` con
   `bird.ErrNectarBridgeOff`). Por HTTP, con firma válida se acusa con 200 y se descarta; sin `NECTAR_NOTICE_SECRET`, 401 como
   antes (la alerta `bot_unreachable` de Néctar no salta con el 200): un supervisor

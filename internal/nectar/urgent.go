@@ -65,7 +65,7 @@ func (e *statusError) Unwrap() error {
 func newStatusError(resp reply, msg string) error {
 	e := &statusError{status: resp.status, reason: replyReason(resp.body), msg: msg}
 	if resp.status == http.StatusTooManyRequests {
-		e.retryAfter = parseRetryAfter(resp.header.Get("Retry-After"))
+		e.retryAfter = ParseRetryAfter(resp.header.Get("Retry-After"))
 	}
 	return e
 }
@@ -74,9 +74,9 @@ func newStatusError(resp reply, msg string) error {
 // demasiado, y sin desbordar la duración con un número enorme.
 const maxParsedRetryAfter = 24 * time.Hour
 
-// parseRetryAfter lee la cabecera en cualquiera de sus dos formas (segundos o fecha). 0 si no viene,
+// ParseRetryAfter lee la cabecera en cualquiera de sus dos formas (segundos o fecha). 0 si no viene,
 // no se entiende o ya pasó.
-func parseRetryAfter(h string) time.Duration {
+func ParseRetryAfter(h string) time.Duration {
 	h = strings.TrimSpace(h)
 	// Un número que no cabe en int llega con el extremo de su signo y ErrRange: sigue siendo «demasiado».
 	if secs, err := strconv.Atoi(h); err == nil || errors.Is(err, strconv.ErrRange) {
