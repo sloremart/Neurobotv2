@@ -169,3 +169,10 @@ func TestInstructions_UnattendedWait(t *testing.T) {
 		t.Error("falta la regla de la espera sin respuesta")
 	}
 }
+
+// El asistente se llama Samuel: «estoy segura» no.
+func TestInstructions_SpeaksOfItselfInMasculine(t *testing.T) {
+	if got := instructions("max_reintentos", "ASK_DOCUMENT"); !strings.Contains(got, "«estoy seguro», nunca «segura»") {
+		t.Error("falta la regla del género al hablar de sí mismo")
+	}
+}
