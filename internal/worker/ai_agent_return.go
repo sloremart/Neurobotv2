@@ -297,7 +297,7 @@ func (p *MessageWorkerPool) applyAIAgentReturn(ctx context.Context, sess *sessio
 	}
 	switch {
 	case cmd.Data != "":
-		virtualMsg.ID = fmt.Sprintf("agent-cmd-%s-%d", cmd.Phone, time.Now().UnixNano())
+		virtualMsg.ID = fmt.Sprintf("%s%s-%d", statemachine.AgentDataIDPrefix, cmd.Phone, time.Now().UnixNano())
 		virtualMsg.Text = cmd.Data
 		if cmd.DataIsPostback {
 			virtualMsg.MessageType = "postback"

@@ -1731,3 +1731,20 @@ func TestTools_ReturnToBotDeclaresOptionalMessage(t *testing.T) {
 		}
 	}
 }
+
+// Con el paso en la ocupación, «asesora de ventas» es la respuesta que el paciente le da al asistente.
+func TestTurn_OccupationIsNotARequestForAPerson(t *testing.T) {
+	for text, person := range map[string]bool{"asesora de ventas": false, "quiero hablar con un asesor": true, "asesora": true} {
+		fake := &llmtest.Fake{Responses: []llm.Response{{Text: "Listo."}}}
+		a, _, _ := newTestAgent(fake)
+		sess := agentSession("max_reintentos")
+		sess.SetContext(sm.CtxAIAgentStep, sm.StateRegOccupation)
+		r, err := a.Turn(context.Background(), sess, textMsg(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.NextState == sm.StateEscalateToAgent; got != person || (len(fake.Requests) == 0) != person {
+			t.Errorf("%q: pasa a persona = %v, llamadas = %d", text, got, len(fake.Requests))
+		}
+	}
+}

@@ -324,7 +324,7 @@ func (a *Agent) Turn(ctx context.Context, sess *session.Session, msg bird.Inboun
 	if !msg.IsPostback && isMenuWord(text) {
 		return a.leaveToMenu(ctx, st, outcomeEnded, "menu", nil), nil
 	}
-	if !msg.IsPostback && asksForPerson(text) {
+	if !msg.IsPostback && asksForPerson(st.step, text) {
 		return a.handOff(ctx, st, "patient_asked", outcomePerson, ""), nil
 	}
 	// Un botón de una pregunta anterior (retoma o elección) pulsado ya dentro del asistente: «Menú
@@ -916,9 +916,9 @@ func isMenuWord(text string) bool {
 // personWords se suman a las palabras de escalación: en el asistente «persona» también pide una.
 var personWords = map[string]bool{"persona": true, "personas": true}
 
-// asksForPerson dice si el paciente pide una persona (asesor, agente, humano, persona).
-func asksForPerson(text string) bool {
-	if sm.IsEscalationKeyword(text) {
+// asksForPerson dice si el paciente pide una persona (asesor, agente, humano, persona) en ese paso.
+func asksForPerson(step, text string) bool {
+	if sm.AsksForAgent(step, text) {
 		return true
 	}
 	for _, w := range strings.Fields(strings.ToLower(text)) {

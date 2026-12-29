@@ -1391,7 +1391,7 @@ func (p *MessageWorkerPool) handleAgentResume(ctx context.Context, sess *session
 		}
 
 		virtualMsg := bird.InboundMessage{
-			ID:          fmt.Sprintf("agent-cmd-%s-%d", cmd.Phone, time.Now().UnixNano()),
+			ID:          fmt.Sprintf("%s%s-%d", statemachine.AgentDataIDPrefix, cmd.Phone, time.Now().UnixNano()),
 			Phone:       sess.PhoneNumber,
 			Text:        cmd.Data,
 			MessageType: "text",
