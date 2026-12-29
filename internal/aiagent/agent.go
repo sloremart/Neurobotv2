@@ -921,6 +921,9 @@ func asksForPerson(step, text string) bool {
 	if sm.AsksForAgent(step, text) {
 		return true
 	}
+	if step == sm.StateRegOccupation && sm.IsOccupationAnswer(text) {
+		return false // «cuidadora de personas mayores»
+	}
 	for _, w := range strings.Fields(strings.ToLower(text)) {
 		if personWords[strings.Trim(w, ".,;:!?¡¿")] {
 			return true

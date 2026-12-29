@@ -3,9 +3,7 @@ package statemachine
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -337,42 +335,6 @@ func IsEscalationKeyword(text string) bool {
 
 // AgentDataIDPrefix es el prefijo del id del mensaje virtual con el dato que un asesor escribió al devolver el caso.
 const AgentDataIDPrefix = "agent-cmd-"
-
-// AsksForAgent es IsEscalationKeyword en un paso: en la pregunta de ocupación la palabra dentro de una frase es la
-// respuesta («asesora de ventas»), salvo un pedido claro.
-func AsksForAgent(step, text string) bool { return requestedAgentWord(step, text) != "" }
-
-// requestedAgentWord es escalationKeyword con la regla de AsksForAgent.
-func requestedAgentWord(step, text string) string {
-	keyword := escalationKeyword(text)
-	if step == StateRegOccupation && !clearAgentRequestRe.MatchString(normalizeReplyWords(text)) {
-		return ""
-	}
-	return keyword
-}
-
-// clearAgentRequestRe reconoce un pedido claro de una persona, en minúsculas, sin tildes ni signos: la palabra sola o
-// con cortesía («un asesor por favor»), tras un verbo que la pide («quiero hablar con una asesora») o seguida de «que
-// me» («un asesor que me ayude»). «Soy», «como» o «ser» entre el verbo y la palabra no son un pedido.
-var clearAgentRequestRe = func() *regexp.Regexp {
-	const (
-		person   = `(?:agentes?|asesor(?:a|es)?|humano)`
-		courtesy = `(?:hola|buen[oa]s|dias|tardes|noches|por|favor|porfa|gracias|ya)`
-		verb     = `(?:quiero|quisiera|queria|necesito|requiero|deseo|prefiero|solicito|puedo|hablar|chatear|hay|dame|deme|` +
-			`atiend[ae]n?|ayuden?|espero|esperar|pas(?:a|ar|e|en)(?:me)?|comuni(?:car|ca|cas|can|que|quen)(?:me)?|contactar(?:me)?)`
-		between = `(?:hablar|chatear|comunicar(?:me)?|contactar(?:me)?|con|un|una|el|la|algun|alguna|otro|otra|que|me|de|` +
-			`ayuda|ayuden?|atienda|contacte|llame|escriba|por|favor|urgente|ya)`
-	)
-	return regexp.MustCompile(`^(?:(?:` + courtesy + `|con|un|una|el|la) )*` + person + `(?: (?:` + courtesy + `|humano))*$|` +
-		`\b` + verb + `(?: ` + between + `)* ` + person + `\b|\b` + person + ` (?:para )?que me\b`)
-}()
-
-// normalizeReplyWords deja las palabras del texto en minúsculas, sin tildes ni signos y con un espacio entre ellas.
-func normalizeReplyWords(text string) string {
-	return strings.Join(strings.FieldsFunc(NormalizeButtonTitle(text), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}), " ")
-}
 
 // escalationKeyword es la palabra con la que el texto pide un humano, o "" si no lo pide.
 func escalationKeyword(text string) string {

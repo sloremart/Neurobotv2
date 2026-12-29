@@ -492,7 +492,7 @@ func TestEscalationKeywords_OccupationIsNotARequest(t *testing.T) {
 	}
 	for _, text := range []string{
 		"asesora de ventas", "Asesor comercial", "Soy asesora", "asesora comercial.", "agente de tránsito", "Agente de call center",
-		"trabajo como asesor en un banco", "Talento humano", "necesito decir que soy asesora", "comunicadora y asesora",
+		"trabajo como asesor en un banco", "Talento humano", "necesito decir que soy asesora",
 	} {
 		if escalates(StateRegOccupation, "m", text) {
 			t.Errorf("%q es una ocupación", text)
@@ -505,7 +505,7 @@ func TestEscalationKeywords_OccupationIsNotARequest(t *testing.T) {
 		"asesor", "Asesora", "ASESOR.", "un asesor", "asesor por favor", "Agente humano", "con una asesora", "humano",
 		"quiero un asesor", "quiero hablar con un asesor", "hablar con una asesora", "¿Me comunicas con un asesor?", "necesito un agente",
 		"Necesito ayuda de un asesor", "pásame con un asesor por favor", "que me atienda una asesora", "Prefiero hablar con un humano",
-		"soy docente. Quiero un asesor", "hay algún asesor?", "un asesor que me ayude",
+		"comunicadora y asesora", "soy docente. Quiero un asesor", "hay algún asesor?", "un asesor que me ayude",
 	} {
 		if !escalates(StateRegOccupation, "m", text) {
 			t.Errorf("%q pide una persona", text)

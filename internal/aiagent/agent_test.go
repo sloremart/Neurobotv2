@@ -1748,3 +1748,26 @@ func TestTurn_OccupationIsNotARequestForAPerson(t *testing.T) {
 		}
 	}
 }
+
+// «Persona» también puede ser parte de la ocupación, pero solo en ese paso.
+func TestAsksForPerson_OccupationWithPersonas(t *testing.T) {
+	for _, text := range []string{
+		"cuidadora de personas mayores", "Cuidador de una persona mayor", "cuido personas", "transporte de personas",
+		"trabajo con personas con discapacidad", "soy asesora de personas naturales", "Hogar",
+	} {
+		if asksForPerson(sm.StateRegOccupation, text) {
+			t.Errorf("%q es una ocupación", text)
+		}
+		if text != "Hogar" && !asksForPerson(sm.StateRegAddress, text) {
+			t.Errorf("%q: en los demás pasos, igual que siempre", text)
+		}
+	}
+	for _, text := range []string{
+		"quiero hablar con una persona", "una persona por favor", "persona", "páseme con una persona real", "necesito que me atienda una persona",
+		"cuidadora, pero quiero hablar con una persona", "ama de casa, una persona por favor", "¿no hay personas ahí?",
+	} {
+		if !asksForPerson(sm.StateRegOccupation, text) {
+			t.Errorf("%q pide una persona", text)
+		}
+	}
+}
