@@ -159,6 +159,13 @@ func instructions(reason, step string) string {
 			b.WriteString("Para decirle que de su orden no salió nada que seguir, di «lo que trae tu orden no lo puedo tramitar por aquí», ")
 			b.WriteString("salvo que la «Última lectura de la orden» diga que el código pudo leerse mal.\n")
 		}
+		if reason == "cups_no_validos" || reason == "ocr_sin_codigo" {
+			// El texto citado es el de la nota de VALIDATE_OCR (omittedInactive). «Agendamos» lo frena el guard.
+			b.WriteString("Si la nota dice que un código «existe en el catálogo pero aquí no se agenda», el bot lo leyó bien: ")
+			b.WriteString("dile cuál es por el nombre que trae la nota (nunca el código) y que «no damos citas para ese estudio por aquí», ")
+			b.WriteString("sin decirle dónde hacérselo ni opinar sobre su autorización. No pidas otra foto por ese motivo; ")
+			b.WriteString("si pide una persona, pásalo. Una foto más clara sigue sirviendo para lo que no está en el catálogo o no se pudo leer.\n")
+		}
 		b.WriteString("Si lo que no quedó claro es solo una línea genérica, sin examen ni especialidad (por ejemplo ")
 		b.WriteString("«Consulta Externa»), no pidas otra foto: pregúntale una sola vez qué examen o qué especialidad dice su orden; ")
 		b.WriteString("si no lo sabe, pásalo a una persona con esa nota. ")

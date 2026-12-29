@@ -924,9 +924,9 @@ const (
 )
 
 // omittedCodesNotes completa la nota de la orden sin código: los códigos descartados por no estar en el
-// catálogo (skipped trae también los nombres sin candidatos, que ya van en su propia nota) y los
-// códigos de diagnóstico que la lectura tomó por procedimientos (orden 683).
-func omittedCodesNotes(skipped, unreadNames, dxCodes []string) []string {
+// catálogo o no agendarse (skipped trae también los nombres sin candidatos, que ya van en su propia nota)
+// y los códigos de diagnóstico que la lectura tomó por procedimientos (orden 683).
+func omittedCodesNotes(skipped, unreadNames, dxCodes []string, why map[string]string) []string {
 	var codes []string
 	for _, s := range skipped {
 		if !slices.Contains(unreadNames, s) {
@@ -935,7 +935,7 @@ func omittedCodesNotes(skipped, unreadNames, dxCodes []string) []string {
 	}
 	var notes []string
 	if len(codes) > 0 {
-		notes = append(notes, "Códigos omitidos (no están en el catálogo): "+strings.Join(codes, ", ")+".")
+		notes = append(notes, omittedCodesLine(codes, why))
 	}
 	if len(dxCodes) > 0 {
 		notes = append(notes, "Se ignoró "+strings.Join(dxCodes, ", ")+": es un código de diagnóstico, no un procedimiento.")
@@ -943,12 +943,39 @@ func omittedCodesNotes(skipped, unreadNames, dxCodes []string) []string {
 	return notes
 }
 
+// Por qué se omitió un código. El asistente explica cada caso distinto (aiagent/instructions.go cita
+// omittedInactive).
+const (
+	omittedInactive       = "existe en el catálogo pero aquí no se agenda"
+	omittedUnknown        = "no está en el catálogo"
+	omittedOtherSpecialty = "el nombre leído es de otra especialidad"
+)
+
+// omittedInactiveWhy es omittedInactive con el nombre del catálogo.
+func omittedInactiveWhy(proc *domain.Procedure) string {
+	if name := oneLine(proc.Name); name != "" {
+		return omittedInactive + ": " + name
+	}
+	return omittedInactive
+}
+
+// omittedCodesLine lista los códigos omitidos, cada uno con su porqué.
+func omittedCodesLine(codes []string, why map[string]string) string {
+	items := uniqueNames(codes)
+	for i, code := range items {
+		if w := why[code]; w != "" {
+			items[i] = code + " (" + w + ")"
+		}
+	}
+	return "Códigos omitidos: " + strings.Join(items, ", ") + "."
+}
+
 // noValidCupsNote es la nota para el asesor cuando la orden se quedó sin ningún CUPS agendable:
 // los códigos omitidos y los nombres que no se pudieron leer o asignar.
-func noValidCupsNote(skipped, unreadNames []string) string {
+func noValidCupsNote(skipped, unreadNames []string, why map[string]string) string {
 	parts := []string{"La orden no trae ningún procedimiento que el bot pueda agendar."}
 	if len(skipped) > 0 {
-		parts = append(parts, "Códigos omitidos: "+strings.Join(skipped, ", ")+".")
+		parts = append(parts, omittedCodesLine(skipped, why))
 	}
 	if len(unreadNames) > 0 {
 		parts = append(parts, "Nombres no leídos: "+strings.Join(unreadNames, "; ")+".")
@@ -1155,6 +1182,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// Un código que no está en el catálogo, o con otra especialidad, pasa por la resolución
 		// (cups_resolve.go): se corrige, se deja en duda para un agente o se descarta como siempre.
 		var skipped, doubts []string
+		omittedWhy := map[string]string{} // por qué se omitió cada código de skipped
 		var fresh []cupsCorrection
 		resolver := newCupsResolver(procedureRepo, cupsReader, sess, cups)
 		trace := observability.TraceSession(sess.ID)
@@ -1171,7 +1199,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			// una orden sin código. Si el catálogo tiene ese código tal cual, se respeta.
 			fromDiagnosis := false
 			if utils.IsDiagnosisCode(cup.Code) {
-				if proc, _, exists := findActiveProcedure(ctx, procedureRepo, strings.TrimSpace(cup.Code)); proc == nil && !exists {
+				if proc, _, inactive := findActiveProcedure(ctx, procedureRepo, strings.TrimSpace(cup.Code)); proc == nil && inactive == nil {
 					// Sin el código: un diagnóstico es dato de salud, no va a la traza.
 					observability.Emit(trace, "agendar", "cups_codigo_diagnostico", observability.EmitOpts{Phone: sess.PhoneNumber})
 					dxCodes = append(dxCodes, strings.TrimSpace(cup.Code))
@@ -1256,7 +1284,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				case services.IsSleepStudy(cup.Code):
 					catalogCode = cup.Code
 				}
-				proc, code, exists := findActiveProcedure(ctx, procedureRepo, catalogCode)
+				proc, code, inactive := findActiveProcedure(ctx, procedureRepo, catalogCode)
+				exists := proc != nil || inactive != nil
 
 				// Un estudio especial (EEG, sueño, video) inactivo o fuera del catálogo no se omite ni
 				// pasa por la segunda lectura: se conserva tal cual leído y CHECK_SPECIAL_CUPS lo manda
@@ -1292,8 +1321,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 
 				// Un código real del catálogo que no está activo: Neuro no lo agenda. Se descarta como
 				// siempre, sin resolución (sus hermanos a un dígito son otros estudios reales).
-				if proc == nil && exists {
+				if proc == nil && inactive != nil {
 					realCodes++
+					omittedWhy[code] = omittedInactiveWhy(inactive)
 					skipped = append(skipped, code)
 					continue
 				}
@@ -1340,6 +1370,10 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							swappedCodes++
 						default:
 							foreignCodes++
+						}
+						omittedWhy[code] = omittedUnknown
+						if proc != nil {
+							omittedWhy[code] = omittedOtherSpecialty
 						}
 						skipped = append(skipped, code)
 						continue
@@ -1539,7 +1573,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRNoCode).
 				WithContext("escalation_note", strings.Join(slices.Concat(unreadNotes, discardNotes, doubts,
-					omittedCodesNotes(skipped, unreadNames, dxCodes)), " ")).
+					omittedCodesNotes(skipped, unreadNames, dxCodes, omittedWhy)), " ")).
 				WithEvent("ocr_no_cups_code", map[string]interface{}{"unassigned": len(unreadNames)}), nil
 		}
 
@@ -1605,7 +1639,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			return sm.NewResult(sm.StateEscalateToAgent).
 				WithEscalationText(orderNoValidCupsEscalationText, orderNoValidCupsPromise).
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonNoValidCups).
-				WithContext("escalation_note", noValidCupsNote(skipped, unreadNames)).
+				WithContext("escalation_note", noValidCupsNote(skipped, unreadNames, omittedWhy)).
 				WithEvent("ocr_no_valid_cups", map[string]interface{}{"skipped": skipped}), nil
 		}
 

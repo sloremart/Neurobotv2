@@ -156,22 +156,24 @@ func withFreshOrderURL(h sm.StateHandler) sm.StateHandler {
 
 // findActiveProcedure busca el código en el catálogo y, si no está activo y trae sufijo numérico
 // (ej "891509-16"), su código base. Devuelve el procedimiento activo (nil si no hay), el código con el
-// que se encontró y si el código (o su base) existe en el catálogo aunque esté inactivo.
-func findActiveProcedure(ctx context.Context, repo repository.ProcedureRepository, code string) (*domain.Procedure, string, bool) {
+// que se encontró y, si solo existe inactivo (él o su base), esa fila del catálogo.
+func findActiveProcedure(ctx context.Context, repo repository.ProcedureRepository, code string) (active *domain.Procedure, found string, inactive *domain.Procedure) {
 	p, _ := repo.FindByCode(ctx, code)
 	if p != nil && p.IsActive {
-		return p, code, true
+		return p, code, nil
 	}
-	exists := p != nil
+	inactive = p
 	if base := utils.BaseCupCode(code); base != code {
 		if bp, err := repo.FindByCode(ctx, base); err == nil && bp != nil {
 			if bp.IsActive {
-				return bp, base, true
+				return bp, base, nil
 			}
-			exists = true
+			if inactive == nil {
+				inactive = bp
+			}
 		}
 	}
-	return nil, code, exists
+	return nil, code, inactive
 }
 
 // resolve aplica la cascada a un código que no se puede agendar tal cual (no está en el catálogo o

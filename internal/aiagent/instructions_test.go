@@ -1,6 +1,7 @@
 package aiagent
 
 import (
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -493,5 +494,53 @@ func TestInstructions_LinksAreNotOpened(t *testing.T) {
 	const reply = "No puedo abrir enlaces. Descarga tu orden en PDF o tómale una foto y envíala en este mismo chat."
 	if why := guardReply(reply, nil); why != "" {
 		t.Errorf("el filtro frena la explicación: %s", why)
+	}
+}
+
+// Un código real que aquí no se agenda: se dice cuál es, sin pedir otra foto por eso.
+func TestInstructions_InactiveStudyIsNamed(t *testing.T) {
+	for _, reason := range []string{"cups_no_validos", "ocr_sin_codigo"} {
+		got := instructions(reason, "VALIDATE_OCR")
+		for _, want := range []string{
+			"Si la nota dice que un código «existe en el catálogo pero aquí no se agenda»",
+			"dile cuál es por el nombre que trae la nota (nunca el código)",
+			"«no damos citas para ese estudio por aquí»",
+			"No pidas otra foto por ese motivo",
+			"si pide una persona, pásalo",
+			"Una foto más clara sigue sirviendo para lo que no está en el catálogo o no se pudo leer",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: falta %q", reason, want)
+			}
+		}
+	}
+	if strings.Contains(instructions("ocr_lecturas_fallidas", "VALIDATE_OCR"), "no damos citas") {
+		t.Error("sin códigos leídos no aplica")
+	}
+}
+
+// Lo que se espera que diga pasa el filtro con cualquier nombre del catálogo; «agendamos» no pasaría.
+func TestGuard_InactiveStudyReplyPasses(t *testing.T) {
+	raw, err := os.ReadFile("../services/testdata/cups_catalog_active.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		_, name, ok := strings.Cut(strings.TrimSpace(line), "\t")
+		if !ok || strings.HasPrefix(line, "#") {
+			continue
+		}
+		checked++
+		name = strings.ReplaceAll(name, `\n`, " ")
+		if why := guardReply("Tu orden trae «"+name+"» y no damos citas para ese estudio por aquí. ¿Te ayudo con algo más?", nil); why != "" {
+			t.Errorf("%s: %s", name, why)
+		}
+	}
+	if checked < 100 {
+		t.Fatalf("solo se revisaron %d nombres", checked)
+	}
+	if guardReply("Ese estudio no lo agendamos por aquí.", nil) == "" {
+		t.Error("si el filtro ya deja «agendamos», las instrucciones pueden usarlo")
 	}
 }
