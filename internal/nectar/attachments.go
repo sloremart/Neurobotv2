@@ -64,7 +64,7 @@ func (c *Client) Upload(ctx context.Context, idempotencyKey, filename string, da
 		return Attachment{}, err
 	}
 	if resp.status == http.StatusServiceUnavailable {
-		wait := parseRetryAfter(resp.header.Get("Retry-After"))
+		wait := ParseRetryAfter(resp.header.Get("Retry-After"))
 		if wait > 0 && wait <= uploadRetryAfterMax {
 			if err := c.sleep(ctx, wait); err != nil {
 				return Attachment{}, err

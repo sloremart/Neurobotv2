@@ -110,9 +110,11 @@ type OCRService struct {
 	// analyzeTimeout es el techo de UN análisis completo (download + Vision + reintentos). 0 = default.
 	analyzeTimeout time.Duration
 	// mediaRetryDelays son las esperas entre reintentos de la descarga de un adjunto de Néctar ante
-	// un 404 o un 500 (ver downloadMedia). nil = defaultMediaRetryDelays; inyectable para que los tests no
+	// un 404, un 500 o un 503 (ver downloadMedia). nil = defaultMediaRetryDelays; inyectable para que los tests no
 	// esperen los ~17 s reales.
 	mediaRetryDelays []time.Duration
+	// mediaSleep es la espera entre esos reintentos; nil = sleepMedia. Inyectable para las pruebas.
+	mediaSleep func(ctx context.Context, d time.Duration) error
 	// pdfToImages convierte hojas de un PDF a imágenes (Ghostscript en producción); inyectable para
 	// probar sin gs qué hojas van a Vision.
 	pdfToImages func(ctx context.Context, pdfPath string, first, last int) ([]string, error)
@@ -645,6 +647,27 @@ func (s *OCRService) SetNectarFallbackCredentials(serviceKey, requestSecret stri
 // adjunto de Néctar: ~2 s, ~5 s, ~10 s (≈17 s en total, 4 GET como máximo).
 var defaultMediaRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second}
 
+// maxMediaBusyRetries es cuántas veces se reintenta la descarga cuando Néctar no tiene plaza (503): cada
+// intento puede esperar 10 s allá, y a la lectura de la orden le tiene que quedar plazo.
+const maxMediaBusyRetries = 2
+
+// maxMediaBusyWait es la mayor espera de un 503 que la descarga respeta; si piden más, no reintenta.
+const maxMediaBusyWait = 10 * time.Second
+
+// mediaBusyError es el 503 de Néctar sin plaza de descarga: wait es lo que pidió esperar.
+type mediaBusyError struct{ wait time.Duration }
+
+func (e *mediaBusyError) Error() string { return "download document status 503" }
+
+// mediaBusyWait es la espera que pidió un 503 de la descarga (0 si err no es ese caso).
+func mediaBusyWait(err error) time.Duration {
+	var busy *mediaBusyError
+	if errors.As(err, &busy) {
+		return busy.wait
+	}
+	return 0
+}
+
 // isNectarURL dice si la URL es del Néctar configurado (mismo anfitrión Y mismo esquema).
 func (s *OCRService) isNectarURL(u *url.URL) bool {
 	return s.nectarHost != "" && strings.ToLower(u.Host) == s.nectarHost && strings.ToLower(u.Scheme) == s.nectarScheme
@@ -659,7 +682,10 @@ func (s *OCRService) isNectarURL(u *url.URL) bool {
 //   - 500 (sin cuerpo): Néctar no pudo escribir su bitácora de la descarga y pide reintentar con
 //     espera (contrato del Plan 44).
 //
-// A los ~17 s sin resolver es un fallo permanente y reintentar más no ayuda. Los demás códigos (un
+// Y el 503 con Retry-After: no hay plaza de descarga (las comparten todas las entidades y los
+// asesores). Se espera lo pedido, como mucho maxMediaBusyRetries veces.
+//
+// A los ~17 s sin resolver (hasta ~40 s si faltó plaza) es un fallo permanente y reintentar más no ayuda. Los demás códigos (un
 // 401 es de credencial) fallan al primer GET. Bird no cambia: nada suyo se reintenta.
 func (s *OCRService) downloadMedia(ctx context.Context, documentURL string) ([]byte, error) {
 	var delays []time.Duration
@@ -669,27 +695,49 @@ func (s *OCRService) downloadMedia(ctx context.Context, documentURL string) ([]b
 			delays = defaultMediaRetryDelays
 		}
 	}
+	busyRetries := 0
 	for attempt := 0; ; attempt++ {
 		fileData, status, err := s.downloadMediaOnce(ctx, documentURL, false)
 		if err == nil {
 			return fileData, nil
 		}
+		busy := mediaBusyWait(err)
 		// 404 de la clave principal: puede ser un adjunto de la línea vieja. Se prueba su clave en el
 		// mismo intento, sin esperar; solo si también falla rige la espera de siempre.
 		if status == http.StatusNotFound && s.nectarFallbackKey != "" && s.isNectarMediaURL(documentURL) {
 			// Si la vieja también falla, manda el 404 de la principal (su espera de siempre).
-			if legacyData, _, legacyErr := s.downloadMediaOnce(ctx, documentURL, true); legacyErr == nil {
+			legacyData, _, legacyErr := s.downloadMediaOnce(ctx, documentURL, true)
+			if legacyErr == nil {
 				return legacyData, nil
 			}
+			busy = mediaBusyWait(legacyErr)
 		}
-		if !retryableMediaStatus(status) || attempt >= len(delays) {
+		if (!retryableMediaStatus(status) && busy == 0) || attempt >= len(delays) {
 			return nil, err
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(delays[attempt]):
+		if busy > 0 {
+			if busyRetries >= maxMediaBusyRetries {
+				return nil, err
+			}
+			busyRetries++
 		}
+		sleep := s.mediaSleep
+		if sleep == nil {
+			sleep = sleepMedia
+		}
+		if err := sleep(ctx, max(delays[attempt], busy)); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// sleepMedia espera d o hasta que venza el contexto, lo que ocurra primero.
+func sleepMedia(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
 	}
 }
 
@@ -746,6 +794,11 @@ func (s *OCRService) downloadMediaOnce(ctx context.Context, documentURL string, 
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		if wait := nectar.ParseRetryAfter(resp.Header.Get("Retry-After")); wait > 0 && wait <= maxMediaBusyWait {
+			return nil, resp.StatusCode, &mediaBusyError{wait: wait}
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, resp.StatusCode, fmt.Errorf("download document status %d", resp.StatusCode)
 	}
