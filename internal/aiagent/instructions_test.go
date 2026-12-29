@@ -469,7 +469,7 @@ func TestInstructions_PhotoMustBeSentAgain(t *testing.T) {
 func TestInstructions_KnowsTheClinicLegalName(t *testing.T) {
 	for _, reason := range []string{"cups_no_validos", "siau", "max_reintentos", sm.EscalationReasonPatientAsked} {
 		got := instructions(reason, "VALIDATE_OCR")
-		for _, want := range []string{"Neuroelectrodiagnóstico S.H. del Llano", "Nunca digas que un examen se hace en otro centro"} {
+		for _, want := range []string{"Neuroelectrodiagnóstico S.H. del Llano", "Neuro Electrodiagnóstico del Llano", "Si nombran otra institución, no opines", "Nunca digas que un examen se hace en otro centro"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: falta %q", reason, want)
 			}

@@ -1683,7 +1683,7 @@ func TestTurn_PresentationNotLostWithDroppedReturn(t *testing.T) {
 // En el turno de entrada la frase lleva delante la presentación: es lo primero que el paciente lee de él.
 func TestEnter_ReturnMessageCarriesPresentation(t *testing.T) {
 	fake := &llmtest.Fake{Responses: []llm.Response{toolCall(actionReturnToBot, `{"opcion":"bot_reanudar","mensaje":"Sigamos con tu documento"}`)}}
-	a, _, _ := newTestAgent(fake)
+	a, ports, _ := newTestAgent(fake)
 	r, err := a.Enter(context.Background(), &session.Session{ID: "s", PhoneNumber: "nectar:42"},
 		sm.AIAgentEntry{Reason: "max_reintentos", Step: testStep}, textMsg("hola"))
 	if err != nil {
@@ -1691,6 +1691,10 @@ func TestEnter_ReturnMessageCarriesPresentation(t *testing.T) {
 	}
 	if got := returnMessage(r, sm.ReturnResume); got != PresentationText+"\n\nSigamos con tu documento" || len(r.Messages) != 0 {
 		t.Fatalf("mensaje = %q, enviados %d", got, len(r.Messages))
+	}
+	// En la entrada la sesión aún no tiene estancia: la devolución lleva la recién abierta.
+	if ports.returnStay != 77 {
+		t.Fatalf("estancia = %d", ports.returnStay)
 	}
 }
 

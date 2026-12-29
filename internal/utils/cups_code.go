@@ -63,22 +63,15 @@ var noCupCodeTexts = map[string]bool{
 // spacedCupCode es un CUPS de seis cifras escrito con puntos o espacios («88.3.1.01»), con su cantidad o sin ella.
 var spacedCupCode = regexp.MustCompile(`^((?:\d[. ]*){5}\d)[. ]*(-\d+)?$`)
 
-// zerosCupCode es un código de solo ceros, con su cantidad o sin ella.
-var zerosCupCode = regexp.MustCompile(`^0+(-\d+)?$`)
-
 // CleanReadCupCode deja el código que leyó el OCR (o escribió un asesor) como lo trae el catálogo: sin los puntos
-// con que lo escriben algunas órdenes, y vacío si es un «null» o solo ceros (relleno del modelo cuando la orden no
-// trae código). Lo que no tiene esa forma no cambia.
+// con que lo escriben algunas órdenes, y vacío si es un «null». Lo que no tiene esa forma no cambia.
 func CleanReadCupCode(code string) string {
 	code = strings.TrimSpace(code)
 	if noCupCodeTexts[strings.ToUpper(code)] {
 		return ""
 	}
 	if m := spacedCupCode.FindStringSubmatch(code); m != nil {
-		code = strings.NewReplacer(".", "", " ", "").Replace(m[1]) + m[2]
-	}
-	if zerosCupCode.MatchString(code) {
-		return ""
+		return strings.NewReplacer(".", "", " ", "").Replace(m[1]) + m[2]
 	}
 	return code
 }

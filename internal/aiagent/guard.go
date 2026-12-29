@@ -32,10 +32,14 @@ var (
 	// guardNarrationRe delata un texto que el modelo escribe para sí mismo (lo que entiende o lo que va a
 	// hacer) y no para el paciente. Se busca en minúsculas y sin tildes; al paciente se le tutea, así que
 	// «le hago», «le pregunto» o «el paciente» nunca van dirigidos a él.
-	guardNarrationRe = regexp.MustCompile(`\b(?:el|la) paciente\b|\bse entiende que\b|\ble (?:hago|pregunto|voy a|explico)\b|\bvoy a preguntar(?:le)?\b|\bdebo (?:preguntarle|devolver(?:lo|la)|pasar(?:lo|la))\b|\bprefiero preguntar|\bno se con certeza\b|\bno estoy segur[oa] de (?:que|cual) opcion|\bsegun (?:las|mis) instrucciones\b|\bpregunto una sola vez\b|(?m:^(?:dijo|pidio|escribio|contesto|respondio)\b)`)
+	guardNarrationRe = regexp.MustCompile(`\b(?:el|la) paciente\b|\bse entiende que\b|\ble (?:hago|pregunto|voy a|explico)\b|\bvoy a preguntar(?:le)?\b|\bdebo (?:preguntarle|devolver(?:lo|la)|pasar(?:lo|la))\b|\bprefiero preguntar|\bno se con certeza\b|\bno estoy segur[oa] de (?:que|cual) opcion|\bsegun (?:las|mis) instrucciones\b|\bpregunto una sola vez\b|\bel usuario (?:dijo|pidio|quiere)\b|(?m:(?:^|[.!:(])\s*(?:solo )?(?:dijo|pidio|escribio|contesto|respondio)\b)`)
 	// guardElsewhereRe delata que manda el examen a otro centro: el asistente no puede saberlo (no ve la
-	// autorización) y el paciente se va. En minúsculas y sin tildes.
-	guardElsewhereRe = regexp.MustCompile(`\b(?:hacen?|realizan?|es|son|queda|dirigid[oa]|autorizad[oa])\b[^.?!]{0,30}\b(?:en|a|para) otr[oa] (?:centro|clinica|ips|institucion|hospital)\b`)
+	// autorización) y el paciente se va. Va por frases, en minúsculas y sin tildes (sendsElsewhere). «Hace»
+	// exige el pronombre: «hace un mes te vieron en otra clínica» es tiempo. «Otra sede» no cuenta: hay dos.
+	guardElsewhereRe = regexp.MustCompile(`\bes para otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad)s?\b|\b(?:(?:se|te|lo|la) (?:hacen?|realizan?)|haran?|realizaran?|hacer(?:se|te)\w*|(?:debes|tienes que)|dirigid[oa]|autorizad[oa])\b(?:[^,]{0,40})?\b(?:en|a|para) otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b|\b(?:hacen?|haran?|realizan?|realizaran?) otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b`)
+	// guardNotElsewhereRe es lo contrario («no se hace en otro centro»): se quita antes de mirar.
+	guardNotElsewhereRe = regexp.MustCompile(`\bno (?:(?:(?:se|te|lo|la) )*(?:hacen?|haran?|realizan?|realizaran?|es|debes|tienes que)\b[^,]{0,40}?)?\b(?:en|a|para) otr[oa]s? (?:centro|clinica|ips|institucion|hospital|prestador|entidad|lado)s?\b`)
+	guardSentenceRe     = regexp.MustCompile(`[^.?!;\n]+[.?!;\n]?`)
 )
 
 // guardWords son fragmentos que el asistente no puede escribir: prometería una cita, una
@@ -81,7 +85,7 @@ func guardReply(text string, tr transcript) string {
 	if guardNarrationRe.MatchString(lower) {
 		return "narración"
 	}
-	if guardElsewhereRe.MatchString(lower) {
+	if sendsElsewhere(lower) {
 		return "examen en otro centro"
 	}
 	return ""
@@ -122,6 +126,16 @@ func GuardCategory(why string) string {
 		return "precio"
 	}
 	return "promesa"
+}
+
+// sendsElsewhere dice si alguna frase manda al paciente a otro centro. Una pregunta no afirma nada.
+func sendsElsewhere(lower string) bool {
+	for _, s := range guardSentenceRe.FindAllString(lower, -1) {
+		if !strings.HasSuffix(s, "?") && guardElsewhereRe.MatchString(guardNotElsewhereRe.ReplaceAllString(s, "")) {
+			return true
+		}
+	}
+	return false
 }
 
 // longNumbers son los números de 7+ dígitos del texto, solo con sus dígitos.
