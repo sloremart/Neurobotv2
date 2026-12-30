@@ -2,6 +2,8 @@
 package handlers
 
 import (
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -186,11 +188,37 @@ func parseGestationalWeeks(s string) (float64, bool) {
 
 func validGestationalWeeks(s string) bool { _, ok := parseGestationalWeeks(s); return ok }
 
-// parseExamDate lee la fecha de toma del examen: los formatos de parseBirthDate, no futura ni del siglo
-// pasado (un año de dos dígitos mal escrito no es un examen de 1927).
+// letterODigits es una cifra o más con la letra O por algún cero («O9», «2O26»).
+var letterODigits = regexp.MustCompile(`^(?:o+\d|\d+o)[\do]*$`)
+
+// parseExamDate lee la fecha de toma del examen: los formatos de parseBirthDate, no futura ni del siglo pasado. Además,
+// la letra O por un cero y el año de dos cifras, que aquí siempre es 20AA. Ese año vale solo si la fecha cae en el
+// último año: «01/02/03» o «26/12/05» no se adivinan y se vuelve a preguntar.
 func parseExamDate(s string) (time.Time, bool) {
-	d, ok := parseBirthDate(strings.TrimSpace(s))
+	text, shortYear := examDateText(s)
+	d, ok := parseBirthDate(text)
+	if shortYear && d.Before(time.Now().AddDate(-1, 0, 0)) {
+		return d, false
+	}
 	return d, ok && !d.After(time.Now()) && d.Year() >= 2000
+}
+
+// examDateText es lo escrito con esas O en cero y el año completo; shortYear dice si venía con dos cifras.
+func examDateText(s string) (text string, shortYear bool) {
+	parts := dateSeparatorsRe.Split(sm.NormalizeButtonTitle(s), -1)
+	for i, p := range parts {
+		// «1o» es también «primero»: solo como mes no hay duda.
+		if letterODigits.MatchString(p) && (p != "1o" || i == 1 && isDigits(parts[0])) {
+			parts[i] = strings.ReplaceAll(p, "o", "0")
+		}
+	}
+	last := len(parts) - 1
+	fullYearWritten := slices.ContainsFunc(parts, func(p string) bool { return len(p) == 4 && isDigits(p) })
+	if last >= 2 && len(parts[last]) == 2 && isDigits(parts[last]) && !fullYearWritten {
+		parts[last] = "20" + parts[last]
+		shortYear = true
+	}
+	return strings.Join(parts, " "), shortYear
 }
 
 func validExamDate(s string) bool { _, ok := parseExamDate(s); return ok }

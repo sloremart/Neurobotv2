@@ -556,6 +556,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Creatinina escrita por el paciente (`handlers/creatinine_text.go`): además del número solo, vale un único número entre palabras de una lista cerrada
   («Creatividad 0.83»), y el paso siguiente muestra lo entendido; otra palabra, otro número u otra unidad se vuelve a preguntar. A quien dice que no tiene
   el resultado se le explica qué hacer (una vez, sin gastar intento, evento `creatinine_missing`); nunca se agenda sin el dato.
+- Letra O por un cero en la creatinina y en la fecha del examen: vale solo donde no puede ser otra cosa («O .97», «0.9O», «1,O», «O9/12»), y el paso siguiente muestra
+  la creatinina entendida; «1O», «0.9o1» o «1o de diciembre» (también «primero») se vuelven a preguntar.
+- Año de dos cifras en la fecha del examen (`parseExamDate`; la de nacimiento no cambia): siempre DD/MM/20AA y solo si la fecha cae en el último año;
+  «01/02/03» o «26/12/05» (año primero) se vuelven a preguntar. Con el año completo, un examen más viejo sigue valiendo con su aviso.
 - `ocr_failed` y `emg_ocr_failed` llevan `file_type` y `file_bytes` del archivo cuando la lectura no trajo procedimientos.
 - Topes: cantidad por CUPS >100 → agente (`cantidad_fuera_de_rango`; EMG/NC sin cambios; `/bot cups` de Bird y el
   campo de CUPS de Néctar se le rechazan al asesor con `services.AgentCupsQuantityProblem`); 3 lecturas fallidas

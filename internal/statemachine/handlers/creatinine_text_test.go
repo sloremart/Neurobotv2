@@ -106,3 +106,32 @@ func TestGfrCreatinine_MenuButton(t *testing.T) {
 		t.Errorf("next = %s, borra %v", res.NextState, res.ClearCtx)
 	}
 }
+
+// La letra O por un cero vale solo donde no puede ser otra cosa: el cero de antes del decimal o los decimales.
+func TestCreatinineFromText_LetterOAsZero(t *testing.T) {
+	for text, want := range map[string]float64{
+		"O .97": 0.97, "o.97": 0.97, "O,9": 0.9, "0.9O": 0.9, "0,9o": 0.9, "1,O": 1, "1.O5": 1.05, "O.9O": 0.9, "1.OO": 1,
+		"creatinina O .97": 0.97, "Creatinina: O.97 mg/dL": 0.97, "me dio 1.O": 1, "0.9O mg/dl": 0.9, "O.97.": 0.97,
+	} {
+		if got, ok := creatinineFromText(text); !ok || got != want {
+			t.Errorf("%q = %v, %v; quería %v", text, got, ok, want)
+		}
+	}
+	for _, text := range []string{
+		"o", "O", "no", "1 o 2", "0.9 o 1.2", "0.9 o .97", "0.9o1.2", "0.9o1", "1o.9", "1o2", "0o9", "1O", "1O.5", "O9", "OO.9", "O.O",
+		"o . 97", "O. 97", ".O", "no .97", "-O.9", "<O.9", "O.97 umol/L", "O.97 1.2", "0.9O o 1.O", "peso 1.7O", "creatinina en orina O.9",
+		"examen es el O.12", "O9/12/2026", "O.9.7", "0.96 mg/dl o .97",
+	} {
+		if got, ok := creatinineFromText(text); ok {
+			t.Errorf("%q se leyó como %v", text, got)
+		}
+	}
+}
+
+// Quien escribió la letra O ve el número que se entendió.
+func TestGfrCreatinine_LetterOShowsWhatItUnderstood(t *testing.T) {
+	res := creatinineTurn(t, testSess(sm.StateGfrCreatinine), textM("O .97"))
+	if res.NextState != sm.StateGfrExamDate || res.UpdateCtx["gfr_creatinine"] != "0.97" || !strings.HasPrefix(resultText(res), "Creatinina: *0.97 mg/dL*.") {
+		t.Errorf("resultado = %+v", res)
+	}
+}
