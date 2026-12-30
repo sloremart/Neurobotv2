@@ -471,3 +471,19 @@ func TestLoad_NectarReportsSyncMin(t *testing.T) {
 		t.Fatalf("DefaultNectarReportsSyncMin = %d, want 5", DefaultNectarReportsSyncMin)
 	}
 }
+
+// El grupo medicamentos se acepta y da su equipo; sin la clave, nil.
+func TestNectarTeamByGroup_AcceptsMedication(t *testing.T) {
+	teams, err := parseNectarTeamByGroup("callcenter:8,medicamentos:15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (&Config{NectarTeamByGroup: teams}).SuggestedTeamForMedication(); got == nil || *got != 15 {
+		t.Errorf("SuggestedTeamForMedication() = %v, quiero 15", got)
+	}
+	for _, cfg := range []*Config{nil, {}, {NectarTeamByGroup: map[string]int64{"callcenter": 8}}} {
+		if got := cfg.SuggestedTeamForMedication(); got != nil {
+			t.Errorf("sin la clave = %d, quiero nil", *got)
+		}
+	}
+}

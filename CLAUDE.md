@@ -402,6 +402,15 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   En los dos modos el refresco comprueba una vez la clave con `GET agents`: con la global (403 `account_key_required`) no publica nada (rige la
   semana de siempre sin festivos de Néctar, nunca «cerrado toda la semana») y se detiene con un solo error; si Néctar no responde, como siempre.
 - Lo que Neuro pide a Néctar es aditivo: no debe romper a hdg-bot.
+- Equipo de medicamentos (dueño, 2026-12-30): `NECTAR_TEAM_BY_GROUP` acepta `medicamentos:<id>` (`NectarGroupMedication`, no es un grupo de
+  CUPS). Regla: mientras el paciente se identifica o se registra, el equipo de siempre (Callcenter); ya identificado y con un trámite de
+  medicamentos, SIEMPRE ese equipo, también en la pregunta de «no hay asesores» y en la elección «asistente / esperar a un asesor». Si no
+  hay nadie, es «no hay asesores» como en SIAU: nunca se pasa a Callcenter. Lo decide la marca `medication_case` (`sm.CtxMedicationCase`):
+  la ponen el desvío de ASK_MEDICAL_ORDER (paciente ya identificado), la orden de aplicación desviada a ese flujo o que escala con dudas, y
+  SEARCH_SLOTS si el CUPS es del grupo 992 (`config.IsMedicationCups`; cubre lista de espera, reprogramación y CUPS del asesor); la quitan
+  el menú (medicamentos, agendar, consultar, resultados), una foto en el menú, pedir o leer una orden corriente y buscar cupo para otro CUPS. Los
+  avisos de citas 992 van también a ese equipo. SIAU gana, y sin la clave rige el grupo del CUPS. Poner la clave solo cuando el equipo
+  tenga asesores y cubra los dos canales (la línea vieja usa el mismo mapa).
 - Disponibilidad por equipo (Plan 64 de Néctar): el gate «no hay asesores» pregunta `GET …/availability?team_id=N` con el mismo equipo que sugiere el sobre (`suggestedTeam`: grupo del CUPS o `siau`), y lo mismo las ofertas previas de asesor (`agentsAvailable`: botón «Hablar con agente» del OCR y «agente» del menú final); sin equipo, por canal como siempre. La lectura del asistente IA (`Availability`) sigue por canal. Antes del Plan 64 Néctar ignora el parámetro (sus rutas de lectura del bot no leen la consulta, `TestBotReadRoutesIgnoreUnknownQueryParameters`), así que no lleva bandera.
 - Informes de asesores (D5, `internal/nectarreports`): con puente, cada `NECTAR_REPORTS_SYNC_MIN` (5) el bot copia tramos
   (`waiting-cycles`, receta §3(a), desde `DataFloor`) y roster (`agents`) a las tablas de la migración 047 y completa las

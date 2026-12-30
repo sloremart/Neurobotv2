@@ -527,7 +527,7 @@ func RegisterSlotHandlers(
 	addrMapper *services.AddressMapper,
 	birdClient *bird.Client,
 ) {
-	m.Register(sm.StateSearchSlots, searchSlotsHandler(slotSvc, apptSvc, procRepo, priceRepo, entityRepo))
+	m.Register(sm.StateSearchSlots, withMedicationCase(searchSlotsHandler(slotSvc, apptSvc, procRepo, priceRepo, entityRepo)))
 	// SEARCH_SLOTS es automático y escala de forma determinista: devolverlo tal cual lo re-ejecuta y
 	// vuelve a escalar (P1-5). La salida que reanuda lleva los CUPS que el agente escribió (C6), y
 	// si el agente ya gestionó este procedimiento, el bot sigue con el siguiente grupo.

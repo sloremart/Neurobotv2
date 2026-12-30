@@ -53,7 +53,7 @@ func offerAIAgent(ctx context.Context, m *sm.Machine, cfg *config.Config, birdCl
 	if !agent.Offerable(ctx, sess, entry) {
 		return nil, nil
 	}
-	choice, noAgents := askChoiceResult(ctx, birdClient, sess, msg, entry)
+	choice, noAgents := askChoiceResult(ctx, birdClient, cfg, sess, msg, entry)
 	if choice != nil {
 		sm.DropPendingPreEscalation(ctx)
 		return choice, nil
@@ -162,7 +162,7 @@ var patientChoiceReasons = map[string]bool{
 // asistente (sin asesores) o no aplica (no lo pidió el paciente, sesión de Bird). Si Néctar no
 // contesta la disponibilidad se ofrece la elección: el paciente pidió una persona y la escalación de
 // siempre vuelve a mirar el gate. noAgents = Néctar contestó que no hay asesores.
-func askChoiceResult(ctx context.Context, birdClient *bird.Client, sess *session.Session,
+func askChoiceResult(ctx context.Context, birdClient *bird.Client, cfg *config.Config, sess *session.Session,
 	msg bird.InboundMessage, entry sm.AIAgentEntry,
 ) (choice *sm.StateResult, noAgents bool) {
 	if !entry.PatientAsked || !patientChoiceReasons[entry.Reason] || !session.IsNectarSession(msg.Phone) ||
@@ -175,6 +175,13 @@ func askChoiceResult(ctx context.Context, birdClient *bird.Client, sess *session
 			"session_id", sess.ID, "error", err)
 	} else if !avail.Available {
 		return nil, true
+	}
+	// Availability contesta por el canal; el caso de medicamentos irá a su equipo, y el gate preguntará por él.
+	if team := medicationTeam(cfg, sess); team != nil {
+		if !birdClient.HasAvailableAgentsForTeam(msg.Phone, sess.ConversationID, team) { //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente)
+			return nil, true
+		}
+		avail.HasFreeCapacity = nil // «hay un asesor libre» sería de otro equipo
 	}
 	free := ""
 	if avail.HasFreeCapacity != nil {
