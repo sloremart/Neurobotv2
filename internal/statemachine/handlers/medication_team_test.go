@@ -7,6 +7,8 @@ import (
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/observability"
+	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
@@ -80,18 +82,17 @@ func TestSuggestedGroup(t *testing.T) {
 	}
 }
 
-// La marca la pone la opción del menú y la quitan los trámites que ya no son de medicamentos.
+// Elegir medicamentos no pone la marca: mientras se identifica o se registra, el paciente va al equipo de siempre
+// (dueño, 2026-12-30). También la quitan los trámites que ya no son de medicamentos.
 func TestMainMenu_MedicationCaseMark(t *testing.T) {
 	for option, want := range map[string]string{
-		"medicamentos": "1", "agendar": "", "consultar": "", "resultados": "", "ubicacion": "1", "ayuda": "1",
+		"medicamentos": "", "agendar": "", "consultar": "", "resultados": "", "ubicacion": "1", "ayuda": "1",
 	} {
 		t.Run(option, func(t *testing.T) {
 			m := sm.NewMachine()
 			RegisterGreetingHandlers(m, sampleConfig(), nil)
 			sess := testSess(sm.StateMainMenu)
-			if option != "medicamentos" {
-				sess.SetContext(sm.CtxMedicationCase, "1")
-			}
+			sess.SetContext(sm.CtxMedicationCase, "1")
 			res, err := m.Process(context.Background(), sess, postbackM(option))
 			if err != nil {
 				t.Fatal(err)
@@ -125,11 +126,13 @@ func TestMedicationRedirect_MarksTheCase(t *testing.T) {
 	}
 }
 
-// Al pedir una orden médica corriente el caso deja de ser de medicamentos; en el desvío de medicamentos, no.
+// Con el paciente ya identificado, el desvío de medicamentos pone la marca; pedir una orden corriente la quita.
 func TestAskMedicalOrder_MedicationCaseMark(t *testing.T) {
 	for flow, want := range map[string]string{"1": "1", "": ""} {
 		sess := testSess(sm.StateAskMedicalOrder)
-		sess.SetContext(sm.CtxMedicationCase, "1")
+		if flow == "" {
+			sess.SetContext(sm.CtxMedicationCase, "1")
+		}
 		sess.SetContext("medication_flow", flow)
 		res, err := askMedicalOrderHandler(nil, nil, nil, sampleConfig())(context.Background(), sess, textM(""))
 		if err != nil {
@@ -141,8 +144,8 @@ func TestAskMedicalOrder_MedicationCaseMark(t *testing.T) {
 	}
 }
 
-// Una foto en el menú empieza a agendar otra orden; si aún seguía en el trámite, el paso de medicamentos repone
-// la marca aunque «consultar» la haya borrado.
+// Una foto en el menú empieza a agendar otra orden. El paso del contrato no pone la marca por sí solo: también se
+// llega a él sin identificar al paciente (entidad sin el servicio).
 func TestMedicationCaseMark_PhotoAndCheck(t *testing.T) {
 	sess := testSess(sm.StateMainMenu)
 	sess.SetContext(sm.CtxMedicationCase, "1")
@@ -159,8 +162,8 @@ func TestMedicationCaseMark_PhotoAndCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if contextAfter(check.Context, got)[sm.CtxMedicationCase] != "1" {
-		t.Error("el paso de medicamentos debe dejar la marca")
+	if contextAfter(check.Context, got)[sm.CtxMedicationCase] != "" {
+		t.Error("el paso del contrato no debe poner la marca")
 	}
 }
 
@@ -245,5 +248,62 @@ func TestMedicationCase_ChoiceAsksItsTeam(t *testing.T) {
 				t.Errorf("texto = %q, aviso de asesor libre: quiero %v", text, tc.freeText)
 			}
 		})
+	}
+}
+
+// Al buscar cupo decide el código: así una aplicación retomada de la lista de espera o reprogramada va a su equipo,
+// y otro procedimiento no.
+func TestSearchSlots_MedicationCaseMark(t *testing.T) {
+	for code, want := range map[string]string{"992801": "1", "992990": "1", "883101": "", "861411": "", "": ""} {
+		sess := testSess(sm.StateSearchSlots)
+		sess.SetContext("cups_code", code)
+		if want == "" {
+			sess.SetContext(sm.CtxMedicationCase, "1")
+		}
+		var seen string
+		h := withMedicationCase(func(_ context.Context, s *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
+			seen = s.GetContext(sm.CtxMedicationCase)
+			return sm.NewResult(sm.StateEscalateToAgent), nil
+		})
+		res, err := h(context.Background(), sess, textM(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := contextAfter(sess.Context, res)[sm.CtxMedicationCase]; got != want || seen != want {
+			t.Errorf("código %q: marca = %q (durante el paso %q), quiero %q", code, got, seen, want)
+		}
+	}
+}
+
+// Una orden solo de aplicaciones que se queda en duda va al equipo de medicamentos; una de otra cosa, no.
+func TestValidateOCR_DoubtfulMedicationOrderIsAMedicationCase(t *testing.T) {
+	for name, want := range map[string]string{"INYECCION DE OTRA SUSTANCIA TERAPEUTICA": "1", "COLONOSCOPIA TOTAL": ""} {
+		res, _ := runNameAssign(t, []services.CUPSEntry{noCode(name)}, nil)
+		if res.NextState != sm.StateEscalateToAgent {
+			t.Fatalf("%s: estado %s", name, res.NextState)
+		}
+		if got := res.UpdateCtx[sm.CtxMedicationCase]; got != want {
+			t.Errorf("%s: marca = %q, quiero %q", name, got, want)
+		}
+	}
+}
+
+// El paso registrado en la máquina lleva la regla: un procedimiento que no es una aplicación quita la marca.
+func TestSearchSlots_RegisteredWithTheMedicationRule(t *testing.T) {
+	m := sm.NewMachine()
+	RegisterSlotHandlers(m, nil, nil, nil, nil, nil, nil, nil, nil)
+	sess := testSess(sm.StateSearchSlots)
+	for k, v := range map[string]string{
+		"patient_contract": "5", "cups_code": "053105", "current_procedure_idx": "0", sm.CtxMedicationCase: "1",
+		"procedures_json": `[{"service":"general","cups":[{"cups_code":"053105","quantity":1}],"espacios":1}]`,
+	} {
+		sess.SetContext(k, v)
+	}
+	res, err := m.Process(context.Background(), sess, textM("")) // bloqueo SANITAS: escala sin tocar servicios
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NextState != sm.StateEscalateToAgent || contextAfter(sess.Context, res)[sm.CtxMedicationCase] != "" {
+		t.Errorf("estado %s, marca %q", res.NextState, contextAfter(sess.Context, res)[sm.CtxMedicationCase])
 	}
 }

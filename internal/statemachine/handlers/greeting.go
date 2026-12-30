@@ -444,7 +444,7 @@ func mainMenuHandler(cfg *config.Config) sm.StateHandler {
 			// real (no autodeclarado).
 			return startAgendarFlow(sm.NewResult(sm.StateAskClientType)).
 				WithContext("medication_flow", "1").
-				WithContext(sm.CtxMedicationCase, "1").
+				WithClearCtx(sm.CtxMedicationCase). // hasta identificar al paciente, el equipo de siempre
 				WithEvent("menu_selected", map[string]interface{}{"option": "medicamentos"}), nil
 		case "consultar":
 			return sm.NewResult(sm.StateAskDocumentType).
@@ -523,7 +523,6 @@ func medicationCheckSanitasHandler(cfg *config.Config) sm.StateHandler {
 			r := sm.NewResult(sm.StateMainMenu).
 				WithClearCtx("medication_flow").
 				WithContext(sm.CtxMedicationResult, sm.MedicationNotCovered).
-				WithContext(sm.CtxMedicationCase, "1").
 				WithEvent("medication_not_sanitas", map[string]interface{}{"contract": sess.GetContext("patient_contract")})
 			r.Messages = append(r.Messages, list)
 			return r, nil
@@ -536,7 +535,6 @@ func medicationCheckSanitasHandler(cfg *config.Config) sm.StateHandler {
 
 		return sm.NewResult(sm.StateMedicationCheckExcel).
 			WithText(docs+"Vamos a verificar tu medicamento en nuestro listado. Un momento... 🔍").
-			WithContext(sm.CtxMedicationCase, "1").
 			WithEvent("medication_sanitas_confirmed", nil), nil
 	}
 }

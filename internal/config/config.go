@@ -986,6 +986,12 @@ func (c *Config) SuggestedTeamForSIAU() *int64 {
 	return &team
 }
 
+// IsMedicationCups dice si el CUPS es la aplicación de un medicamento: el grupo 992 (inyección o infusión de una
+// sustancia), que es donde están los códigos que agenda el flujo de medicamentos.
+func IsMedicationCups(cupsCode string) bool {
+	return strings.HasPrefix(strings.TrimSpace(cupsCode), "992")
+}
+
 // SuggestedTeamForMedication devuelve el equipo de Néctar de medicamentos (clave medicamentos de
 // NECTAR_TEAM_BY_GROUP), o nil si el mapa no trae esa clave. Devuelve una copia, como SuggestedTeamForCups.
 func (c *Config) SuggestedTeamForMedication() *int64 {

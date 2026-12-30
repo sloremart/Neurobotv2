@@ -225,7 +225,8 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 		// orden — al llegar aquí desvía a la validación SANITAS + canal/escalación (único punto de
 		// intercepción, así no hay que tocar cada ruteo del flujo de agendar).
 		if sess.GetContext("medication_flow") == "1" {
-			return sm.NewResult(sm.StateMedicationCheckSanitas), nil
+			// El paciente ya está identificado: desde aquí, si hace falta una persona, es del equipo de medicamentos.
+			return sm.NewResult(sm.StateMedicationCheckSanitas).WithContext(sm.CtxMedicationCase, "1"), nil
 		}
 		// Desde aquí es una orden corriente: un trámite de medicamentos anterior ya no decide el equipo.
 		defer func() {
@@ -1170,6 +1171,12 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// código. Con candidatos pero sin asignación segura es duda para un agente; sin ningún candidato
 		// se descarta como siempre (como el paso 4 de H5) y queda anotado en CtxOCRUnreadNames.
 		var unreadNotes, discardNotes, dxCodes, dxNames []string
+		defer func() {
+			// Una orden solo de aplicaciones que no se pudo desviar (una duda, sin código) también es de ese equipo.
+			if res != nil && res.NextState == sm.StateEscalateToAgent && onlyMedicationApplications(readNames, dxNames) {
+				res.WithContext(sm.CtxMedicationCase, "1")
+			}
+		}()
 		var freshAssigned []cupsCorrection
 		withCode := make([]services.CUPSEntry, 0, len(cups))
 		for _, cup := range cups {

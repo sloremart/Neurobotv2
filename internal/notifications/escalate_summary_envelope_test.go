@@ -493,3 +493,21 @@ func TestNotifEscalation_BirdOnlySummary(t *testing.T) {
 		t.Errorf("Summary = %q", esc.Summary)
 	}
 }
+
+// Una cita de aplicación de medicamento va al equipo de medicamentos; sin la clave, al del grupo del CUPS.
+func TestNotifEscalation_MedicationTeam(t *testing.T) {
+	view := notifFactsView()
+	view.SetContext(sm.CtxNotifCupsCode, "992990")
+	for _, tc := range []struct {
+		teams map[string]int64
+		want  int64
+	}{
+		{teams: map[string]int64{"callcenter": 8, "medicamentos": 9}, want: 9},
+		{teams: map[string]int64{"callcenter": 8}, want: 8},
+	} {
+		esc := notifEscalation(&config.Config{NectarTeamByGroup: tc.teams}, nectarPhone, view, "detalle", "resumen")
+		if esc.SuggestedTeamID == nil || *esc.SuggestedTeamID != tc.want {
+			t.Errorf("equipo = %v, quiero %d", esc.SuggestedTeamID, tc.want)
+		}
+	}
+}
