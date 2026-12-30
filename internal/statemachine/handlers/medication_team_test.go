@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 
@@ -260,6 +261,7 @@ func TestSearchSlots_MedicationCaseMark(t *testing.T) {
 		if want == "" {
 			sess.SetContext(sm.CtxMedicationCase, "1")
 		}
+		before := maps.Clone(sess.Context) // el paso cambia el contexto en memoria: lo guardado sale del resultado
 		var seen string
 		h := withMedicationCase(func(_ context.Context, s *session.Session, _ bird.InboundMessage) (*sm.StateResult, error) {
 			seen = s.GetContext(sm.CtxMedicationCase)
@@ -269,20 +271,21 @@ func TestSearchSlots_MedicationCaseMark(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := contextAfter(sess.Context, res)[sm.CtxMedicationCase]; got != want || seen != want {
+		if got := contextAfter(before, res)[sm.CtxMedicationCase]; got != want || seen != want {
 			t.Errorf("código %q: marca = %q (durante el paso %q), quiero %q", code, got, seen, want)
 		}
 	}
 }
 
-// Una orden solo de aplicaciones que se queda en duda va al equipo de medicamentos; una de otra cosa, no.
+// Una orden solo de aplicaciones que se queda en duda va al equipo de medicamentos; una de otra cosa quita la marca
+// que dejó la orden anterior (se puede subir otra sin pasar por ASK_MEDICAL_ORDER).
 func TestValidateOCR_DoubtfulMedicationOrderIsAMedicationCase(t *testing.T) {
 	for name, want := range map[string]string{"INYECCION DE OTRA SUSTANCIA TERAPEUTICA": "1", "COLONOSCOPIA TOTAL": ""} {
 		res, _ := runNameAssign(t, []services.CUPSEntry{noCode(name)}, nil)
 		if res.NextState != sm.StateEscalateToAgent {
 			t.Fatalf("%s: estado %s", name, res.NextState)
 		}
-		if got := res.UpdateCtx[sm.CtxMedicationCase]; got != want {
+		if got := contextAfter(map[string]string{sm.CtxMedicationCase: "1"}, res)[sm.CtxMedicationCase]; got != want {
 			t.Errorf("%s: marca = %q, quiero %q", name, got, want)
 		}
 	}
@@ -293,17 +296,29 @@ func TestSearchSlots_RegisteredWithTheMedicationRule(t *testing.T) {
 	m := sm.NewMachine()
 	RegisterSlotHandlers(m, nil, nil, nil, nil, nil, nil, nil, nil)
 	sess := testSess(sm.StateSearchSlots)
-	for k, v := range map[string]string{
+	before := map[string]string{
 		"patient_contract": "5", "cups_code": "053105", "current_procedure_idx": "0", sm.CtxMedicationCase: "1",
 		"procedures_json": `[{"service":"general","cups":[{"cups_code":"053105","quantity":1}],"espacios":1}]`,
-	} {
+	}
+	for k, v := range before {
 		sess.SetContext(k, v)
 	}
 	res, err := m.Process(context.Background(), sess, textM("")) // bloqueo SANITAS: escala sin tocar servicios
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.NextState != sm.StateEscalateToAgent || contextAfter(sess.Context, res)[sm.CtxMedicationCase] != "" {
-		t.Errorf("estado %s, marca %q", res.NextState, contextAfter(sess.Context, res)[sm.CtxMedicationCase])
+	if mark := contextAfter(before, res)[sm.CtxMedicationCase]; res.NextState != sm.StateEscalateToAgent || mark != "" {
+		t.Errorf("estado %s, marca %q", res.NextState, mark)
+	}
+}
+
+// Una orden legible de otro procedimiento también quita la marca antes de confirmarla con el paciente.
+func TestValidateOCR_OtherOrderDropsTheMedicationCase(t *testing.T) {
+	res, _ := runNameAssign(t, []services.CUPSEntry{noCode("RESONANCIA MAGNETICA DE RODILLA")}, nil)
+	if res.NextState == sm.StateEscalateToAgent {
+		t.Fatalf("estado %s: la orden se lee bien", res.NextState)
+	}
+	if got := contextAfter(map[string]string{sm.CtxMedicationCase: "1"}, res)[sm.CtxMedicationCase]; got != "" {
+		t.Errorf("marca = %q, quiero vacía", got)
 	}
 }

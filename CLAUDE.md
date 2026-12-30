@@ -408,7 +408,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   hay nadie, es «no hay asesores» como en SIAU: nunca se pasa a Callcenter. Lo decide la marca `medication_case` (`sm.CtxMedicationCase`):
   la ponen el desvío de ASK_MEDICAL_ORDER (paciente ya identificado), la orden de aplicación desviada a ese flujo o que escala con dudas, y
   SEARCH_SLOTS si el CUPS es del grupo 992 (`config.IsMedicationCups`; cubre lista de espera, reprogramación y CUPS del asesor); la quitan
-  el menú (medicamentos, agendar, consultar, resultados), una foto en el menú, pedir una orden corriente y buscar cupo para otro CUPS. Los
+  el menú (medicamentos, agendar, consultar, resultados), una foto en el menú, pedir o leer una orden corriente y buscar cupo para otro CUPS. Los
   avisos de citas 992 van también a ese equipo. SIAU gana, y sin la clave rige el grupo del CUPS. Poner la clave solo cuando el equipo
   tenga asesores y cubra los dos canales (la línea vieja usa el mismo mapa).
 - Disponibilidad por equipo (Plan 64 de Néctar): el gate «no hay asesores» pregunta `GET …/availability?team_id=N` con el mismo equipo que sugiere el sobre (`suggestedTeam`: grupo del CUPS o `siau`), y lo mismo las ofertas previas de asesor (`agentsAvailable`: botón «Hablar con agente» del OCR y «agente» del menú final); sin equipo, por canal como siempre. La lectura del asistente IA (`Availability`) sigue por canal. Antes del Plan 64 Néctar ignora el parámetro (sus rutas de lectura del bot no leen la consulta, `TestBotReadRoutesIgnoreUnknownQueryParameters`), así que no lleva bandera.

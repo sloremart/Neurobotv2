@@ -1172,9 +1172,14 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// se descarta como siempre (como el paso 4 de H5) y queda anotado en CtxOCRUnreadNames.
 		var unreadNotes, discardNotes, dxCodes, dxNames []string
 		defer func() {
-			// Una orden solo de aplicaciones que no se pudo desviar (una duda, sin código) también es de ese equipo.
-			if res != nil && res.NextState == sm.StateEscalateToAgent && onlyMedicationApplications(readNames, dxNames) {
+			// Cada lectura decide el equipo de nuevo: una orden solo de aplicaciones que no se pudo desviar (una duda,
+			// sin código) es del de medicamentos, y otra orden quita la marca de la anterior.
+			switch {
+			case res == nil || res.UpdateCtx[sm.CtxMedicationCase] != "": // el desvío ya la puso
+			case res.NextState == sm.StateEscalateToAgent && onlyMedicationApplications(readNames, dxNames):
 				res.WithContext(sm.CtxMedicationCase, "1")
+			default:
+				res.WithClearCtx(sm.CtxMedicationCase)
 			}
 		}()
 		var freshAssigned []cupsCorrection

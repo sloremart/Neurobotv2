@@ -497,14 +497,16 @@ func TestNotifEscalation_BirdOnlySummary(t *testing.T) {
 // Una cita de aplicación de medicamento va al equipo de medicamentos; sin la clave, al del grupo del CUPS.
 func TestNotifEscalation_MedicationTeam(t *testing.T) {
 	view := notifFactsView()
-	view.SetContext(sm.CtxNotifCupsCode, "992990")
 	for _, tc := range []struct {
+		cups  string
 		teams map[string]int64
 		want  int64
 	}{
-		{teams: map[string]int64{"callcenter": 8, "medicamentos": 9}, want: 9},
-		{teams: map[string]int64{"callcenter": 8}, want: 8},
+		{cups: "992990", teams: map[string]int64{"callcenter": 8, "medicamentos": 9}, want: 9},
+		{cups: "992990", teams: map[string]int64{"callcenter": 8}, want: 8},
+		{cups: "883101", teams: map[string]int64{"imagenes": 7, "medicamentos": 9}, want: 7},
 	} {
+		view.SetContext(sm.CtxNotifCupsCode, tc.cups)
 		esc := notifEscalation(&config.Config{NectarTeamByGroup: tc.teams}, nectarPhone, view, "detalle", "resumen")
 		if esc.SuggestedTeamID == nil || *esc.SuggestedTeamID != tc.want {
 			t.Errorf("equipo = %v, quiero %d", esc.SuggestedTeamID, tc.want)
