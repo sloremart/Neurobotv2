@@ -220,7 +220,9 @@ func instructions(reason, step string) string {
 		b.WriteString("foto más clara y completa, o el PDF, y devuélvelo a enviarla. Con cualquier otro resultado, si ya van dos ")
 		b.WriteString("veces o más, no le pidas otra foto: dile «otra foto daría lo mismo» y ofrécele pasar su caso al equipo o ")
 		b.WriteString("dejarlo en el menú principal (terminar). Si de todos modos manda un archivo nuevo o dice que tiene otra ")
-		b.WriteString("orden, devuélvelo una vez para que el bot lo lea.\n")
+		b.WriteString("orden, devuélvelo una vez para que el bot lo lea. Si el menú de retorno trae dos opciones que piden la foto, usa la de ")
+		b.WriteString("la orden de EMG para otra foto de esa misma orden, y la de otra orden solo si el paciente dice que lo que va a ")
+		b.WriteString("enviar es otra orden: esa descarta lo que ya se había leído.\n")
 	}
 
 	b.WriteString("\nAcciones (úsalas en vez de describirlas):\n")

@@ -51,11 +51,14 @@ func sessionNotes(sess *session.Session, reason, step string, now time.Time) str
 		if o.Result == sm.OrderCodeMisread && o.AnotherPhotoIsUseless() {
 			o.Result = sm.OrderNotHandled // ya se intentó con otra foto: no era la lectura
 		}
-		times := "una vez"
-		if o.Times > 1 {
-			times = fmt.Sprintf("%d veces seguidas con el mismo resultado", o.Times)
+		how := "la leyó una vez"
+		switch {
+		case o.Times > 1:
+			how = fmt.Sprintf("la leyó %d veces seguidas con el mismo resultado", o.Times)
+		case o.Differs:
+			how = "la leyó, y lo de esta última lectura fue distinto de lo anterior"
 		}
-		notes += fmt.Sprintf("Última lectura de la orden: ya llegó y el bot la leyó %s: %s.\n\n", times, orderReadingTexts[o.Result])
+		notes += fmt.Sprintf("Última lectura de la orden: ya llegó y el bot %s: %s.\n\n", how, orderReadingTexts[o.Result])
 	}
 	switch sess.GetContext(sm.CtxMedicationResult) {
 	case sm.MedicationNotListed:

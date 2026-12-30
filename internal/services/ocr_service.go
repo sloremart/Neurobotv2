@@ -232,6 +232,9 @@ type CUPSEntry struct {
 	// VideoHoursUnclear: video cuya orden trae duraciones que no coinciden o que no existen
 	// (NormalizeVideoEntries); se queda sin duración aunque se revalide la orden, y va al asesor.
 	VideoHoursUnclear bool `json:"video_hours_unclear,omitempty"`
+	// FirstOrder: solo lo trae la primera orden, a la que se le sumó la de la EMG (MergeEmgAndDependentCups). Dura
+	// hasta que VALIDATE_OCR da por buena la orden.
+	FirstOrder bool `json:"first_order,omitempty"`
 }
 
 type CUPSGroup struct {

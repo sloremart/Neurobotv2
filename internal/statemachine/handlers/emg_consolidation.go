@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -23,17 +24,28 @@ import (
 
 // Lo leído de la 1.ª orden mientras se lee la de la EMG: sus CUPS y los nombres que no se pudieron leer. Siguen
 // guardados si la de EMG queda en duda, para que otra foto reemplace solo esa orden; VALIDATE_OCR los borra al
-// resolverla y no pasan a otra orden ni a otro trámite.
+// resolverla y no pasan a otra orden ni a otro trámite. ctxEmgOrderDoubted dice que la orden de EMG ya quedó una vez
+// sin resolver: si la foto que sigue es de otra orden, no se une a la primera (otherOrderAfterDoubt).
 const (
-	ctxEmgDepCups   = "emg_dep_cups_json"
-	ctxEmgDepUnread = "emg_dep_unread_names"
+	ctxEmgDepCups      = "emg_dep_cups_json"
+	ctxEmgDepUnread    = "emg_dep_unread_names"
+	ctxEmgOrderDoubted = "emg_order_doubted"
 )
 
-var emgDepKeys = []string{ctxEmgDepCups, ctxEmgDepUnread}
+var emgDepKeys = []string{ctxEmgDepCups, ctxEmgDepUnread, ctxEmgOrderDoubted}
 
 // readingEmgOrder dice si la orden en curso es la de EMG, con lo de la 1.ª guardado.
 func readingEmgOrder(sess *session.Session) bool {
 	return sess != nil && sess.GetContext(ctxEmgDepCups) != ""
+}
+
+// otherOrderAfterDoubt dice si, tras una duda en la orden de EMG, el paciente mandó otra orden: la foto no trae nada
+// del bloque de la EMG, ni por código ni por nombre. Unida a la primera pediría otra vez la EMG y no se agendaría.
+func otherOrderAfterDoubt(sess *session.Session, read []services.CUPSEntry) bool {
+	return readingEmgOrder(sess) && sess.GetContext(ctxEmgOrderDoubted) != "" &&
+		!slices.ContainsFunc(read, func(c services.CUPSEntry) bool {
+			return !c.FirstOrder && services.InEmgBlock(c.Code, c.Name)
+		})
 }
 
 // askEmgOrderPrompt arma el prompt "¿tienes la orden de la EMG?".
@@ -162,6 +174,7 @@ func askEmgOrderHandler() sm.StateHandler {
 			return sm.NewResult(sm.StateUploadEmgOrder).
 				WithContext(ctxEmgDepCups, sess.GetContext("ocr_cups_json")).
 				WithContext(ctxEmgDepUnread, sess.GetContext(sm.CtxOCRUnreadNames)).
+				WithClearCtx(ctxEmgOrderDoubted).
 				WithText("Perfecto. Envía una *foto clara* o *PDF* de la orden de la *electromiografía*."), nil
 		case "emg_order_no":
 			return buildAutoCloseResult("Para agendar estos procedimientos necesitas primero la *orden de la electromiografía (EMG)*. Cuando la tengas, escríbenos y agendamos todo junto.").

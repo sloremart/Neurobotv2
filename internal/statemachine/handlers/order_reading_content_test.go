@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/services"
+	"github.com/neuro-bot/neuro-bot/internal/session"
 	sm "github.com/neuro-bot/neuro-bot/internal/statemachine"
 )
 
@@ -67,4 +68,79 @@ func TestOrderReading_StoredWithoutPrint(t *testing.T) {
 	persist(sess, capFailedOrderReads(sess, sm.NewResult(sm.StateUploadMedicalOrder).
 		WithContext(sm.CtxOCRFailureCause, sm.OCRFailureNoProcedures)))
 	wantReading(t, sess, sm.OrderNoProcedures, 2)
+}
+
+// Cada dato del renglón cuenta por sí solo; repetir un renglón no cambia lo leído.
+func TestOrderReading_WhatChangesTheContent(t *testing.T) {
+	base := services.CUPSEntry{Code: "999999", Name: "OTRA COSA", Quantity: 1}
+	for name, tc := range map[string]struct {
+		next  []services.CUPSEntry
+		times int
+	}{
+		"solo el código":       {[]services.CUPSEntry{{Code: "999998", Name: "OTRA COSA", Quantity: 1}}, 1},
+		"solo el nombre":       {[]services.CUPSEntry{{Code: "999999", Name: "OTRA", Quantity: 1}}, 1},
+		"solo la cantidad":     {[]services.CUPSEntry{{Code: "999999", Name: "OTRA COSA", Quantity: 2}}, 1},
+		"solo la otra hoja":    {[]services.CUPSEntry{{Code: "999999", Name: "OTRA COSA", Quantity: 1, ReadDoubtWith: "OTRAS COSAS"}}, 1},
+		"sin cantidad es una":  {[]services.CUPSEntry{{Code: "999999", Name: "OTRA COSA"}}, 2},
+		"el renglón, repetido": {[]services.CUPSEntry{base, base}, 2},
+		"exactamente lo mismo": {[]services.CUPSEntry{base}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := testSess(sm.StateValidateOCR)
+			validateReading(t, sess, base)
+			validateReading(t, sess, tc.next...)
+			wantReading(t, sess, sm.OrderNotHandled, tc.times)
+		})
+	}
+}
+
+// «No, corregir» compara también los renglones pendientes que se le mostraron.
+func TestOrderReading_RejectedCountsPendingLines(t *testing.T) {
+	const cups = `[{"cups_code":"883230","cups_name":"RESONANCIA","quantity":1}]`
+	sess := testSess(sm.StateConfirmOCRResult)
+	reject := func(pending string, times int) {
+		t.Helper()
+		sess.CurrentState = sm.StateConfirmOCRResult
+		sess.SetContext("ocr_cups_json", cups)
+		sess.SetContext(ctxOCRPendingLines, pending)
+		res, err := confirmOCRResultHandler(nil, nil, nil)(context.Background(), sess, emgPostback("ocr_incorrect"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		persist(sess, res)
+		wantReading(t, sess, sm.OrderRejected, times)
+	}
+	reject(`[{"nombre":"RX RODILLA"}]`, 1)
+	reject(`[{"nombre":"RX RODILLA"}]`, 2)
+	reject(`[{"nombre":"RX TOBILLO"}]`, 1)
+	reject("", 1)
+}
+
+// La sesión recuerda que la última lectura fue distinta de la anterior, sin afirmarlo de lo guardado sin huella.
+func TestOrderReading_DiffersFromPrevious(t *testing.T) {
+	differs := func(sess *session.Session) bool {
+		last, _ := sm.LastOrderReading(sess)
+		return last.Differs
+	}
+	one := services.CUPSEntry{Code: "999999", Name: "OTRA COSA", Quantity: 1}
+	two := services.CUPSEntry{Code: "999998", Name: "UNA MAS", Quantity: 1}
+	sess := testSess(sm.StateValidateOCR)
+	validateReading(t, sess, one)
+	if differs(sess) {
+		t.Error("la primera no es distinta de nada")
+	}
+	validateReading(t, sess, two)
+	if !differs(sess) {
+		t.Error("la segunda fue distinta")
+	}
+	validateReading(t, sess, two)
+	if differs(sess) {
+		t.Error("la tercera fue igual a la segunda")
+	}
+	sess = testSess(sm.StateValidateOCR)
+	sess.SetContext(sm.CtxOrderReading, `{"r":"no_agendable","n":1}`)
+	validateReading(t, sess, one)
+	if differs(sess) {
+		t.Error("de lo guardado sin huella no se sabe qué decía")
+	}
 }

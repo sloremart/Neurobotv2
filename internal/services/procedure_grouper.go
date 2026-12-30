@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/neuro-bot/neuro-bot/internal/repository"
@@ -117,18 +118,40 @@ func FisiatriaEmgCodes() []string {
 	return out
 }
 
+// fisiatriaBlockCode es el código del bloque de la EMG (G1, G2 NC o G3) al que corresponde un CUPS, sin su sufijo
+// de cantidad (ej. "891509-8" → "891509"); "" si no es del bloque.
+func fisiatriaBlockCode(code string) string {
+	for _, c := range []string{code, utils.BaseCupCode(code)} {
+		if emgCodes[c] || ncCodes[c] || emgDependentCodes[c] {
+			return c
+		}
+	}
+	return ""
+}
+
+// emgBlockWords son comienzos de palabra (forma canónica) de los estudios del bloque de la EMG.
+var emgBlockWords = []string{"ELECTROMIO", "NEUROCOND", "CONDUCCION", "ONDA", "REFLEJO"}
+
+// InEmgBlock dice si lo leído es del bloque de la EMG (la EMG, la neuroconducción o lo que va con ellas), por su
+// código o por su nombre: el código puede faltar o estar mal leído.
+func InEmgBlock(code, name string) bool {
+	if fisiatriaBlockCode(strings.TrimSpace(code)) != "" {
+		return true
+	}
+	return slices.ContainsFunc(strings.Fields(canonicalOrderName(name)), func(w string) bool {
+		return slices.ContainsFunc(emgBlockWords, func(p string) bool { return strings.HasPrefix(w, p) })
+	})
+}
+
 // classifyFisiatriaBlock indica si el conjunto de CUPS contiene EMG (G1) y/o dependientes (G2 NC / G3).
 // Aplica fallback al código base para CUPS con sufijo (ej. "891509-8" → "891509").
 func classifyFisiatriaBlock(cups []CUPSEntry) (hasEMG, hasDeps bool) {
 	for _, c := range cups {
-		code := c.Code
-		if !emgCodes[code] && !ncCodes[code] && !emgDependentCodes[code] {
-			code = utils.BaseCupCode(c.Code)
-		}
-		switch {
+		switch code := fisiatriaBlockCode(c.Code); {
+		case code == "":
 		case emgCodes[code]:
 			hasEMG = true
-		case ncCodes[code], emgDependentCodes[code]:
+		default:
 			hasDeps = true
 		}
 	}

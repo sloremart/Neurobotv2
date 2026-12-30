@@ -563,3 +563,14 @@ func TestGuard_InactiveStudyRepliesPass(t *testing.T) {
 		t.Error("si el filtro ya deja «agendamos», las instrucciones pueden usarlo")
 	}
 }
+
+// Con la orden de EMG en duda el menú trae dos salidas que piden la foto: el modelo sabe cuál va en cada caso.
+func TestInstructions_ChooseWhichOrderPhoto(t *testing.T) {
+	const want = "Si el menú de retorno trae dos opciones que piden la foto, usa la de la orden de EMG para otra foto de esa misma orden, y la de otra orden solo si el paciente dice que lo que va a enviar es otra orden: esa descarta lo que ya se había leído"
+	if !strings.Contains(instructions("cups_posible_mala_lectura", "VALIDATE_OCR"), want) {
+		t.Error("falta cómo elegir entre las dos fotos")
+	}
+	if strings.Contains(instructions("siau", "MAIN_MENU"), want) {
+		t.Error("la regla es de la orden")
+	}
+}

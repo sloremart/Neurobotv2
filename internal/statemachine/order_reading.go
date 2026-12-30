@@ -43,6 +43,8 @@ type OrderReading struct {
 	Result OrderReadingResult `json:"r"`
 	Times  int                `json:"n"`
 	Print  string             `json:"h,omitempty"`
+	// Differs dice que lo leído fue distinto de lo de la lectura anterior (las dos con contenido).
+	Differs bool `json:"d,omitempty"`
 }
 
 // AnotherPhotoIsUseless dice si otra foto de la misma orden daría lo mismo: ya van dos lecturas iguales. Si
@@ -66,12 +68,13 @@ func LastOrderReading(sess *session.Session) (OrderReading, bool) {
 	return o, true
 }
 
-// orderPrint es la huella corta de lo leído, sin importar el orden; "" si no se leyó nada.
+// orderPrint es la huella corta de lo leído, sin importar el orden ni los renglones repetidos; "" si no se leyó nada.
 func orderPrint(read []string) string {
 	if len(read) == 0 {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(strings.Join(slices.Sorted(slices.Values(read)), "\n")))
+	lines := slices.Compact(slices.Sorted(slices.Values(read)))
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
 	return hex.EncodeToString(sum[:6])
 }
 
@@ -80,8 +83,11 @@ func orderPrint(read []string) string {
 // se sabe qué decía: la siguiente lectura con contenido cuenta como la primera.
 func NoteOrderReading(sess *session.Session, r *StateResult, result OrderReadingResult, read ...string) *StateResult {
 	o := OrderReading{Result: result, Times: 1, Print: orderPrint(read)}
-	if prev, ok := LastOrderReading(sess); ok && prev.Result == result && prev.Print == o.Print {
-		o.Times = prev.Times + 1
+	if prev, ok := LastOrderReading(sess); ok {
+		if prev.Result == result && prev.Print == o.Print {
+			o.Times = prev.Times + 1
+		}
+		o.Differs = prev.Print != "" && o.Print != "" && prev.Print != o.Print
 	}
 	data, err := json.Marshal(o)
 	if err != nil {

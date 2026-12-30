@@ -77,10 +77,15 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	for _, step := range []string{sm.StateUploadMedicalOrder, sm.StateOCRFailed} {
 		sm.RegisterStaticReturnMenu(step, askOrderAgain)
 	}
-	// Con la duda en la orden de EMG se pide solo esa: pedir «la orden» perdería lo leído de la primera.
+	// Con la duda en la orden de EMG va primero la foto de esa misma orden, que conserva lo leído de la primera; si el
+	// paciente tiene otra, se empieza de nuevo con ella.
+	askOtherOrder := sm.ReturnOption{
+		Label: "Pedir la foto de OTRA orden, no la de EMG (descarta lo leído hasta ahora)", Value: "pedir_orden",
+		Target: sm.StateUploadMedicalOrder, NoInput: true, Clear: emgDepKeys,
+	}
 	sm.RegisterReturnMenu(sm.StateValidateOCR, func(sess *session.Session) []sm.ReturnOption {
 		if readingEmgOrder(sess) {
-			return []sm.ReturnOption{askEmgOrderAgain}
+			return []sm.ReturnOption{askEmgOrderAgain, askOtherOrder}
 		}
 		return []sm.ReturnOption{askOrderAgain}
 	})
@@ -1056,17 +1061,29 @@ var medicationCommonWords = map[string]bool{
 	"TABLETA": true, "TABLETAS": true, "CAPSULA": true, "SUSPENSION": true,
 }
 
-// readOrderLines son los renglones de la orden leída (código y nombre) sin mayúsculas, tildes ni espacios de más,
-// para saber si dos lecturas dicen lo mismo.
+// readOrderLines son los renglones de la orden leída (código, nombre, cantidad y el parecido de otra hoja) sin
+// mayúsculas, tildes ni espacios de más, para saber si dos lecturas dicen lo mismo.
 func readOrderLines(sess *session.Session) []string {
 	var cups []services.CUPSEntry
 	_ = json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups)
-	fold := func(text string) string { return strings.Join(strings.Fields(services.FoldText(text)), " ") }
 	lines := make([]string, 0, len(cups))
 	for _, c := range cups {
-		lines = append(lines, fold(c.Code)+"|"+fold(c.Name))
+		lines = append(lines, fmt.Sprintf("%s|%s|%d|%s", foldSpaces(c.Code), foldSpaces(c.Name), max(c.Quantity, 1), foldSpaces(c.ReadDoubtWith)))
 	}
 	return lines
+}
+
+// shownOrderLines son los de readOrderLines y los pendientes: todo lo que el paciente vio en «¿Es correcto?».
+func shownOrderLines(sess *session.Session) []string {
+	lines := readOrderLines(sess)
+	for _, l := range pendingLinesOf(sess) {
+		lines = append(lines, "pendiente|"+foldSpaces(l.Code)+"|"+foldSpaces(l.Name))
+	}
+	return lines
+}
+
+func foldSpaces(text string) string {
+	return strings.Join(strings.Fields(services.FoldText(text)), " ")
 }
 
 // noteValidatedOrder anota para el asistente qué pasó con la orden leída (sm.OrderReading), o lo borra si
@@ -1149,6 +1166,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			// asesor reemplazan la orden.
 			if res.NextState != sm.StateEscalateToAgent || sess.GetContext(ctxOrderFileRead) == "" {
 				res.WithClearCtx(emgDepKeys...)
+			} else if readingEmgOrder(sess) {
+				res.WithContext(ctxEmgOrderDoubted, "1")
 			}
 			noteValidatedOrder(sess, res, onlyDiagnosis, swappedCodes > 0 && realCodes+foreignCodes == 0)
 			if notProvidedNotice != "" {
@@ -1177,6 +1196,12 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				WithEscalationText("No pudimos procesar los datos de tu orden.", "Te voy a comunicar con un agente para que pueda ayudarte.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRInvalidJSON).
 				WithEvent("ocr_parse_error", map[string]interface{}{"error": err.Error()}), nil
+		}
+
+		// Tras una duda en la orden de EMG, una foto de otra orden sigue sola: sin lo de la primera.
+		otherOrder := otherOrderAfterDoubt(sess, cups)
+		if otherOrder {
+			cups = slices.DeleteFunc(cups, func(c services.CUPSEntry) bool { return c.FirstOrder })
 		}
 
 		readNames := make([]string, 0, len(cups)) // los de la orden: más abajo pasan a ser los del catálogo
@@ -1457,7 +1482,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// Lo que quedó sin leer en las hojas anteriores sigue contando, salga por donde salga la orden, hasta que otra
 		// hoja lo traiga bien. Los CUPS que escribe un asesor reemplazan la orden.
 		var carried []pendingLine
-		if sess.GetContext(ctxOrderFileRead) != "" {
+		if sess.GetContext(ctxOrderFileRead) != "" && !otherOrder {
 			var solved []pendingLine
 			carried, solved = splitSolvedLines(pendingLinesOf(sess), validReads)
 			unreadNames = append(withPendingLines(keptUnreadNames(sess, solved), carried), unreadNames...)
@@ -1673,7 +1698,10 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				WithEvent("ocr_no_valid_cups", map[string]interface{}{"skipped": skipped}), nil
 		}
 
-		// Re-serializar con datos enriquecidos
+		// Re-serializar con datos enriquecidos. La orden ya es una sola.
+		for i := range cups {
+			cups[i].FirstOrder = false
+		}
 		cupsJSON, _ := json.Marshal(cups)
 
 		// ocr_skipped_count acompaña a ocr_cups_json (lo leído ya validado): es de la ORDEN, no de un
@@ -1940,7 +1968,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 					ocrRetryButtons(birdClient, sess, cfg)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				).
 				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource, ctxOCRPendingLines, sm.CtxOCRUnreadNames).
-				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), sm.OrderRejected, readOrderLines(sess)...), nil
+				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), sm.OrderRejected, shownOrderLines(sess)...), nil
 		}
 
 		return nil, fmt.Errorf("unreachable: selected=%s", selected)

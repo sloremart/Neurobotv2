@@ -107,7 +107,7 @@ func (f *emgFlow) wantForgotten(when string) {
 	}
 }
 
-// photoAgainTarget es el paso de la salida que pide de nuevo la foto (asistente y asesor usan el mismo menú).
+// photoAgainTarget es el paso de la primera salida que pide de nuevo la foto (la que usa el asistente por su cuenta).
 func photoAgainTarget(t *testing.T, sess *session.Session) string {
 	t.Helper()
 	var targets []string
@@ -116,8 +116,8 @@ func photoAgainTarget(t *testing.T, sess *session.Session) string {
 			targets = append(targets, o.Target)
 		}
 	}
-	if len(targets) != 1 {
-		t.Fatalf("salidas que piden la foto = %v, quiero una", targets)
+	if len(targets) == 0 {
+		t.Fatal("ninguna salida pide la foto")
 	}
 	return targets[0]
 }
@@ -195,6 +195,15 @@ func TestEmgSecondOrder_NotCarriedToAnotherOrder(t *testing.T) {
 		if got := photoAgainTarget(t, f.sess); got != sm.StateUploadMedicalOrder {
 			t.Errorf("la foto se pide en %s", got)
 		}
+	})
+	t.Run("orden médica nueva sin código ni nombre", func(t *testing.T) {
+		f := newEmgFlow(t, emgDoubtReading, ocrCupsResponse("", ""))
+		f.doubtfulEmg()
+		f.sess.CurrentState = sm.StateUploadMedicalOrder
+		if res := f.run(uploadMedicalOrderHandler(f.ocr, nil, nil), imageMsg(f.url)); res.UpdateCtx[sm.CtxEscalationReason] != sm.EscalationReasonOCRNoCode {
+			t.Fatalf("la orden sin nada legible va al agente: %+v", res)
+		}
+		f.wantForgotten("orden nueva sin nada legible")
 	})
 	t.Run("CUPS escritos por un asesor", func(t *testing.T) {
 		f := newEmgFlow(t, emgDoubtReading)

@@ -690,9 +690,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   pendiente y lo no leído de una hoja sigue contando en las siguientes, salga por donde salga la orden, hasta que otra
   hoja traiga ESE renglón (`splitSolvedLines`: el mismo nombre, o uno de sus códigos candidatos con la misma región y sin
   contradecirlo, `SameStudyRead`; parecerse no basta), y el asesor lo ve también tras «Sí, correcto».
-- Duda en la orden de EMG (la 2.ª): lo leído de la primera (`emg_dep_cups_json`, `emg_dep_unread_names`) se conserva mientras la foto siga en duda, y
-  VALIDATE_OCR ofrece `pedir_orden_emg` (no `pedir_orden`) al asistente y al asesor; «Intentar de nuevo» va también a UPLOAD_EMG_ORDER: la foto nueva
-  reemplaza solo la de EMG. Se borra al resolverse la validación, con los CUPS de un asesor, al leer otra orden, al elegir en el menú y al terminar.
+- Duda en la orden de EMG (la 2.ª): lo leído de la primera (`emg_dep_cups_json`, `emg_dep_unread_names`) se conserva mientras la foto siga en duda o ilegible, y
+  VALIDATE_OCR ofrece al asistente y al asesor dos salidas: `pedir_orden_emg` primero (la misma orden; reemplaza solo la de EMG) y `pedir_orden` (OTRA orden; borra lo
+  guardado). «Intentar de nuevo» va a UPLOAD_EMG_ORDER. Tras una duda (`emg_order_doubted`), una foto que no trae nada del bloque de la EMG (`services.InEmgBlock`, por código o
+  nombre) no se une: sigue sola, y al darse por buena se borra lo guardado; la primera foto, sin duda previa, se une siempre. Lo guardado se borra también con los CUPS de un
+  asesor, al leer otra orden, al elegir en el menú y al terminar. Al unir (`MergeEmgAndDependentCups`), un código que traen las dos órdenes entra una vez, con las unidades de
+  la que pide más (en el bloque de la EMG el sufijo es la cantidad); lo que solo trae la primera va marcado `first_order` hasta validarse.
 - CUPS escritos por el asesor: uno que no está en el catálogo (o todos inactivos) se le rechaza a él (`AgentUnknownCupsProblem`, en
   `/bot cups` y en el campo de Néctar) y no llega al paciente; un fallo del catálogo o un estudio especial no se rechaza.
 - Sin código en la orden (decisión del dueño, 2026-11-03): el prompt de visión YA NO lleva el catálogo ni elige
@@ -963,7 +966,8 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Última lectura de la orden (`order_reading`, `statemachine/order_reading.go`: categoría cerrada, cuántas seguidas y una huella corta, sin códigos ni nombres):
   la anotan la subida, VALIDATE_OCR y «No, corregir», y la borra una lectura que sirve. En los motivos de orden y en el paso de subirla el modelo la recibe
   como nota: sabe que la foto llegó y, con dos iguales, no pide otra (si es `ilegible`, sí: una más clara o el PDF). No cuentan los fallos del servicio
-  (`ocr_error`, `ocr_timeout`) ni validar CUPS sin archivo (`_order_file_read`); se borra al empezar a agendar. Suma solo si el resultado Y lo leído (códigos y nombres, por la huella) son iguales a los de la lectura anterior; si cambia, vuelve a 1
+  (`ocr_error`, `ocr_timeout`) ni validar CUPS sin archivo (`_order_file_read`); se borra al empezar a agendar. Suma solo si el resultado Y lo leído (por la huella: código, nombre, cantidad y el parecido de otra hoja; en «No, corregir» también los pendientes;
+  un renglón repetido no cuenta) son iguales a los de la lectura anterior; si cambia, vuelve a 1 y la nota dice que fue distinta de la anterior (`d`), nunca de lo guardado sin huella
   (sin contenido —ilegible, sin procedimientos— cuenta el resultado; lo guardado sin huella no coincide con una lectura con contenido). Fotos distintas sin fin: las para el tope de entradas del asistente (2 por paso, 6 por sesión). El archivo que trajo al asistente va marcado «(el bot ya lo leyó)»: no es una foto nueva.
 - Cita para aplicarse un medicamento: el asistente lo lleva a la opción `medicamentos` (o al menú principal con `terminar`), sin pedir la orden. Si en la
   sesión ya pasó por ahí y no está en el listado, no tiene autorización o su entidad no tiene el servicio (`medication_result`), va a una persona con ese dato.
