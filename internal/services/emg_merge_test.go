@@ -117,8 +117,7 @@ func TestMayBeEmgBlock(t *testing.T) {
 	}
 }
 
-// El mismo código en otra foto es el mismo estudio salvo que los nombres se contradigan o cambien los datos; cada
-// renglón cuenta por uno.
+// El mismo código en otra foto es el mismo estudio solo si dice lo mismo, con los mismos datos; cada renglón cuenta por uno.
 func TestLinesStillMissing(t *testing.T) {
 	const catalog = "RADIOGRAFIA DE RODILLA"
 	left := CUPSEntry{Code: "873420", Name: catalog, ReadAs: "873420|RX RODILLA IZQUIERDA", Quantity: 1}
@@ -134,6 +133,30 @@ func TestLinesStillMissing(t *testing.T) {
 		if got := LinesStillMissing([]CUPSEntry{left}, tc.order); len(got) != tc.want {
 			t.Errorf("%s: faltan %d, quiero %d", name, len(got), tc.want)
 		}
+	}
+	for _, pair := range [][2]string{
+		{"ONDA F NERVIO MEDIANO", "ONDA F NERVIO PERONEO"},
+		{"ONDA F MMSS", "ONDA F"},
+		{"RX RODILLA IZQUIERDA", "RX RODILLA"},
+		{"RX DEDO INDICE", "RX DEDO PULGAR"},
+		{"RX COLUMNA L5", "RX COLUMNA"},
+	} {
+		a, b := CUPSEntry{Code: "891514", Name: pair[0], Quantity: 2}, CUPSEntry{Code: "891514", Name: pair[1], Quantity: 2}
+		if len(LinesStillMissing([]CUPSEntry{a}, []CUPSEntry{b})) != 1 || len(LinesStillMissing([]CUPSEntry{b}, []CUPSEntry{a})) != 1 {
+			t.Errorf("%q y %q no son el mismo", pair[0], pair[1])
+		}
+	}
+	same := CUPSEntry{Code: "890202", Name: "CONSULTA ESPECIALISTA", Quantity: 1}
+	if got := LinesStillMissing([]CUPSEntry{same}, []CUPSEntry{same}); len(got) != 0 {
+		t.Error("el mismo renglón, letra por letra, está")
+	}
+	// Con la EMG en la orden, la cita lleva la neuroconducción (EMG por cuatro); lo demás no.
+	nc, wave := CUPSEntry{Code: "891509", Name: "NC", Quantity: 4}, CUPSEntry{Code: "891514", Name: "ONDA F", Quantity: 2}
+	if got := LinesStillMissing([]CUPSEntry{nc, wave}, []CUPSEntry{{Code: "930860", Quantity: 1}}); len(got) != 1 || got[0].Code != "891514" {
+		t.Errorf("con la EMG faltan %+v", got)
+	}
+	if got := LinesStillMissing([]CUPSEntry{nc}, []CUPSEntry{{Code: "883230", Quantity: 1}}); len(got) != 1 {
+		t.Errorf("sin la EMG faltan %+v", got)
 	}
 	if got := LinesStillMissing([]CUPSEntry{left, left}, []CUPSEntry{left}); len(got) != 1 {
 		t.Errorf("dos renglones y uno en la otra: faltan %d", len(got))

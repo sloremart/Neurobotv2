@@ -37,7 +37,9 @@ func newEmgJourney(t *testing.T, readings ...string) *emgJourney {
 	n := 0
 	repo := catalogRepo(emgCatalog, &n)
 	m := sm.NewMachine()
-	RegisterMedicalOrderHandlers(m, services.NewOCRServiceForTest(srv.URL), repo, nil, nil, nil, nil, nil)
+	ocr := services.NewOCRServiceForTest(srv.URL)
+	m.AddInterceptor(PhotoAppendInterceptor(ocr))
+	RegisterMedicalOrderHandlers(m, ocr, repo, nil, nil, nil, nil, nil)
 	RegisterMedicalValidationHandlers(m, nil, services.NewAppointmentService(&testutil.MockAppointmentRepo{}, &config.Config{}), repo, nil)
 	m.Register(sm.StateEscalateToAgent, func(context.Context, *session.Session, bird.InboundMessage) (*sm.StateResult, error) {
 		return sm.NewResult(sm.StateEscalated), nil
@@ -504,13 +506,42 @@ func TestEmgJourney_UnknownLineDoesNotHoldTheMRI(t *testing.T) {
 	}
 }
 
+// Con la resonancia ya en «¿Es correcto?» llega la EMG con la onda F de otro nervio: la de la primera orden sigue
+// faltando y se avisa; la neuroconducción no, porque va con la EMG.
+func TestEmgJourney_EmgPageWithAnotherNerve(t *testing.T) {
+	wave := func(nerve string) services.CUPSEntry {
+		return services.CUPSEntry{Code: "891514", Name: "ONDA F NERVIO " + nerve, Quantity: 2}
+	}
+	j := newEmgJourney(t,
+		ordersReading(t, services.CUPSEntry{Code: "891509", Name: "NEUROCONDUCCION", Quantity: 4}, wave("MEDIANO")),
+		emgDoubtReading, emgMRIReading,
+		ordersReading(t, services.CUPSEntry{Code: "930860", Name: "ELECTROMIOGRAFIA EN CADA EXTREMIDAD", Quantity: 1}, wave("PERONEO")))
+	j.untilEmgOrder()
+	j.photo(sm.StateEscalated)
+	j.giveBack("pedir_orden_emg")
+	j.photo(sm.StateConfirmOCRResult)
+	if got := firstOrderLeftLine(j.sess); !strings.Contains(got, "891509") || !strings.Contains(got, "891514") {
+		t.Errorf("sin la EMG falta todo: %s", got)
+	}
+	j.photo(sm.StateConfirmOCRResult)
+	if !j.toldFirstOrderLeft() {
+		t.Error("falta el aviso")
+	}
+	if got := firstOrderLeftLine(j.sess); !strings.Contains(got, "891514") || strings.Contains(got, "891509") {
+		t.Errorf("para el asesor falta %q, quiero solo la onda F", got)
+	}
+	if got := j.booked(); !slices.Equal(got, []string{"883230", "891509", "891514", "930860"}) {
+		t.Errorf("se agenda %v", got)
+	}
+}
+
 // El asesor de Bird ve lo leído sin el dato interno de la unión.
 func TestBirdSummary_WithoutReadAs(t *testing.T) {
 	sess := testSess(sm.StateConfirmOCRResult)
 	sess.SetContext("ocr_cups_json", `[{"cups_code":"891514","cups_name":"ONDA F (POR NERVIO)","quantity":2,"read_as":"891514|ONDA F"}]`)
-	got := orderJSONForAgent(sess)
+	got := buildAgentCommands(sess, "")
 	if strings.Contains(got, "read_as") || !strings.Contains(got, `"cups_code":"891514","cups_name":"ONDA F (POR NERVIO)","quantity":2`) {
-		t.Errorf("CUPS detectados = %s", got)
+		t.Errorf("resumen = %s", got)
 	}
 }
 

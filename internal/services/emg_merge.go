@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -26,15 +27,28 @@ func MergeEmgAndDependentCups(emgCups []CUPSEntry, depCupsJSON string) (string, 
 	return string(mergedJSON), len(emgCups), len(depCups)
 }
 
-// LinesStillMissing son los renglones ya validados de una orden que no están en otra también validada. El mismo
-// código puede venir con otro nombre en la otra foto; no lo es si los nombres leídos se contradicen (otro lado, otra
-// región) o cambian los datos (orderDataKey).
+// LinesStillMissing son los renglones ya validados de una orden que no están en otra también validada. Solo está el que
+// dice lo mismo (CompareUncodedReadings: las mismas palabras y los mismos datos) con el mismo código: ante la duda, falta.
+// La neuroconducción no falta si la otra trae la EMG: la cita la lleva siempre, EMG por cuatro (applyFisiatriaRules).
 func LinesStillMissing(lines, order []CUPSEntry) []CUPSEntry {
-	return linesNotIn(lines, order, func(a, b CUPSEntry) bool {
-		_, a.Name, _ = strings.Cut(a.ReadKey(), "|")
-		_, b.Name, _ = strings.Cut(b.ReadKey(), "|")
-		return a.Code == b.Code && orderDataKey(a) == orderDataKey(b) && !CupsNamesConflict(a.Name, b.Name)
+	withEmg := slices.ContainsFunc(order, func(c CUPSEntry) bool { return emgCodes[c.Code] && c.Quantity > 0 })
+	missing := linesNotIn(lines, order, func(a, b CUPSEntry) bool {
+		if sameOrderLine(a, b) {
+			return true
+		}
+		a.Name, b.Name = readName(a), readName(b)
+		return a.Code == b.Code && CompareUncodedReadings(a, b) == CupsNamesEqual
 	})
+	return slices.DeleteFunc(missing, func(c CUPSEntry) bool { return withEmg && c.Code == "891509" })
+}
+
+// resonanceName son las formas largas de RM: «RESONANCIA» sola también es la magnética.
+var resonanceName = regexp.MustCompile(`\bRESONANCIA( NUCLEAR)?( MAGNETICA)?\b`)
+
+// readName es el nombre como venía en la orden.
+func readName(c CUPSEntry) string {
+	_, name, _ := strings.Cut(c.ReadKey(), "|")
+	return resonanceName.ReplaceAllString(name, "RM")
 }
 
 // linesNotIn son los renglones de lines sin pareja en order: cada uno de order cuenta por uno solo.

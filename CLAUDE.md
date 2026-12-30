@@ -694,7 +694,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   VALIDATE_OCR ofrece al asistente y al asesor dos salidas: `pedir_orden_emg` primero (la misma orden; reemplaza solo la de EMG) y `pedir_orden` (OTRA orden; borra lo
   guardado). «Intentar de nuevo» va a UPLOAD_EMG_ORDER. Tras una duda (`emg_order_doubted`), una foto que no trae nada del bloque de la EMG no se une:
   sigue sola, y al darse por buena se borra lo guardado (`services.MayBeEmgBlock`: por código o por nombre, con siglas y errores). Entonces «¿Es correcto?» avisa que lo de la orden anterior que no esté en la lista no quedará agendado (`emg_first_order_left`: solo lo que
-  falta, `services.LinesStillMissing`; también evento sin PII y «Orden anterior sin agendar» en el resumen del asesor) mientras siga faltando, aunque después llegue la EMG; se olvida
+  falta, `services.LinesStillMissing`, sin la neuroconducción si ya está la EMG, que la lleva; también evento sin PII y «Orden anterior sin agendar» en el resumen del asesor) mientras siga faltando, aunque después llegue la EMG; se olvida
   con los CUPS de un asesor o con otro trámite; la primera foto, sin duda previa, se une siempre. Lo guardado se borra también con los CUPS de un
   asesor, al leer otra orden, al elegir en el menú y al terminar. Al unir (`MergeEmgAndDependentCups`), un renglón de la primera se quita solo si la foto trae el
   mismo sin lugar a duda (código con sufijo y nombre como venían escritos —`read_as`, que no pasa a la cita—, cantidad, observaciones, sedación y contraste); si no, quedan los dos; lo que solo trae la primera va marcado `first_order` hasta validarse.
