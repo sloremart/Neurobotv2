@@ -49,15 +49,37 @@ func teamCupsCode(sess *session.Session) string {
 	return ""
 }
 
-// suggestedTeam es el equipo de Néctar que se sugiere al escalar esta sesión (nil = ninguno): el del
-// grupo de su CUPS o, si el motivo es SIAU (que no es un grupo de CUPS), la clave `siau` de
-// NECTAR_TEAM_BY_GROUP. Lo usan el sobre y el gate de asesores, para que «no hay asesores» mire el
+// suggestedTeam es el equipo de Néctar que se sugiere al escalar esta sesión (nil = ninguno): con el motivo
+// SIAU, la clave `siau` de NECTAR_TEAM_BY_GROUP; en el trámite de medicamentos, la clave `medicamentos` si está
+// puesta; en lo demás, el del grupo de su CUPS. Lo usan el sobre y el gate de asesores, para que «no hay asesores» mire el
 // mismo equipo al que irá el caso.
 func suggestedTeam(cfg *config.Config, sess *session.Session) *int64 {
 	if sess.GetContext(sm.CtxEscalationReason) == sm.EscalationReasonSIAU {
 		return cfg.SuggestedTeamForSIAU()
 	}
+	if team := medicationTeam(cfg, sess); team != nil {
+		return team
+	}
 	return cfg.SuggestedTeamForCups(teamCupsCode(sess))
+}
+
+// medicationTeam es el equipo de medicamentos si la sesión está en ese trámite, o nil.
+func medicationTeam(cfg *config.Config, sess *session.Session) *int64 {
+	if sess.GetContext(sm.CtxMedicationCase) != "1" {
+		return nil
+	}
+	return cfg.SuggestedTeamForMedication()
+}
+
+// suggestedGroup es el nombre del grupo de suggestedTeam para el evento.
+func suggestedGroup(cfg *config.Config, sess *session.Session) string {
+	switch {
+	case sess.GetContext(sm.CtxEscalationReason) == sm.EscalationReasonSIAU:
+		return config.NectarGroupSIAU
+	case medicationTeam(cfg, sess) != nil:
+		return config.NectarGroupMedication
+	}
+	return cfg.CupsGroup(teamCupsCode(sess))
 }
 
 // agentsAvailable dice si hay asesores para ESTA sesión con la misma pregunta que el gate de la
@@ -76,7 +98,7 @@ func emitSuggestedTeam(cfg *config.Config, sess *session.Session, team *int64) {
 	}
 	observability.Emit(observability.TraceSession(sess.ID), "escalacion", "equipo_sugerido",
 		observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{
-			"grupo": cfg.CupsGroup(teamCupsCode(sess)), "team_id": *team,
+			"grupo": suggestedGroup(cfg, sess), "team_id": *team,
 		}})
 }
 

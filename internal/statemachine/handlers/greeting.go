@@ -443,26 +443,30 @@ func mainMenuHandler(cfg *config.Config) sm.StateHandler {
 			// real (no autodeclarado).
 			return startAgendarFlow(sm.NewResult(sm.StateAskClientType)).
 				WithContext("medication_flow", "1").
+				WithContext(sm.CtxMedicationCase, "1").
 				WithEvent("menu_selected", map[string]interface{}{"option": "medicamentos"}), nil
 		case "consultar":
 			return sm.NewResult(sm.StateAskDocumentType).
 				WithContext("menu_option", "consultar").
+				WithClearCtx(sm.CtxMedicationCase).
 				WithText(docTypeMenuText()).
 				WithEvent("menu_selected", map[string]interface{}{"option": "consultar"}), nil
 		case "agendar":
 			// Bird V2: entity type selection BEFORE document entry. Limpia medication_flow por si el
 			// paciente venía de un intento de medicamentos abandonado (evita desviar el agendar normal).
 			return startAgendarFlow(sm.NewResult(sm.StateAskClientType)).
-				WithClearCtx("medication_flow").
+				WithClearCtx("medication_flow", sm.CtxMedicationCase).
 				WithEvent("menu_selected", map[string]interface{}{"option": "agendar"}), nil
 		case "resultados":
 			// Con la función encendida, la verificación por documento y fecha de nacimiento; si no,
 			// el enlace de siempre.
 			if resultsFeatureOn(cfg, sess) {
 				return sm.NewResult(sm.StateResultsStart).
+					WithClearCtx(sm.CtxMedicationCase).
 					WithEvent("menu_selected", map[string]interface{}{"option": "resultados"}), nil
 			}
 			return sm.NewResult(sm.StateShowResults).
+				WithClearCtx(sm.CtxMedicationCase).
 				WithEvent("menu_selected", map[string]interface{}{"option": "resultados"}), nil
 		case "imagenes":
 			return sm.NewResult(sm.StateShowImaging).

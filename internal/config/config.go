@@ -911,6 +911,10 @@ const (
 // un grupo de CUPS: CupsGroup nunca lo devuelve, así que SuggestedTeamForCups no lo usa.
 const NectarGroupSIAU = "siau"
 
+// NectarGroupMedication es la clave de NECTAR_TEAM_BY_GROUP del equipo de medicamentos. Como SIAU, no es un
+// grupo de CUPS: lo decide el trámite que eligió el paciente.
+const NectarGroupMedication = "medicamentos"
+
 // CupsGroup devuelve el grupo de CUPS de un código de procedimiento: CupsGroupImaging,
 // CupsGroupNeuro o CupsGroupCallCenter (lo desconocido y lo demasiado corto). Es la única tabla
 // de prefijos: de ella cuelgan tanto ResolveTeamForCups (equipo de Bird) como
@@ -982,9 +986,22 @@ func (c *Config) SuggestedTeamForSIAU() *int64 {
 	return &team
 }
 
+// SuggestedTeamForMedication devuelve el equipo de Néctar de medicamentos (clave medicamentos de
+// NECTAR_TEAM_BY_GROUP), o nil si el mapa no trae esa clave. Devuelve una copia, como SuggestedTeamForCups.
+func (c *Config) SuggestedTeamForMedication() *int64 {
+	if c == nil {
+		return nil
+	}
+	team, ok := c.NectarTeamByGroup[NectarGroupMedication]
+	if !ok {
+		return nil
+	}
+	return &team
+}
+
 // parseNectarTeamByGroup lee "imagenes:7, neuro:8, callcenter:9, siau:12" en un mapa grupo → id de
 // equipo de Néctar. Vacía (o solo espacios) da un mapa vacío. Las claves válidas son los grupos de
-// CupsGroup y NectarGroupSIAU; todo lo que no se entienda (grupo desconocido o repetido, par sin ':',
+// CupsGroup, NectarGroupSIAU y NectarGroupMedication; todo lo que no se entienda (grupo desconocido o repetido, par sin ':',
 // id no numérico o <= 0) es ERROR de arranque, porque tragarse un par malo dejaría ese grupo
 // escalando sin equipo sugerido y nadie se enteraría. El grupo se normaliza a minúsculas y se
 // toleran espacios alrededor de cada pieza.
@@ -1004,10 +1021,10 @@ func parseNectarTeamByGroup(raw string) (map[string]int64, error) {
 		}
 		name = strings.ToLower(strings.TrimSpace(name))
 		switch name {
-		case CupsGroupImaging, CupsGroupNeuro, CupsGroupCallCenter, NectarGroupSIAU:
+		case CupsGroupImaging, CupsGroupNeuro, CupsGroupCallCenter, NectarGroupSIAU, NectarGroupMedication:
 		default:
-			return nil, fmt.Errorf("grupo %q desconocido (válidos: %s, %s, %s, %s)",
-				name, CupsGroupImaging, CupsGroupNeuro, CupsGroupCallCenter, NectarGroupSIAU)
+			return nil, fmt.Errorf("grupo %q desconocido (válidos: %s, %s, %s, %s, %s)", name,
+				CupsGroupImaging, CupsGroupNeuro, CupsGroupCallCenter, NectarGroupSIAU, NectarGroupMedication)
 		}
 		team, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
 		if err != nil {

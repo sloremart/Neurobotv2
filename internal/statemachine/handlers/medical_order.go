@@ -227,6 +227,12 @@ func askMedicalOrderHandler(wlRepo WaitingListCreator, ocrSvc *services.OCRServi
 		if sess.GetContext("medication_flow") == "1" {
 			return sm.NewResult(sm.StateMedicationCheckSanitas), nil
 		}
+		// Desde aquí es una orden corriente: un trámite de medicamentos anterior ya no decide el equipo.
+		defer func() {
+			if res != nil {
+				res.ClearCtx = append(res.ClearCtx, sm.CtxMedicationCase)
+			}
+		}()
 
 		// Antes de pedir la orden: si el paciente ya tiene citas ACTIVAS en lista de espera, ofrecerle
 		// elegir una de ellas (retoma en la búsqueda de slots con los datos guardados) o seguir como
@@ -998,6 +1004,7 @@ type medicationFinder interface {
 // medicationRedirectResult lleva la orden al flujo de medicamentos.
 func medicationRedirectResult() *sm.StateResult {
 	return sm.NewResult(sm.StateMedicationCheckExcel).
+		WithContext(sm.CtxMedicationCase, "1").
 		WithText("🔄 Detectamos que tu orden corresponde a la *aplicación de un medicamento*. " +
 			"Vamos a continuar por el proceso de medicamentos para recopilar la información necesaria.")
 }

@@ -116,7 +116,11 @@ const (
 	CtxAIAgentAgentsTurn = "_ai_agent_agents_turn"
 	// CtxMedicationResult es por qué el paciente no pudo seguir por la opción de medicamentos en esta
 	// sesión (uno de los Medication*).
-	CtxMedicationResult     = session.CtxMedicationResult
+	CtxMedicationResult = session.CtxMedicationResult
+	// CtxMedicationCase ("1") dice que el paciente está en el trámite de medicamentos (lo eligió en el menú o su
+	// orden es de una aplicación): si hay que pasarlo a una persona, va al equipo de medicamentos. A diferencia de
+	// medication_flow, sigue puesta al volver al menú sin medicamento y al buscar cita.
+	CtxMedicationCase       = "medication_case"
 	CtxAIAgentPresented     = session.CtxAIAgentPresented // el paciente ya leyó la presentación
 	CtxMenuUnread           = session.CtxMenuUnread       // lo que un menú no entendió
 	MedicationNotListed     = "no_en_listado"
