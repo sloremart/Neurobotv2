@@ -305,6 +305,7 @@ func outOfHoursMenuHandler(cfg *config.Config, locationRepo LocationReader) sm.S
 			// que el menú principal.
 			if resultsFeatureOn(cfg, sess) {
 				return sm.NewResult(sm.StateResultsStart).
+					WithClearCtx(sm.CtxMedicationCase).
 					WithEvent("ooh_results_flow", nil), nil
 			}
 			text := "Ingresa a nuestra página: https://neuroelectrodx.com/\n\n" +
@@ -522,6 +523,7 @@ func medicationCheckSanitasHandler(cfg *config.Config) sm.StateHandler {
 			r := sm.NewResult(sm.StateMainMenu).
 				WithClearCtx("medication_flow").
 				WithContext(sm.CtxMedicationResult, sm.MedicationNotCovered).
+				WithContext(sm.CtxMedicationCase, "1").
 				WithEvent("medication_not_sanitas", map[string]interface{}{"contract": sess.GetContext("patient_contract")})
 			r.Messages = append(r.Messages, list)
 			return r, nil
@@ -534,6 +536,7 @@ func medicationCheckSanitasHandler(cfg *config.Config) sm.StateHandler {
 
 		return sm.NewResult(sm.StateMedicationCheckExcel).
 			WithText(docs+"Vamos a verificar tu medicamento en nuestro listado. Un momento... 🔍").
+			WithContext(sm.CtxMedicationCase, "1").
 			WithEvent("medication_sanitas_confirmed", nil), nil
 	}
 }
