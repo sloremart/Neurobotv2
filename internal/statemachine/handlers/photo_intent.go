@@ -44,6 +44,7 @@ func PhotoIntentInterceptor() sm.Interceptor {
 			r.WithContext(sm.StashedOrderURLsKey, sm.EncodeStashedOrderURLs([]string{u}))
 		}
 		return startAgendarFlow(r).
+			WithClearCtx(sm.CtxMedicationCase). // otra orden
 			WithEvent("photo_intent_scheduling", map[string]interface{}{"from_state": sess.CurrentState}), true
 	}
 }

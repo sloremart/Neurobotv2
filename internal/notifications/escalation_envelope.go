@@ -28,8 +28,12 @@ func notifEscalation(cfg *config.Config, phone string, view *session.Session, de
 	// el sobre de Néctar; en Bird no existe.
 	esc.ResolveLock, _ = sm.ResolveGuardFor(sm.StateNotifPending)
 	// El equipo sugerido viaja en v0 y v1 (el campo existe desde antes de v1), igual que en los
-	// handlers; sale del grupo del CUPS de la cita notificada.
-	esc.SuggestedTeamID = cfg.SuggestedTeamForCups(view.GetContext(sm.CtxNotifCupsCode))
+	// handlers; sale del grupo del CUPS de la cita notificada o, si es una aplicación, es el de medicamentos.
+	cupsCode := view.GetContext(sm.CtxNotifCupsCode)
+	esc.SuggestedTeamID = cfg.SuggestedTeamForCups(cupsCode)
+	if team := cfg.SuggestedTeamForMedication(); team != nil && config.IsMedicationCups(cupsCode) {
+		esc.SuggestedTeamID = team
+	}
 	if cfg != nil && cfg.EmitsProtocolV1() {
 		esc.Protocol = config.ProtocolEscaladoV1
 		esc.ReasonDetail = detail
