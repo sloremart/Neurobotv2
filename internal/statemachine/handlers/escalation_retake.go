@@ -24,6 +24,9 @@ const (
 // orderRetakePrompt es lo que lee el paciente que elige intentar de nuevo con la orden.
 const orderRetakePrompt = "Envía otra foto o PDF de tu orden médica, lo más clara y completa posible. 📄"
 
+// emgOrderRetakePrompt es lo mismo cuando la que falta es la orden de la EMG.
+const emgOrderRetakePrompt = "Envía otra foto o PDF de la orden de la *electromiografía*, lo más clara y completa posible. 📄"
+
 // orderRetakeReasons son los motivos de la ORDEN en los que otra foto puede cambiar el resultado.
 var orderRetakeReasons = map[string]bool{
 	sm.EscalationReasonOCRNoCode:           true,
@@ -49,7 +52,7 @@ var patientRetakeReasons = map[string]bool{
 // La lista es CERRADA: un motivo nuevo o sin clasificar no ofrece el botón.
 func retakeTarget(m *sm.Machine, sess *session.Session, preState, reason string, asked bool) string {
 	if orderRetakeReasons[reason] {
-		if preState == sm.StateUploadEmgOrder {
+		if preState == sm.StateUploadEmgOrder || preState == sm.StateValidateOCR && readingEmgOrder(sess) {
 			return sm.StateUploadEmgOrder
 		}
 		return sm.StateUploadMedicalOrder
@@ -235,8 +238,12 @@ func retakeRetryResult(ctx context.Context, m *sm.Machine, sess *session.Session
 		note = sess.GetContext(sm.CtxRetakeNote)
 	}
 	if target == sm.StateUploadMedicalOrder || target == sm.StateUploadEmgOrder {
+		prompt := orderRetakePrompt
+		if target == sm.StateUploadEmgOrder {
+			prompt = emgOrderRetakePrompt
+		}
 		return withRetakeNote(sm.NewResult(target).
-			WithText(orderRetakePrompt).
+			WithText(prompt).
 			WithClearCtx(sm.RetakeKeys...).
 			WithEvent("retake_retry", event), note), nil
 	}

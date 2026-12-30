@@ -498,6 +498,7 @@ func mainMenuHandler(cfg *config.Config) sm.StateHandler {
 func startAgendarFlow(r *sm.StateResult) *sm.StateResult {
 	return r.
 		WithClearCtx(sm.CtxOrderReading). // otra orden: lo que pasó con la anterior no es suyo
+		WithClearCtx(emgDepKeys...).
 		WithContext("menu_option", "agendar").
 		WithList("Selecciona el tipo de entidad a la que perteneces", "Tipo de entidad",
 			sm.ListSection{
@@ -658,12 +659,15 @@ func showHelpHandler(cfg *config.Config) sm.StateHandler {
 }
 
 // forgetMenuUnread olvida lo que el menú no entendió (CtxMenuUnread) cuando el paciente ya eligió otra cosa; si
-// escala (SIAU), lo conserva para el asistente.
+// escala (SIAU), lo conserva para el asistente. Lo guardado de una orden de EMG a medias se olvida siempre.
 func forgetMenuUnread(h sm.StateHandler) sm.StateHandler {
 	return func(ctx context.Context, sess *session.Session, msg bird.InboundMessage) (*sm.StateResult, error) {
 		res, err := h(ctx, sess, msg)
 		if res != nil && res.NextState != sm.StateEscalateToAgent && res.UpdateCtx[sm.CtxMenuUnread] == "" {
 			res.WithClearCtx(sm.CtxMenuUnread)
+		}
+		if res != nil {
+			res.WithClearCtx(emgDepKeys...)
 		}
 		return res, err
 	}

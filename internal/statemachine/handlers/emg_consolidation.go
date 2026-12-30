@@ -21,6 +21,21 @@ import (
 // Se llega aquí cuando la orden trae SOLO CUPS dependientes/NC del bloque de Fisiatría (G2/G3) sin EMG
 // (G1) — detectado por services.IsFisiatriaDependentOnly en confirmOCRResultHandler.
 
+// Lo leído de la 1.ª orden mientras se lee la de la EMG: sus CUPS y los nombres que no se pudieron leer. Siguen
+// guardados si la de EMG queda en duda, para que otra foto reemplace solo esa orden; VALIDATE_OCR los borra al
+// resolverla y no pasan a otra orden ni a otro trámite.
+const (
+	ctxEmgDepCups   = "emg_dep_cups_json"
+	ctxEmgDepUnread = "emg_dep_unread_names"
+)
+
+var emgDepKeys = []string{ctxEmgDepCups, ctxEmgDepUnread}
+
+// readingEmgOrder dice si la orden en curso es la de EMG, con lo de la 1.ª guardado.
+func readingEmgOrder(sess *session.Session) bool {
+	return sess != nil && sess.GetContext(ctxEmgDepCups) != ""
+}
+
 // askEmgOrderPrompt arma el prompt "¿tienes la orden de la EMG?".
 func askEmgOrderPrompt() *sm.StateResult {
 	return sm.NewResult(sm.StateAskEmgOrder).
@@ -145,7 +160,8 @@ func askEmgOrderHandler() sm.StateHandler {
 		case "emg_order_yes":
 			// Guardar los dependientes de la 1ª orden para fusionarlos con la EMG de la 2ª.
 			return sm.NewResult(sm.StateUploadEmgOrder).
-				WithContext("emg_dep_cups_json", sess.GetContext("ocr_cups_json")).
+				WithContext(ctxEmgDepCups, sess.GetContext("ocr_cups_json")).
+				WithContext(ctxEmgDepUnread, sess.GetContext(sm.CtxOCRUnreadNames)).
 				WithText("Perfecto. Envía una *foto clara* o *PDF* de la orden de la *electromiografía*."), nil
 		case "emg_order_no":
 			return buildAutoCloseResult("Para agendar estos procedimientos necesitas primero la *orden de la electromiografía (EMG)*. Cuando la tengas, escríbenos y agendamos todo junto.").
@@ -195,14 +211,19 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client,
 			}
 
 			// Fusionar EMG (2ª orden) + dependientes (1ª orden).
-			mergedJSON, emgN, depN := services.MergeEmgAndDependentCups(ocrResult.Cups, sess.GetContext("emg_dep_cups_json"))
+			mergedJSON, emgN, depN := services.MergeEmgAndDependentCups(ocrResult.Cups, sess.GetContext(ctxEmgDepCups))
 
-			return sm.NewResult(sm.StateValidateOCR).
+			r := sm.NewResult(sm.StateValidateOCR)
+			// Lo que no se leyó de una foto anterior de la EMG ya no cuenta: solo lo de la 1.ª orden.
+			if unread, ok := sess.Context[ctxEmgDepUnread]; ok {
+				r.WithContext(sm.CtxOCRUnreadNames, unread)
+			}
+			return r.
 				WithContext("ocr_cups_json", mergedJSON).
 				// Los dependientes llegan validados: lo que no se pueda agendar sale de esta orden.
 				WithContext(ctxOCROrderURL, mediaURL).
 				WithContext(ctxOrderFileRead, "1").
-				WithClearCtx("emg_dep_cups_json", sm.CtxOCRFailureCause, sm.CtxOCRFailedReads).
+				WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRFailedReads).
 				WithEvent("emg_order_merged", map[string]interface{}{"emg_cups": emgN, "dep_cups": depN}), nil
 
 		default:

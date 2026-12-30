@@ -681,6 +681,9 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   pendiente y lo no leído de una hoja sigue contando en las siguientes, salga por donde salga la orden, hasta que otra
   hoja traiga ESE renglón (`splitSolvedLines`: el mismo nombre, o uno de sus códigos candidatos con la misma región y sin
   contradecirlo, `SameStudyRead`; parecerse no basta), y el asesor lo ve también tras «Sí, correcto».
+- Duda en la orden de EMG (la 2.ª): lo leído de la primera (`emg_dep_cups_json`, `emg_dep_unread_names`) se conserva mientras la foto siga en duda, y
+  VALIDATE_OCR ofrece `pedir_orden_emg` (no `pedir_orden`) al asistente y al asesor; «Intentar de nuevo» va también a UPLOAD_EMG_ORDER: la foto nueva
+  reemplaza solo la de EMG. Se borra al resolverse la validación, con los CUPS de un asesor, al leer otra orden, al elegir en el menú y al terminar.
 - CUPS escritos por el asesor: uno que no está en el catálogo (o todos inactivos) se le rechaza a él (`AgentUnknownCupsProblem`, en
   `/bot cups` y en el campo de Néctar) y no llega al paciente; un fallo del catálogo o un estudio especial no se rechaza.
 - Sin código en la orden (decisión del dueño, 2026-11-03): el prompt de visión YA NO lleva el catálogo ni elige

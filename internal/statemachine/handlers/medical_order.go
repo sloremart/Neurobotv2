@@ -70,11 +70,20 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 		Label: "Pedir de nuevo la foto de la orden", Value: "pedir_orden",
 		Target: sm.StateUploadMedicalOrder, NoInput: true,
 	}
-	for _, step := range []string{
-		sm.StateUploadMedicalOrder, sm.StateValidateOCR, sm.StateOCRFailed,
-	} {
+	askEmgOrderAgain := sm.ReturnOption{
+		Label: "Pedir de nuevo la foto de la orden de EMG", Value: "pedir_orden_emg",
+		Target: sm.StateUploadEmgOrder, NoInput: true,
+	}
+	for _, step := range []string{sm.StateUploadMedicalOrder, sm.StateOCRFailed} {
 		sm.RegisterStaticReturnMenu(step, askOrderAgain)
 	}
+	// Con la duda en la orden de EMG se pide solo esa: pedir «la orden» perdería lo leído de la primera.
+	sm.RegisterReturnMenu(sm.StateValidateOCR, func(sess *session.Session) []sm.ReturnOption {
+		if readingEmgOrder(sess) {
+			return []sm.ReturnOption{askEmgOrderAgain}
+		}
+		return []sm.ReturnOption{askOrderAgain}
+	})
 	// ASK_MEDICAL_ORDER con PARTICULAR pregunta antes si tiene orden (E6): el agente contesta «Sí»
 	// por el paciente. «No tengo orden» no se le ofrece: escala a un agente (particular sin orden)
 	// y lo devolvería a la cola.
@@ -111,10 +120,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	sm.RegisterReturnInput(sm.StateUploadEmgOrder, emgCups)
 	sm.RegisterResumeLabel(sm.StateUploadEmgOrder, agentCupsResumeLabel)
 	sm.RegisterResolveGuard(sm.StateUploadEmgOrder, sm.ResolveGuardPendingReturn)
-	sm.RegisterStaticReturnMenu(sm.StateUploadEmgOrder, sm.ReturnOption{
-		Label: "Pedir de nuevo la foto de la orden de EMG", Value: "pedir_orden_emg",
-		Target: sm.StateUploadEmgOrder, NoInput: true,
-	})
+	sm.RegisterStaticReturnMenu(sm.StateUploadEmgOrder, askEmgOrderAgain)
 }
 
 // agentCupsPattern es el `patron` del campo de CUPS (V23): tokens `codigo` o `codigo:cantidad`
@@ -821,6 +827,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 			WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
 			WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRNoCode).
 			WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames).
+			WithClearCtx(emgDepKeys...).
 			WithEvent("ocr_no_cups_code", map[string]interface{}{"cups_count": len(ocrResult.Cups)}), sm.OrderNoCode), nil
 	}
 	ocrResult.Cups = readable
@@ -835,6 +842,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 		WithContext(ctxOCRSource, ocrSourceLabel(ocrResult)).
 		// Orden nueva: las correcciones y asignaciones de la anterior no son suyas (las anota VALIDATE_OCR).
 		WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames, ctxOCRPendingLines, sm.CtxOCRFailedReads, ctxCupsCorrections, ctxCupsNameAssignments).
+		WithClearCtx(emgDepKeys...).
 		WithEvent("ocr_success", map[string]interface{}{"cups_count": len(ocrResult.Cups)})
 	observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_ok",
 		observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"n": len(ocrResult.Cups)}})
@@ -1129,6 +1137,11 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				}
 			}
 			res.WithClearCtx(ctxOCROrderURL, ctxOrderFileRead)
+			// Lo de la 1.ª orden solo sigue guardado si la foto de la EMG quedó en duda. Los CUPS que escribió un
+			// asesor reemplazan la orden.
+			if res.NextState != sm.StateEscalateToAgent || sess.GetContext(ctxOrderFileRead) == "" {
+				res.WithClearCtx(emgDepKeys...)
+			}
 			noteValidatedOrder(sess, res, onlyDiagnosis, swappedCodes > 0 && realCodes+foreignCodes == 0)
 			if notProvidedNotice != "" {
 				res.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: notProvidedNotice}}, res.Messages...)

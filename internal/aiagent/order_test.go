@@ -182,6 +182,12 @@ func TestOrderPhotoAgainOption_OnlyWhereRegistered(t *testing.T) {
 	if got := orderPhotoAgainOption(nil, "PASO_SIN_MENU"); got != "" {
 		t.Fatalf("paso sin menú = %q", got)
 	}
+	const emgStep = "PASO_EMG_PRUEBA"
+	sm.RegisterStaticReturnMenu(emgStep, sm.ReturnOption{Value: "pedir_orden_emg", Target: sm.StateUploadEmgOrder, NoInput: true})
+	t.Cleanup(func() { sm.UnregisterReturnStepForTest(emgStep) })
+	if got := orderPhotoAgainOption(nil, emgStep); got != "pedir_orden_emg" {
+		t.Fatalf("orden de EMG = %q", got)
+	}
 }
 
 // El ejemplo del dueño: OpenAI leyó un código que no existe; Claude lee con seguridad el candidato
