@@ -2276,3 +2276,50 @@ func TestPrepTextForGroup_VideoUsesBaseRow(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// El recordatorio lleva la preparación completa: antes se cortaba a los 900 caracteres y se perdía el
+// final. Las iguales salen una vez; con dos distintas, cada una dice de qué estudio es.
+func TestPrepTextForGroup_FullTextAndNoRepeats(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("Asistir con ropa cómoda. ", 60)) + " Traer creatinina."
+	repo := &testutil.MockProcedureRepo{FindByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+		if code == "3" {
+			return &domain.Procedure{Code: code, Preparation: "Cabello limpio"}, nil
+		}
+		return &domain.Procedure{Code: code, Preparation: long}, nil
+	}}
+	group := func(codes ...string) []domain.Appointment {
+		var a domain.Appointment
+		for _, c := range codes {
+			a.Procedures = append(a.Procedures, domain.AppointmentProcedure{CupCode: c, CupName: "EXAMEN " + c})
+		}
+		return []domain.Appointment{a}
+	}
+	if got, want := prepTextForGroup(context.Background(), group("1", "2"), repo), "📋 *Preparacion para tu examen:*\n"+long; got != want {
+		t.Fatalf("got %d caracteres, want %d", len(got), len(want))
+	}
+	want := "📋 *Preparacion para tu examen:*\n- Para *EXAMEN 1* y *EXAMEN 2*: " + long + "\n- Para *EXAMEN 3*: Cabello limpio"
+	if got := prepTextForGroup(context.Background(), group("1", "2", "3"), repo); got != want {
+		t.Fatalf("got\n%q", got)
+	}
+}
+
+// La preparación del recordatorio que no cabe en un mensaje sale en varios.
+func TestSendReminderPrep_LongGoesInParts(t *testing.T) {
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "Asistir") {
+			sent.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"id":"m1"}`))
+	}))
+	defer srv.Close()
+	repo := &testutil.MockProcedureRepo{FindByCodeFn: func(_ context.Context, code string) (*domain.Procedure, error) {
+		return &domain.Procedure{Code: code, Preparation: strings.Repeat("Asistir con ropa cómoda. ", 200)}, nil
+	}}
+	group := []domain.Appointment{{Procedures: []domain.AppointmentProcedure{{CupCode: "1", CupName: "A"}}}}
+	(&Tasks{BirdClient: bird.NewClientForTest(srv.URL), ProcedureRepo: repo}).sendReminderPrep(context.Background(), "+573001234567", "", "A1", group)
+	if sent.Load() != 2 {
+		t.Fatalf("envíos = %d, want 2", sent.Load())
+	}
+}

@@ -2,6 +2,8 @@
 // handlers, interceptores, el auto-chain de estados automáticos y la fusión de mensajes salientes.
 package statemachine
 
+import "github.com/neuro-bot/neuro-bot/internal/utils"
+
 // Límites CONSERVADORES de WhatsApp para fusionar (los reales: 4096 texto, 1024 body interactivo).
 // Si la fusión excedería el tope, se dejan los mensajes separados: mejor 2 envíos que un 131009.
 const (
@@ -79,5 +81,28 @@ func CoalesceMessages(msgs []OutboundMessage) []OutboundMessage {
 		}
 	}
 	flush()
+	return out
+}
+
+// SplitLongTexts parte los textos que WhatsApp rechazaría por largos (utils.WhatsAppTextMax) en varios
+// mensajes seguidos, para que cada uno se envíe y se reintente por su cuenta. Va después de
+// CoalesceMessages. No muta los mensajes originales.
+func SplitLongTexts(msgs []OutboundMessage) []OutboundMessage {
+	out := make([]OutboundMessage, 0, len(msgs))
+	for _, m := range msgs {
+		t, ok := m.(*TextMessage)
+		if !ok {
+			out = append(out, m)
+			continue
+		}
+		parts := utils.SplitText(t.Text, utils.WhatsAppTextMax)
+		if len(parts) == 1 {
+			out = append(out, m)
+			continue
+		}
+		for i, part := range parts {
+			out = append(out, &TextMessage{Text: part, Author: t.Author, Presents: t.Presents && i == 0})
+		}
+	}
 	return out
 }

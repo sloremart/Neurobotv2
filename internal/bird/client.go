@@ -941,6 +941,30 @@ func (c *Client) SendText(to, conversationID, text string) (string, error) {
 	return c.SendTextCtx(context.Background(), to, conversationID, text)
 }
 
+// longTextGap es la pausa entre las partes de un texto largo, para que WhatsApp conserve el orden.
+const longTextGap = 300 * time.Millisecond
+
+// SendLongText es SendText para los avisos que pueden pasar el tope de WhatsApp: los reparte en varios
+// mensajes, en orden. Un error permanente corta (valdría para las demás partes, y cada envío se cobra); tras
+// uno transitorio sigue con lo que falta. Devuelve el primer error.
+func (c *Client) SendLongText(to, conversationID, text string) error {
+	var firstErr error
+	for i, part := range utils.SplitText(text, utils.WhatsAppTextMax) {
+		if i > 0 {
+			time.Sleep(longTextGap)
+		}
+		if _, err := c.SendText(to, conversationID, part); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			if IsPermanentSendError(err) {
+				break
+			}
+		}
+	}
+	return firstErr
+}
+
 // SendTextCtx es SendText con un plazo que rige solo el desvío a Néctar: el camino de Bird no cambia.
 func (c *Client) SendTextCtx(ctx context.Context, to, conversationID, text string) (string, error) {
 	if c.nectarKeyWithoutBridge(to) {

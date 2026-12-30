@@ -722,13 +722,14 @@ func (t *Tasks) sendSameDayReminders(ctx context.Context) error {
 
 // prepTextForGroup arma el texto de PREPARACION de los procedimientos de la cita (par.8.1 #8:
 // suenio/EEG/RX tienen 15-20% de no-show; recordar la preparacion reduce inasistencia y estudios
-// fallidos). Toma la preparacion del catalogo local; "" si ninguno la tiene. Tope rune-safe.
+// fallidos). Toma la preparacion del catalogo local; "" si ninguno la tiene. Va completa: si no cabe en un
+// mensaje, SendLongText la reparte.
 func prepTextForGroup(ctx context.Context, group []domain.Appointment, procRepo repository.ProcedureRepository) string {
 	if procRepo == nil {
 		return ""
 	}
 	seen := map[string]bool{}
-	var parts []string
+	var preps []services.PrepItem
 	for _, a := range group {
 		for _, p := range a.Procedures {
 			if p.CupCode == "" || seen[p.CupCode] {
@@ -737,18 +738,19 @@ func prepTextForGroup(ctx context.Context, group []domain.Appointment, procRepo 
 			seen[p.CupCode] = true
 			proc, err := services.PrepRow(ctx, procRepo, p.CupCode)
 			if err == nil && proc != nil && strings.TrimSpace(proc.Preparation) != "" {
-				parts = append(parts, strings.TrimSpace(proc.Preparation))
+				preps = append(preps, services.PrepItem{Name: p.CupName, Procedure: &domain.Procedure{Preparation: proc.Preparation}})
 			}
 		}
 	}
-	if len(parts) == 0 {
+	const header = "📋 *Preparacion para tu examen:*"
+	switch groups := services.GroupPreparations(preps); len(groups) {
+	case 0:
 		return ""
+	case 1:
+		return header + "\n" + groups[0].Preparation
+	default:
+		return header + services.RenderPreparations(preps, "-", "Video")
 	}
-	txt := "📋 *Preparacion para tu examen:*\n" + strings.Join(parts, "\n")
-	if r := []rune(txt); len(r) > 900 {
-		txt = string(r[:900]) + "..."
-	}
-	return txt
 }
 
 // skipAgentOwned deja constancia de una plantilla proactiva NO enviada porque el paciente ya conversa
@@ -885,7 +887,7 @@ func (t *Tasks) sendReminderPrep(ctx context.Context, phone, convID, apptID stri
 	if prep == "" {
 		return
 	}
-	if _, err := t.BirdClient.SendText(phone, convID, prep); err != nil { //nolint:contextcheck // cliente Bird sin ctx (patron existente)
+	if err := t.BirdClient.SendLongText(phone, convID, prep); err != nil { //nolint:contextcheck // cliente Bird sin ctx (patron existente)
 		slog.Warn("reminder prep send failed", "phone", utils.MaskPhone(phone), "error", err)
 		return
 	}

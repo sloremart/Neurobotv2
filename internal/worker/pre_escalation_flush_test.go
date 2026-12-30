@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/neuro-bot/neuro-bot/internal/session"
@@ -117,5 +118,14 @@ func TestPreEscalationFlush_NectarQueuedKeepsOtherMessages(t *testing.T) {
 	}
 	if len(sender.sent) != 1 || sender.sent[0].text != "Cita confirmada: viernes 8:00" {
 		t.Fatalf("sale la confirmación y solo ella: %+v", sender.sent)
+	}
+}
+
+func TestPreEscalationFlush_SplitsLongTexts(t *testing.T) {
+	pool, sender, sess := preEscalationPool("nectar:42")
+	long := strings.Repeat("a", 3000) + "\n" + strings.Repeat("b", 3000)
+	pool.PreEscalationFlush(context.Background(), sess, []statemachine.OutboundMessage{&statemachine.TextMessage{Text: long}})
+	if len(sender.sent) != 2 {
+		t.Fatalf("envíos = %d, want 2", len(sender.sent))
 	}
 }

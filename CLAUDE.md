@@ -463,6 +463,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   Los envíos del turno por Néctar llevan el plazo que le queda al mensaje (mínimo 5 s, para que un turno que lo gastó aún
   responda); lo abandonado por plazo se reintenta fuera del turno como cualquier fallo, con su clave en duda. Quedan sin plazo propio (15 s del cliente):
   `SendTemplate`, `Available` y los envíos directos con `SendText`.
+- Textos largos (2026-12-30): WhatsApp rechaza más de 4.096 caracteres y Néctar lo acepta y falla después, en Meta. Los turnos del worker los
+  parten con `statemachine.SplitLongTexts` y los avisos con preparaciones con `bird.Client.SendLongText` (`utils.SplitText`: estudio, párrafo, línea, frase, palabra).
+  Las preparaciones iguales (salvo espacios) salen una vez con todos sus estudios (`services.GroupPreparations`); la del recordatorio ya no se corta a 900.
+  Residual aceptado: si una parte falla por un corte y se reintenta (10 s), puede llegar después de la siguiente; `SendLongText` no reintenta.
 - Avisos resuelta/devuelta de Néctar: su fila del WAL se cierra al procesar el comando; un aviso anterior a la
   escalación vigente (−2 min de tolerancia) se ignora.
 - Scheduler: una tarea que falla ANTES de enviar (`ErrNothingSent`) se reintenta cada 5 min, máx. 6 veces y nunca

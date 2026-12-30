@@ -78,7 +78,7 @@ func (m *NotificationManager) handleConfirmation(phone, action string, pending *
 		}
 
 		msg := m.buildConfirmationMessage(ctx, appt, allAppts)
-		m.birdClient.SendText(phone, pending.ConversationID, msg)
+		m.sendConfirmation(phone, pending.ConversationID, pending.AppointmentID, msg)
 
 		if pending.ConversationID != "" {
 			_ = m.birdClient.CloseFeedItems(pending.Phone, pending.ConversationID)
@@ -142,6 +142,13 @@ func (m *NotificationManager) handleConfirmation(phone, action string, pending *
 	}
 }
 
+// sendConfirmation envía el mensaje de «cita confirmada», en varios si no cabe en uno.
+func (m *NotificationManager) sendConfirmation(phone, conversationID, appointmentID, msg string) {
+	if err := m.birdClient.SendLongText(phone, conversationID, msg); err != nil {
+		slog.Error("confirm: send confirmation message", "phone", utils.MaskPhone(phone), "appointment_id", appointmentID, "error", err)
+	}
+}
+
 // buildConfirmationMessage arma el mensaje de «cita confirmada» con la fecha y hora de appt y los
 // procedimientos, la dirección y las preparaciones de todas las citas del día (allAppts). Lo usan la
 // confirmación inmediata y la que aplica el proceso de fondo cuando SIESA vuelve (D-04).
@@ -175,7 +182,7 @@ func (m *NotificationManager) buildConfirmationMessage(ctx context.Context, appt
 
 	// Look up address and preparations from ALL appointments' procedures
 	if m.procRepo != nil {
-		var prepText string
+		var preps []services.PrepItem
 		address := ""
 		mapsURL := ""
 		seenCup := make(map[string]bool)
@@ -194,15 +201,7 @@ func (m *NotificationManager) buildConfirmationMessage(ctx context.Context, appt
 					address = p.Address
 					mapsURL = p.MapsURL
 				}
-				if p.Preparation != "" {
-					prepText += fmt.Sprintf("\n- Para *%s*: %s", proc.CupName, p.Preparation)
-					if p.VideoURL != "" {
-						prepText += fmt.Sprintf("\n  📹 Video: %s", p.VideoURL)
-					}
-					if p.AudioURL != "" {
-						prepText += fmt.Sprintf("\n  🎵 Audio: %s", p.AudioURL)
-					}
-				}
+				preps = append(preps, services.PrepItem{Name: proc.CupName, Procedure: p})
 			}
 		}
 
@@ -213,7 +212,7 @@ func (m *NotificationManager) buildConfirmationMessage(ctx context.Context, appt
 				msg += fmt.Sprintf("\n*Dirección:* %s", address)
 			}
 		}
-		if prepText != "" {
+		if prepText := services.RenderPreparations(preps, "-", "Video"); prepText != "" {
 			msg += "\n\n*Preparación:*" + prepText
 		}
 	}
