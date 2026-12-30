@@ -999,9 +999,9 @@ func bumpEntries(sess *session.Session, step string) string {
 func sinceMs(t time.Time) int { return int(time.Since(t) / time.Millisecond) }
 
 // cleanNote deja la nota de la orden lista para el asistente: plegada a una línea y cortada limpio
-// en maxNoteRunes (sin espacios sobrantes al final). Nunca se registra en logs.
+// en maxNoteRunes (sin espacios sobrantes al final). Sin las sugerencias para el asesor. Nunca se registra en logs.
 func cleanNote(raw string) string {
-	note := oneLine(raw)
+	note := sm.WithoutAdvisorHints(oneLine(raw))
 	if r := []rune(note); len(r) > maxNoteRunes {
 		note = strings.TrimSpace(string(r[:maxNoteRunes]))
 	}

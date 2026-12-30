@@ -808,6 +808,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   `testdata/cups_one_digit_conflicts.txt` (regenerar con `CUPS_SWEEP_WRITE=1`, que falla si algún par del oro se
   perdería y solo con `CUPS_SWEEP_WRITE=force` los borra, diciendo cuáles) sobre el catálogo activo
   `testdata/cups_catalog_active.tsv`.
+- Sugerencia para el asesor (`twinHint`, `sm.AdvisorHint`): si la guarda ve la contradicción (sin duda de contraste), o la segunda lectura confirma un código
+  fuera del catálogo, y hay UN solo procedimiento a un dígito con el nombre IGUAL al leído (`oneDigitTwin`, el de la cascada), la nota del asesor lo
+  nombra entre corchetes, «sin confirmar». Solo texto: no corrige, no es candidato de `leer_orden`, no la ve el paciente, y `cleanNote` se la quita al
+  asistente. Si lo demás de la orden sigue (orden parcial) no hay nota ni sugerencia.
 
 ## IVR POR TELNYX (2026-12-02; spec `docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md`, guía `docs/GUIA-TELNYX.md`)
 

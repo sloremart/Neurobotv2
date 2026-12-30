@@ -1448,7 +1448,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							foreignCodes++
 						}
 						skipped = append(skipped, code)
-						omitted = append(omitted, omittedCode{code, func() string { return unusableWhy(cup, proc, lookupErr) }})
+						omitted = append(omitted, omittedCode{code, func() string { return unusableWhy(cup, proc, lookupErr) + resolver.twinHint(ctx, cup) }})
 						continue
 					}
 				} else if cup.OrderName == "" && services.CupsNamesConflict(cup.Name, proc.Name) {
@@ -1459,6 +1459,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					reason, note := "contradiccion", cupsConflictNote(cup, proc.Name)
 					if services.ContrastUnclear(cup.Name) {
 						reason, note = "contraste_dudoso", cupsContrastUnclearNote(cup, proc.Name)
+					} else {
+						note += resolver.twinHint(ctx, cup)
 					}
 					observability.Emit(trace, "agendar", "cups_duda", observability.EmitOpts{
 						Phone: sess.PhoneNumber, Reason: reason,
