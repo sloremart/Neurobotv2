@@ -1,13 +1,18 @@
 package statemachine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"slices"
+	"strings"
 
 	"github.com/neuro-bot/neuro-bot/internal/session"
 )
 
 // RESULTADO DE LA ÚLTIMA LECTURA DE LA ORDEN: para que el asistente sepa que la foto sí llegó y qué pasó
-// con ella, y no pida otra que daría lo mismo. Solo una categoría y un contador: sin códigos ni nombres.
+// con ella, y no pida otra que daría lo mismo. Una categoría, un contador y una huella de lo leído: sin códigos
+// ni nombres.
 
 // OrderReadingResult es por qué la orden leída no sirvió (lista cerrada).
 type OrderReadingResult string
@@ -32,10 +37,12 @@ const (
 	OrderRejected OrderReadingResult = "rechazada"
 )
 
-// OrderReading es la última lectura que no sirvió y cuántas seguidas dieron ese mismo resultado.
+// OrderReading es la última lectura que no sirvió y cuántas seguidas dieron ese mismo resultado con el mismo
+// contenido. Print es la huella de lo leído, vacía si no había nada que leer.
 type OrderReading struct {
 	Result OrderReadingResult `json:"r"`
 	Times  int                `json:"n"`
+	Print  string             `json:"h,omitempty"`
 }
 
 // AnotherPhotoIsUseless dice si otra foto de la misma orden daría lo mismo: ya van dos lecturas iguales. Si
@@ -59,10 +66,21 @@ func LastOrderReading(sess *session.Session) (OrderReading, bool) {
 	return o, true
 }
 
-// NoteOrderReading anota en el resultado una lectura que no sirvió.
-func NoteOrderReading(sess *session.Session, r *StateResult, result OrderReadingResult) *StateResult {
-	o := OrderReading{Result: result, Times: 1}
-	if prev, ok := LastOrderReading(sess); ok && prev.Result == result {
+// orderPrint es la huella corta de lo leído, sin importar el orden; "" si no se leyó nada.
+func orderPrint(read []string) string {
+	if len(read) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(strings.Join(slices.Sorted(slices.Values(read)), "\n")))
+	return hex.EncodeToString(sum[:6])
+}
+
+// NoteOrderReading anota en el resultado una lectura que no sirvió. read son los renglones leídos, ya normalizados;
+// sin ellos (ilegible, sin procedimientos) solo se compara el resultado. Lo guardado antes de que hubiera huella no
+// se sabe qué decía: la siguiente lectura con contenido cuenta como la primera.
+func NoteOrderReading(sess *session.Session, r *StateResult, result OrderReadingResult, read ...string) *StateResult {
+	o := OrderReading{Result: result, Times: 1, Print: orderPrint(read)}
+	if prev, ok := LastOrderReading(sess); ok && prev.Result == result && prev.Print == o.Print {
 		o.Times = prev.Times + 1
 	}
 	data, err := json.Marshal(o)

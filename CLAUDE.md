@@ -948,10 +948,11 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   de entrada (`_ai_agent_agents_turn`: lo que ya consultó la escalación o, en SIAU, la pregunta del gate). «Hablar con agente» pulsado dentro del asistente = persona.
   Si el gate lo encolaría para el próximo día hábil (`aiAgentCaseQueued`, la misma función en los dos sitios), la nota lo dice y el asistente lo pasa.
 - Nunca promete que el caso queda pendiente, en cola o que lo contactarán (también lo frena el guard, `promisesContact`: la forma negada pasa solo si nada más en el texto la revierte, promete otra cosa o, en «no te llamarán», da una referencia de tiempo; ante la duda bloquea), salvo en ese caso. Lo citado en las notas va sin «» propias (`quoted`).
-- Última lectura de la orden (`order_reading`, `statemachine/order_reading.go`: categoría cerrada y cuántas seguidas con ese resultado, sin códigos ni nombres):
+- Última lectura de la orden (`order_reading`, `statemachine/order_reading.go`: categoría cerrada, cuántas seguidas y una huella corta, sin códigos ni nombres):
   la anotan la subida, VALIDATE_OCR y «No, corregir», y la borra una lectura que sirve. En los motivos de orden y en el paso de subirla el modelo la recibe
   como nota: sabe que la foto llegó y, con dos iguales, no pide otra (si es `ilegible`, sí: una más clara o el PDF). No cuentan los fallos del servicio
-  (`ocr_error`, `ocr_timeout`) ni validar CUPS sin archivo (`_order_file_read`); se borra al empezar a agendar. El archivo que trajo al asistente va marcado «(el bot ya lo leyó)»: no es una foto nueva.
+  (`ocr_error`, `ocr_timeout`) ni validar CUPS sin archivo (`_order_file_read`); se borra al empezar a agendar. Suma solo si el resultado Y lo leído (códigos y nombres, por la huella) son iguales a los de la lectura anterior; si cambia, vuelve a 1
+  (sin contenido —ilegible, sin procedimientos— cuenta el resultado; lo guardado sin huella no coincide con una lectura con contenido). Fotos distintas sin fin: las para el tope de entradas del asistente (2 por paso, 6 por sesión). El archivo que trajo al asistente va marcado «(el bot ya lo leyó)»: no es una foto nueva.
 - Cita para aplicarse un medicamento: el asistente lo lleva a la opción `medicamentos` (o al menú principal con `terminar`), sin pedir la orden. Si en la
   sesión ya pasó por ahí y no está en el listado, no tiene autorización o su entidad no tiene el servicio (`medication_result`), va a una persona con ese dato.
 - Cupo mensual: al llegar al 80 % de `AI_AGENT_MONTHLY_LIMIT` y al agotarlo sale un ERROR (Telegram), una vez cada uno por mes aunque el bot se reinicie

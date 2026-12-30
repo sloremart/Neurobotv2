@@ -1040,6 +1040,19 @@ var medicationCommonWords = map[string]bool{
 	"TABLETA": true, "TABLETAS": true, "CAPSULA": true, "SUSPENSION": true,
 }
 
+// readOrderLines son los renglones de la orden leída (código y nombre) sin mayúsculas, tildes ni espacios de más,
+// para saber si dos lecturas dicen lo mismo.
+func readOrderLines(sess *session.Session) []string {
+	var cups []services.CUPSEntry
+	_ = json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups)
+	fold := func(text string) string { return strings.Join(strings.Fields(services.FoldText(text)), " ") }
+	lines := make([]string, 0, len(cups))
+	for _, c := range cups {
+		lines = append(lines, fold(c.Code)+"|"+fold(c.Name))
+	}
+	return lines
+}
+
 // noteValidatedOrder anota para el asistente qué pasó con la orden leída (sm.OrderReading), o lo borra si
 // sirvió. Un «no es correcto» del paciente se conserva hasta que confirme: si no, cada lectura nueva lo
 // borraría y nunca se sabría que lleva dos.
@@ -1051,21 +1064,22 @@ func noteValidatedOrder(sess *session.Session, res *sm.StateResult, onlyDiagnosi
 			return // no se leyó ningún archivo en esta pasada
 		}
 	}
+	note := func(result sm.OrderReadingResult) { sm.NoteOrderReading(sess, res, result, readOrderLines(sess)...) }
 	switch reason {
 	case sm.EscalationReasonOCRNoCode:
 		if onlyDiagnosis {
-			sm.NoteOrderReading(sess, res, sm.OrderOnlyDiagnosis)
+			note(sm.OrderOnlyDiagnosis)
 			return
 		}
-		sm.NoteOrderReading(sess, res, sm.OrderNoCode)
+		note(sm.OrderNoCode)
 	case sm.EscalationReasonNoValidCups:
 		if codesMisread {
-			sm.NoteOrderReading(sess, res, sm.OrderCodeMisread)
+			note(sm.OrderCodeMisread)
 			return
 		}
-		sm.NoteOrderReading(sess, res, sm.OrderNotHandled)
+		note(sm.OrderNotHandled)
 	case sm.EscalationReasonCupsPossibleMisread:
-		sm.NoteOrderReading(sess, res, sm.OrderDoubtful)
+		note(sm.OrderDoubtful)
 	default:
 		if last, ok := sm.LastOrderReading(sess); ok && last.Result != sm.OrderRejected {
 			res.WithClearCtx(sm.CtxOrderReading)
@@ -1894,7 +1908,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 					ocrRetryButtons(birdClient, sess, cfg)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				).
 				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource, ctxOCRPendingLines, sm.CtxOCRUnreadNames).
-				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), sm.OrderRejected), nil
+				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), sm.OrderRejected, readOrderLines(sess)...), nil
 		}
 
 		return nil, fmt.Errorf("unreachable: selected=%s", selected)

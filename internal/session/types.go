@@ -182,7 +182,7 @@ const (
 	// vuelve al asistente en la sesión, el modelo sabe qué se habló.
 	CtxAIAgentPriorHandoff = "ai_agent_prior_handoff"
 	// CtxOrderReading es el resultado de la última lectura de la orden que no sirvió y cuántas seguidas
-	// dieron ese resultado (statemachine.OrderReading, JSON).
+	// dieron ese resultado con el mismo contenido (statemachine.OrderReading, JSON).
 	CtxOrderReading = "order_reading"
 	// CtxMedicationResult es por qué el paciente no pudo seguir por la opción de medicamentos.
 	CtxMedicationResult = "medication_result"
