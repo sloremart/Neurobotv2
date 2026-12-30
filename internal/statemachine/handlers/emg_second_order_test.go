@@ -21,6 +21,7 @@ var emgCatalog = []domain.Procedure{
 	{Code: "891509", Name: "NEUROCONDUCCION (CADA NERVIO)", ServiceName: "Fisiatria", RequiredSpaces: 1, IsActive: true},
 	{Code: "891514", Name: "ONDA F (POR NERVIO)", ServiceName: "Fisiatria", RequiredSpaces: 1, IsActive: true},
 	{Code: "883230", Name: "RESONANCIA NUCLEAR MAGNETICA DE COLUMNA LUMBOSACRA SIMPLE", ServiceName: "Resonancia", RequiredSpaces: 1, IsActive: true},
+	{Code: "873420", Name: "RADIOGRAFIA DE RODILLA (AP, LATERAL)", ServiceName: "Radiografia", RequiredSpaces: 1, IsActive: true},
 }
 
 const emgFirstOrder = `[{"cups_code":"891509","cups_name":"NEUROCONDUCCION (CADA NERVIO)","quantity":4},` +

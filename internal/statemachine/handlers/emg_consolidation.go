@@ -34,6 +34,21 @@ const (
 
 var emgDepKeys = []string{ctxEmgDepCups, ctxEmgDepUnread, ctxEmgOrderDoubted}
 
+// ctxEmgFirstOrderLeft son los procedimientos de la primera orden que quedaron sin agendar porque el paciente mandó otra
+// en vez de la de EMG: para el aviso de «¿Es correcto?» y el resumen del asesor. Dura hasta que una orden traiga la EMG,
+// la escriba un asesor o empiece otro trámite.
+const ctxEmgFirstOrderLeft = "emg_first_order_left"
+
+// firstOrderLeftNotice es el aviso al paciente, delante de «¿Es correcto?».
+const firstOrderLeftNotice = "⚠️ Lo de tu orden anterior *no quedará agendado* con esta: para eso hace falta la orden de la *electromiografía (EMG)*.\n\n"
+
+func firstOrderNotice(left bool) string {
+	if left {
+		return firstOrderLeftNotice
+	}
+	return ""
+}
+
 // readingEmgOrder dice si la orden en curso es la de EMG, con lo de la 1.ª guardado.
 func readingEmgOrder(sess *session.Session) bool {
 	return sess != nil && sess.GetContext(ctxEmgDepCups) != ""
@@ -42,10 +57,25 @@ func readingEmgOrder(sess *session.Session) bool {
 // otherOrderAfterDoubt dice si, tras una duda en la orden de EMG, el paciente mandó otra orden: la foto no trae nada
 // del bloque de la EMG, ni por código ni por nombre. Unida a la primera pediría otra vez la EMG y no se agendaría.
 func otherOrderAfterDoubt(sess *session.Session, read []services.CUPSEntry) bool {
-	return readingEmgOrder(sess) && sess.GetContext(ctxEmgOrderDoubted) != "" &&
-		!slices.ContainsFunc(read, func(c services.CUPSEntry) bool {
-			return !c.FirstOrder && services.InEmgBlock(c.Code, c.Name)
-		})
+	return readingEmgOrder(sess) && sess.GetContext(ctxEmgOrderDoubted) != "" && sess.GetContext(ctxOrderFileRead) != "" && !mayBringEmg(read)
+}
+
+// mayBringEmg dice si lo que leyó la foto (sin lo de la primera orden) trae algo del bloque de la EMG, o puede traerlo.
+func mayBringEmg(read []services.CUPSEntry) bool {
+	return slices.ContainsFunc(read, func(c services.CUPSEntry) bool {
+		return !c.FirstOrder && services.MayBeEmgBlock(c.Code, c.Name)
+	})
+}
+
+// firstOrderLeftNames son los nombres de lo guardado de la primera orden, para el asesor.
+func firstOrderLeftNames(sess *session.Session) []string {
+	var cups []services.CUPSEntry
+	_ = json.Unmarshal([]byte(sess.GetContext(ctxEmgDepCups)), &cups)
+	names := make([]string, 0, len(cups))
+	for _, c := range cups {
+		names = append(names, fmt.Sprintf("%s (%s x%d)", listedName(c.Name), c.Code, max(c.Quantity, 1)))
+	}
+	return names
 }
 
 // askEmgOrderPrompt arma el prompt "¿tienes la orden de la EMG?".

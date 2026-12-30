@@ -2,9 +2,12 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
 	"github.com/neuro-bot/neuro-bot/internal/config"
@@ -21,6 +24,7 @@ type emgJourney struct {
 	t    *testing.T
 	m    *sm.Machine
 	sess *session.Session
+	last *sm.StateResult
 	url  string
 }
 
@@ -45,6 +49,7 @@ func (j *emgJourney) send(want string, msg bird.InboundMessage) *sm.StateResult 
 	j.t.Helper()
 	res := processMsg(j.t, j.m, j.sess, msg)
 	persist(j.sess, res)
+	j.last = res
 	if j.sess.CurrentState != want {
 		j.t.Fatalf("paso = %s, quiero %s", j.sess.CurrentState, want)
 	}
@@ -76,6 +81,19 @@ func (j *emgJourney) giveBack(value string) {
 		}
 	}
 	j.t.Fatalf("el menú no ofrece %s", value)
+}
+
+// toldFirstOrderLeft dice si «¿Es correcto?» avisa de que la primera orden no queda agendada, en un solo envío.
+func (j *emgJourney) toldFirstOrderLeft() bool {
+	j.t.Helper()
+	if len(j.last.Messages) != 1 {
+		j.t.Fatalf("mensajes = %d, quiero uno", len(j.last.Messages))
+	}
+	bm, ok := j.last.Messages[0].(*sm.ButtonMessage)
+	if !ok || utf8.RuneCountInString(bm.Text) > maxButtonBodyRunes {
+		j.t.Fatalf("mensaje = %+v", j.last.Messages[0])
+	}
+	return strings.Contains(bm.Text, firstOrderLeftNotice)
 }
 
 // booked confirma lo leído y devuelve los códigos que van a la cita, con repetidos si los hay.
@@ -115,6 +133,10 @@ func TestEmgJourney_OtherOrderAfterDoubt(t *testing.T) {
 			j.photo(sm.StateEscalated)
 			j.giveBack(option)
 			j.photo(sm.StateConfirmOCRResult)
+			// Solo se avisa a quien no eligió mandar otra orden: la foto que esperaba el bot era la de EMG.
+			if told := j.toldFirstOrderLeft(); told != (option == "pedir_orden_emg") {
+				t.Errorf("aviso de la primera orden = %v", told)
+			}
 			for _, k := range emgDepKeys {
 				if v := j.sess.GetContext(k); v != "" {
 					t.Errorf("%s sigue guardada: %s", k, v)
@@ -244,5 +266,187 @@ func TestValidateOCRMenu_BothPhotoOptions(t *testing.T) {
 	}
 	if !strings.Contains(other.Label, "OTRA orden") {
 		t.Errorf("el rótulo no dice que es otra orden: %q", other.Label)
+	}
+}
+
+// ordersReading es una lectura con esos renglones (código, nombre y cantidad).
+func ordersReading(t *testing.T, cups ...services.CUPSEntry) string {
+	t.Helper()
+	content, err := json.Marshal(map[string]any{"success": true, "cups": cups})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": string(content)}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// Dos renglones parecidos de órdenes distintas son dos estudios: quedan los dos, tras una duda o con la primera foto.
+func TestEmgJourney_SimilarLinesStay(t *testing.T) {
+	nc := services.CUPSEntry{Code: "891509", Name: "NEUROCONDUCCION", Quantity: 4}
+	emg := services.CUPSEntry{Code: "930860", Name: "ELECTROMIOGRAFIA EN CADA EXTREMIDAD", Quantity: 1}
+	for name, tc := range map[string]struct {
+		first, photo services.CUPSEntry
+		units        int // las de los dos renglones
+	}{
+		"superiores e inferiores": {
+			services.CUPSEntry{Code: "891514", Name: "ONDA F MIEMBROS SUPERIORES", Quantity: 2},
+			services.CUPSEntry{Code: "891514", Name: "ONDA F MIEMBROS INFERIORES", Quantity: 2},
+			4,
+		},
+		"izquierda y derecha": {
+			services.CUPSEntry{Code: "873420", Name: "RX RODILLA IZQUIERDA", Quantity: 1},
+			services.CUPSEntry{Code: "873420", Name: "RX RODILLA DERECHA", Quantity: 1},
+			2,
+		},
+		"con y sin sufijo": {
+			services.CUPSEntry{Code: "891514-3", Name: "ONDA F", Quantity: 1},
+			services.CUPSEntry{Code: "891514", Name: "ONDA F", Quantity: 2},
+			3,
+		},
+		"con y sin sufijo, la misma cantidad": {
+			services.CUPSEntry{Code: "891514-3", Name: "ONDA F", Quantity: 1},
+			services.CUPSEntry{Code: "891514", Name: "ONDA F", Quantity: 1},
+			2,
+		},
+	} {
+		for _, doubted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, con duda %v", name, doubted), func(t *testing.T) {
+				readings := []string{ordersReading(t, nc, tc.first)}
+				if doubted {
+					readings = append(readings, emgDoubtReading)
+				}
+				j := newEmgJourney(t, append(readings, ordersReading(t, emg, tc.photo))...)
+				j.untilEmgOrder()
+				if doubted {
+					j.photo(sm.StateEscalated)
+					j.giveBack("pedir_orden_emg")
+				}
+				j.photo(sm.StateConfirmOCRResult)
+				var cups []services.CUPSEntry
+				if err := json.Unmarshal([]byte(j.sess.GetContext("ocr_cups_json")), &cups); err != nil {
+					t.Fatal(err)
+				}
+				lines, units := 0, 0
+				for _, c := range cups {
+					if strings.HasPrefix(c.Code, tc.photo.Code) {
+						lines, units = lines+1, units+c.Quantity
+					}
+				}
+				if len(cups) != 4 || lines != 2 || units != tc.units {
+					t.Errorf("%d renglones de %s con %d unidades, quiero 2 con %d: %+v", lines, tc.photo.Code, units, tc.units, cups)
+				}
+				j.booked()
+				if raw := j.sess.GetContext("procedures_json"); strings.Contains(raw, "read_as") {
+					t.Errorf("lo leído no pasa a la cita: %s", raw)
+				}
+			})
+		}
+	}
+}
+
+// Una orden mixta con la EMG escrita de otra forma no se separa.
+func TestEmgJourney_MixedOrderIsNotSplit(t *testing.T) {
+	j := newEmgJourney(t, emgFirstReading, emgDoubtReading, ordersReading(t,
+		services.CUPSEntry{Code: "883230", Name: "RM COLUMNA LUMBOSACRA SIMPLE", Quantity: 1},
+		services.CUPSEntry{Name: "ELECTROMIGRAFIA", Quantity: 1}))
+	j.untilEmgOrder()
+	j.photo(sm.StateEscalated)
+	j.giveBack("pedir_orden_emg")
+	processed := processMsg(t, j.m, j.sess, imageMsg(j.url))
+	persist(j.sess, processed)
+	if raw := j.sess.GetContext("ocr_cups_json"); !strings.Contains(raw, "891514") {
+		t.Errorf("se perdió lo de la primera orden: %s", raw)
+	}
+	if v := j.sess.GetContext(ctxEmgFirstOrderLeft); v != "" {
+		t.Errorf("no se dejó nada: %s", v)
+	}
+}
+
+// Dejar la primera orden queda en la traza, sin nada del paciente, y en el resumen del asesor aunque escale después.
+// Lo repite el retorno sin dato del agente y se olvida con otro trámite.
+func TestEmgJourney_FirstOrderLeftIsRecorded(t *testing.T) {
+	j := newEmgJourney(t, emgFirstReading, emgDoubtReading, emgMRIReading)
+	j.untilEmgOrder()
+	j.photo(sm.StateEscalated)
+	j.giveBack("pedir_orden_emg")
+	j.photo(sm.StateConfirmOCRResult)
+	i := slices.IndexFunc(j.last.Events, func(e sm.Event) bool { return e.Type == "emg_first_order_left" })
+	if i < 0 {
+		t.Fatalf("falta el evento: %+v", j.last.Events)
+	}
+	if data := j.last.Events[i].Data; len(data) != 1 || data["cups"] != 2 {
+		t.Errorf("evento = %+v", data)
+	}
+	// El retorno sin dato del agente repite el aviso.
+	resumed := testSess(sm.StateConfirmOCRResult)
+	for k, v := range j.sess.Context {
+		resumed.SetContext(k, v)
+	}
+	resumed.SetContext(sm.CtxAgentResumeTurn, "1")
+	res := processMsg(t, j.m, resumed, textM(""))
+	if bm, ok := res.Messages[0].(*sm.ButtonMessage); !ok || !strings.Contains(bm.Text, firstOrderLeftNotice) {
+		t.Errorf("el retorno no repite el aviso: %+v", res.Messages[0])
+	}
+	j.booked()
+	doc := &summaryDoc{}
+	writeOrderGroup(doc, j.sess, false)
+	if text := fmt.Sprintf("%+v", *doc.groups[0]); !strings.Contains(text, "NEUROCONDUCCION") || !strings.Contains(text, "ONDA F") {
+		t.Errorf("el resumen no dice qué quedó sin agendar: %s", text)
+	}
+	for name, res := range map[string]*sm.StateResult{"agendar": startAgendarFlow(sm.NewResult(sm.StateAskClientType))} {
+		if !hasClear(res, ctxEmgFirstOrderLeft) {
+			t.Errorf("%s no la olvida", name)
+		}
+	}
+	res, err := terminatedHandler()(context.Background(), j.sess, textM(""))
+	if err != nil || !hasClear(res, ctxEmgFirstOrderLeft) {
+		t.Errorf("el fin de la sesión no la olvida (%v)", err)
+	}
+}
+
+// Una orden que trae la EMG ya no deja nada fuera.
+func TestValidateOCR_FirstOrderLeftEndsWithEmg(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cups string
+		file string
+		kept bool
+	}{
+		"otra hoja sin EMG":     {`[{"cups_code":"883230","cups_name":"RESONANCIA","quantity":1}]`, "1", true},
+		"otra hoja con la EMG":  {`[{"cups_code":"930860","cups_name":"ELECTROMIOGRAFIA","quantity":1}]`, "1", false},
+		"los CUPS de un asesor": {`[{"cups_code":"883230","quantity":1}]`, "", false},
+	} {
+		n := 0
+		sess := testSess(sm.StateValidateOCR)
+		sess.SetContext(ctxEmgFirstOrderLeft, "ONDA F")
+		sess.SetContext("ocr_cups_json", tc.cups)
+		sess.SetContext(ctxOrderFileRead, tc.file)
+		res, err := validateOCRHandler(catalogRepo(emgCatalog, &n), nil, nil)(context.Background(), sess, textM(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		persist(sess, res)
+		if got := sess.GetContext(ctxEmgFirstOrderLeft) != ""; got != tc.kept {
+			t.Errorf("%s: sigue = %v", name, got)
+		}
+	}
+}
+
+// Los CUPS que escribe un asesor tras la duda reemplazan la orden: el paciente no lee que quedó algo por fuera.
+func TestValidateOCR_AgentCupsAfterDoubtHaveNoNotice(t *testing.T) {
+	n := 0
+	sess := testSess(sm.StateValidateOCR)
+	sess.SetContext(ctxEmgDepCups, emgFirstOrder)
+	sess.SetContext(ctxEmgOrderDoubted, "1")
+	sess.SetContext("ocr_cups_json", `[{"cups_code":"883230","quantity":1}]`)
+	res, err := validateOCRHandler(catalogRepo(emgCatalog, &n), nil, nil)(context.Background(), sess, textM(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bm, ok := res.Messages[len(res.Messages)-1].(*sm.ButtonMessage)
+	if !ok || strings.Contains(bm.Text, firstOrderLeftNotice) || res.UpdateCtx[ctxEmgFirstOrderLeft] != "" {
+		t.Errorf("sobra el aviso: %+v", res.Messages)
 	}
 }

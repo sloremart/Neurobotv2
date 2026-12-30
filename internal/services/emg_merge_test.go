@@ -2,7 +2,6 @@ package services
 
 import (
 	"encoding/json"
-	"slices"
 	"testing"
 )
 
@@ -39,73 +38,81 @@ func TestMergeEmgAndDependentCups(t *testing.T) {
 	}
 }
 
-// Lo que traen las dos órdenes entra una sola vez, con la cantidad mayor de las dos: ni se suma la misma solicitud
-// ni se agenda menos de lo que pide alguna. El orden de las fotos no importa.
-func TestMergeEmgAndDependentCups_RepeatedInBothOrders(t *testing.T) {
-	type line struct {
-		code string
-		qty  int
+// Un renglón de la primera orden se quita solo si la foto trae el mismo sin lugar a duda; con cualquier diferencia
+// quedan los dos.
+func TestMergeEmgAndDependentCups_OnlyIdenticalLines(t *testing.T) {
+	photo := CUPSEntry{Code: "891514", Name: "ONDA F  miembros", Quantity: 2, Observations: "Izquierda"}
+	first := func(change func(*CUPSEntry)) CUPSEntry {
+		c := CUPSEntry{Code: "891514", Name: "Ónda F MIEMBROS", Quantity: 2, Observations: "IZQUIERDA "}
+		change(&c)
+		return c
 	}
 	for name, tc := range map[string]struct {
-		photo []CUPSEntry
-		first string
-		want  []line
+		first []CUPSEntry
+		want  int
 	}{
-		"la misma cantidad": {
-			[]CUPSEntry{{Code: "930860", Quantity: 2}, {Code: "891514", Quantity: 2}},
-			`[{"cups_code":"891509","quantity":4},{"cups_code":"891514","quantity":2}]`,
-			[]line{{"930860", 2}, {"891514", 2}, {"891509", 4}},
-		},
-		"más en la primera": {
-			[]CUPSEntry{{Code: "930860", Quantity: 1}, {Code: "891514"}},
-			`[{"cups_code":"891514","quantity":2}]`,
-			[]line{{"930860", 1}, {"891514", 2}},
-		},
-		"más en la foto": {
-			[]CUPSEntry{{Code: "891514", Quantity: 4}},
-			`[{"cups_code":"891514","quantity":2}]`,
-			[]line{{"891514", 4}},
-		},
-		"dos renglones de una orden suman entre ellos": {
-			[]CUPSEntry{{Code: "891514", Quantity: 3}},
-			`[{"cups_code":"891514","quantity":2},{"cups_code":"891514","quantity":2}]`,
-			[]line{{"891514", 2}, {"891514", 2}},
-		},
-		"la cantidad pegada al código": {
-			[]CUPSEntry{{Code: "891509-8", Quantity: 1}},
-			`[{"cups_code":"891509","quantity":4}]`,
-			[]line{{"891509-8", 1}},
-		},
-		"un sufijo que es otro procedimiento": {
-			[]CUPSEntry{{Code: "879523-1", Quantity: 1}},
-			`[{"cups_code":"879523","quantity":1}]`,
-			[]line{{"879523-1", 1}, {"879523", 1}},
-		},
-		"sin código no se quita nada": {
-			[]CUPSEntry{{Name: "EMG"}},
-			`[{"cups_name":"ONDA F"}]`,
-			[]line{{"", 0}, {"", 0}},
-		},
+		"idéntico":                {[]CUPSEntry{first(func(*CUPSEntry) {})}, 1},
+		"otro nombre":             {[]CUPSEntry{first(func(c *CUPSEntry) { c.Name = "ONDA F MIEMBROS SUPERIORES" })}, 2},
+		"otra cantidad":           {[]CUPSEntry{first(func(c *CUPSEntry) { c.Quantity = 3 })}, 2},
+		"otro sufijo":             {[]CUPSEntry{first(func(c *CUPSEntry) { c.Code = "891514-3" })}, 2},
+		"otras observaciones":     {[]CUPSEntry{first(func(c *CUPSEntry) { c.Observations = "DERECHA" })}, 2},
+		"otra sedación":           {[]CUPSEntry{first(func(c *CUPSEntry) { c.IsSedated = true })}, 2},
+		"otro contraste":          {[]CUPSEntry{first(func(c *CUPSEntry) { c.IsContrasted = true })}, 2},
+		"dos veces en la 1.ª":     {[]CUPSEntry{first(func(*CUPSEntry) {}), first(func(*CUPSEntry) {})}, 2},
+		"validado, leído igual":   {[]CUPSEntry{first(func(c *CUPSEntry) { c.Name = "ONDA F (POR NERVIO)"; c.ReadAs = photo.ReadKey() })}, 1},
+		"validado, leído de otro": {[]CUPSEntry{first(func(c *CUPSEntry) { c.ReadAs = "891514-3|ONDA F MIEMBROS" })}, 2},
 	} {
-		t.Run(name, func(t *testing.T) {
-			raw, _, _ := MergeEmgAndDependentCups(tc.photo, tc.first)
-			var cups []CUPSEntry
-			if err := json.Unmarshal([]byte(raw), &cups); err != nil {
-				t.Fatal(err)
-			}
-			got := make([]line, 0, len(cups))
-			for _, c := range cups {
-				got = append(got, line{c.Code, c.Quantity})
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("unión = %v, quiero %v", got, tc.want)
-			}
-		})
+		raw, _ := json.Marshal(tc.first)
+		merged, _, _ := MergeEmgAndDependentCups([]CUPSEntry{photo}, string(raw))
+		var got []CUPSEntry
+		if err := json.Unmarshal([]byte(merged), &got); err != nil || len(got) != tc.want {
+			t.Errorf("%s: quedan %d renglones, quiero %d: %s", name, len(got), tc.want, merged)
+		}
 	}
-	// La sedación que solo pide el renglón que se quita no se pierde.
-	raw, _, _ := MergeEmgAndDependentCups([]CUPSEntry{{Code: "891514", Quantity: 2}}, `[{"cups_code":"891514","quantity":1,"is_sedated":true}]`)
-	var cups []CUPSEntry
-	if err := json.Unmarshal([]byte(raw), &cups); err != nil || len(cups) != 1 || !cups[0].IsSedated {
-		t.Errorf("sedación perdida: %s", raw)
+	// Sin código no se sabe que sean el mismo.
+	merged, _, _ := MergeEmgAndDependentCups([]CUPSEntry{{Name: "ONDA F"}}, `[{"cups_name":"ONDA F"}]`)
+	var got []CUPSEntry
+	if _ = json.Unmarshal([]byte(merged), &got); len(got) != 2 {
+		t.Errorf("sin código: %s", merged)
+	}
+}
+
+// Tras una duda, ante cualquier seña de EMG (o un nombre sin código que no se sabe qué es) la foto no se separa.
+func TestMayBeEmgBlock(t *testing.T) {
+	for _, c := range []struct {
+		code, name string
+		want       bool
+	}{
+		{"930860", "", true},
+		{"891509-8", "CUALQUIER COSA", true},
+		{"", "ELECTROMIGRAFIA", true},
+		{"", "E.M.G. MMSS", true},
+		{"", "E M G", true},
+		{"", "NCV", true},
+		{"", "TEST DE LAMBERT", true},
+		{"", "ELECTRODIAGNOSTICO", true},
+		{"", "Velocidades de conducción", true},
+		{"", "ONDA F", true},
+		{"", "REFLEJO H", true},
+		{"999999", "ELECTROMIGRAFIA", true},
+		{"", "RM COLUMNA Y E.M.G.", true},
+		{"", "ONDAS DE CHOQUE Y EMG", true},
+		{"", "ELCTRMGRAFIA", true},
+		{"", "ESTUDIO NEUROFISIOLOGICO", true},
+		{"M545", "ESTUDIO", true},
+		{"9308", "ESTUDIO", true},
+		{"", "ONDAS DE CHOQUE", false},
+		{"930000", "ONDAS DE CHOQUE", false},
+		{"", "AUDIOMETRIA POR CONDUCCIÓN AÉREA", false},
+		{"954107", "CONDUCCION AEREA Y OSEA", false},
+		{"883230", "RM COLUMNA", false},
+		{"", "RM COLUMNA", false},
+		{"", "RX RODILLA DX: ARTROSIS", false},
+		{"", "CONSULTA DE CONTROL", false},
+		{"903895", "CREATININA", false},
+	} {
+		if got := MayBeEmgBlock(c.code, c.name); got != c.want {
+			t.Errorf("%q %q = %v", c.code, c.name, got)
+		}
 	}
 }

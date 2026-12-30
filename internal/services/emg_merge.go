@@ -2,98 +2,53 @@ package services
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/neuro-bot/neuro-bot/internal/utils"
 )
 
 // MergeEmgAndDependentCups fusiona los CUPS de la orden EMG (2ª orden) con los dependientes
 // guardados de la 1ª orden (emg_dep_cups_json). Devuelve el JSON combinado para ocr_cups_json y
 // cuántos renglones quedaron de cada orden. Un depCupsJSON vacío o inválido → solo los EMG.
 //
-// Lo que traen las dos es la misma solicitud escrita dos veces: queda lo de la orden que pide más unidades, sin
-// sumarlas (sumar cobraría dos veces la misma; la menor dejaría sin agendar parte de lo pedido). Dentro de una misma
-// orden los renglones repetidos se respetan. Lo que solo trae la primera va marcado (CUPSEntry.FirstOrder).
+// Un renglón de la primera se quita solo si la de EMG trae el mismo sin lugar a duda (sameOrderLine), uno por uno; con
+// cualquier diferencia quedan los dos. Lo que solo trae la primera va marcado (CUPSEntry.FirstOrder).
 func MergeEmgAndDependentCups(emgCups []CUPSEntry, depCupsJSON string) (string, int, int) {
 	var depCups []CUPSEntry
 	if depCupsJSON != "" {
 		_ = json.Unmarshal([]byte(depCupsJSON), &depCups)
 	}
-	emgCups = slices.Clone(emgCups)
+	unmatched := slices.Clone(emgCups)
+	depCups = slices.DeleteFunc(depCups, func(dep CUPSEntry) bool {
+		i := slices.IndexFunc(unmatched, func(c CUPSEntry) bool { return sameOrderLine(c, dep) })
+		if i < 0 {
+			return false
+		}
+		unmatched = slices.Delete(unmatched, i, i+1)
+		return true
+	})
 	for i := range depCups {
 		depCups[i].FirstOrder = true
-	}
-	for _, key := range mergeKeys(depCups) {
-		inEmg, inDep := unitsOf(emgCups, key), unitsOf(depCups, key)
-		switch {
-		case inEmg == 0:
-		case inEmg >= inDep:
-			emgCups, depCups = dropRepeated(emgCups, depCups, key)
-		default:
-			depCups, emgCups = dropRepeated(depCups, emgCups, key)
-		}
 	}
 	mergedJSON, _ := json.Marshal(slices.Concat(emgCups, depCups))
 	return string(mergedJSON), len(emgCups), len(depCups)
 }
 
-// mergeKey identifica un procedimiento en las dos órdenes: en el bloque de la EMG el sufijo del código es la cantidad;
-// en los demás puede ser otro procedimiento.
-func mergeKey(c CUPSEntry) string {
-	code := strings.TrimSpace(c.Code)
-	if base := fisiatriaBlockCode(code); base != "" {
-		return base
+// sameOrderLine dice si dos órdenes traen el mismo renglón: el código y el nombre como venían escritos, la cantidad, la
+// sedación, el contraste y las observaciones. Sin código no se sabe.
+func sameOrderLine(a, b CUPSEntry) bool {
+	line := func(c CUPSEntry) string {
+		return fmt.Sprintf("%s|%d|%t|%t|%s", c.ReadKey(), max(c.Quantity, 1), c.IsSedated, c.IsContrasted, foldLine(c.Observations))
 	}
-	return code
+	return !strings.HasPrefix(a.ReadKey(), "|") && line(a) == line(b)
 }
 
-// mergeKeys son los procedimientos con código de la lista, sin repetir.
-func mergeKeys(cups []CUPSEntry) []string {
-	var keys []string
-	for _, c := range cups {
-		if key := mergeKey(c); key != "" && !slices.Contains(keys, key) {
-			keys = append(keys, key)
-		}
+// ReadKey es el código y el nombre como venían en la orden, sin mayúsculas, tildes ni espacios de más.
+func (c CUPSEntry) ReadKey() string {
+	if c.ReadAs != "" {
+		return c.ReadAs
 	}
-	return keys
+	return foldLine(c.Code) + "|" + foldLine(c.Name)
 }
 
-// unitsOf son las unidades que la orden pide de un procedimiento; 0 si no lo trae.
-func unitsOf(cups []CUPSEntry, key string) int {
-	units := 0
-	for _, c := range cups {
-		if mergeKey(c) != key {
-			continue
-		}
-		n := max(c.Quantity, 1)
-		if fisiatriaBlockCode(key) != "" {
-			n *= utils.CupQuantity(strings.TrimSpace(c.Code))
-		}
-		units += n
-	}
-	return units
-}
-
-// dropRepeated quita de drop el procedimiento, que ya está en keep, y pasa a keep la sedación, el contraste y las
-// observaciones que solo dijera el renglón que se quita.
-func dropRepeated(keep, drop []CUPSEntry, key string) (kept, rest []CUPSEntry) {
-	first := slices.IndexFunc(keep, func(c CUPSEntry) bool { return mergeKey(c) == key })
-	for i := range keep {
-		if mergeKey(keep[i]) == key {
-			keep[i].FirstOrder = false // lo traen las dos
-		}
-	}
-	for _, c := range drop {
-		if mergeKey(c) != key {
-			rest = append(rest, c)
-			continue
-		}
-		keep[first].IsSedated = keep[first].IsSedated || c.IsSedated
-		keep[first].IsContrasted = keep[first].IsContrasted || c.IsContrasted
-		if strings.TrimSpace(keep[first].Observations) == "" {
-			keep[first].Observations = c.Observations
-		}
-	}
-	return keep, rest
-}
+func foldLine(text string) string { return strings.Join(strings.Fields(FoldText(text)), " ") }

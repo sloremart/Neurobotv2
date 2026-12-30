@@ -274,7 +274,7 @@ func TestValidateOCR_DiscardedNoCodeIsNotedWhenTheOrderEscalatesForAnotherReason
 // El nombre de la orden va en una línea y acotado.
 func TestOCRSummary_OrderNameIsOneLine(t *testing.T) {
 	cups := []services.CUPSEntry{{Code: "1", Name: "RM", OrderName: "RM DE\nRODILLA *DERECHA* " + strings.Repeat("X", 80), Quantity: 1}}
-	msgs := ocrSummaryMessages(cups, 0)
+	msgs := ocrSummaryMessages("", cups, 0)
 	bm, ok := msgs[0].(*sm.ButtonMessage)
 	if len(msgs) != 1 || !ok {
 		t.Fatalf("una lista corta va en un solo mensaje con botones: %+v", msgs)

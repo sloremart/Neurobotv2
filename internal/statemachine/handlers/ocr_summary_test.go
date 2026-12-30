@@ -51,7 +51,7 @@ func TestOCRSummary_ShortListIsOneMessageAsToday(t *testing.T) {
 		{Code: "930810", Name: "ELECTROMIOGRAFIA", Quantity: 4},
 		{Code: "891509", Name: "NEUROCONDUCCION", Quantity: 1},
 	}
-	msgs := ocrSummaryMessages(cups, 1)
+	msgs := ocrSummaryMessages("", cups, 1)
 	if len(msgs) != 1 {
 		t.Fatalf("una lista corta va en un solo mensaje, got %d", len(msgs))
 	}
@@ -74,7 +74,7 @@ func TestOCRSummary_LongListGoesCompleteBeforeTheButtons(t *testing.T) {
 	for _, n := range []int{15, 120} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			cups := longOrder(n)
-			texts, bm := splitSummary(t, ocrSummaryMessages(cups, 3))
+			texts, bm := splitSummary(t, ocrSummaryMessages("", cups, 3))
 			if len(texts) == 0 {
 				t.Fatal("la lista larga va en un texto aparte")
 			}
@@ -126,5 +126,21 @@ func TestConfirmOCRResult_ResumeWithLongListKeepsItWhole(t *testing.T) {
 	texts, bm := splitSummary(t, res.Messages)
 	if len(texts) == 0 || bm.Text != "¿Es correcto?" {
 		t.Errorf("quería la lista aparte y la pregunta con botones, got %d textos y %q", len(texts), bm.Text)
+	}
+}
+
+// El aviso de la primera orden va junto a la pregunta y no desborda los botones, ni con la lista larga y el máximo de
+// renglones pendientes.
+func TestOCRSummary_FirstOrderNoticeFits(t *testing.T) {
+	var pending []pendingLine
+	for range maxPendingShown + 5 {
+		pending = append(pending, pendingLine{Name: strings.Repeat("Ñ", 2*maxOrderNameRunes)})
+	}
+	for _, n := range []int{1, 15} {
+		msgs := ocrSummaryMessages(firstOrderNotice(true), longOrder(n), 12, pending...)
+		_, bm := splitSummary(t, msgs)
+		if c := utf8.RuneCountInString(bm.Text); c > maxButtonBodyRunes || !strings.Contains(bm.Text, firstOrderLeftNotice) {
+			t.Errorf("%d procedimientos: cuerpo de %d caracteres: %q", n, c, bm.Text)
+		}
 	}
 }

@@ -692,10 +692,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   contradecirlo, `SameStudyRead`; parecerse no basta), y el asesor lo ve también tras «Sí, correcto».
 - Duda en la orden de EMG (la 2.ª): lo leído de la primera (`emg_dep_cups_json`, `emg_dep_unread_names`) se conserva mientras la foto siga en duda o ilegible, y
   VALIDATE_OCR ofrece al asistente y al asesor dos salidas: `pedir_orden_emg` primero (la misma orden; reemplaza solo la de EMG) y `pedir_orden` (OTRA orden; borra lo
-  guardado). «Intentar de nuevo» va a UPLOAD_EMG_ORDER. Tras una duda (`emg_order_doubted`), una foto que no trae nada del bloque de la EMG (`services.InEmgBlock`, por código o
-  nombre) no se une: sigue sola, y al darse por buena se borra lo guardado; la primera foto, sin duda previa, se une siempre. Lo guardado se borra también con los CUPS de un
-  asesor, al leer otra orden, al elegir en el menú y al terminar. Al unir (`MergeEmgAndDependentCups`), un código que traen las dos órdenes entra una vez, con las unidades de
-  la que pide más (en el bloque de la EMG el sufijo es la cantidad); lo que solo trae la primera va marcado `first_order` hasta validarse.
+  guardado). «Intentar de nuevo» va a UPLOAD_EMG_ORDER. Tras una duda (`emg_order_doubted`), una foto que no trae nada del bloque de la EMG no se une:
+  sigue sola, y al darse por buena se borra lo guardado (`services.MayBeEmgBlock`: por código o por nombre, con siglas y errores; un nombre sin código que no se sabe qué es cuenta
+  como EMG: conservar es lo seguro). Entonces «¿Es correcto?» avisa que lo de la orden anterior no quedará agendado sin la de EMG (`emg_first_order_left`, también evento sin PII y
+  «Orden anterior sin agendar» en el resumen del asesor, hasta que una orden traiga la EMG, la escriba un asesor o empiece otro trámite); la primera foto, sin duda previa, se une siempre. Lo guardado se borra también con los CUPS de un
+  asesor, al leer otra orden, al elegir en el menú y al terminar. Al unir (`MergeEmgAndDependentCups`), un renglón de la primera se quita solo si la foto trae el
+  mismo sin lugar a duda (código con sufijo y nombre como venían escritos —`read_as`, que no pasa a la cita—, cantidad, observaciones, sedación y contraste); si no, quedan los dos; lo que solo trae la primera va marcado `first_order` hasta validarse.
 - CUPS escritos por el asesor: uno que no está en el catálogo (o todos inactivos) se le rechaza a él (`AgentUnknownCupsProblem`, en
   `/bot cups` y en el campo de Néctar) y no llega al paciente; un fallo del catálogo o un estudio especial no se rechaza.
 - Sin código en la orden (decisión del dueño, 2026-11-03): el prompt de visión YA NO lleva el catálogo ni elige

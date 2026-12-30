@@ -1134,6 +1134,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		var doubtCandidates []string
 		// pending: los renglones en duda de esta pasada (order_partial.go).
 		var pending []pendingLine
+		// otherOrder: esta foto es de otra orden y se separó de la primera, que esperaba la EMG. firstOrderLeft: lo de la
+		// primera queda sin agendar, por esta foto o por una anterior de la misma orden.
+		var otherOrder, firstOrderLeft bool
 		validated := false
 		// onlyDiagnosis: todos los códigos de la orden eran de diagnóstico.
 		onlyDiagnosis := false
@@ -1169,6 +1172,14 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			} else if readingEmgOrder(sess) {
 				res.WithContext(ctxEmgOrderDoubted, "1")
 			}
+			switch {
+			case otherOrder && res.NextState != sm.StateEscalateToAgent:
+				left := firstOrderLeftNames(sess)
+				res.WithContext(ctxEmgFirstOrderLeft, strings.Join(left, "; ")).
+					WithEvent("emg_first_order_left", map[string]interface{}{"cups": len(left)})
+			case !firstOrderLeft && sess.GetContext(ctxEmgFirstOrderLeft) != "":
+				res.WithClearCtx(ctxEmgFirstOrderLeft)
+			}
 			noteValidatedOrder(sess, res, onlyDiagnosis, swappedCodes > 0 && realCodes+foreignCodes == 0)
 			if notProvidedNotice != "" {
 				res.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: notProvidedNotice}}, res.Messages...)
@@ -1198,8 +1209,12 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				WithEvent("ocr_parse_error", map[string]interface{}{"error": err.Error()}), nil
 		}
 
+		for i := range cups {
+			cups[i].ReadAs = cups[i].ReadKey()
+		}
 		// Tras una duda en la orden de EMG, una foto de otra orden sigue sola: sin lo de la primera.
-		otherOrder := otherOrderAfterDoubt(sess, cups)
+		otherOrder = otherOrderAfterDoubt(sess, cups)
+		firstOrderLeft = otherOrder || sess.GetContext(ctxEmgFirstOrderLeft) != "" && sess.GetContext(ctxOrderFileRead) != "" && !mayBringEmg(cups)
 		if otherOrder {
 			cups = slices.DeleteFunc(cups, func(c services.CUPSEntry) bool { return c.FirstOrder })
 		}
@@ -1715,7 +1730,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		} else {
 			confirm.WithClearCtx(ctxOCRPendingLines)
 		}
-		confirm.Messages = append(confirm.Messages, ocrSummaryMessages(cups, len(skipped), lines...)...)
+		confirm.Messages = append(confirm.Messages, ocrSummaryMessages(firstOrderNotice(firstOrderLeft), cups, len(skipped), lines...)...)
 		return confirm, nil
 	}
 }
@@ -1725,10 +1740,11 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 // cuerpo de un mensaje con botones (maxButtonBodyRunes) va en uno solo, como siempre; si no, la lista
 // COMPLETA sale antes en texto (en varios si pasa de maxTextRunes) y los botones llevan solo el aviso
 // de omitidos y la pregunta: el paciente confirma lo que vio entero.
+// notice es el aviso de la primera orden (firstOrderNotice), o "".
 // pending son los renglones que no se entendieron: van junto a la pregunta, nunca en silencio.
-func ocrSummaryMessages(cups []services.CUPSEntry, skipped int, pending ...pendingLine) []sm.OutboundMessage {
+func ocrSummaryMessages(notice string, cups []services.CUPSEntry, skipped int, pending ...pendingLine) []sm.OutboundMessage {
 	header := "Detectamos los siguientes procedimientos en tu orden:\n\n"
-	question := pendingNotice(pending) + "¿Es correcto?"
+	question := notice + pendingNotice(pending) + "¿Es correcto?"
 	if skipped > 0 {
 		question = fmt.Sprintf("⚠️ %d procedimiento(s) de tu orden no están disponibles y fueron omitidos.\n\n", skipped) + question
 	}
@@ -1811,7 +1827,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 				var cups []services.CUPSEntry
 				if err := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups); err == nil && len(cups) > 0 {
 					skipped, _ := strconv.Atoi(sess.GetContext("ocr_skipped_count"))
-					result.Messages = ocrSummaryMessages(cups, skipped, pendingLinesOf(sess)...)
+					result.Messages = ocrSummaryMessages(firstOrderNotice(sess.GetContext(ctxEmgFirstOrderLeft) != ""), cups, skipped, pendingLinesOf(sess)...)
 				}
 			}
 			return result, nil
@@ -1834,6 +1850,10 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 				return sm.NewResult(sm.StateCheckEmgConsolidation).
 					WithClearCtx(sm.CtxOCRFailedReads, sm.CtxOrderReading).
 					WithEvent("emg_dependent_only_detected", map[string]interface{}{"cups": len(cups)}), nil
+			}
+
+			for i := range cups {
+				cups[i].ReadAs = "" // solo servía para unir las órdenes
 			}
 
 			// Agrupar por servicio usando reglas institucionales desde BD

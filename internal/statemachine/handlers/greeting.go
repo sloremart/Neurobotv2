@@ -504,6 +504,7 @@ func startAgendarFlow(r *sm.StateResult) *sm.StateResult {
 	return r.
 		WithClearCtx(sm.CtxOrderReading). // otra orden: lo que pasó con la anterior no es suyo
 		WithClearCtx(emgDepKeys...).
+		WithClearCtx(ctxEmgFirstOrderLeft).
 		WithContext("menu_option", "agendar").
 		WithList("Selecciona el tipo de entidad a la que perteneces", "Tipo de entidad",
 			sm.ListSection{
@@ -672,7 +673,7 @@ func forgetMenuUnread(h sm.StateHandler) sm.StateHandler {
 			res.WithClearCtx(sm.CtxMenuUnread)
 		}
 		if res != nil {
-			res.WithClearCtx(emgDepKeys...)
+			res.WithClearCtx(emgDepKeys...).WithClearCtx(ctxEmgFirstOrderLeft)
 		}
 		return res, err
 	}
