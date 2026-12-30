@@ -934,7 +934,7 @@ func buildNotifConfirmDetail(allAppts []domain.Appointment, appt *domain.Appoint
 	)
 
 	if procRepo != nil {
-		var prepText string
+		var preps []services.PrepItem
 		address := ""
 		mapsURL := ""
 		seenCup := make(map[string]bool)
@@ -952,15 +952,7 @@ func buildNotifConfirmDetail(allAppts []domain.Appointment, appt *domain.Appoint
 					address = p.Address
 					mapsURL = p.MapsURL
 				}
-				if p.Preparation != "" {
-					prepText += fmt.Sprintf("\n- Para *%s*: %s", proc.CupName, p.Preparation)
-					if p.VideoURL != "" {
-						prepText += fmt.Sprintf("\n  📹 Video: %s", p.VideoURL)
-					}
-					if p.AudioURL != "" {
-						prepText += fmt.Sprintf("\n  🎵 Audio: %s", p.AudioURL)
-					}
-				}
+				preps = append(preps, services.PrepItem{Name: proc.CupName, Procedure: p})
 			}
 		}
 		if address != "" {
@@ -970,7 +962,7 @@ func buildNotifConfirmDetail(allAppts []domain.Appointment, appt *domain.Appoint
 				msg += fmt.Sprintf("\n*Dirección:* %s", address)
 			}
 		}
-		if prepText != "" {
+		if prepText := services.RenderPreparations(preps, "-", "Video"); prepText != "" {
 			msg += "\n\n*Preparación:*" + prepText
 		}
 	}
@@ -1023,7 +1015,7 @@ func executeConfirmAppointment(ctx context.Context, sess *session.Session, apptS
 
 	// Buscar preparaciones, video/audio y dirección del procedimiento
 	if procRepo != nil {
-		var prepText string
+		var preps []services.PrepItem
 		address := ""
 		mapsURL := ""
 		for _, a := range block {
@@ -1039,15 +1031,7 @@ func executeConfirmAppointment(ctx context.Context, sess *session.Session, apptS
 					address = p.Address
 					mapsURL = p.MapsURL
 				}
-				if p.Preparation != "" {
-					prepText += fmt.Sprintf("\n• Para *%s*: %s", proc.CupName, p.Preparation)
-					if p.VideoURL != "" {
-						prepText += fmt.Sprintf("\n  📹 Ver video: %s", p.VideoURL)
-					}
-					if p.AudioURL != "" {
-						prepText += fmt.Sprintf("\n  🎵 Audio: %s", p.AudioURL)
-					}
-				}
+				preps = append(preps, services.PrepItem{Name: proc.CupName, Procedure: p})
 			}
 		}
 		if address != "" {
@@ -1057,7 +1041,7 @@ func executeConfirmAppointment(ctx context.Context, sess *session.Session, apptS
 				msg += fmt.Sprintf("\n*Dirección:* %s", address)
 			}
 		}
-		if prepText != "" {
+		if prepText := services.RenderPreparations(preps, "•", "Ver video"); prepText != "" {
 			msg += "\n\n📋 *Preparación:*" + prepText
 		}
 	}
@@ -1154,7 +1138,7 @@ func showAppointmentPreparation(ctx context.Context, sess *session.Session, appt
 		return r, nil
 	}
 
-	var prepText string
+	var preps []services.PrepItem
 	var address, mapsURL string
 	seen := make(map[string]bool)
 	for _, appt := range block {
@@ -1167,19 +1151,24 @@ func showAppointmentPreparation(ctx context.Context, sess *session.Session, appt
 			if err != nil || p == nil {
 				continue
 			}
-			if p.Preparation != "" {
-				prepText += fmt.Sprintf("\n\n*%s:*\n%s", proc.CupName, p.Preparation)
-			}
-			if p.VideoURL != "" {
-				prepText += fmt.Sprintf("\n📹 Ver video: %s", p.VideoURL)
-			}
-			if p.AudioURL != "" {
-				prepText += fmt.Sprintf("\n🎵 Audio: %s", p.AudioURL)
-			}
+			preps = append(preps, services.PrepItem{Name: proc.CupName, Procedure: p})
 			if p.Address != "" && address == "" {
 				address = p.Address
 				mapsURL = p.MapsURL
 			}
+		}
+	}
+
+	var prepText string
+	for _, g := range services.GroupPreparations(preps) {
+		if g.Preparation != "" {
+			prepText += fmt.Sprintf("\n\n*%s:*\n%s", services.JoinNames(g.Names), g.Preparation)
+		}
+		if g.VideoURL != "" {
+			prepText += "\n📹 Ver video: " + g.VideoURL
+		}
+		if g.AudioURL != "" {
+			prepText += "\n🎵 Audio: " + g.AudioURL
 		}
 	}
 

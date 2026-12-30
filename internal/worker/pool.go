@@ -1866,7 +1866,7 @@ func (p *MessageWorkerPool) PreEscalationFlush(_ context.Context, sess *session.
 		}
 		messages = kept
 	}
-	for i, m := range statemachine.CoalesceMessages(messages) {
+	for i, m := range statemachine.SplitLongTexts(statemachine.CoalesceMessages(messages)) {
 		if i > 0 {
 			time.Sleep(300 * time.Millisecond)
 		}
@@ -1884,7 +1884,8 @@ func (p *MessageWorkerPool) PreEscalationFlush(_ context.Context, sess *session.
 func (p *MessageWorkerPool) sendAndSave(ctx context.Context, sess *session.Session, phone string, result *statemachine.StateResult) (windowClosed bool) {
 	// Coalescer: los mensajes acumulados del turno (auto-chain: texto de transición + prompt del
 	// siguiente estado) se fusionan en el mínimo de envíos — Bird cobra cada uno por separado.
-	result.Messages = statemachine.CoalesceMessages(result.Messages)
+	// Y lo que WhatsApp rechazaría por largo sale en varios (Néctar lo acepta y falla después, en Meta).
+	result.Messages = statemachine.SplitLongTexts(statemachine.CoalesceMessages(result.Messages))
 	turn := p.currentTurn(phone)
 	// assistantOffMarker: Néctar apagó el asistente (409) o la conversación ya no es del bot (404) en
 	// este turno; tras guardar, el asistente recibe este aviso virtual (ai_agent_send.go). Vacío = no.

@@ -161,3 +161,24 @@ func TestCoalesce_KeepsAuthor(t *testing.T) {
 		t.Fatalf("un firmado no entra en los botones del bot: %#v", out)
 	}
 }
+
+// Un texto que WhatsApp rechazaría por largo sale en varios, en orden y con la misma firma; lo demás no cambia.
+func TestSplitLongTexts(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("palabra ", 700)) // 5.599
+	button := &ButtonMessage{Text: "¿Sigo?"}
+	in := &TextMessage{Text: long, Author: AuthorAssistant, Presents: true}
+	got := SplitLongTexts([]OutboundMessage{&TextMessage{Text: "corto"}, in, button})
+	if len(got) != 4 || got[3] != OutboundMessage(button) || OutboundText(got[0]) != "corto" {
+		t.Fatalf("mensajes = %d", len(got))
+	}
+	first, second := got[1].(*TextMessage), got[2].(*TextMessage)
+	if first.Text+" "+second.Text != long || first.Author != AuthorAssistant || second.Author != AuthorAssistant {
+		t.Fatal("las partes no suman el texto o pierden la firma")
+	}
+	if !first.Presents || second.Presents {
+		t.Fatal("la presentación va solo en la primera parte")
+	}
+	if in.Text != long {
+		t.Fatal("cambió el mensaje original")
+	}
+}

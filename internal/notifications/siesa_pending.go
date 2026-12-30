@@ -272,7 +272,7 @@ func (m *NotificationManager) retrySiesaRow(ctx context.Context, row SiesaPendin
 		m.recordSiesaFailure(ctx, row, err)
 		return false
 	}
-	_, _ = m.birdClient.SendText(row.Phone, row.ConversationID, m.buildConfirmationMessage(ctx, appt, block)) //nolint:contextcheck // cliente Bird sin ctx (patrón existente)
+	m.sendConfirmation(row.Phone, row.ConversationID, row.AppointmentID, m.buildConfirmationMessage(ctx, appt, block)) //nolint:contextcheck // cliente Bird sin ctx (patrón existente)
 
 	markCtx, cancel := utils.MarkContext(ctx)
 	defer cancel()
