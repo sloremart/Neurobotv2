@@ -69,3 +69,34 @@ func TestValidateOCR_DiscardedCodeSuggestsTheTwinToTheAdvisor(t *testing.T) {
 		t.Errorf("sin la sugerencia, la de siempre: %q", note)
 	}
 }
+
+// Un código que ya está en la orden no se sugiere, venga leído, sin código o corregido en un renglón posterior.
+func TestValidateOCR_TwinAlreadyInTheOrderIsNotSuggested(t *testing.T) {
+	doubtful := services.CUPSEntry{Code: "890275", Name: pediatricControl, Quantity: 1}
+	for label, other := range map[string]services.CUPSEntry{
+		"leído":      {Code: "890375", Name: pediatricControl, Quantity: 1},
+		"sin código": {Name: pediatricControl, Quantity: 1},
+		"corregido":  {Code: "890385", Name: pediatricControl, Quantity: 1},
+	} {
+		res, _, _ := runValidateWith(t, seedCatalog(t), []services.CUPSEntry{doubtful, other}, "", nil)
+		note := res.UpdateCtx["escalation_note"]
+		if !strings.Contains(note, "890275") || note != sm.WithoutAdvisorHints(note) {
+			t.Errorf("%s: %s %q", label, res.NextState, note)
+		}
+	}
+}
+
+// Con el contraste dudoso no hay sugerencia, aunque otro código a un dígito tenga ese mismo nombre.
+func TestValidateOCR_UnclearContrastHasNoSuggestion(t *testing.T) {
+	const unclear = "RESONANCIA MAGNETICA DE CEREBRO SIMPLE O CONTRASTADO"
+	catalog := append(slices.Clone(resolveCatalog), domain.Procedure{Code: "883102", Name: unclear, IsActive: true})
+	cup := services.CUPSEntry{Code: "883101", Name: unclear, Quantity: 1}
+	calls := 0
+	if (&cupsResolver{repo: catalogRepo(catalog, &calls)}).twinHint(t.Context(), cup) == "" {
+		t.Fatal("el caso no sirve: aquí tiene que haber un gemelo")
+	}
+	res, _, _ := runValidateWith(t, catalog, []services.CUPSEntry{cup}, "", nil)
+	if note := res.UpdateCtx["escalation_note"]; note != cupsContrastUnclearNote(cup, "RESONANCIA MAGNETICA DE CEREBRO") {
+		t.Errorf("la nota queda como siempre: %q", note)
+	}
+}

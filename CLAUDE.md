@@ -557,9 +557,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   («Creatividad 0.83»), y el paso siguiente muestra lo entendido; otra palabra, otro número u otra unidad se vuelve a preguntar. A quien dice que no tiene
   el resultado se le explica qué hacer (una vez, sin gastar intento, evento `creatinine_missing`); nunca se agenda sin el dato.
 - Letra O por un cero en la creatinina y en la fecha del examen: vale solo donde no puede ser otra cosa («O .97», «0.9O», «1,O», «O9/12»), y el paso siguiente muestra
-  la creatinina entendida; «1O», «0.9o1» o «1o de diciembre» (también «primero») se vuelven a preguntar.
+  la creatinina entendida; «1O», «0.9o1», «1o» o «2o» como día (también «primero», «segundo») y «11 o9 2026» (¿«11 o 9»?) se vuelven a preguntar.
 - Año de dos cifras en la fecha del examen (`parseExamDate`; la de nacimiento no cambia): siempre DD/MM/20AA y solo si la fecha cae en el último año;
-  «01/02/03» o «26/12/05» (año primero) se vuelven a preguntar. Con el año completo, un examen más viejo sigue valiendo con su aviso.
+  «01/02/03» o «26/12/05» (año primero) se vuelven a preguntar. Con el año completo, un examen más viejo sigue valiendo con su aviso. «Futura» se mira por
+  el día del calendario de aquí, no por la hora UTC.
 - `ocr_failed` y `emg_ocr_failed` llevan `file_type` y `file_bytes` del archivo cuando la lectura no trajo procedimientos.
 - Topes: cantidad por CUPS >100 → agente (`cantidad_fuera_de_rango`; EMG/NC sin cambios; `/bot cups` de Bird y el
   campo de CUPS de Néctar se le rechazan al asesor con `services.AgentCupsQuantityProblem`); 3 lecturas fallidas
@@ -811,7 +812,7 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Sugerencia para el asesor (`twinHint`, `sm.AdvisorHint`): si la guarda ve la contradicción (sin duda de contraste), o la segunda lectura confirma un código
   fuera del catálogo, y hay UN solo procedimiento a un dígito con el nombre IGUAL al leído (`oneDigitTwin`, el de la cascada), la nota del asesor lo
   nombra entre corchetes, «sin confirmar». Solo texto: no corrige, no es candidato de `leer_orden`, no la ve el paciente, y `cleanNote` se la quita al
-  asistente. Si lo demás de la orden sigue (orden parcial) no hay nota ni sugerencia.
+  asistente. Si lo demás de la orden sigue (orden parcial) no hay nota ni sugerencia. Si ese código ya está en la orden, no se sugiere.
 
 ## IVR POR TELNYX (2026-12-02; spec `docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md`, guía `docs/GUIA-TELNYX.md`)
 

@@ -1334,7 +1334,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		cups = services.NormalizeVideoEntries(withCode)
 
 		valid := cups[:0]
-		var validReads []services.CUPSEntry // lo que quedó en valid, con el nombre que traía la orden
+		var validReads []services.CUPSEntry       // lo que quedó en valid, con el nombre que traía la orden
+		conflicts := map[int]services.CUPSEntry{} // su posición en doubts: la sugerencia espera a tener la orden entera
 		for _, cup := range cups {
 			readName := cup.Name
 			// Un servicio que Neuro no presta se quita de la orden antes de cualquier lectura o resolución.
@@ -1460,7 +1461,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					if services.ContrastUnclear(cup.Name) {
 						reason, note = "contraste_dudoso", cupsContrastUnclearNote(cup, proc.Name)
 					} else {
-						note += resolver.twinHint(ctx, cup)
+						conflicts[len(doubts)] = cup
 					}
 					observability.Emit(trace, "agendar", "cups_duda", observability.EmitOpts{
 						Phone: sess.PhoneNumber, Reason: reason,
@@ -1494,6 +1495,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			}
 			valid = append(valid, cup)
 			validReads = append(validReads, services.CUPSEntry{Code: cup.Code, Name: readName})
+		}
+		for i, cup := range conflicts {
+			doubts[i] += resolver.twinHint(ctx, cup)
 		}
 		cups = valid
 		corrections = keptCorrections(sess, ctxCupsCorrections, fresh, cups)

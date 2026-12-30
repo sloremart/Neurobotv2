@@ -161,3 +161,11 @@ func TestEnter_AdvisorHintNeverReachesTheModel(t *testing.T) {
 		t.Errorf("nota de la espera = %q", got)
 	}
 }
+
+// La sugerencia se quita antes de recortar: cortada a la mitad ya no se reconocería y llegaría al modelo.
+func TestCleanNote_HintAcrossTheCutIsRemoved(t *testing.T) {
+	head := strings.Repeat("a", maxNoteRunes-60)
+	if got := cleanNote(head + sm.AdvisorHint("podría ser 890375 «CONTROL»") + " Fin."); got != head+" Fin." {
+		t.Errorf("nota = %q", got[len(head):])
+	}
+}

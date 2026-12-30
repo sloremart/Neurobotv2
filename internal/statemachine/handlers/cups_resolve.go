@@ -243,12 +243,12 @@ func (r *cupsResolver) oneDigitTwin(cup services.CUPSEntry, read string, same []
 	return &oneDigit[0]
 }
 
-// twinHint es la sugerencia de ese procedimiento para la nota del asesor, o "". Solo texto: ni corrige la orden ni es
-// candidato del asistente.
+// twinHint es la sugerencia de ese procedimiento para la nota del asesor, o "" (también si su código ya está en la
+// orden). Solo texto: ni corrige la orden ni es candidato del asistente.
 func (r *cupsResolver) twinHint(ctx context.Context, cup services.CUPSEntry) string {
 	read := utils.BaseCupCode(strings.TrimSpace(cup.Code))
 	twin := r.oneDigitTwin(cup, read, r.sameByName(ctx, cup, read))
-	if twin == nil {
+	if twin == nil || r.inOrder[utils.BaseCupCode(twin.Code)] {
 		return ""
 	}
 	return sm.AdvisorHint(fmt.Sprintf("por el nombre leído podría ser %s «%s», a un dígito del código", twin.Code, oneLine(twin.Name)))
