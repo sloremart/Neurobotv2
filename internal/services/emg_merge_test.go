@@ -77,7 +77,7 @@ func TestMergeEmgAndDependentCups_OnlyIdenticalLines(t *testing.T) {
 	}
 }
 
-// Tras una duda, ante cualquier seña de EMG (o un nombre sin código que no se sabe qué es) la foto no se separa.
+// Tras una duda, ante cualquier seña de EMG la foto no se separa.
 func TestMayBeEmgBlock(t *testing.T) {
 	for _, c := range []struct {
 		code, name string
@@ -97,10 +97,10 @@ func TestMayBeEmgBlock(t *testing.T) {
 		{"999999", "ELECTROMIGRAFIA", true},
 		{"", "RM COLUMNA Y E.M.G.", true},
 		{"", "ONDAS DE CHOQUE Y EMG", true},
-		{"", "ELCTRMGRAFIA", true},
-		{"", "ESTUDIO NEUROFISIOLOGICO", true},
-		{"M545", "ESTUDIO", true},
-		{"9308", "ESTUDIO", true},
+		{"", "ELCTRMGRAFIA", false},
+		{"", "ESTUDIO NEUROFISIOLOGICO", false},
+		{"M545", "ESTUDIO", false},
+		{"9308", "ESTUDIO", false},
 		{"", "ONDAS DE CHOQUE", false},
 		{"930000", "ONDAS DE CHOQUE", false},
 		{"", "AUDIOMETRIA POR CONDUCCIÓN AÉREA", false},
@@ -114,5 +114,28 @@ func TestMayBeEmgBlock(t *testing.T) {
 		if got := MayBeEmgBlock(c.code, c.name); got != c.want {
 			t.Errorf("%q %q = %v", c.code, c.name, got)
 		}
+	}
+}
+
+// El mismo código en otra foto es el mismo estudio salvo que los nombres se contradigan o cambien los datos; cada
+// renglón cuenta por uno.
+func TestLinesStillMissing(t *testing.T) {
+	const catalog = "RADIOGRAFIA DE RODILLA"
+	left := CUPSEntry{Code: "873420", Name: catalog, ReadAs: "873420|RX RODILLA IZQUIERDA", Quantity: 1}
+	for name, tc := range map[string]struct {
+		order []CUPSEntry
+		want  int
+	}{
+		"el mismo, con otro nombre": {[]CUPSEntry{{Code: "873420", Name: catalog, ReadAs: "873420|RADIOGRAFIA RODILLA IZQ"}}, 0},
+		"el otro lado":              {[]CUPSEntry{{Code: "873420", Name: catalog, ReadAs: "873420|RX RODILLA DERECHA"}}, 1},
+		"otra cantidad":             {[]CUPSEntry{{Code: "873420", Name: catalog, ReadAs: "873420|RX RODILLA IZQUIERDA", Quantity: 2}}, 1},
+		"otro código":               {[]CUPSEntry{{Code: "873431", Name: catalog}}, 1},
+	} {
+		if got := LinesStillMissing([]CUPSEntry{left}, tc.order); len(got) != tc.want {
+			t.Errorf("%s: faltan %d, quiero %d", name, len(got), tc.want)
+		}
+	}
+	if got := LinesStillMissing([]CUPSEntry{left, left}, []CUPSEntry{left}); len(got) != 1 {
+		t.Errorf("dos renglones y uno en la otra: faltan %d", len(got))
 	}
 }

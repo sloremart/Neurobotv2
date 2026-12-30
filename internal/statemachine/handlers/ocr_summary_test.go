@@ -137,7 +137,7 @@ func TestOCRSummary_FirstOrderNoticeFits(t *testing.T) {
 		pending = append(pending, pendingLine{Name: strings.Repeat("Ñ", 2*maxOrderNameRunes)})
 	}
 	for _, n := range []int{1, 15} {
-		msgs := ocrSummaryMessages(firstOrderNotice(true), longOrder(n), 12, pending...)
+		msgs := ocrSummaryMessages(firstOrderNotice([]services.CUPSEntry{{Code: "891514"}}, nil), longOrder(n), 12, pending...)
 		_, bm := splitSummary(t, msgs)
 		if c := utf8.RuneCountInString(bm.Text); c > maxButtonBodyRunes || !strings.Contains(bm.Text, firstOrderLeftNotice) {
 			t.Errorf("%d procedimientos: cuerpo de %d caracteres: %q", n, c, bm.Text)

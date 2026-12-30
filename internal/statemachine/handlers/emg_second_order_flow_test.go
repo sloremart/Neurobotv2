@@ -396,7 +396,10 @@ func TestEmgJourney_FirstOrderLeftIsRecorded(t *testing.T) {
 	if text := fmt.Sprintf("%+v", *doc.groups[0]); !strings.Contains(text, "NEUROCONDUCCION") || !strings.Contains(text, "ONDA F") {
 		t.Errorf("el resumen no dice qué quedó sin agendar: %s", text)
 	}
-	for name, res := range map[string]*sm.StateResult{"agendar": startAgendarFlow(sm.NewResult(sm.StateAskClientType))} {
+	for name, res := range map[string]*sm.StateResult{
+		"agendar": startAgendarFlow(sm.NewResult(sm.StateAskClientType)),
+		"el menú": processMsg(t, returnMenuMachine(), testSess(sm.StateMainMenu), emgPostback("consultar")),
+	} {
 		if !hasClear(res, ctxEmgFirstOrderLeft) {
 			t.Errorf("%s no la olvida", name)
 		}
@@ -407,30 +410,107 @@ func TestEmgJourney_FirstOrderLeftIsRecorded(t *testing.T) {
 	}
 }
 
-// Una orden que trae la EMG ya no deja nada fuera.
-func TestValidateOCR_FirstOrderLeftEndsWithEmg(t *testing.T) {
+// Lo que quedó de la primera orden se anota y se avisa mientras no esté en la que se confirma, aunque llegue la EMG.
+func TestValidateOCR_FirstOrderLeftWhileMissing(t *testing.T) {
+	const left = `[{"cups_code":"891514","cups_name":"ONDA F (POR NERVIO)","quantity":2,"read_as":"891514|ONDA F"},` +
+		`{"cups_code":"883230","cups_name":"RESONANCIA NUCLEAR MAGNETICA DE COLUMNA LUMBOSACRA SIMPLE","quantity":1,"read_as":"883230|RM COLUMNA LUMBOSACRA SIMPLE"}]`
+	const needsEmg = "hace falta la orden de la *electromiografía"
+	mri := services.CUPSEntry{Code: "883230", Name: "RESONANCIA DE COLUMNA LUMBOSACRA SIMPLE", Quantity: 1}
+	emg := services.CUPSEntry{Code: "930860", Name: "ELECTROMIOGRAFIA", Quantity: 1}
+	wave := services.CUPSEntry{Code: "891514", Name: "ONDA F", Quantity: 2}
+	otherWave := services.CUPSEntry{Code: "891514", Name: "ONDA F", Quantity: 1}
 	for name, tc := range map[string]struct {
-		cups string
-		file string
-		kept bool
+		cups     []services.CUPSEntry
+		file     string
+		kept     []string
+		needsEmg bool
 	}{
-		"otra hoja sin EMG":     {`[{"cups_code":"883230","cups_name":"RESONANCIA","quantity":1}]`, "1", true},
-		"otra hoja con la EMG":  {`[{"cups_code":"930860","cups_name":"ELECTROMIOGRAFIA","quantity":1}]`, "1", false},
-		"los CUPS de un asesor": {`[{"cups_code":"883230","quantity":1}]`, "", false},
+		"la misma resonancia":      {[]services.CUPSEntry{mri}, "1", []string{"891514"}, true},
+		"llega la EMG":             {[]services.CUPSEntry{mri, emg}, "1", []string{"891514"}, false},
+		"llega todo":               {[]services.CUPSEntry{mri, emg, wave}, "1", nil, false},
+		"la onda F, menos veces":   {[]services.CUPSEntry{mri, emg, otherWave}, "1", []string{"891514"}, false},
+		"los CUPS de un asesor":    {[]services.CUPSEntry{mri}, "", nil, false},
+		"no queda nada de lo otro": {[]services.CUPSEntry{emg}, "1", []string{"891514", "883230"}, false},
 	} {
-		n := 0
-		sess := testSess(sm.StateValidateOCR)
-		sess.SetContext(ctxEmgFirstOrderLeft, "ONDA F")
-		sess.SetContext("ocr_cups_json", tc.cups)
-		sess.SetContext(ctxOrderFileRead, tc.file)
-		res, err := validateOCRHandler(catalogRepo(emgCatalog, &n), nil, nil)(context.Background(), sess, textM(""))
-		if err != nil {
-			t.Fatal(err)
-		}
-		persist(sess, res)
-		if got := sess.GetContext(ctxEmgFirstOrderLeft) != ""; got != tc.kept {
-			t.Errorf("%s: sigue = %v", name, got)
-		}
+		t.Run(name, func(t *testing.T) {
+			n := 0
+			sess := testSess(sm.StateValidateOCR)
+			sess.SetContext(ctxEmgFirstOrderLeft, left)
+			raw, _ := json.Marshal(tc.cups)
+			sess.SetContext("ocr_cups_json", string(raw))
+			sess.SetContext(ctxOrderFileRead, tc.file)
+			res, err := validateOCRHandler(catalogRepo(emgCatalog, &n), nil, nil)(context.Background(), sess, textM(""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			persist(sess, res)
+			var kept []string
+			var cups []services.CUPSEntry
+			_ = json.Unmarshal([]byte(sess.GetContext(ctxEmgFirstOrderLeft)), &cups)
+			for _, c := range cups {
+				kept = append(kept, c.Code)
+			}
+			if !slices.Equal(kept, tc.kept) {
+				t.Errorf("sin agendar = %v, quiero %v", kept, tc.kept)
+			}
+			text := res.Messages[len(res.Messages)-1].(*sm.ButtonMessage).Text
+			if got := strings.Contains(text, firstOrderLeftNotice); got != (tc.kept != nil) {
+				t.Errorf("aviso = %v: %q", got, text)
+			}
+			if got := strings.Contains(text, needsEmg); got != tc.needsEmg {
+				t.Errorf("pide la EMG = %v: %q", got, text)
+			}
+		})
+	}
+}
+
+// Si la foto separada queda en duda, nada se dio por perdido: lo de la primera sigue guardado para la de EMG.
+func TestEmgJourney_DoubtfulOtherOrderLeavesNothing(t *testing.T) {
+	for name, reading := range map[string]string{
+		"en duda":     emgMRIDoubtReading,
+		"desconocido": ocrCupsResponse("", "ESTUDIO NEUROFISIOLOGICO"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := newEmgJourney(t, emgFirstReading, emgDoubtReading, reading)
+			j.untilEmgOrder()
+			j.photo(sm.StateEscalated)
+			j.giveBack("pedir_orden_emg")
+			j.photo(sm.StateEscalated)
+			if v := j.sess.GetContext(ctxEmgFirstOrderLeft); v != "" {
+				t.Errorf("anotado sin haberse dejado: %s", v)
+			}
+			if v := j.sess.GetContext(ctxEmgDepCups); !strings.Contains(v, "891514") {
+				t.Errorf("se perdió lo de la primera orden: %q", v)
+			}
+		})
+	}
+}
+
+// Un renglón que no es de la EMG ni se sabe qué es no retiene la resonancia.
+func TestEmgJourney_UnknownLineDoesNotHoldTheMRI(t *testing.T) {
+	for _, line := range []services.CUPSEntry{{Name: "CREATININA"}, {Name: "LUMBALGIA"}, {Code: "M545", Name: "LUMBAGO"}} {
+		t.Run(line.Name, func(t *testing.T) {
+			line.Quantity = 1
+			j := newEmgJourney(t, emgFirstReading, emgDoubtReading, ordersReading(t,
+				services.CUPSEntry{Code: "883230", Name: "RM COLUMNA LUMBOSACRA SIMPLE", Quantity: 1}, line))
+			j.untilEmgOrder()
+			j.photo(sm.StateEscalated)
+			j.giveBack("pedir_orden_emg")
+			j.photo(sm.StateConfirmOCRResult)
+			if got := j.booked(); !slices.Equal(got, []string{"883230"}) {
+				t.Errorf("se agenda %v", got)
+			}
+		})
+	}
+}
+
+// El asesor de Bird ve lo leído sin el dato interno de la unión.
+func TestBirdSummary_WithoutReadAs(t *testing.T) {
+	sess := testSess(sm.StateConfirmOCRResult)
+	sess.SetContext("ocr_cups_json", `[{"cups_code":"891514","cups_name":"ONDA F (POR NERVIO)","quantity":2,"read_as":"891514|ONDA F"}]`)
+	got := orderJSONForAgent(sess)
+	if strings.Contains(got, "read_as") || !strings.Contains(got, `"cups_code":"891514","cups_name":"ONDA F (POR NERVIO)","quantity":2`) {
+		t.Errorf("CUPS detectados = %s", got)
 	}
 }
 

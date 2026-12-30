@@ -95,7 +95,7 @@ func writeOrderGroup(doc *summaryDoc, sess *session.Session, read bool) {
 	g.optional("cups_asignados", "CUPS asignados por nombre", cupsAssignmentsLine(sess))
 	// También con la orden ya confirmada: lo que no se leyó bien quedó por fuera (order_partial.go).
 	g.optional("sin_codigo", "Procedimientos sin código", oneLine(sess.GetContext(sm.CtxOCRUnreadNames)))
-	g.optional("orden_anterior", "Orden anterior sin agendar (falta la de EMG)", oneLine(sess.GetContext(ctxEmgFirstOrderLeft)))
+	g.optional("orden_anterior", "Orden anterior sin agendar", firstOrderLeftLine(sess))
 	if !read {
 		return
 	}

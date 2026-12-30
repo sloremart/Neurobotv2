@@ -18,20 +18,36 @@ func MergeEmgAndDependentCups(emgCups []CUPSEntry, depCupsJSON string) (string, 
 	if depCupsJSON != "" {
 		_ = json.Unmarshal([]byte(depCupsJSON), &depCups)
 	}
-	unmatched := slices.Clone(emgCups)
-	depCups = slices.DeleteFunc(depCups, func(dep CUPSEntry) bool {
-		i := slices.IndexFunc(unmatched, func(c CUPSEntry) bool { return sameOrderLine(c, dep) })
+	depCups = linesNotIn(depCups, emgCups, sameOrderLine)
+	for i := range depCups {
+		depCups[i].FirstOrder = true
+	}
+	mergedJSON, _ := json.Marshal(slices.Concat(emgCups, depCups))
+	return string(mergedJSON), len(emgCups), len(depCups)
+}
+
+// LinesStillMissing son los renglones ya validados de una orden que no están en otra también validada. El mismo
+// código puede venir con otro nombre en la otra foto; no lo es si los nombres leídos se contradicen (otro lado, otra
+// región) o cambian los datos (orderDataKey).
+func LinesStillMissing(lines, order []CUPSEntry) []CUPSEntry {
+	return linesNotIn(lines, order, func(a, b CUPSEntry) bool {
+		_, a.Name, _ = strings.Cut(a.ReadKey(), "|")
+		_, b.Name, _ = strings.Cut(b.ReadKey(), "|")
+		return a.Code == b.Code && orderDataKey(a) == orderDataKey(b) && !CupsNamesConflict(a.Name, b.Name)
+	})
+}
+
+// linesNotIn son los renglones de lines sin pareja en order: cada uno de order cuenta por uno solo.
+func linesNotIn(lines, order []CUPSEntry, same func(a, b CUPSEntry) bool) []CUPSEntry {
+	unmatched := slices.Clone(order)
+	return slices.DeleteFunc(slices.Clone(lines), func(line CUPSEntry) bool {
+		i := slices.IndexFunc(unmatched, func(c CUPSEntry) bool { return same(c, line) })
 		if i < 0 {
 			return false
 		}
 		unmatched = slices.Delete(unmatched, i, i+1)
 		return true
 	})
-	for i := range depCups {
-		depCups[i].FirstOrder = true
-	}
-	mergedJSON, _ := json.Marshal(slices.Concat(emgCups, depCups))
-	return string(mergedJSON), len(emgCups), len(depCups)
 }
 
 // sameOrderLine dice si dos órdenes traen el mismo renglón: el código y el nombre como venían escritos, la cantidad, la

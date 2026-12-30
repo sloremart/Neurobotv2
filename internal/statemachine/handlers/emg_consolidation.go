@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -34,19 +35,25 @@ const (
 
 var emgDepKeys = []string{ctxEmgDepCups, ctxEmgDepUnread, ctxEmgOrderDoubted}
 
-// ctxEmgFirstOrderLeft son los procedimientos de la primera orden que quedaron sin agendar porque el paciente mandó otra
-// en vez de la de EMG: para el aviso de «¿Es correcto?» y el resumen del asesor. Dura hasta que una orden traiga la EMG,
-// la escriba un asesor o empiece otro trámite.
+// ctxEmgFirstOrderLeft son los renglones de la primera orden (JSON de CUPS) que quedaron sin agendar porque el paciente
+// mandó otra en vez de la de EMG: para el aviso de «¿Es correcto?» y el resumen del asesor. Dura hasta que otra hoja los
+// traiga, un asesor escriba los CUPS o empiece otro trámite.
 const ctxEmgFirstOrderLeft = "emg_first_order_left"
 
 // firstOrderLeftNotice es el aviso al paciente, delante de «¿Es correcto?».
-const firstOrderLeftNotice = "⚠️ Lo de tu orden anterior *no quedará agendado* con esta: para eso hace falta la orden de la *electromiografía (EMG)*.\n\n"
+const firstOrderLeftNotice = "⚠️ Lo de tu orden anterior que no esté en esta lista *no quedará agendado*"
 
-func firstOrderNotice(left bool) string {
-	if left {
-		return firstOrderLeftNotice
+// firstOrderNotice es el aviso de lo que quedó de la primera orden, según si en la lista ya está la EMG; "" sin nada.
+func firstOrderNotice(left, cups []services.CUPSEntry) string {
+	if len(left) == 0 {
+		return ""
 	}
-	return ""
+	if slices.ContainsFunc(cups, func(c services.CUPSEntry) bool {
+		return slices.Contains(services.FisiatriaEmgCodes(), utils.BaseCupCode(c.Code))
+	}) {
+		return firstOrderLeftNotice + ". Si lo necesitas, escribe *asesor*.\n\n"
+	}
+	return firstOrderLeftNotice + ": para eso hace falta la orden de la *electromiografía (EMG)*.\n\n"
 }
 
 // readingEmgOrder dice si la orden en curso es la de EMG, con lo de la 1.ª guardado.
@@ -67,15 +74,38 @@ func mayBringEmg(read []services.CUPSEntry) bool {
 	})
 }
 
-// firstOrderLeftNames son los nombres de lo guardado de la primera orden, para el asesor.
-func firstOrderLeftNames(sess *session.Session) []string {
+// savedCups son los CUPS guardados en esa clave.
+func savedCups(sess *session.Session, key string) []services.CUPSEntry {
 	var cups []services.CUPSEntry
-	_ = json.Unmarshal([]byte(sess.GetContext(ctxEmgDepCups)), &cups)
-	names := make([]string, 0, len(cups))
-	for _, c := range cups {
-		names = append(names, fmt.Sprintf("%s (%s x%d)", listedName(c.Name), c.Code, max(c.Quantity, 1)))
+	_ = json.Unmarshal([]byte(sess.GetContext(key)), &cups)
+	return cups
+}
+
+// firstOrderLeftLine nombra para el asesor lo que quedó de la primera orden.
+func firstOrderLeftLine(sess *session.Session) string {
+	var names []string
+	for _, c := range savedCups(sess, ctxEmgFirstOrderLeft) {
+		names = append(names, fmt.Sprintf("%s (%s x%d)", oneLine(c.Name), c.Code, max(c.Quantity, 1)))
 	}
-	return names
+	return strings.Join(names, "; ")
+}
+
+// orderJSONForAgent es lo leído de la orden como lo ve el asesor de Bird, sin el dato interno de la unión (ReadAs).
+func orderJSONForAgent(sess *session.Session) string {
+	cups := savedCups(sess, "ocr_cups_json")
+	if len(cups) == 0 {
+		return sess.GetContext("ocr_cups_json")
+	}
+	raw, _ := json.Marshal(withoutReadAs(cups))
+	return string(raw)
+}
+
+// withoutReadAs quita de los CUPS lo que solo sirve para unir las órdenes.
+func withoutReadAs(cups []services.CUPSEntry) []services.CUPSEntry {
+	for i := range cups {
+		cups[i].ReadAs = ""
+	}
+	return cups
 }
 
 // askEmgOrderPrompt arma el prompt "¿tienes la orden de la EMG?".

@@ -1135,8 +1135,9 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		// pending: los renglones en duda de esta pasada (order_partial.go).
 		var pending []pendingLine
 		// otherOrder: esta foto es de otra orden y se separó de la primera, que esperaba la EMG. firstOrderLeft: lo de la
-		// primera queda sin agendar, por esta foto o por una anterior de la misma orden.
-		var otherOrder, firstOrderLeft bool
+		// primera que no está en lo validado, por esta foto o por una anterior de la misma orden.
+		var otherOrder bool
+		var firstOrderLeft []services.CUPSEntry
 		validated := false
 		// onlyDiagnosis: todos los códigos de la orden eran de diagnóstico.
 		onlyDiagnosis := false
@@ -1173,11 +1174,14 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				res.WithContext(ctxEmgOrderDoubted, "1")
 			}
 			switch {
-			case otherOrder && res.NextState != sm.StateEscalateToAgent:
-				left := firstOrderLeftNames(sess)
-				res.WithContext(ctxEmgFirstOrderLeft, strings.Join(left, "; ")).
-					WithEvent("emg_first_order_left", map[string]interface{}{"cups": len(left)})
-			case !firstOrderLeft && sess.GetContext(ctxEmgFirstOrderLeft) != "":
+			case res.NextState == sm.StateEscalateToAgent && sess.GetContext(ctxOrderFileRead) != "": // nada se dio por bueno
+			case len(firstOrderLeft) > 0:
+				raw, _ := json.Marshal(firstOrderLeft)
+				res.WithContext(ctxEmgFirstOrderLeft, string(raw))
+				if otherOrder {
+					res.WithEvent("emg_first_order_left", map[string]interface{}{"cups": len(firstOrderLeft)})
+				}
+			case sess.GetContext(ctxEmgFirstOrderLeft) != "":
 				res.WithClearCtx(ctxEmgFirstOrderLeft)
 			}
 			noteValidatedOrder(sess, res, onlyDiagnosis, swappedCodes > 0 && realCodes+foreignCodes == 0)
@@ -1214,7 +1218,6 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		}
 		// Tras una duda en la orden de EMG, una foto de otra orden sigue sola: sin lo de la primera.
 		otherOrder = otherOrderAfterDoubt(sess, cups)
-		firstOrderLeft = otherOrder || sess.GetContext(ctxEmgFirstOrderLeft) != "" && sess.GetContext(ctxOrderFileRead) != "" && !mayBringEmg(cups)
 		if otherOrder {
 			cups = slices.DeleteFunc(cups, func(c services.CUPSEntry) bool { return c.FirstOrder })
 		}
@@ -1494,6 +1497,13 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		corrections = keptCorrections(sess, ctxCupsCorrections, fresh, cups)
 		assignments = keptCorrections(sess, ctxCupsNameAssignments, freshAssigned, cups)
 		validated = true
+		if sess.GetContext(ctxOrderFileRead) != "" {
+			firstOrderLeft = savedCups(sess, ctxEmgFirstOrderLeft)
+			if otherOrder {
+				firstOrderLeft = append(firstOrderLeft, savedCups(sess, ctxEmgDepCups)...)
+			}
+			firstOrderLeft = services.LinesStillMissing(firstOrderLeft, cups)
+		}
 		// Lo que quedó sin leer en las hojas anteriores sigue contando, salga por donde salga la orden, hasta que otra
 		// hoja lo traiga bien. Los CUPS que escribe un asesor reemplazan la orden.
 		var carried []pendingLine
@@ -1730,7 +1740,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		} else {
 			confirm.WithClearCtx(ctxOCRPendingLines)
 		}
-		confirm.Messages = append(confirm.Messages, ocrSummaryMessages(firstOrderNotice(firstOrderLeft), cups, len(skipped), lines...)...)
+		confirm.Messages = append(confirm.Messages, ocrSummaryMessages(firstOrderNotice(firstOrderLeft, cups), cups, len(skipped), lines...)...)
 		return confirm, nil
 	}
 }
@@ -1827,7 +1837,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 				var cups []services.CUPSEntry
 				if err := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups); err == nil && len(cups) > 0 {
 					skipped, _ := strconv.Atoi(sess.GetContext("ocr_skipped_count"))
-					result.Messages = ocrSummaryMessages(firstOrderNotice(sess.GetContext(ctxEmgFirstOrderLeft) != ""), cups, skipped, pendingLinesOf(sess)...)
+					result.Messages = ocrSummaryMessages(firstOrderNotice(savedCups(sess, ctxEmgFirstOrderLeft), cups), cups, skipped, pendingLinesOf(sess)...)
 				}
 			}
 			return result, nil
@@ -1852,9 +1862,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 					WithEvent("emg_dependent_only_detected", map[string]interface{}{"cups": len(cups)}), nil
 			}
 
-			for i := range cups {
-				cups[i].ReadAs = "" // solo servía para unir las órdenes
-			}
+			cups = withoutReadAs(cups)
 
 			// Agrupar por servicio usando reglas institucionales desde BD
 			// (Fisiatría EMG/NC + Resonancia magnética con reglas de espacios y combinaciones)
