@@ -33,6 +33,11 @@ func TestEnter_LastOrderReadingReachesTheModel(t *testing.T) {
 	if got = enter("cups_no_validos", "VALIDATE_OCR", `{"r":"solo_diagnostico","n":1}`); !strings.Contains(got, "la leyó una vez: trae solo códigos que no son de procedimientos") {
 		t.Errorf("primera lectura:\n%s", got)
 	}
+	// Tras otra lectura distinta no se dice que se leyó una sola vez.
+	if got = enter("cups_no_validos", "VALIDATE_OCR", `{"r":"solo_diagnostico","n":1,"h":"aa","d":true}`); strings.Contains(got, "una vez:") ||
+		!strings.Contains(got, "lo de esta última lectura fue distinto de lo anterior: trae solo códigos") {
+		t.Errorf("lectura distinta de la anterior:\n%s", got)
+	}
 	if got = enter("max_reintentos", "ASK_DOCUMENT", `{"r":"no_agendable","n":2}`); strings.Contains(got, "Última lectura") {
 		t.Error("en un paso ajeno a la orden la lectura no viene al caso")
 	}

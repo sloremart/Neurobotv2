@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/neuro-bot/neuro-bot/internal/bird"
@@ -20,6 +22,91 @@ import (
 // Consolidación de órdenes EMG/NC de Fisiatría (docs/DISENO-CONSOLIDACION-EMG-CITAS.md).
 // Se llega aquí cuando la orden trae SOLO CUPS dependientes/NC del bloque de Fisiatría (G2/G3) sin EMG
 // (G1) — detectado por services.IsFisiatriaDependentOnly en confirmOCRResultHandler.
+
+// Lo leído de la 1.ª orden mientras se lee la de la EMG: sus CUPS y los nombres que no se pudieron leer. Siguen
+// guardados si la de EMG queda en duda, para que otra foto reemplace solo esa orden; VALIDATE_OCR los borra al
+// resolverla y no pasan a otra orden ni a otro trámite. ctxEmgOrderDoubted dice que la orden de EMG ya quedó una vez
+// sin resolver: si la foto que sigue es de otra orden, no se une a la primera (otherOrderAfterDoubt).
+const (
+	ctxEmgDepCups      = "emg_dep_cups_json"
+	ctxEmgDepUnread    = "emg_dep_unread_names"
+	ctxEmgOrderDoubted = "emg_order_doubted"
+)
+
+var emgDepKeys = []string{ctxEmgDepCups, ctxEmgDepUnread, ctxEmgOrderDoubted}
+
+// ctxEmgFirstOrderLeft son los renglones de la primera orden (JSON de CUPS) que quedaron sin agendar porque el paciente
+// mandó otra en vez de la de EMG: para el aviso de «¿Es correcto?» y el resumen del asesor. Dura hasta que otra hoja los
+// traiga, un asesor escriba los CUPS o empiece otro trámite.
+const ctxEmgFirstOrderLeft = "emg_first_order_left"
+
+// firstOrderLeftNotice es el aviso al paciente, delante de «¿Es correcto?».
+const firstOrderLeftNotice = "⚠️ Lo de tu orden anterior que no esté en esta lista *no quedará agendado*"
+
+// firstOrderNotice es el aviso de lo que quedó de la primera orden, según si en la lista ya está la EMG; "" sin nada.
+func firstOrderNotice(left, cups []services.CUPSEntry) string {
+	if len(left) == 0 {
+		return ""
+	}
+	if slices.ContainsFunc(cups, func(c services.CUPSEntry) bool {
+		return slices.Contains(services.FisiatriaEmgCodes(), utils.BaseCupCode(c.Code))
+	}) {
+		return firstOrderLeftNotice + ". Si lo necesitas, escribe *asesor*.\n\n"
+	}
+	return firstOrderLeftNotice + ": para eso hace falta la orden de la *electromiografía (EMG)*.\n\n"
+}
+
+// readingEmgOrder dice si la orden en curso es la de EMG, con lo de la 1.ª guardado.
+func readingEmgOrder(sess *session.Session) bool {
+	return sess != nil && sess.GetContext(ctxEmgDepCups) != ""
+}
+
+// otherOrderAfterDoubt dice si, tras una duda en la orden de EMG, el paciente mandó otra orden: la foto no trae nada
+// del bloque de la EMG, ni por código ni por nombre. Unida a la primera pediría otra vez la EMG y no se agendaría.
+func otherOrderAfterDoubt(sess *session.Session, read []services.CUPSEntry) bool {
+	return readingEmgOrder(sess) && sess.GetContext(ctxEmgOrderDoubted) != "" && sess.GetContext(ctxOrderFileRead) != "" && !mayBringEmg(read)
+}
+
+// mayBringEmg dice si lo que leyó la foto (sin lo de la primera orden) trae algo del bloque de la EMG, o puede traerlo.
+func mayBringEmg(read []services.CUPSEntry) bool {
+	return slices.ContainsFunc(read, func(c services.CUPSEntry) bool {
+		return !c.FirstOrder && services.MayBeEmgBlock(c.Code, c.Name)
+	})
+}
+
+// savedCups son los CUPS guardados en esa clave.
+func savedCups(sess *session.Session, key string) []services.CUPSEntry {
+	var cups []services.CUPSEntry
+	_ = json.Unmarshal([]byte(sess.GetContext(key)), &cups)
+	return cups
+}
+
+// firstOrderLeftLine nombra para el asesor lo que quedó de la primera orden.
+func firstOrderLeftLine(sess *session.Session) string {
+	var names []string
+	for _, c := range savedCups(sess, ctxEmgFirstOrderLeft) {
+		names = append(names, fmt.Sprintf("%s (%s x%d)", oneLine(c.Name), c.Code, max(c.Quantity, 1)))
+	}
+	return strings.Join(names, "; ")
+}
+
+// orderJSONForAgent es lo leído de la orden como lo ve el asesor de Bird, sin el dato interno de la unión (ReadAs).
+func orderJSONForAgent(sess *session.Session) string {
+	cups := savedCups(sess, "ocr_cups_json")
+	if len(cups) == 0 {
+		return sess.GetContext("ocr_cups_json")
+	}
+	raw, _ := json.Marshal(withoutReadAs(cups))
+	return string(raw)
+}
+
+// withoutReadAs quita de los CUPS lo que solo sirve para unir las órdenes.
+func withoutReadAs(cups []services.CUPSEntry) []services.CUPSEntry {
+	for i := range cups {
+		cups[i].ReadAs = ""
+	}
+	return cups
+}
 
 // askEmgOrderPrompt arma el prompt "¿tienes la orden de la EMG?".
 func askEmgOrderPrompt() *sm.StateResult {
@@ -145,7 +232,9 @@ func askEmgOrderHandler() sm.StateHandler {
 		case "emg_order_yes":
 			// Guardar los dependientes de la 1ª orden para fusionarlos con la EMG de la 2ª.
 			return sm.NewResult(sm.StateUploadEmgOrder).
-				WithContext("emg_dep_cups_json", sess.GetContext("ocr_cups_json")).
+				WithContext(ctxEmgDepCups, sess.GetContext("ocr_cups_json")).
+				WithContext(ctxEmgDepUnread, sess.GetContext(sm.CtxOCRUnreadNames)).
+				WithClearCtx(ctxEmgOrderDoubted).
 				WithText("Perfecto. Envía una *foto clara* o *PDF* de la orden de la *electromiografía*."), nil
 		case "emg_order_no":
 			return buildAutoCloseResult("Para agendar estos procedimientos necesitas primero la *orden de la electromiografía (EMG)*. Cuando la tengas, escríbenos y agendamos todo junto.").
@@ -195,14 +284,19 @@ func uploadEmgOrderHandler(ocrSvc *services.OCRService, birdClient *bird.Client,
 			}
 
 			// Fusionar EMG (2ª orden) + dependientes (1ª orden).
-			mergedJSON, emgN, depN := services.MergeEmgAndDependentCups(ocrResult.Cups, sess.GetContext("emg_dep_cups_json"))
+			mergedJSON, emgN, depN := services.MergeEmgAndDependentCups(ocrResult.Cups, sess.GetContext(ctxEmgDepCups))
 
-			return sm.NewResult(sm.StateValidateOCR).
+			r := sm.NewResult(sm.StateValidateOCR)
+			// Lo que no se leyó de una foto anterior de la EMG ya no cuenta: solo lo de la 1.ª orden.
+			if unread, ok := sess.Context[ctxEmgDepUnread]; ok {
+				r.WithContext(sm.CtxOCRUnreadNames, unread)
+			}
+			return r.
 				WithContext("ocr_cups_json", mergedJSON).
 				// Los dependientes llegan validados: lo que no se pueda agendar sale de esta orden.
 				WithContext(ctxOCROrderURL, mediaURL).
 				WithContext(ctxOrderFileRead, "1").
-				WithClearCtx("emg_dep_cups_json", sm.CtxOCRFailureCause, sm.CtxOCRFailedReads).
+				WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRFailedReads).
 				WithEvent("emg_order_merged", map[string]interface{}{"emg_cups": emgN, "dep_cups": depN}), nil
 
 		default:

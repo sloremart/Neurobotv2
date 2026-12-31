@@ -121,10 +121,11 @@ func (a *Agent) askOrderPhotoAgain(ctx context.Context, st *stay) *sm.StateResul
 }
 
 // orderPhotoAgainOption es el valor de la salida del paso que pide de nuevo la foto de la orden (la
-// registra handlers: retoma en UPLOAD_MEDICAL_ORDER sin dato), o "" si el paso no la tiene.
+// registra handlers: retoma en UPLOAD_MEDICAL_ORDER, o en UPLOAD_EMG_ORDER si la duda es de
+// esa orden, sin dato), o "" si el paso no la tiene.
 func orderPhotoAgainOption(sess *session.Session, step string) string {
 	for _, o := range sm.ReturnOptionsFor(sess, step) {
-		if o.Target == sm.StateUploadMedicalOrder && o.NoInput && o.Data == "" && !o.Close {
+		if (o.Target == sm.StateUploadMedicalOrder || o.Target == sm.StateUploadEmgOrder) && o.NoInput && o.Data == "" && !o.Close {
 			return o.Value
 		}
 	}

@@ -201,5 +201,5 @@ func TestOrderReading_LikelyMisreadCode(t *testing.T) {
 	validateReading(t, sess, services.CUPSEntry{Code: "883239", Name: "OTRA COSA", Quantity: 1})
 	wantReading(t, sess, sm.OrderNotHandled, 1)
 	validateReading(t, sess, near, services.CUPSEntry{Code: "999999", Name: "UNA MAS", Quantity: 1})
-	wantReading(t, sess, sm.OrderNotHandled, 2)
+	wantReading(t, sess, sm.OrderNotHandled, 1) // otra lectura, con otro contenido
 }

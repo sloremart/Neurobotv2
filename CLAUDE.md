@@ -556,6 +556,11 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
 - Creatinina escrita por el paciente (`handlers/creatinine_text.go`): además del número solo, vale un único número entre palabras de una lista cerrada
   («Creatividad 0.83»), y el paso siguiente muestra lo entendido; otra palabra, otro número u otra unidad se vuelve a preguntar. A quien dice que no tiene
   el resultado se le explica qué hacer (una vez, sin gastar intento, evento `creatinine_missing`); nunca se agenda sin el dato.
+- Letra O por un cero en la creatinina y en la fecha del examen: vale solo donde no puede ser otra cosa («O .97», «0.9O», «1,O», «O9/12»), y el paso siguiente muestra
+  la creatinina entendida; «1O», «0.9o1», «1o» o «2o» como día (también «primero», «segundo») y «11 o9 2026» (¿«11 o 9»?) se vuelven a preguntar.
+- Año de dos cifras en la fecha del examen (`parseExamDate`; la de nacimiento no cambia): siempre DD/MM/20AA y solo si la fecha cae en el último año;
+  «01/02/03» o «26/12/05» (año primero) se vuelven a preguntar. Con el año completo, un examen más viejo sigue valiendo con su aviso. «Futura» se mira por
+  el día del calendario de aquí, no por la hora UTC.
 - `ocr_failed` y `emg_ocr_failed` llevan `file_type` y `file_bytes` del archivo cuando la lectura no trajo procedimientos.
 - Topes: cantidad por CUPS >100 → agente (`cantidad_fuera_de_rango`; EMG/NC sin cambios; `/bot cups` de Bird y el
   campo de CUPS de Néctar se le rechazan al asesor con `services.AgentCupsQuantityProblem`); 3 lecturas fallidas
@@ -690,6 +695,14 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   pendiente y lo no leído de una hoja sigue contando en las siguientes, salga por donde salga la orden, hasta que otra
   hoja traiga ESE renglón (`splitSolvedLines`: el mismo nombre, o uno de sus códigos candidatos con la misma región y sin
   contradecirlo, `SameStudyRead`; parecerse no basta), y el asesor lo ve también tras «Sí, correcto».
+- Duda en la orden de EMG (la 2.ª): lo leído de la primera (`emg_dep_cups_json`, `emg_dep_unread_names`) se conserva mientras la foto siga en duda o ilegible, y
+  VALIDATE_OCR ofrece al asistente y al asesor dos salidas: `pedir_orden_emg` primero (la misma orden; reemplaza solo la de EMG) y `pedir_orden` (OTRA orden; borra lo
+  guardado). «Intentar de nuevo» va a UPLOAD_EMG_ORDER. Tras una duda (`emg_order_doubted`), una foto que no trae nada del bloque de la EMG no se une:
+  sigue sola, y al darse por buena se borra lo guardado (`services.MayBeEmgBlock`: por código o por nombre, con siglas y errores). Entonces «¿Es correcto?» avisa que lo de la orden anterior que no esté en la lista no quedará agendado (`emg_first_order_left`: solo lo que
+  falta, `services.LinesStillMissing`, sin la neuroconducción si ya está la EMG, que la lleva; también evento sin PII y «Orden anterior sin agendar» en el resumen del asesor) mientras siga faltando, aunque después llegue la EMG; se olvida
+  con los CUPS de un asesor o con otro trámite; la primera foto, sin duda previa, se une siempre. Lo guardado se borra también con los CUPS de un
+  asesor, al leer otra orden, al elegir en el menú y al terminar. Al unir (`MergeEmgAndDependentCups`), un renglón de la primera se quita solo si la foto trae el
+  mismo sin lugar a duda (código con sufijo y nombre como venían escritos —`read_as`, que no pasa a la cita—, cantidad, observaciones, sedación y contraste); si no, quedan los dos; lo que solo trae la primera va marcado `first_order` hasta validarse.
 - CUPS escritos por el asesor: uno que no está en el catálogo (o todos inactivos) se le rechaza a él (`AgentUnknownCupsProblem`, en
   `/bot cups` y en el campo de Néctar) y no llega al paciente; un fallo del catálogo o un estudio especial no se rechaza.
 - Sin código en la orden (decisión del dueño, 2026-11-03): el prompt de visión YA NO lleva el catálogo ni elige
@@ -796,6 +809,10 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   `testdata/cups_one_digit_conflicts.txt` (regenerar con `CUPS_SWEEP_WRITE=1`, que falla si algún par del oro se
   perdería y solo con `CUPS_SWEEP_WRITE=force` los borra, diciendo cuáles) sobre el catálogo activo
   `testdata/cups_catalog_active.tsv`.
+- Sugerencia para el asesor (`twinHint`, `sm.AdvisorHint`): si la guarda ve la contradicción (sin duda de contraste), o la segunda lectura confirma un código
+  fuera del catálogo, y hay UN solo procedimiento a un dígito con el nombre IGUAL al leído (`oneDigitTwin`, el de la cascada), la nota del asesor lo
+  nombra entre corchetes, «sin confirmar». Solo texto: no corrige, no es candidato de `leer_orden`, no la ve el paciente, y `cleanNote` se la quita al
+  asistente. Si lo demás de la orden sigue (orden parcial) no hay nota ni sugerencia. Si ese código ya está en la orden, no se sugiere.
 
 ## IVR POR TELNYX (2026-12-02; spec `docs/superpowers/specs/2026-12-02-ivr-telnyx-design.md`, guía `docs/GUIA-TELNYX.md`)
 
@@ -957,10 +974,12 @@ Solo necesario si el bot debe crear agendas nuevas (normalmente las crea el admi
   de entrada (`_ai_agent_agents_turn`: lo que ya consultó la escalación o, en SIAU, la pregunta del gate). «Hablar con agente» pulsado dentro del asistente = persona.
   Si el gate lo encolaría para el próximo día hábil (`aiAgentCaseQueued`, la misma función en los dos sitios), la nota lo dice y el asistente lo pasa.
 - Nunca promete que el caso queda pendiente, en cola o que lo contactarán (también lo frena el guard, `promisesContact`: la forma negada pasa solo si nada más en el texto la revierte, promete otra cosa o, en «no te llamarán», da una referencia de tiempo; ante la duda bloquea), salvo en ese caso. Lo citado en las notas va sin «» propias (`quoted`).
-- Última lectura de la orden (`order_reading`, `statemachine/order_reading.go`: categoría cerrada y cuántas seguidas con ese resultado, sin códigos ni nombres):
+- Última lectura de la orden (`order_reading`, `statemachine/order_reading.go`: categoría cerrada, cuántas seguidas y una huella corta, sin códigos ni nombres):
   la anotan la subida, VALIDATE_OCR y «No, corregir», y la borra una lectura que sirve. En los motivos de orden y en el paso de subirla el modelo la recibe
   como nota: sabe que la foto llegó y, con dos iguales, no pide otra (si es `ilegible`, sí: una más clara o el PDF). No cuentan los fallos del servicio
-  (`ocr_error`, `ocr_timeout`) ni validar CUPS sin archivo (`_order_file_read`); se borra al empezar a agendar. El archivo que trajo al asistente va marcado «(el bot ya lo leyó)»: no es una foto nueva.
+  (`ocr_error`, `ocr_timeout`) ni validar CUPS sin archivo (`_order_file_read`); se borra al empezar a agendar. Suma solo si el resultado Y lo leído (por la huella: código, nombre, cantidad y el parecido de otra hoja; en «No, corregir» también los pendientes;
+  un renglón repetido no cuenta) son iguales a los de la lectura anterior; si cambia, vuelve a 1 y la nota dice que fue distinta de la anterior (`d`), nunca de lo guardado sin huella
+  (sin contenido —ilegible, sin procedimientos— cuenta el resultado; lo guardado sin huella no coincide con una lectura con contenido). Fotos distintas sin fin: las para el tope de entradas del asistente (2 por paso, 6 por sesión). El archivo que trajo al asistente va marcado «(el bot ya lo leyó)»: no es una foto nueva.
 - Cita para aplicarse un medicamento: el asistente lo lleva a la opción `medicamentos` (o al menú principal con `terminar`), sin pedir la orden. Si en la
   sesión ya pasó por ahí y no está en el listado, no tiene autorización o su entidad no tiene el servicio (`medication_result`), va a una persona con ese dato.
 - Cupo mensual: al llegar al 80 % de `AI_AGENT_MONTHLY_LIMIT` y al agotarlo sale un ERROR (Telegram), una vez cada uno por mes aunque el bot se reinicie

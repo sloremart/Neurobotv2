@@ -162,6 +162,8 @@ func terminatedHandler() sm.StateHandler {
 		return sm.NewResult(sm.StateTerminated).
 			WithClearCtx(resultsFlowKeys...).
 			WithClearCtx(session.AIAgentMemoryKeys...).
+			WithClearCtx(emgDepKeys...).
+			WithClearCtx(ctxEmgFirstOrderLeft).
 			WithEvent("session_completed", nil), nil
 	}
 }

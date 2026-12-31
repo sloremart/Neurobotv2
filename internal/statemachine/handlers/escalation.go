@@ -1025,7 +1025,7 @@ func buildAgentCommands(sess *session.Session, cupsCode string) string {
 			"  /bot orden Resonancia cerebral simple codigo 883141, cantidad 1"
 
 	case sm.StateConfirmOCRResult:
-		ocrCups := sess.GetContext("ocr_cups_json")
+		ocrCups := orderJSONForAgent(sess)
 		situation = fmt.Sprintf("El paciente no confirmo el resultado del reconocimiento de la orden.\nCUPS detectados: %s\nPaciente: %s | Doc: %s",
 			ocrCups, patientName, patientDoc)
 		actions = "- Verificale los procedimientos detectados con el paciente y responde por el:\n" +

@@ -70,11 +70,25 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 		Label: "Pedir de nuevo la foto de la orden", Value: "pedir_orden",
 		Target: sm.StateUploadMedicalOrder, NoInput: true,
 	}
-	for _, step := range []string{
-		sm.StateUploadMedicalOrder, sm.StateValidateOCR, sm.StateOCRFailed,
-	} {
+	askEmgOrderAgain := sm.ReturnOption{
+		Label: "Pedir de nuevo la foto de la orden de EMG", Value: "pedir_orden_emg",
+		Target: sm.StateUploadEmgOrder, NoInput: true,
+	}
+	for _, step := range []string{sm.StateUploadMedicalOrder, sm.StateOCRFailed} {
 		sm.RegisterStaticReturnMenu(step, askOrderAgain)
 	}
+	// Con la duda en la orden de EMG va primero la foto de esa misma orden, que conserva lo leído de la primera; si el
+	// paciente tiene otra, se empieza de nuevo con ella.
+	askOtherOrder := sm.ReturnOption{
+		Label: "Pedir la foto de OTRA orden, no la de EMG (descarta lo leído hasta ahora)", Value: "pedir_orden",
+		Target: sm.StateUploadMedicalOrder, NoInput: true, Clear: emgDepKeys,
+	}
+	sm.RegisterReturnMenu(sm.StateValidateOCR, func(sess *session.Session) []sm.ReturnOption {
+		if readingEmgOrder(sess) {
+			return []sm.ReturnOption{askEmgOrderAgain, askOtherOrder}
+		}
+		return []sm.ReturnOption{askOrderAgain}
+	})
 	// ASK_MEDICAL_ORDER con PARTICULAR pregunta antes si tiene orden (E6): el agente contesta «Sí»
 	// por el paciente. «No tengo orden» no se le ofrece: escala a un agente (particular sin orden)
 	// y lo devolvería a la cola.
@@ -111,10 +125,7 @@ func RegisterMedicalOrderHandlers(m *sm.Machine, ocrSvc *services.OCRService, pr
 	sm.RegisterReturnInput(sm.StateUploadEmgOrder, emgCups)
 	sm.RegisterResumeLabel(sm.StateUploadEmgOrder, agentCupsResumeLabel)
 	sm.RegisterResolveGuard(sm.StateUploadEmgOrder, sm.ResolveGuardPendingReturn)
-	sm.RegisterStaticReturnMenu(sm.StateUploadEmgOrder, sm.ReturnOption{
-		Label: "Pedir de nuevo la foto de la orden de EMG", Value: "pedir_orden_emg",
-		Target: sm.StateUploadEmgOrder, NoInput: true,
-	})
+	sm.RegisterStaticReturnMenu(sm.StateUploadEmgOrder, askEmgOrderAgain)
 }
 
 // agentCupsPattern es el `patron` del campo de CUPS (V23): tokens `codigo` o `codigo:cantidad`
@@ -828,6 +839,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 			WithEscalationText(ocrUnreadEscalationText, ocrUnreadPromise).
 			WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRNoCode).
 			WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames).
+			WithClearCtx(emgDepKeys...).
 			WithEvent("ocr_no_cups_code", map[string]interface{}{"cups_count": len(ocrResult.Cups)}), sm.OrderNoCode), nil
 	}
 	ocrResult.Cups = readable
@@ -842,6 +854,7 @@ func processOrderMedia(ctx context.Context, sess *session.Session, ocrSvc *servi
 		WithContext(ctxOCRSource, ocrSourceLabel(ocrResult)).
 		// Orden nueva: las correcciones y asignaciones de la anterior no son suyas (las anota VALIDATE_OCR).
 		WithClearCtx(sm.CtxOCRFailureCause, sm.CtxOCRUnreadNames, ctxOCRPendingLines, sm.CtxOCRFailedReads, ctxCupsCorrections, ctxCupsNameAssignments).
+		WithClearCtx(emgDepKeys...).
 		WithEvent("ocr_success", map[string]interface{}{"cups_count": len(ocrResult.Cups)})
 	observability.Emit(observability.TraceSession(sess.ID), "agendar", "ocr_ok",
 		observability.EmitOpts{Phone: sess.PhoneNumber, Attrs: map[string]interface{}{"n": len(ocrResult.Cups)}})
@@ -1048,6 +1061,31 @@ var medicationCommonWords = map[string]bool{
 	"TABLETA": true, "TABLETAS": true, "CAPSULA": true, "SUSPENSION": true,
 }
 
+// readOrderLines son los renglones de la orden leída (código, nombre, cantidad y el parecido de otra hoja) sin
+// mayúsculas, tildes ni espacios de más, para saber si dos lecturas dicen lo mismo.
+func readOrderLines(sess *session.Session) []string {
+	var cups []services.CUPSEntry
+	_ = json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups)
+	lines := make([]string, 0, len(cups))
+	for _, c := range cups {
+		lines = append(lines, fmt.Sprintf("%s|%s|%d|%s", foldSpaces(c.Code), foldSpaces(c.Name), max(c.Quantity, 1), foldSpaces(c.ReadDoubtWith)))
+	}
+	return lines
+}
+
+// shownOrderLines son los de readOrderLines y los pendientes: todo lo que el paciente vio en «¿Es correcto?».
+func shownOrderLines(sess *session.Session) []string {
+	lines := readOrderLines(sess)
+	for _, l := range pendingLinesOf(sess) {
+		lines = append(lines, "pendiente|"+foldSpaces(l.Code)+"|"+foldSpaces(l.Name))
+	}
+	return lines
+}
+
+func foldSpaces(text string) string {
+	return strings.Join(strings.Fields(services.FoldText(text)), " ")
+}
+
 // noteValidatedOrder anota para el asistente qué pasó con la orden leída (sm.OrderReading), o lo borra si
 // sirvió. Un «no es correcto» del paciente se conserva hasta que confirme: si no, cada lectura nueva lo
 // borraría y nunca se sabría que lleva dos.
@@ -1059,21 +1097,22 @@ func noteValidatedOrder(sess *session.Session, res *sm.StateResult, onlyDiagnosi
 			return // no se leyó ningún archivo en esta pasada
 		}
 	}
+	note := func(result sm.OrderReadingResult) { sm.NoteOrderReading(sess, res, result, readOrderLines(sess)...) }
 	switch reason {
 	case sm.EscalationReasonOCRNoCode:
 		if onlyDiagnosis {
-			sm.NoteOrderReading(sess, res, sm.OrderOnlyDiagnosis)
+			note(sm.OrderOnlyDiagnosis)
 			return
 		}
-		sm.NoteOrderReading(sess, res, sm.OrderNoCode)
+		note(sm.OrderNoCode)
 	case sm.EscalationReasonNoValidCups:
 		if codesMisread {
-			sm.NoteOrderReading(sess, res, sm.OrderCodeMisread)
+			note(sm.OrderCodeMisread)
 			return
 		}
-		sm.NoteOrderReading(sess, res, sm.OrderNotHandled)
+		note(sm.OrderNotHandled)
 	case sm.EscalationReasonCupsPossibleMisread:
-		sm.NoteOrderReading(sess, res, sm.OrderDoubtful)
+		note(sm.OrderDoubtful)
 	default:
 		if last, ok := sm.LastOrderReading(sess); ok && last.Result != sm.OrderRejected {
 			res.WithClearCtx(sm.CtxOrderReading)
@@ -1095,6 +1134,10 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		var doubtCandidates []string
 		// pending: los renglones en duda de esta pasada (order_partial.go).
 		var pending []pendingLine
+		// otherOrder: esta foto es de otra orden y se separó de la primera, que esperaba la EMG. firstOrderLeft: lo de la
+		// primera que no está en lo validado, por esta foto o por una anterior de la misma orden.
+		var otherOrder bool
+		var firstOrderLeft []services.CUPSEntry
 		validated := false
 		// onlyDiagnosis: todos los códigos de la orden eran de diagnóstico.
 		onlyDiagnosis := false
@@ -1123,6 +1166,24 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				}
 			}
 			res.WithClearCtx(ctxOCROrderURL, ctxOrderFileRead)
+			// Lo de la 1.ª orden solo sigue guardado si la foto de la EMG quedó en duda. Los CUPS que escribió un
+			// asesor reemplazan la orden.
+			if res.NextState != sm.StateEscalateToAgent || sess.GetContext(ctxOrderFileRead) == "" {
+				res.WithClearCtx(emgDepKeys...)
+			} else if readingEmgOrder(sess) {
+				res.WithContext(ctxEmgOrderDoubted, "1")
+			}
+			switch {
+			case res.NextState == sm.StateEscalateToAgent && sess.GetContext(ctxOrderFileRead) != "": // nada se dio por bueno
+			case len(firstOrderLeft) > 0:
+				raw, _ := json.Marshal(firstOrderLeft)
+				res.WithContext(ctxEmgFirstOrderLeft, string(raw))
+				if otherOrder {
+					res.WithEvent("emg_first_order_left", map[string]interface{}{"cups": len(firstOrderLeft)})
+				}
+			case sess.GetContext(ctxEmgFirstOrderLeft) != "":
+				res.WithClearCtx(ctxEmgFirstOrderLeft)
+			}
 			noteValidatedOrder(sess, res, onlyDiagnosis, swappedCodes > 0 && realCodes+foreignCodes == 0)
 			if notProvidedNotice != "" {
 				res.Messages = append([]sm.OutboundMessage{&sm.TextMessage{Text: notProvidedNotice}}, res.Messages...)
@@ -1150,6 +1211,15 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				WithEscalationText("No pudimos procesar los datos de tu orden.", "Te voy a comunicar con un agente para que pueda ayudarte.").
 				WithContext(sm.CtxEscalationReason, sm.EscalationReasonOCRInvalidJSON).
 				WithEvent("ocr_parse_error", map[string]interface{}{"error": err.Error()}), nil
+		}
+
+		for i := range cups {
+			cups[i].ReadAs = cups[i].ReadKey()
+		}
+		// Tras una duda en la orden de EMG, una foto de otra orden sigue sola: sin lo de la primera.
+		otherOrder = otherOrderAfterDoubt(sess, cups)
+		if otherOrder {
+			cups = slices.DeleteFunc(cups, func(c services.CUPSEntry) bool { return c.FirstOrder })
 		}
 
 		readNames := make([]string, 0, len(cups)) // los de la orden: más abajo pasan a ser los del catálogo
@@ -1264,7 +1334,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		cups = services.NormalizeVideoEntries(withCode)
 
 		valid := cups[:0]
-		var validReads []services.CUPSEntry // lo que quedó en valid, con el nombre que traía la orden
+		var validReads []services.CUPSEntry       // lo que quedó en valid, con el nombre que traía la orden
+		conflicts := map[int]services.CUPSEntry{} // su posición en doubts: la sugerencia espera a tener la orden entera
 		for _, cup := range cups {
 			readName := cup.Name
 			// Un servicio que Neuro no presta se quita de la orden antes de cualquier lectura o resolución.
@@ -1378,7 +1449,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 							foreignCodes++
 						}
 						skipped = append(skipped, code)
-						omitted = append(omitted, omittedCode{code, func() string { return unusableWhy(cup, proc, lookupErr) }})
+						omitted = append(omitted, omittedCode{code, func() string { return unusableWhy(cup, proc, lookupErr) + resolver.twinHint(ctx, cup) }})
 						continue
 					}
 				} else if cup.OrderName == "" && services.CupsNamesConflict(cup.Name, proc.Name) {
@@ -1389,6 +1460,8 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 					reason, note := "contradiccion", cupsConflictNote(cup, proc.Name)
 					if services.ContrastUnclear(cup.Name) {
 						reason, note = "contraste_dudoso", cupsContrastUnclearNote(cup, proc.Name)
+					} else {
+						conflicts[len(doubts)] = cup
 					}
 					observability.Emit(trace, "agendar", "cups_duda", observability.EmitOpts{
 						Phone: sess.PhoneNumber, Reason: reason,
@@ -1423,14 +1496,24 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 			valid = append(valid, cup)
 			validReads = append(validReads, services.CUPSEntry{Code: cup.Code, Name: readName})
 		}
+		for i, cup := range conflicts {
+			doubts[i] += resolver.twinHint(ctx, cup)
+		}
 		cups = valid
 		corrections = keptCorrections(sess, ctxCupsCorrections, fresh, cups)
 		assignments = keptCorrections(sess, ctxCupsNameAssignments, freshAssigned, cups)
 		validated = true
+		if sess.GetContext(ctxOrderFileRead) != "" {
+			firstOrderLeft = savedCups(sess, ctxEmgFirstOrderLeft)
+			if otherOrder {
+				firstOrderLeft = append(firstOrderLeft, savedCups(sess, ctxEmgDepCups)...)
+			}
+			firstOrderLeft = services.LinesStillMissing(firstOrderLeft, cups)
+		}
 		// Lo que quedó sin leer en las hojas anteriores sigue contando, salga por donde salga la orden, hasta que otra
 		// hoja lo traiga bien. Los CUPS que escribe un asesor reemplazan la orden.
 		var carried []pendingLine
-		if sess.GetContext(ctxOrderFileRead) != "" {
+		if sess.GetContext(ctxOrderFileRead) != "" && !otherOrder {
 			var solved []pendingLine
 			carried, solved = splitSolvedLines(pendingLinesOf(sess), validReads)
 			unreadNames = append(withPendingLines(keptUnreadNames(sess, solved), carried), unreadNames...)
@@ -1646,7 +1729,10 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 				WithEvent("ocr_no_valid_cups", map[string]interface{}{"skipped": skipped}), nil
 		}
 
-		// Re-serializar con datos enriquecidos
+		// Re-serializar con datos enriquecidos. La orden ya es una sola.
+		for i := range cups {
+			cups[i].FirstOrder = false
+		}
 		cupsJSON, _ := json.Marshal(cups)
 
 		// ocr_skipped_count acompaña a ocr_cups_json (lo leído ya validado): es de la ORDEN, no de un
@@ -1660,7 +1746,7 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 		} else {
 			confirm.WithClearCtx(ctxOCRPendingLines)
 		}
-		confirm.Messages = append(confirm.Messages, ocrSummaryMessages(cups, len(skipped), lines...)...)
+		confirm.Messages = append(confirm.Messages, ocrSummaryMessages(firstOrderNotice(firstOrderLeft, cups), cups, len(skipped), lines...)...)
 		return confirm, nil
 	}
 }
@@ -1670,10 +1756,11 @@ func validateOCRHandler(procedureRepo repository.ProcedureRepository, cupsReader
 // cuerpo de un mensaje con botones (maxButtonBodyRunes) va en uno solo, como siempre; si no, la lista
 // COMPLETA sale antes en texto (en varios si pasa de maxTextRunes) y los botones llevan solo el aviso
 // de omitidos y la pregunta: el paciente confirma lo que vio entero.
+// notice es el aviso de la primera orden (firstOrderNotice), o "".
 // pending son los renglones que no se entendieron: van junto a la pregunta, nunca en silencio.
-func ocrSummaryMessages(cups []services.CUPSEntry, skipped int, pending ...pendingLine) []sm.OutboundMessage {
+func ocrSummaryMessages(notice string, cups []services.CUPSEntry, skipped int, pending ...pendingLine) []sm.OutboundMessage {
 	header := "Detectamos los siguientes procedimientos en tu orden:\n\n"
-	question := pendingNotice(pending) + "¿Es correcto?"
+	question := notice + pendingNotice(pending) + "¿Es correcto?"
 	if skipped > 0 {
 		question = fmt.Sprintf("⚠️ %d procedimiento(s) de tu orden no están disponibles y fueron omitidos.\n\n", skipped) + question
 	}
@@ -1756,7 +1843,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 				var cups []services.CUPSEntry
 				if err := json.Unmarshal([]byte(sess.GetContext("ocr_cups_json")), &cups); err == nil && len(cups) > 0 {
 					skipped, _ := strconv.Atoi(sess.GetContext("ocr_skipped_count"))
-					result.Messages = ocrSummaryMessages(cups, skipped, pendingLinesOf(sess)...)
+					result.Messages = ocrSummaryMessages(firstOrderNotice(savedCups(sess, ctxEmgFirstOrderLeft), cups), cups, skipped, pendingLinesOf(sess)...)
 				}
 			}
 			return result, nil
@@ -1780,6 +1867,8 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 					WithClearCtx(sm.CtxOCRFailedReads, sm.CtxOrderReading).
 					WithEvent("emg_dependent_only_detected", map[string]interface{}{"cups": len(cups)}), nil
 			}
+
+			cups = withoutReadAs(cups)
 
 			// Agrupar por servicio usando reglas institucionales desde BD
 			// (Fisiatría EMG/NC + Resonancia magnética con reglas de espacios y combinaciones)
@@ -1913,7 +2002,7 @@ func confirmOCRResultHandler(procedureRepo repository.ProcedureRepository, birdC
 					ocrRetryButtons(birdClient, sess, cfg)..., //nolint:contextcheck // el cliente de mensajería no toma ctx (patrón existente: HasAvailableAgents)
 				).
 				WithClearCtx("ocr_cups_json", "ocr_skipped_count", ctxOCRSource, ctxOCRPendingLines, sm.CtxOCRUnreadNames).
-				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), sm.OrderRejected), nil
+				WithEvent("ocr_rejected", ocrRejectedAttrs(sess)), sm.OrderRejected, shownOrderLines(sess)...), nil
 		}
 
 		return nil, fmt.Errorf("unreachable: selected=%s", selected)

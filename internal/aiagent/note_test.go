@@ -141,3 +141,31 @@ func TestPrompt_NoteIsDelimitedDataOnOneLine(t *testing.T) {
 		t.Fatal("la nota no abre otra línea")
 	}
 }
+
+// La sugerencia para el asesor no llega al modelo (ni en la nota de la orden ni en la de la espera), y se conserva para
+// la persona que tome el caso.
+func TestEnter_AdvisorHintNeverReachesTheModel(t *testing.T) {
+	note := noteText + sm.AdvisorHint("podría ser 890375 «CONTROL»") + " Fin."
+	fake, r, sess := enterWithNote(t, "cups_posible_mala_lectura", note)
+	if text := requestText(fake.Requests[0]); strings.Contains(text, "890375") || !strings.Contains(text, noteText+" Fin.") {
+		t.Errorf("mensaje al modelo: %s", text)
+	}
+	if strings.Contains(r.UpdateCtx[sm.CtxAIAgentNote], "890375") {
+		t.Errorf("nota guardada = %q", r.UpdateCtx[sm.CtxAIAgentNote])
+	}
+	if sess.GetContext("escalation_note") != note {
+		t.Errorf("la nota del asesor cambió: %q", sess.GetContext("escalation_note"))
+	}
+	sess.SetContext(sm.CtxAIAgentUnattended, sm.UnattendedWait{Note: note}.Encode())
+	if got := unattendedNote(sess, "max_reintentos"); strings.Contains(got, "890375") || !strings.Contains(got, noteText) {
+		t.Errorf("nota de la espera = %q", got)
+	}
+}
+
+// La sugerencia se quita antes de recortar: cortada a la mitad ya no se reconocería y llegaría al modelo.
+func TestCleanNote_HintAcrossTheCutIsRemoved(t *testing.T) {
+	head := strings.Repeat("a", maxNoteRunes-60)
+	if got := cleanNote(head + sm.AdvisorHint("podría ser 890375 «CONTROL»") + " Fin."); got != head+" Fin." {
+		t.Errorf("nota = %q", got[len(head):])
+	}
+}

@@ -1947,7 +1947,7 @@ func createAppointmentHandler(apptSvc *services.AppointmentService, priceRepo re
 				for _, cup := range originalCups {
 					originalQuantities[cup.Code] = cup.Quantity
 				}
-				slog.Debug("OCR original CUPS before grouping", "original_cups", originalCups)
+				slog.Debug("OCR original CUPS before grouping", "original_cups", withoutReadAs(originalCups))
 			}
 		}
 

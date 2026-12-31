@@ -2,6 +2,7 @@
 package handlers
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -186,11 +187,53 @@ func parseGestationalWeeks(s string) (float64, bool) {
 
 func validGestationalWeeks(s string) bool { _, ok := parseGestationalWeeks(s); return ok }
 
-// parseExamDate lee la fecha de toma del examen: los formatos de parseBirthDate, no futura ni del siglo
-// pasado (un año de dos dígitos mal escrito no es un examen de 1927).
+// letterODates son los sitios de una fecha ya normalizada donde la letra O solo puede ser un cero: delante de una cifra
+// («O9») al empezar o tras un separador que no sea un espacio, el mes 10 entre separadores así y el año. Nunca tras la
+// cifra del día («1o», «2o» son «primero», «segundo») ni donde «11 o9 2026» puede ser «11 o 9».
+var letterODates = []struct {
+	re *regexp.Regexp
+	to string
+}{
+	{regexp.MustCompile(`^o([1-9](?:[\s./,\-–—_]|\d{6}$))`), "0$1"},
+	{regexp.MustCompile(`([./,\-–—_])o([1-9](?:[\s./,\-–—_]|$))`), "${1}0$2"},
+	{regexp.MustCompile(`^(\d{1,2}[./,\-–—_]|\d{4}[./,\-–—_])1o([./,\-–—_]\d)`), "${1}10$2"},
+}
+
+// letterOYear es el año del final con alguna O.
+var letterOYear = regexp.MustCompile(`[\s./,\-–—_]2[o\d]{3}$`)
+
+// fourDigits: el año ya está completo, aunque vaya pegado al mes.
+var fourDigits = regexp.MustCompile(`\d{4}`)
+
+// parseExamDate lee la fecha de toma del examen: los formatos de parseBirthDate, no futura ni del siglo pasado. Además,
+// la letra O por un cero (letterODates) y el año de dos cifras, que aquí siempre es 20AA. Ese año vale solo si la fecha
+// cae en el último año: «01/02/03» o «26/12/05» no se adivinan y se vuelve a preguntar.
 func parseExamDate(s string) (time.Time, bool) {
-	d, ok := parseBirthDate(strings.TrimSpace(s))
-	return d, ok && !d.After(time.Now()) && d.Year() >= 2000
+	text, shortYear := examDateText(s)
+	d, ok := parseBirthDate(text)
+	// Las fechas leídas son medianoche UTC: se comparan con el día de aquí, no con la hora.
+	year, month, day := nowFunc().Date()
+	today := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	if shortYear && d.Before(today.AddDate(-1, 0, 0)) {
+		return d, false
+	}
+	return d, ok && !d.After(today) && d.Year() >= 2000
+}
+
+// examDateText es lo escrito con esas O en cero y el año completo; shortYear dice si venía con dos cifras.
+func examDateText(s string) (text string, shortYear bool) {
+	text = sm.NormalizeButtonTitle(s)
+	for _, r := range letterODates {
+		text = r.re.ReplaceAllString(text, r.to)
+	}
+	text = letterOYear.ReplaceAllStringFunc(text, func(y string) string { return strings.ReplaceAll(y, "o", "0") })
+	parts := dateSeparatorsRe.Split(text, -1)
+	last := len(parts) - 1
+	if last < 2 || len(parts[last]) != 2 || !isDigits(parts[last]) || fourDigits.MatchString(text) {
+		return text, false
+	}
+	parts[last] = "20" + parts[last]
+	return strings.Join(parts, " "), true
 }
 
 func validExamDate(s string) bool { _, ok := parseExamDate(s); return ok }

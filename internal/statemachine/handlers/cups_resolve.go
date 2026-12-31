@@ -222,16 +222,36 @@ func (r *cupsResolver) resolve(ctx context.Context, cup services.CUPSEntry, acti
 	if len(same) == 0 {
 		return cupsResolution{}
 	}
+	if twin := r.oneDigitTwin(cup, read, same); twin != nil {
+		return r.correct(*twin, cupsCorrectedByName)
+	}
+	return cupsResolution{doubt: true, candidates: same[:min(len(same), maxCupsCandidates)]}
+}
+
+// oneDigitTwin es el único procedimiento de same (sameByName) a un dígito del código leído, si su nombre es IGUAL al
+// leído; nil si no hay, o si hay varios.
+func (r *cupsResolver) oneDigitTwin(cup services.CUPSEntry, read string, same []domain.Procedure) *domain.Procedure {
 	var oneDigit []domain.Procedure
 	for _, p := range same {
 		if services.CupsOneDigitApart(read, utils.BaseCupCode(p.Code)) {
 			oneDigit = append(oneDigit, p)
 		}
 	}
-	if len(oneDigit) == 1 && r.compare(cup, oneDigit[0]) == services.CupsNamesEqual {
-		return r.correct(oneDigit[0], cupsCorrectedByName)
+	if len(oneDigit) != 1 || r.compare(cup, oneDigit[0]) != services.CupsNamesEqual {
+		return nil
 	}
-	return cupsResolution{doubt: true, candidates: same[:min(len(same), maxCupsCandidates)]}
+	return &oneDigit[0]
+}
+
+// twinHint es la sugerencia de ese procedimiento para la nota del asesor, o "" (también si su código ya está en la
+// orden). Solo texto: ni corrige la orden ni es candidato del asistente.
+func (r *cupsResolver) twinHint(ctx context.Context, cup services.CUPSEntry) string {
+	read := utils.BaseCupCode(strings.TrimSpace(cup.Code))
+	twin := r.oneDigitTwin(cup, read, r.sameByName(ctx, cup, read))
+	if twin == nil || r.inOrder[utils.BaseCupCode(twin.Code)] {
+		return ""
+	}
+	return sm.AdvisorHint(fmt.Sprintf("por el nombre leído podría ser %s «%s», a un dígito del código", twin.Code, oneLine(twin.Name)))
 }
 
 // compare dice cuánto se parece el procedimiento del catálogo al que leyó el OCR (CompareReadToCatalog);
